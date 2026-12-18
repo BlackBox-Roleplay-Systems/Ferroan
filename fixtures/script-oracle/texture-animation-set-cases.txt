@@ -1,0 +1,1 @@
+set	TA(LINK_SET, ANIM_ON | LOOP | PING_PONG, 2, 2, 3, 7.5, -2.25, 0.125)

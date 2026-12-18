@@ -115,6 +115,7 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
@@ -127,11 +128,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
+    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -176,7 +178,9 @@ use crate::link;
 use crate::KeyframeMotion;
 use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
-use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
+use crate::motion::{
+    Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
+};
 use crate::notecard::{
     NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob, NotecardRead,
     count_miss_sleep, line_miss_sleep, link_count_not_found_body, link_line_not_found_body,
@@ -803,6 +807,11 @@ const PERM_OVERRIDE_ANIMATIONS: i32 = 32768;
 /// the check `InventoryAnimation` and `llSetAnimationOverride`'s inventory leg
 /// make (`LSLSystemAPI.cs` 4724 and 4832 at Pin10).
 const ASSET_TYPE_ANIMATION: i32 = 20;
+/// `PermissionMask.Modify | Copy | Transfer` (`Util.cs` 78-80 at Pin10): the
+/// full mask `IsFullPerm` requires before an item's asset key shows
+/// (`LSLSystemAPI.cs` 7193-7199 at Pin10, the one rule for whether a script
+/// may see an asset key).
+const PERM_MODIFY_COPY_TRANSFER: i32 = 0xE000;
 /// The click actions (`SlConst.cs` 43-45, `DefaultConstants.cs` 669-677).
 /// `llSetClickAction` (Q506) stores the int's low byte with no range check,
 /// and `PrimSetClickAction` reverts PAY to NONE unless a declared money
@@ -2063,6 +2072,15 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
     },
+    /// `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278, Q635): the
+    /// gate, the pause flag and the module's stop. The waypoints stay (the row:
+    /// "pause and resume leave the waypoints in place"). The answer is whether
+    /// the door ran.
+    PauseBotMovement {
+        bot: Uuid,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// The rays still waiting. Tests only.
     #[cfg(test)]
     PendingRays {
@@ -2166,6 +2184,16 @@ pub(crate) enum Request {
     ReportedStats {
         values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
         reply: oneshot::Sender<()>,
+    },
+    /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
+    /// gate, the pause flag, and either the re-sent move toward
+    /// `CurrentNavTarget` with the step clock restarted (1288–1295) or the next
+    /// node when the bot holds no move and no wait (1296–1297). The answer is
+    /// whether the door ran.
+    ResumeBotMovement {
+        bot: Uuid,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
     },
     /// Rez from the agent's inventory once the worker has the item and the
     /// asset. The reply is whether the item is consumed, and the `on_rez`
@@ -2316,6 +2344,25 @@ pub(crate) enum Request {
     SetBotNavigationPoints {
         bot: Uuid,
         input: crate::bot::BotNavigation,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `BotManager.SetBotRotation` (`BotManager.cs` 1397–1405, Q635): the
+    /// gate and the presence's `Rotation`, whose setter keeps the previous
+    /// value for one that is not a usable rotation (`ScenePresence.cs`
+    /// 958–968). The answer is whether the door ran.
+    SetBotRotation {
+        bot: Uuid,
+        rotation: [f32; 4],
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `BotManager.SetBotSpeed` (`BotManager.cs` 1300–1309, Q635): the gate,
+    /// the record's `SpeedMultiplier` and the presence's `SpeedModifier`. The
+    /// answer is whether the door ran.
+    SetBotSpeed {
+        bot: Uuid,
+        speed: f32,
         owner: Uuid,
         reply: oneshot::Sender<bool>,
     },
@@ -2475,6 +2522,19 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<bool>>,
     },
     Wake,
+    /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337, Q635): the gate,
+    /// `StopAllMovement`, the wander state and its option read (1324–1333),
+    /// `NewWanderPath` (1341–1373) and the first `MoveToNextNavPoint`
+    /// (1335–1336, 672–741). The answer is whether the door ran — the pin's
+    /// method answering void.
+    WanderWithin {
+        bot: Uuid,
+        origin: [f32; 3],
+        distances: [f32; 3],
+        options: crate::bot::BotOptions,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `RegionSettings.WaterHeight` for later rez placement. A missing row
     /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
     WaterHeight {
@@ -6452,7 +6512,7 @@ impl TerrainFrame {
     /// following (1096–1098), resolves the follow options (1099,
     /// `ReadFollowOptions` 1116–1142), resets the beside-avatar and jump state
     /// (1100–1101) and runs the first `FollowStep` (1103, 1156–1245). The
-    /// frame's nav poll steps the follow every 500 ms after it (810–818), and
+    /// frame's nav poll steps the follow every 500 ms after it (811–821), and
     /// the `BOT_MOVE_AVATAR_LOST` the step raises is P5.47b's and is not
     /// posted here.
     pub fn start_following_avatar(
@@ -6467,6 +6527,141 @@ impl TerrainFrame {
             bot,
             target,
             options,
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337, Q635): the wander
+    /// door. The answer is whether the door ran — the pin's method answering
+    /// void — and is false for a bot the gate refuses (623–624's
+    /// `GetBotWithPermission`, as the navigation door reads it).
+    ///
+    /// An admitted door stops all movement first (1317, 329–343 — including
+    /// the `IsWandering` clear at 339, which the door's own flag then sets),
+    /// marks the record wandering and stores the box (1319–1322), resolves
+    /// `BOT_WANDER_MOVEMENT_TYPE` (1) and `BOT_WANDER_TIME_BETWEEN_NODES` (2)
+    /// (1324–1333, [`crate::bot::wander_settings`]), picks the first point
+    /// (1335, `NewWanderPath` 1341–1373) and sends the bot at it (1336,
+    /// `MoveToNextNavPoint` 672–741). At the path's end the poll picks a new
+    /// point instead of reporting the move complete (677–684, P5.47b's event).
+    /// The pin keeps the options dictionary on the record (1322) and nothing
+    /// reads it back; Ferroan resolves the two fields and drops the map, as
+    /// the navigation and follow doors do.
+    pub fn wander_within(
+        &self,
+        bot: Uuid,
+        origin: [f32; 3],
+        distances: [f32; 3],
+        options: crate::bot::BotOptions,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WanderWithin {
+            bot,
+            origin,
+            distances,
+            options,
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278, Q635): the
+    /// pause door. The answer is whether the door ran — the pin's method
+    /// answering void — and is false for a bot the gate refuses.
+    ///
+    /// An admitted door sets the pause flag (1274) and stops the move in flight
+    /// through the module (1276–1277, `NPCModule.StopMoveToTarget`
+    /// 274–292). The waypoints, the index and the in-flight flag stay as they
+    /// are — the row's "pause and resume leave the waypoints in place" — and
+    /// the poll skips the bot entirely while paused (761), the follow pass
+    /// filters it out (813), and the elapsed time toward the teleport stops
+    /// accumulating (782). `StopAllMovement` does not clear the flag: a pause
+    /// survives a new navigation set, as the pin's does.
+    pub fn pause_bot_movement(
+        &self,
+        bot: Uuid,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PauseBotMovement { bot, owner, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
+    /// resume door. The answer is whether the door ran — the pin's method
+    /// answering void — and is false for a bot the gate refuses.
+    ///
+    /// An admitted door clears the pause flag (1284). A move in flight goes on
+    /// toward its point with the step clock restarted (1288–1295:
+    /// `NavLastPoll` at the door's reading, then the module's move with the
+    /// stored target and flags), which is what keeps the paused time out of the
+    /// teleport count. A wait in progress is left to the poll to finish (the
+    /// `!NavWaiting` test at 1296). Otherwise a stored waypoint list with nodes
+    /// left starts the next node (1296–1297).
+    pub fn resume_bot_movement(
+        &self,
+        bot: Uuid,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ResumeBotMovement { bot, owner, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.SetBotSpeed` (`BotManager.cs` 1300–1309, Q635): the speed
+    /// door. The answer is whether the door ran — the pin's method answering
+    /// void — and is false for a bot the gate refuses.
+    ///
+    /// An admitted door stores the speed on the record (1304) and on the
+    /// presence's `SpeedModifier` (1306–1308), the field the pin's
+    /// `MoveToTarget` scales its speed by (`ScenePresence.cs` 3296) and the
+    /// viewer's agent update reads. The pin's property carries no guard: every
+    /// value the script hands it lands as it is, NaN included, and the
+    /// downstream refusal is the actor's, which the stand-in does not have
+    /// (`crate::motion`'s `speed_modifier` records the same for the viewer
+    /// path).
+    pub fn set_bot_speed(
+        &self,
+        bot: Uuid,
+        speed: f32,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetBotSpeed {
+            bot,
+            speed,
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.SetBotRotation` (`BotManager.cs` 1397–1405, Q635): the
+    /// rotation door. The answer is whether the door ran — the pin's method
+    /// answering void — and is false for a bot the gate refuses.
+    ///
+    /// An admitted door writes the presence's `Rotation` (1403–1404), the
+    /// field the viewer's agent update carries as its body rotation
+    /// (`ScenePresence.cs` 5227) and the pose's own. The setter keeps the
+    /// previous rotation for one that is not finite or too short to be a
+    /// rotation (`ScenePresence.cs` 958–968's `IsUsableRotation`), because the
+    /// stored value is sent to other viewers, neighbouring regions and the
+    /// physics engine; Ferroan guards at the same store. The pin's actor
+    /// orientation write (970–980) has no actor on the stand-in.
+    pub fn set_bot_rotation(
+        &self,
+        bot: Uuid,
+        rotation: [f32; 4],
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetBotRotation {
+            bot,
+            rotation,
             owner,
             reply,
         })?;
@@ -8701,6 +8896,11 @@ fn answer(
             let state = scene.objects.part_state(local_id);
             let _ = reply.send(state);
         }
+        Request::PauseBotMovement { bot, owner, reply } => {
+            // `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278) (Q635).
+            let answer = scene.pause_bot_movement(bot, owner);
+            let _ = reply.send(answer);
+        }
         #[cfg(test)]
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
@@ -8908,6 +9108,13 @@ fn answer(
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
             let _ = reply.send(());
         }
+        Request::ResumeBotMovement { bot, owner, reply } => {
+            // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
+            // (Q635). A re-sent move carries this frame's map for the same
+            // lift the navigation door's move reads.
+            let answer = scene.resume_bot_movement(bot, owner, map);
+            let _ = reply.send(answer);
+        }
         Request::RezInventory { agent, rez, reply } => {
             let answer = scene.rez_inventory(agent, *rez);
             let _ = reply.send(answer);
@@ -9071,6 +9278,26 @@ fn answer(
             // (Q634). The terrain the first move's lift reads is this frame's
             // map, as Q629's move door reads it.
             let answer = scene.set_bot_navigation_points(bot, &input, owner, map);
+            let _ = reply.send(answer);
+        }
+        Request::SetBotRotation {
+            bot,
+            rotation,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SetBotRotation` (`BotManager.cs` 1397–1405) (Q635).
+            let answer = scene.set_bot_rotation(bot, rotation, owner);
+            let _ = reply.send(answer);
+        }
+        Request::SetBotSpeed {
+            bot,
+            speed,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SetBotSpeed` (`BotManager.cs` 1300–1309) (Q635).
+            let answer = scene.set_bot_speed(bot, speed, owner);
             let _ = reply.send(answer);
         }
         Request::SetGridInfo { info, reply } => {
@@ -9364,6 +9591,20 @@ fn answer(
             );
         }
         Request::Wake => {}
+        Request::WanderWithin {
+            bot,
+            origin,
+            distances,
+            options,
+            owner,
+            reply,
+        } => {
+            // `BotManager.WanderWithin` (`BotManager.cs` 1311–1337) (Q635).
+            // The first point's terrain read is this frame's map, as the
+            // navigation door's first move reads it.
+            let answer = scene.wander_within(bot, origin, distances, &options, owner, map);
+            let _ = reply.send(answer);
+        }
         Request::WaterHeight { height, reply } => {
             scene.water_height = height;
             // `JoltScene.SetWaterLevel` (`JoltScene.cs` 3691-3695) stores the
@@ -12118,19 +12359,23 @@ impl Scene {
         let land = land_at_target && shouldfly;
         // `m_moveToSpeed` (3296): the module's call takes the default
         // `tau = -1`, so the speed is `AgentControlNormalVel * m_speedModifier`
-        // — 4.096 times the 1.0 the field initial gives (1143–1152), whose only
-        // writer in the pin is the bot module's `SetBotSpeed` (`BotManager.cs`
-        // 1308, P5.45, not ported). `NORMAL_SPEED` is that product, and a bot's
-        // own multiplier is the divergence to record when that row lands. The
-        // `tau > 0` branch (3282–3294) and its two speed bounds are therefore
-        // not reached here.
+        // — 4.096 times the presence's modifier, whose writer in the bot module
+        // is `SetBotSpeed` (`BotManager.cs` 1306–1308, Q635) and whose field
+        // initial is the 1.0 the product reads as `NORMAL_SPEED` until a speed
+        // door writes it (`ScenePresence.cs` 1143–1152). The product is formed here as the pin
+        // forms it: a plain multiply, no guard, so a NaN modifier stores a NaN
+        // speed and the downstream refusal is the actor's, which the stand-in
+        // does not have (`crate::motion`'s `speed_modifier` records the same).
+        // The `tau > 0` branch (3282–3294) and its two speed bounds are
+        // therefore not reached here.
         //
         // `SetAlwaysRun` (3298), `Flying` (3299), the target and
         // `m_movingToTarget` (3300–3301), with `m_delayedStop` back at −1 as
         // the method's first statement (3231).
         avatar.body.set_always_run(running);
         avatar.body.set_flying(shouldfly);
-        avatar.body.set_move_to_target(target, NORMAL_SPEED, land);
+        let speed = NORMAL_SPEED * avatar.body.speed_modifier();
+        avatar.body.set_move_to_target(target, speed, land);
         // The first update and its nudge (3303–3305). The update answers false
         // on the close-enough branch, which snaps the pose onto the target and
         // ends the move, and the nudge runs only when it answers true.
@@ -12980,18 +13225,19 @@ impl Scene {
             record.follow_jump_attempts = 0;
         }
         // 1103: the first step runs at the door; the poll's follow pass
-        // (810–818) runs the rest at each 500 ms tick.
+        // (811–821) runs the rest at each 500 ms tick.
         self.follow_step(bot, map);
         crate::bot::BotMovementResult::Success
     }
 
-    /// `BotManager.StopAllMovement` (`BotManager.cs` 329–343): the clears both
-    /// movement doors run before their own state (626, 1094) and the remove
-    /// door runs before the close (560). The pin also clears `IsWandering`
-    /// (336), a P5.46a field that does not exist here yet, and its
-    /// `GetBotScene` null test (337–342) reads the record's scene, which is
-    /// this frame and never null (Q631), so the module's stop runs for every
-    /// record the frame holds.
+    /// `BotManager.StopAllMovement` (`BotManager.cs` 329–343): the clears the
+    /// three movement doors run before their own state (626, 1094, 1317) and
+    /// the remove door runs before the close (560). The pin's `IsWandering`
+    /// clear (339) is here with the rest; its `GetBotScene` null test
+    /// (337–342) reads the record's scene, which is this frame and never null
+    /// (Q631), so the module's stop runs for every record the frame holds. The
+    /// pause flag (75) is not among the clears: a pause survives a new
+    /// navigation set, as the pin's does (Q635).
     fn stop_all_movement(&mut self, bot: Uuid) {
         if let Some(record) = self.bots.record_mut(bot) {
             record.is_following = false;
@@ -13002,6 +13248,7 @@ impl Scene {
             record.nav_in_flight = false;
             record.nav_waiting = false;
             record.nav_follow_indefinitely = false;
+            record.is_wandering = false;
         }
         self.stop_move_to_target(bot);
     }
@@ -13053,35 +13300,68 @@ impl Scene {
     /// argument reports the move on as `BOT_MOVE_UPDATE` (699–700), which is
     /// P5.47b's event and is not posted here; the wait hand-off's
     /// `NavUpdateAfterWait` flag (665, 767) feeds that report alone and is not
-    /// kept either. The list's end (675–697) takes the follow-indefinitely
-    /// loop when the flag is set (685–694: the index resets, the first point
-    /// starts at the next poll, so a path of teleports goes one point at a
-    /// time) and otherwise reports the move complete (695) — P5.47b's event,
-    /// so for a bot with no registered script, as for every bot here, the
-    /// path simply ends. The wander branch (677–684) is P5.46a's and cannot
-    /// run: no wander path exists to set `IsWandering`.
+    /// kept either. The list's end (675–697) takes the wander branch first
+    /// when the record is wandering (677–684, Q635: [`Self::new_wander_path`]
+    /// picks a new point and the hold starts it at the next poll), then the
+    /// follow-indefinitely loop when the flag is set (685–694: the index
+    /// resets, the first point starts at the next poll, so a path of teleports
+    /// goes one point at a time), and otherwise reports the move complete
+    /// (695) — P5.47b's event, so for a bot with no registered script, as for
+    /// every bot here, the path simply ends.
     fn move_to_next_nav_point(&mut self, bot: Uuid, map: Option<&Heightmap>) {
-        // 674: the pin's null list answers; the record's `None` is that null.
+        // 674: the pin's null record and null list both answer here, before
+        // the end test; the record's `None` list is that null. The end test
+        // below cannot stand in for it — a `None` list makes `at_end` false,
+        // and only the node read's own `?` would answer, three tests later.
         // 675–697: the list's end.
-        {
-            let Some(record) = self.bots.record_mut(bot) else {
+        let Some(record) = self.bots.record(bot) else {
+            return;
+        };
+        let Some(points) = record.nav_points.as_ref() else {
+            return;
+        };
+        let at_end = record.nav_index >= points.len();
+        if at_end {
+            // 677–684: the wander branch runs first, as the pin's test order
+            // does — a new point is picked instead of reporting the move
+            // complete, and the hold makes it start at the next poll, so a
+            // wander by teleport goes one point at a time.
+            if self
+                .bots
+                .record(bot)
+                .is_some_and(|record| record.is_wandering)
+            {
+                self.new_wander_path(bot, map);
+                // `HoldBot(data, 0, false)` (682): the deadline is the door's
+                // own reading, so the next poll's wait pass (763–767) ends the
+                // hold and starts the new path's first node.
+                if let Some(record) = self.bots.record_mut(bot) {
+                    record.nav_waiting = true;
+                    record.nav_wait_until = scene_now_ms();
+                }
                 return;
-            };
-            let Some(points) = record.nav_points.clone() else {
-                return;
-            };
-            if record.nav_index >= points.len() {
-                if record.nav_follow_indefinitely && !points.is_empty() {
+            }
+            // 685–694: the follow-indefinitely loop, when the flag is set and
+            // the list is not empty.
+            let looping = self.bots.record(bot).is_some_and(|record| {
+                record.nav_follow_indefinitely
+                    && record
+                        .nav_points
+                        .as_ref()
+                        .is_some_and(|points| !points.is_empty())
+            });
+            if looping {
+                if let Some(record) = self.bots.record_mut(bot) {
                     // 690–692: the loop goes back to the first point and holds
                     // it to the next poll (`HoldBot(data, 0, false)`).
                     record.nav_index = 0;
                     record.nav_waiting = true;
                     record.nav_wait_until = scene_now_ms();
-                    return;
                 }
-                // 695–696: `FireMoveComplete` — P5.47b's event.
                 return;
             }
+            // 695–696: `FireMoveComplete` — P5.47b's event.
+            return;
         }
         // 702–703: `GetBotScene` — the frame, which is never null here.
         // 705–708: the node and its mode; past the mode list's end the pin
@@ -13149,8 +13429,10 @@ impl Scene {
             // 730–740: `Walk`, `Run` and `Fly` — the module's move sends the
             // bot, and the record keeps the node the arrival test reads and
             // how the bot was sent, which the pause's resume (1288–1295,
-            // P5.46a) sends again. The pin's elapsed and last-poll stamps
-            // (737–738) feed the teleport fallback, which is P5.46a's.
+            // Q635) sends again. The pin's elapsed and last-poll stamps
+            // (737–738) reset the teleport fallback's clock for the new node:
+            // the elapsed at zero and the last poll at this reading, which the
+            // poll accumulates from (781–784, Q635).
             _ => {
                 self.move_to_target(bot, target, no_fly, true, running, map);
                 if let Some(record) = self.bots.record_mut(bot) {
@@ -13159,6 +13441,11 @@ impl Scene {
                     record.nav_running = running;
                     record.nav_in_flight = true;
                     record.nav_index += 1;
+                    // 737–738: the stamps. The pin's sum is unchecked nowhere
+                    // here — both are plain assignments — so the zero and the
+                    // reading are stored as they are.
+                    record.nav_elapsed_ms = 0;
+                    record.nav_last_poll = scene_now_ms();
                 }
             }
         }
@@ -13179,15 +13466,16 @@ impl Scene {
     }
 
     /// `BotManager.NavPollTick` (`BotManager.cs` 749–837): the poll. The
-    /// in-flight pass (751–800) ends the waits that are due and advances the
-    /// bots that arrived; the follow pass (810–818) steps every following
-    /// bot. Three of the pin's statements are other rows': the
-    /// `MovementPaused` skip (761) is P5.46a's field, the teleport fallback
-    /// (796–806) is P5.46a's, and the collision bridge's lazy attach
-    /// (820–836) is P5.47b's. The pin's two `catch` logs (768–771, 798–803)
-    /// swallow an advance that failed on a bad state; nothing in these paths
-    /// can fail here, and a panic in either pass stops the region as the
-    /// timer thread's unhandled exception would.
+    /// in-flight pass (751–809) skips the paused bots (761), ends the waits
+    /// that are due, advances the bots that arrived and teleports the bot that
+    /// has not reached its node within `NavTeleportAfterMs` (781–802, Q635);
+    /// the follow pass (811–821) steps every following bot that is not
+    /// paused. One of the pin's statements is another row's: the collision
+    /// bridge's lazy attach (823–836) is P5.47b's. The two events the timeout
+    /// branch raises (799–800) are P5.47b's and are not posted. The pin's two
+    /// `catch` logs (768–771, 804–808) swallow an advance that failed on a bad
+    /// state; nothing in these paths can fail here, and a panic in either pass
+    /// stops the region as the timer thread's unhandled exception would.
     fn nav_poll(&mut self, map: Option<&Heightmap>) {
         let now = scene_now_ms();
         // 751–757: the in-flight snapshot — every bot walking to a node or
@@ -13205,7 +13493,18 @@ impl Scene {
             })
             .collect();
         for bot in in_flight {
-            // 761: `MovementPaused` — P5.46a's, and no pause can be set here.
+            // 761: `MovementPaused` — a paused bot is skipped whole: no wait
+            // ends, no arrival is tested, no elapsed time accumulates and no
+            // teleport runs. Only `ResumeBotMovement` (1284) clears the flag;
+            // `StopAllMovement` (329–343) leaves it, so a pause survives a new
+            // navigation set and the skip covers the bot until the resume.
+            let paused = self
+                .bots
+                .record(bot)
+                .is_some_and(|record| record.movement_paused);
+            if paused {
+                continue;
+            }
             // 763–773: a due wait ends and the poll moves on; a wait still
             // running is left to a later tick.
             let waiting = self
@@ -13243,20 +13542,62 @@ impl Scene {
                 .map_or([0.0; 3], |record| record.current_nav_target);
             let arrived =
                 crate::bot::arrived_horizontal(bot_pos[0] - target[0], bot_pos[1] - target[1]);
-            // 781–787: the elapsed stamps the pin accumulates here feed the
-            // `timedOut` test (788) and its teleport (796–806), which are
-            // P5.46a's; this row ports neither the stamps nor the fallback.
+            // 781–783: the elapsed stamps — the time since the last poll joins
+            // the node's elapsed count and the last poll moves to this
+            // reading. A paused bot never reaches here (761) and a wait ends
+            // before it (763–772), so the paused time and the held time stay
+            // out of the count; a resume restarts the clock at its own reading
+            // (1291), which keeps the paused interval out the same way.
+            let timed_out = if let Some(record) = self.bots.record_mut(bot) {
+                // The pin's `+=` on a `long` is an unchecked sum (782), as the
+                // wait deadline's is (664): `wrapping_add` is that sum in a
+                // build that would otherwise panic on the overflow. The
+                // difference is a span of one poll's cadence, so the wrap is
+                // unreachable; the form matches the deadline's.
+                record.nav_elapsed_ms = record
+                    .nav_elapsed_ms
+                    .wrapping_add(now - record.nav_last_poll);
+                record.nav_last_poll = now;
+                // 784: the timeout test, `>=` — the elapsed at exactly the
+                // teleport-after counts.
+                record.nav_elapsed_ms >= record.nav_teleport_after_ms
+            } else {
+                false
+            };
             if arrived {
-                // 790–794: arrived — the node is done and the poll moves on,
-                // reporting the move-on as P5.47b's event.
+                // 788–792: arrived — the node is done and the poll moves on,
+                // reporting the move-on as P5.47b's event. The stamps above
+                // ran first, as the pin's do; a node the advance starts resets
+                // them (737–738) and an ended path leaves the bot out of the
+                // next poll's list.
                 if let Some(record) = self.bots.record_mut(bot) {
                     record.nav_in_flight = false;
                 }
                 self.move_to_next_nav_point(bot, map);
+            } else if timed_out {
+                // 793–802: the point the bot has not reached after
+                // `NavTeleportAfterMs` is teleported onto — the stop, the
+                // velocity at zero and the pose written (798,
+                // [`Self::teleport_bot`], 650–659) — and the path moves on
+                // from the node after it (801; `NavIndex` is already past the
+                // unreached one, 739). The two events the teleport raises
+                // (799–800, `BOT_MOVE_FAILED` then `BOT_MOVE_UPDATE`) are
+                // P5.47b's and are not posted. The pin's scene test (798) is
+                // this frame, never null (Q631).
+                if let Some(record) = self.bots.record_mut(bot) {
+                    record.nav_in_flight = false;
+                }
+                let unreached = self
+                    .bots
+                    .record(bot)
+                    .map_or([0.0; 3], |record| record.current_nav_target);
+                self.teleport_bot(bot, unreached);
+                self.move_to_next_nav_point(bot, map);
             }
         }
-        // 810–818: the follow pass — every following bot steps once per poll.
-        // The pin collects the list under its lock and steps each in turn, an
+        // 811–821: the follow pass — every following bot that is not paused
+        // steps once per poll (813's `!d.MovementPaused`, Q635). The pin
+        // collects the list under its lock and steps each in turn, an
         // exception logged and the bot left for the next tick; nothing in
         // `follow_step` can fail here.
         let following: Vec<Uuid> = self
@@ -13266,18 +13607,18 @@ impl Scene {
             .filter(|id| {
                 self.bots
                     .record(*id)
-                    .is_some_and(|record| record.is_following)
+                    .is_some_and(|record| record.is_following && !record.movement_paused)
             })
             .collect();
         for bot in following {
             self.follow_step(bot, map);
         }
-        // 820–836: the collision bridge's lazy attach — P5.47b's.
+        // 823–836: the collision bridge's lazy attach — P5.47b's.
     }
 
     /// `BotManager.FollowStep` (`BotManager.cs` 1156–1242): one step of
     /// following, which the poll's follow pass runs at each 500 ms tick
-    /// (810–818) and `StartFollowingAvatar` runs once at the door (1103).
+    /// (811–821) and `StartFollowingAvatar` runs once at the door (1103).
     /// Closer than the stop distance — the start distance once the bot has
     /// stopped — it stops beside the avatar (1179–1192); a target with no
     /// seat, or a child agent standing in another region, raises the lost flag
@@ -13486,6 +13827,280 @@ impl Scene {
             record.follow_at_avatar = at_avatar;
             record.follow_jump_attempts = jump_attempts;
         }
+    }
+
+    // ── Q635 (P5.46a): wander, pause, speed and the teleport fallback ───────
+
+    /// The gate every Q635 door runs first: `GetBotWithPermission`
+    /// (`BotManager.cs` 276–282) — the session's record (267–274), the NPC the
+    /// module holds (the state Q628's delete door leaves answers false, as
+    /// Q634's navigation door reads it) and the pin's permission predicate
+    /// (`NPCModule.cs` 451–467 and 482–486, through [`crate::bot::permits`]).
+    /// The pin's door records nothing for any of the three.
+    fn bot_door_gate(&self, bot: Uuid, owner: Uuid) -> bool {
+        let Some(record) = self.bots.record(bot) else {
+            return false;
+        };
+        self.npcs.contains_key(&bot) && crate::bot::permits(bot, record.owner, owner)
+    }
+
+    /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337): the wander
+    /// door's body. The gate runs first (1314–1315), as the navigation door
+    /// reads it. An admitted door runs `StopAllMovement` (1317, 329–343 — the
+    /// `IsWandering` clear at 339 among the clears, which the door's own flag
+    /// then sets), marks the record wandering and stores the box (1319–1322),
+    /// resolves the two options (1324–1333, [`crate::bot::wander_settings`]:
+    /// the mode at an integer in the enum's Walk-through-Teleport range, the
+    /// wait at an integer or float through `Convert.ToSingle`, both defaulting
+    /// to `Walk` and 0), picks the first point (1335, [`Self::new_wander_path`])
+    /// and sends the bot at it (1336, [`Self::move_to_next_nav_point`]).
+    ///
+    /// The pin keeps the options dictionary on the record (1322) and nothing
+    /// reads it back; Ferroan keeps the two resolved fields and drops the map,
+    /// as the navigation and follow doors do (docs/found/Q634.md). One input
+    /// the typed map cannot carry: the pin dereferences a null dictionary here
+    /// (1329's `TryGetValue` has no null guard, unlike
+    /// `SetBotNavigationPoints`'s at 637), so a null options argument throws;
+    /// Ferroan's door carries a map that cannot be null (docs/found/Q635.md).
+    fn wander_within(
+        &mut self,
+        bot: Uuid,
+        origin: [f32; 3],
+        distances: [f32; 3],
+        options: &crate::bot::BotOptions,
+        owner: Uuid,
+        map: Option<&Heightmap>,
+    ) -> bool {
+        if !self.bot_door_gate(bot, owner) {
+            return false;
+        }
+        // 1317: `StopAllMovement` — whatever movement the bot ran ends here,
+        // and a wander already running restarts from a clear record.
+        self.stop_all_movement(bot);
+        // 1319–1333: the wander state and the option read. The pin writes the
+        // flag, the box and the two defaults, then the option read overwrites
+        // the mode and the wait; the order between the stores is not
+        // observable, so the resolved pair is written once.
+        let (mode, wait) = crate::bot::wander_settings(options);
+        if let Some(record) = self.bots.record_mut(bot) {
+            record.is_wandering = true;
+            record.wander_origin = origin;
+            record.wander_distances = distances;
+            record.wander_mode = mode;
+            record.wander_wait = wait;
+        }
+        // 1335–1336: the first point, and the bot sent at it.
+        self.new_wander_path(bot, map);
+        self.move_to_next_nav_point(bot, map);
+        true
+    }
+
+    /// `BotManager.NewWanderPath` (`BotManager.cs` 1341–1373): the next wander
+    /// path — a random point within the distances of the origin, and a wait
+    /// after it when there is one. The pin draws two uniforms from
+    /// `Random.Shared` (1345–1346), casts the offset to a float before the
+    /// product and adds it to the origin with no Z (1347), clamps X and Y into
+    /// the region's inside at the pin's own literals (1350–1351), and lifts a
+    /// point below the terrain onto it (1354–1359) — the heightmap's own cell
+    /// at the truncated indices, the pin's `(int)` casts of 1356. A `Wait` node
+    /// rides the seconds on its X (1363–1367), as the wait branch of
+    /// [`Self::move_to_next_nav_point`] reads them. The path replaces whatever
+    /// the record held: one point (or a point and the wait), index 0, the
+    /// follow flag off and the teleport-after at the default (1368–1372).
+    ///
+    /// The pin's `scene != null` test (1354) reads the record's scene, which is
+    /// this frame and never null (Q631); Ferroan's `map` is `None` only where
+    /// no frame holds a heightmap, and a frame without one has no terrain to
+    /// lift onto, so the lift is skipped there (docs/found/Q635.md). A NaN
+    /// offset survives the clamp and reaches the `(int)` casts, where the
+    /// runtime's answer is undefined and Rust's cast saturates to 0 and reads
+    /// cell 0 — the divergence Q457 recorded for the same casts, and the
+    /// recording carries no NaN case.
+    fn new_wander_path(&mut self, bot: Uuid, map: Option<&Heightmap>) {
+        // 1343–1347: the point. Each axis draws one uniform in [0, 1), forms
+        // the pin's double expression, casts it to a float and scales it by
+        // the distance — the cast before the product, as 1345–1346 form them.
+        let Some(record) = self.bots.record(bot) else {
+            return;
+        };
+        let origin = record.wander_origin;
+        let distances = record.wander_distances;
+        let mode = record.wander_mode;
+        let wait = record.wander_wait;
+        let rx = ((rand::random::<f64>() * 2.0 - 1.0) as f32) * distances[0];
+        let ry = ((rand::random::<f64>() * 2.0 - 1.0) as f32) * distances[1];
+        let mut target = [origin[0] + rx, origin[1] + ry, origin[2]];
+        // 1350–1351: the clamp to the region's inside. The pin's literals are
+        // the shipped region's size less half a metre; `Math.Clamp` answers a
+        // NaN for a NaN, as Rust's `clamp` does.
+        target[0] = target[0].clamp(0.5, 255.5);
+        target[1] = target[1].clamp(0.5, 255.5);
+        // 1354–1359: the terrain lift, the cell at the truncated indices. The
+        // pin's indexer answers 0 outside the map (`TerrainChannel.cs`
+        // 142–149); [`Heightmap::cell_height`] is that indexer.
+        if let Some(map) = map {
+            let terrain = map.cell_height(target[0] as i32, target[1] as i32);
+            if target[2] < terrain {
+                target[2] = terrain;
+            }
+        }
+        // 1361–1372: the one-point path, the wait node after it when the wait
+        // is not zero — a NaN wait is not zero, and its node holds for the
+        // zero seconds the wait branch's clamp answers, as the pin's does
+        // (docs/found/Q634.md's NaN hold).
+        let mut points = vec![target];
+        let mut modes = vec![mode];
+        if wait != 0.0 {
+            points.push([wait, 0.0, 0.0]);
+            modes.push(crate::bot::TravelMode::Wait);
+        }
+        if let Some(record) = self.bots.record_mut(bot) {
+            record.nav_points = Some(points);
+            record.nav_modes = modes;
+            record.nav_index = 0;
+            record.nav_follow_indefinitely = false;
+            record.nav_teleport_after_ms = crate::bot::DEFAULT_TELEPORT_AFTER_MS;
+        }
+    }
+
+    /// `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278): the pause
+    /// door's body. The gate runs first (1272–1273). An admitted door sets the
+    /// pause flag (1274) and stops the move in flight through the module
+    /// (1275–1277, [`Self::stop_move_to_target`]); the pin's `GetBotScene` null
+    /// test reads the record's scene, which is this frame and never null
+    /// (Q631), so the stop runs for every record the frame holds.
+    ///
+    /// The waypoints, the index and the in-flight flag are left as they are —
+    /// the row's "pause and resume leave the waypoints in place" — and the poll
+    /// skips the bot entirely while paused (761), the follow pass filters it
+    /// out (813) and the elapsed time toward the teleport stops accumulating
+    /// (782). `StopAllMovement` does not clear the flag (329–343): a pause
+    /// survives a new navigation set, as the pin's does.
+    fn pause_bot_movement(&mut self, bot: Uuid, owner: Uuid) -> bool {
+        if !self.bot_door_gate(bot, owner) {
+            return false;
+        }
+        if let Some(record) = self.bots.record_mut(bot) {
+            record.movement_paused = true;
+        }
+        self.stop_move_to_target(bot);
+        true
+    }
+
+    /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298): the resume
+    /// door's body. The gate runs first (1282–1283). An admitted door clears
+    /// the pause flag (1284).
+    ///
+    /// A move in flight goes on toward its point with the step clock restarted
+    /// (1288–1295): `NavLastPoll` at the door's reading — which is what keeps
+    /// the paused time out of the teleport count, the poll having skipped the
+    /// bot while paused — and then the module's move with the stored target and
+    /// the two stored flags, `landAtTarget` true as the door's own move passed
+    /// it (732). The pin's scene test is this frame, never null (Q631).
+    ///
+    /// A wait in progress is left to the poll to finish (the `!NavWaiting` test
+    /// at 1296). Otherwise a stored waypoint list with nodes left starts the
+    /// next node (1296–1297); the pin's null list answers, as the record's
+    /// `None` is that null. The two tests the fixture does not reach — a hold
+    /// that is not waiting and a list with nodes left, which the doors' own
+    /// starts and the poll's skip keep from arising — are ported as written
+    /// (docs/found/Q635.md).
+    fn resume_bot_movement(&mut self, bot: Uuid, owner: Uuid, map: Option<&Heightmap>) -> bool {
+        if !self.bot_door_gate(bot, owner) {
+            return false;
+        }
+        if let Some(record) = self.bots.record_mut(bot) {
+            record.movement_paused = false;
+        }
+        // 1288: a move in flight. 1291 restarts the step clock at the door's
+        // reading before the move is re-sent.
+        let in_flight = self
+            .bots
+            .record(bot)
+            .is_some_and(|record| record.nav_in_flight);
+        if in_flight {
+            if let Some(record) = self.bots.record_mut(bot) {
+                record.nav_last_poll = scene_now_ms();
+            }
+            // 1293–1294: the stored target and the two flags, `landAtTarget`
+            // true. The reads are copies: the move door writes the presence,
+            // not the record.
+            let stored = self
+                .bots
+                .record(bot)
+                .map_or(([0.0; 3], false, false), |record| {
+                    (
+                        record.current_nav_target,
+                        record.nav_no_fly,
+                        record.nav_running,
+                    )
+                });
+            self.move_to_target(bot, stored.0, stored.1, true, stored.2, map);
+            return true;
+        }
+        // 1296–1297: no move and no wait — a stored list with nodes left
+        // starts the next node, and everything else answers.
+        let next_node = self.bots.record(bot).is_some_and(|record| {
+            !record.nav_waiting
+                && record
+                    .nav_points
+                    .as_ref()
+                    .is_some_and(|points| record.nav_index < points.len())
+        });
+        if next_node {
+            self.move_to_next_nav_point(bot, map);
+        }
+        true
+    }
+
+    /// `BotManager.SetBotSpeed` (`BotManager.cs` 1300–1309): the speed door's
+    /// body. The gate runs first (1302–1303). An admitted door stores the
+    /// speed on the record (1304) and on the presence's `SpeedModifier`
+    /// (1306–1308), the field the pin's `MoveToTarget` scales its speed by
+    /// (`ScenePresence.cs` 3296, `AgentControlNormalVel * m_speedModifier`) and
+    /// the viewer's movement path reads (`ScenePresence.cs` 4022). The pin's
+    /// property carries no guard (1149–1153): every value lands as it is, NaN
+    /// included, and the downstream refusal is the actor's, which the
+    /// stand-in does not have ([`Body::set_speed_modifier`] records the same
+    /// for the viewer path).
+    fn set_bot_speed(&mut self, bot: Uuid, speed: f32, owner: Uuid) -> bool {
+        if !self.bot_door_gate(bot, owner) {
+            return false;
+        }
+        if let Some(record) = self.bots.record_mut(bot) {
+            record.speed_multiplier = speed;
+        }
+        if let Some(avatar) = self.presences.get_mut(&bot) {
+            avatar.body.set_speed_modifier(speed);
+        }
+        true
+    }
+
+    /// `BotManager.SetBotRotation` (`BotManager.cs` 1397–1405): the rotation
+    /// door's body. The gate runs first (1399–1400). An admitted door writes
+    /// the presence's `Rotation` (1402–1404), the field the viewer's agent
+    /// update carries as its body rotation (`ScenePresence.cs` 5227) and the
+    /// pose's own — [`Body::turn_to`]'s two writes, the same pair
+    /// [`Body::apply`] runs for an agent update's rotation, behind the same guard.
+    ///
+    /// The setter keeps the previous rotation for one that is not finite or too
+    /// short to be a rotation (`ScenePresence.cs` 958–968's
+    /// `IsUsableRotation`, the 1e-6 squared-length bound the avatar update's
+    /// serializer already uses), because the stored value is sent to other
+    /// viewers, neighbouring regions and the physics engine; Ferroan guards at
+    /// the same store with [`usable_rotation`]. The pin's actor orientation
+    /// write (970–980) has no actor on the stand-in, as Q634's jump impulse
+    /// has none.
+    fn set_bot_rotation(&mut self, bot: Uuid, rotation: [f32; 4], owner: Uuid) -> bool {
+        if !self.bot_door_gate(bot, owner) {
+            return false;
+        }
+        if let Some(avatar) = self.presences.get_mut(&bot)
+            && usable_rotation(rotation)
+        {
+            avatar.body.turn_to(rotation, &mut avatar.pose);
+        }
+        true
     }
 
     /// `BotManager.SomethingBetween` (`BotManager.cs` 1247–1261): whether an
@@ -17438,6 +18053,7 @@ impl Scene {
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
             SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
             SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
+            SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -17446,6 +18062,8 @@ impl Scene {
             SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
             SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
+            SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
+            SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
@@ -17963,6 +18581,56 @@ impl Scene {
         }
     }
 
+    /// The pin's `Changed.SCALE` flag (`SceneObjectPart.cs` 47-67's enum;
+    /// the scale setter's trigger at 1273). The flags the pin's writes fire
+    /// ride this shape one caller at a time — Q507's `changed` channel is
+    /// the first to post one, and a later write adds its flag beside this.
+    const CHANGED_SCALE: i32 = 8;
+
+    /// Posts one part's `changed` mask to every LSL script of the part
+    /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
+    /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
+    /// drains the post to every `LSLText` item of the prim it named
+    /// (`PhloxEngine.OnScriptChangedEvent` 1216 → the prim lane →
+    /// `DrainPrimLane`). A script whose state has no `changed()` drops the
+    /// event at delivery, as the pin's `FindEventHandler` does, and an item
+    /// the script thread does not hold — a stopped script, a prim whose
+    /// scripts never started — is dropped there too, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    ///
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
+    /// script of the part subscribes to `changed`; the frame does not track
+    /// the subscriptions, so it posts regardless and the deliveries drop —
+    /// the settled queue reads the same, and only a transient one differs
+    /// (`docs/DECISIONS.md` D256 records the approximation).
+    ///
+    /// The post never waits, as [`ferroan_scripting::ScriptThread::post_changed`]
+    /// documents: the scene call's answer rides the bridge reply the frame
+    /// owes, and a wait for admission would deadlock the call in flight. A
+    /// refused post is logged and dropped, as the pump's is.
+    fn post_part_changed(&self, local_id: u32, change: i32) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread runs: nothing holds a session to post to.
+            return;
+        };
+        let Some(view) = self.objects.view(local_id) else {
+            // The part is gone or hidden between the caller's checks and
+            // this read; the pin's setter would not have run at all.
+            return;
+        };
+        let part = self.objects.with_edits(view.part);
+        for item in &part.items {
+            if item.inv_type == crate::region_start::INV_TYPE_LSL
+                && let Err(error) = thread.post_changed(item.item_id, change)
+            {
+                log::warn!(
+                    "ferroan-scene: a changed event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
     /// 2039-2049. The null host returns; the physical prim does nothing
     /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
@@ -18021,7 +18689,78 @@ impl Scene {
                 can_entry: false,
             },
         );
+        // The pin's trigger order (`SceneObjectPart.cs` 3322-3326: the Scale
+        // setter fires `Changed.SCALE`, then `Resize` schedules the update):
+        // the post rides before the viewer packet. The setter fires it even
+        // when the value did not change, and so does this.
+        self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
+    /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// null host's empty selection included. The pin's bytes are
+    /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
+    /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
+    /// `ALL_SIDES` a 255 face, the sizes the pin's unsigned casts take to
+    /// their low bytes, which Rust's `as u8` answers the same — then Start,
+    /// Length and Rate as little-endian floats. Each written part takes the
+    /// pin's full update (`ScheduleUpdate(PrimUpdateFlags.FullUpdate)`,
+    /// offered here as the appearance packet) and the pin's
+    /// `HasGroupChanged`; texture animation fires no script event —
+    /// `AddTextureAnimation` posts none — so this posts none either.
+    fn scene_set_link_texture_anim(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its link".into());
+        };
+        let Some(&mode) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its mode".into());
+        };
+        let Some(&face) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its face".into());
+        };
+        let Some(&sizex) = call.args.ints.get(3) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizex".into());
+        };
+        let Some(&sizey) = call.args.ints.get(4) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizey".into());
+        };
+        let Some(&start) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its start".into());
+        };
+        let Some(&length) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its length".into());
+        };
+        let Some(&rate) = call.args.floats.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its rate".into());
+        };
+        let blob = if mode == 0 {
+            // `ANIM_OFF`: the pin's `Utils.EmptyBytes`, which also clears
+            // what the part carried.
+            Vec::new()
+        } else {
+            let mut blob = Vec::with_capacity(16);
+            blob.push(mode as u8);
+            blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
+            blob.push(sizex as u8);
+            blob.push(sizey as u8);
+            blob.extend_from_slice(&start.to_le_bytes());
+            blob.extend_from_slice(&length.to_le_bytes());
+            blob.extend_from_slice(&rate.to_le_bytes());
+            blob
+        };
+        for part in self.get_link_parts(local_id, link) {
+            let part_local = part.local_id;
+            if self.objects.apply_texture_anim(part_local, blob.clone()) {
+                self.offer_appearance(part_local, false);
+            }
+        }
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -18575,6 +19314,120 @@ impl Scene {
                 .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `iwGetLinkInventoryKey` (`LSLSystemAPI.cs` 6016-6026 at Pin10):
+    /// llGetInventoryKey's rule over every part `GetLinkParts(linknumber)`
+    /// selects — the first item whose name matches answers its asset id when
+    /// the item is the script's own (`IsMyScript`, 5443-5445: this prim, an
+    /// `LSLText` item, the caller's own item id) and `AssetKeyIfFullPerm`
+    /// (7207-7209) otherwise — the key showing only for a non-zero asset
+    /// under the full modify, copy and transfer mask (7193-7199) — and a
+    /// selection with no match answers the zero key silently, the pin's
+    /// fall-through. A gone host selects nothing, as the pin's `m_host?`
+    /// leg does (7052-7053). The frame walks the selected parts in link
+    /// order and each part's items in admission order; the pin walks its
+    /// dictionary's own order — the distinction `inventory_animation`
+    /// documents — so a selection matching one name more than once is not a
+    /// shape the recording carries.
+    fn scene_get_link_inventory_key(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            // IsMyScript (5443-5445): the caller's own item in the host part
+            // answers its asset id whatever the permissions carry. Everything
+            // else rides AssetKeyIfFullPerm (7207-7209).
+            let mine = host == Some(*local_id)
+                && item.asset_type == ASSET_TYPE_LSL_TEXT
+                && call.item == Some(item.item_id);
+            let full = PERM_MODIFY_COPY_TRANSFER as u32;
+            let asset =
+                if mine || (!item.asset_id.is_nil() && item.current_permissions & full == full) {
+                    item.asset_id
+                } else {
+                    Uuid::nil()
+                };
+            return SceneAnswer::Value(SceneValue::Text(asset.to_string().into_bytes()));
+        }
+        SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// `iwGetLinkInventoryCreator` (`LSLSystemAPI.cs` 6031-6042 at Pin10):
+    /// the first item named over every part `GetLinkParts(linknumber)`
+    /// selects answers its creator's id — the stored creator text's head
+    /// parsed canonically, the same field and the same parse `DETAIL_CREATOR`
+    /// reads (`object_properties::creator_uuid`). A selection holding no prim
+    /// answers the zero key silently (6033-6034), as a gone host's does
+    /// (7052-7053); a miss answers the empty text AND Halcyon's shout —
+    /// `ScriptShoutError` (269-273 over `ShoutError`'s 658-663): the whole
+    /// `Script error: No item named '…'` wording on DEBUG_CHANNEL, the script
+    /// going on, suffixed ` in link N` unless the selection is the single
+    /// root part (6039-6041). The 15 ms pause riding the shout is the chat
+    /// throttle's, which is not modelled here, as nowhere else. Q432d's
+    /// `SceneAnswer::ValueDelayed` shout — the answer that speaks before
+    /// its value — carries the wording and the empty text together, the
+    /// text cut to the chat's 1024 bytes as the pin's `CapChatBytes` cuts
+    /// the whole line.
+    fn scene_get_link_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        if parts.is_empty() {
+            return SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        }
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            let creator = crate::object_properties::creator_uuid(&item.creator_id);
+            return SceneAnswer::Value(SceneValue::Text(creator.to_string().into_bytes()));
+        }
+        let single_root =
+            parts.len() == 1 && self.objects.part_link_num(parts[0]).unwrap_or(0) == 0;
+        let body = if single_root {
+            format!("No item named '{name}'")
+        } else {
+            format!("No item named '{name}' in link {link}")
+        };
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Text(Vec::new()),
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&body)),
+        }
     }
 
     /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
@@ -26955,6 +27808,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod changed_replay;
     mod creation_replay;
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
@@ -26967,6 +27821,7 @@ mod tests {
     mod instant_message_replay;
     mod inventory_names_replay;
     mod inventory_replay;
+    mod iw_inventory_replay;
     mod keyframed_replay;
     mod link_replay;
     mod lookat_replay;
@@ -26989,6 +27844,7 @@ mod tests {
     mod speed_replay;
     mod stored_arrival;
     mod text_replay;
+    mod texture_animation_replay;
     mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
@@ -39342,6 +40198,181 @@ mod tests {
         );
     }
 
+    /// Q635: the five movement doors answer back through the frame thread, as
+    /// the region's callers will drive them. `the_frame_thread_runs_a_whole_bot_life`
+    /// holds this shape for the four session doors and the movement scenarios
+    /// call `answer` directly with these same `Request` values, so what only
+    /// this one covers is the door itself: a door that posted another variant,
+    /// swapped the bot and the caller, or dropped its reply fails here and
+    /// nowhere else. The record is read back through the session's own door
+    /// (`bot_state`), so every assertion runs on what the frame thread stored
+    /// and not on what the test passed in.
+    ///
+    /// The wander's point is drawn, so this asserts the box's shape and the
+    /// path's length and no coordinate; the origin stands a hundred metres from
+    /// the seat, so no poll inside the test can find the bot arrived or past
+    /// the teleport bound. The rotation door has no door to read its write back
+    /// through — the pose is not part of the session's record — and the
+    /// movement fixture's rotation stage reads it off the seat instead.
+    #[test]
+    fn the_frame_thread_runs_a_whole_bot_movement_life() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let owner = Uuid::from_u128(63520);
+        let stranger = Uuid::from_u128(63521);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let bot = frame
+            .create_bot(bot_input(owner, Uuid::nil(), "Winter", true))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the create through the door");
+        let state = |frame: &TerrainFrame| {
+            frame
+                .bot_state(bot)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the record through the door")
+        };
+
+        // `WanderWithin` (1311–1337): the stop ran, the flag and the box are
+        // stored, the options are at their defaults and the bot is sent at the
+        // drawn point.
+        let origin = [200.0, 200.0, 25.0];
+        let distances = [10.0, 10.0, 0.0];
+        assert!(
+            frame
+                .wander_within(bot, origin, distances, Default::default(), owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's wander is admitted (1314–1315)"
+        );
+        let record = state(&frame);
+        assert!(record.is_wandering, "1319 marks the record wandering");
+        assert_eq!(record.wander_origin, origin, "1320 stores the origin");
+        assert_eq!(record.wander_distances, distances, "1321 stores the box");
+        assert!(
+            matches!(record.wander_mode, crate::bot::TravelMode::Walk),
+            "1327–1331's default with no options at their keys"
+        );
+        assert_eq!(record.wander_wait, 0.0, "1328's default wait");
+        assert_eq!(
+            record.nav_points.as_ref().map(|points| points.len()),
+            Some(1),
+            "1361–1367's one point, no wait node at the default"
+        );
+        assert!(record.nav_in_flight, "1336 sends the bot at the point");
+
+        // `PauseBotMovement` (1270–1278): the flag goes up and the waypoints,
+        // the index and the in-flight flag stay — the row's "pause and resume
+        // leave the waypoints in place".
+        let points = record.nav_points.clone();
+        let index = record.nav_index;
+        assert!(
+            frame
+                .pause_bot_movement(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's pause is admitted"
+        );
+        let record = state(&frame);
+        assert!(record.movement_paused, "1274 sets the flag");
+        assert_eq!(
+            record.nav_points.as_ref(),
+            points.as_ref(),
+            "1274–1277 leave the waypoints in place"
+        );
+        assert_eq!(record.nav_index, index, "1274–1277 leave the index");
+        assert!(record.nav_in_flight, "1274–1277 leave the bot in flight");
+
+        // `ResumeBotMovement` (1280–1298): the flag comes down and the move in
+        // flight goes on toward its stored point.
+        assert!(
+            frame
+                .resume_bot_movement(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's resume is admitted"
+        );
+        let record = state(&frame);
+        assert!(!record.movement_paused, "1284 clears the flag");
+        assert!(record.nav_in_flight, "1289–1295 leave the bot in flight");
+        assert_eq!(record.nav_index, index, "1291–1294 re-send the same node");
+
+        // `SetBotSpeed` (1300–1309): the record's multiplier. The presence's
+        // own field is what the move's speed product reads, and the fixture's
+        // speed stage records it beside this one.
+        assert!(
+            frame
+                .set_bot_speed(bot, 2.5, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's speed is admitted"
+        );
+        assert_eq!(state(&frame).speed_multiplier, 2.5, "1304 stores the speed");
+
+        // `SetBotRotation` (1397–1405): the door ran. Its write lands on the
+        // pose, which no session door answers, so the movement fixture's
+        // rotation stage is the evidence for the value.
+        assert!(
+            frame
+                .set_bot_rotation(bot, [0.0, 0.0, 0.0, 1.0], owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's rotation is admitted"
+        );
+
+        // The gate (276–282 over `NPCModule.cs` 451–467 and 482–486): a caller
+        // the permission predicate refuses is answered false by all five and
+        // stores nothing, so the record still reads as the admitted doors left
+        // it.
+        for answer in [
+            frame
+                .pause_bot_movement(bot, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .resume_bot_movement(bot, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .set_bot_speed(bot, 0.5, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .set_bot_rotation(bot, [0.0, 0.0, 1.0, 0.0], stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .wander_within(bot, origin, distances, Default::default(), stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+        ] {
+            assert!(!answer, "a stranger is refused and the record left alone");
+        }
+        let record = state(&frame);
+        assert!(!record.movement_paused, "the refused pause stored nothing");
+        assert_eq!(
+            record.speed_multiplier, 2.5,
+            "the refused speed stored nothing"
+        );
+        assert!(record.is_wandering, "the refused wander stored nothing");
+        assert_eq!(
+            record.nav_points.as_ref().map(|points| points.len()),
+            Some(1),
+            "the refused wander replaced no path"
+        );
+    }
     /// The four fields the create's fallback answers, read at the seat the
     /// create built rather than from the helper that supplies them.
     ///
@@ -42042,7 +43073,7 @@ mod tests {
         // The inline first steps (1103) stepped both counters down from
         // zero — one arm each — and the session's record is the frame's own
         // mutable view, the pin's `GetBot` under the session lock. Set both
-        // to `i32::MIN` and let one poll (810–818) run the two decrements
+        // to `i32::MIN` and let one poll (811–821) run the two decrements
         // from the boundary.
         for bot in [refused, level] {
             scene
@@ -42064,6 +43095,1536 @@ mod tests {
                 "{arm} wraps the pin's unchecked decrement"
             );
         }
+    }
+
+    // ── Q635 (P5.46a): wander, pause, speed and the teleport fallback ────────
+
+    /// The Q635 fixture parser — the same shape as [`navigation_fixture`], one
+    /// block per scenario.
+    fn movement_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/movement.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "wander-basic",
+            "wander-zero-distance",
+            "wander-clamp",
+            "wander-terrain",
+            "wander-wait",
+            "wander-mode",
+            "wander-new-path",
+            "wander-teleport",
+            "wander-stops-prior",
+            "wander-teleport-after",
+            "wander-gate",
+            "pause-basic",
+            "pause-survives-set",
+            "resume-restart",
+            "resume-waiting",
+            "pause-follow-filter",
+            "speed-basic",
+            "rotation-basic",
+            "teleport-fallback",
+            "teleport-fallback-option",
+            "teleport-fallback-arrives-first",
+            "teleport-fallback-last",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The frame door of `BotManager.WanderWithin` (1311–1337).
+    fn wander_within(
+        scene: &mut Scene,
+        bot: Uuid,
+        origin: [f32; 3],
+        distances: [f32; 3],
+        options: crate::bot::BotOptions,
+        owner: Uuid,
+        map: Option<&Heightmap>,
+    ) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::WanderWithin {
+                bot,
+                origin,
+                distances,
+                options,
+                owner,
+                reply,
+            },
+            scene,
+            map,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.PauseBotMovement` (1270–1278).
+    fn pause_bot(scene: &mut Scene, bot: Uuid, owner: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::PauseBotMovement { bot, owner, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.ResumeBotMovement` (1280–1298).
+    fn resume_bot(scene: &mut Scene, bot: Uuid, owner: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::ResumeBotMovement { bot, owner, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.SetBotSpeed` (1300–1309).
+    fn set_bot_speed(scene: &mut Scene, bot: Uuid, speed: f32, owner: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::SetBotSpeed {
+                bot,
+                speed,
+                owner,
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.SetBotRotation` (1397–1405).
+    fn set_bot_rotation(scene: &mut Scene, bot: Uuid, rotation: [f32; 4], owner: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::SetBotRotation {
+                bot,
+                rotation,
+                owner,
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// Pushes the record's `NavLastPoll` into the past — the oracle's
+    /// reflection write of the same field, and the only way to reach the
+    /// teleport timeout (784, 793–802) without waiting a minute for it. The
+    /// poll's own reading is the clock the pushed span is measured against.
+    fn push_nav_last_poll(scene: &mut Scene, bot: Uuid, milliseconds: i64) {
+        if let Some(record) = scene.bots.record_mut(bot) {
+            record.nav_last_poll = scene_now_ms() - milliseconds;
+        }
+    }
+
+    /// One stage's move verdicts, counts and flags only — the random-point
+    /// stages, where the fixture carries no position lines and the point's own
+    /// relations are [`compare_wander_point`]'s. The stop rule is
+    /// [`compare_move_stage`]'s: a zero count or a stopped stage answers no
+    /// stored move, and `move_running` survives a stop on both sides.
+    ///
+    /// The two recorded counts are compared as far as they reach, and no
+    /// further: `move_calls` decides whether a stored move exists at all, and
+    /// `reset_move_calls` is not read at all. Ferroan counts no module calls —
+    /// its move door and its stop each fold the pin's module door and the
+    /// presence method into one function, so a counter would record the calls
+    /// this test drives and not the ones the pin's module made — and the only
+    /// state a count could be read against is the stored move, which saturates
+    /// at one while 17 of the fixture's 41 stages record a move count above
+    /// one and 27 a stop count above one. docs/found/Q635.md carries the
+    /// measurement, the three places this position is already recorded, and
+    /// the path a row would take to reverse it.
+    fn compare_move_counts(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        prefix: &str,
+        scene: &Scene,
+        bot: Uuid,
+        stopped: bool,
+    ) {
+        let flag = |key: &str| fixture_flag(rows, scenario, key);
+        let number = |key: &str| fixture_number(rows, scenario, key);
+        let (stored, running) = nav_move(scene, bot);
+        if stopped || number(&format!("{prefix}move_calls")) == 0 {
+            assert!(
+                stored.is_none(),
+                "{scenario}: {prefix} the stage leaves no move"
+            );
+        } else {
+            // The flight state stands in for the raw no-fly argument exactly
+            // as `compare_move_stage` reads it: the bot enters not flying and
+            // these points sit below the terrain lift, so the derivation
+            // reduces to the argument's inverse.
+            assert!(
+                stored.is_some(),
+                "{scenario}: {prefix}the stage's stored move"
+            );
+            assert_eq!(
+                nav_flying(scene, bot),
+                !flag(&format!("{prefix}move_no_fly")),
+                "{scenario}: {prefix}move_no_fly"
+            );
+        }
+        assert_eq!(
+            flag(&format!("{prefix}move_running")),
+            running,
+            "{scenario}: {prefix}move_running"
+        );
+    }
+
+    /// One stage's movement navigation state: the shape, the flags and the
+    /// teleport-after against [`MovementNavState`]'s lines. The drawn current
+    /// target has no line here — the wander stages carry it as the point's
+    /// relations — and the pin's null mode list and Ferroan's empty vector are
+    /// one state, as in `compare_nav_stage`.
+    fn compare_movement_nav_stage(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        prefix: &str,
+        scene: &Scene,
+        bot: Uuid,
+    ) {
+        let flag = |key: &str| fixture_flag(rows, scenario, key);
+        let number = |key: &str| fixture_number(rows, scenario, key);
+        let record = nav_record(scene, bot).expect("the record");
+        assert!(
+            flag(&format!("{prefix}record_present")),
+            "{scenario}: {prefix}record_present"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}points_null")),
+            record.nav_points.is_none(),
+            "{scenario}: {prefix}points_null"
+        );
+        assert_eq!(
+            number(&format!("{prefix}points")),
+            record
+                .nav_points
+                .as_ref()
+                .map_or(-1, |points| points.len() as i64),
+            "{scenario}: {prefix}points"
+        );
+        let modes = number(&format!("{prefix}modes"));
+        assert_eq!(
+            record.nav_modes.len() as i64,
+            if modes == -1 { 0 } else { modes },
+            "{scenario}: {prefix}modes"
+        );
+        assert_eq!(
+            number(&format!("{prefix}index")),
+            record.nav_index as i64,
+            "{scenario}: {prefix}index"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}in_flight")),
+            record.nav_in_flight,
+            "{scenario}: {prefix}in_flight"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}waiting")),
+            record.nav_waiting,
+            "{scenario}: {prefix}waiting"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}follow_indefinitely")),
+            record.nav_follow_indefinitely,
+            "{scenario}: {prefix}follow_indefinitely"
+        );
+        assert_eq!(
+            number(&format!("{prefix}teleport_after_ms")),
+            record.nav_teleport_after_ms,
+            "{scenario}: {prefix}teleport_after_ms"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}nav_no_fly")),
+            record.nav_no_fly,
+            "{scenario}: {prefix}nav_no_fly"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}nav_running")),
+            record.nav_running,
+            "{scenario}: {prefix}nav_running"
+        );
+    }
+
+    /// One stage's Q635 record fields against [`Q635State`]'s lines. The speed
+    /// is the one field the fixture can carry a NaN for: the invariant format
+    /// writes the word, and the comparison reads it back as one — the pin's
+    /// property carries no guard (1149–1153) and neither does this store.
+    fn compare_q635_state(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        prefix: &str,
+        scene: &Scene,
+        bot: Uuid,
+    ) {
+        let flag = |key: &str| fixture_flag(rows, scenario, key);
+        let text = |key: &str| fixture_text(rows, scenario, key);
+        let number = |key: &str| fixture_number(rows, scenario, key);
+        let record = nav_record(scene, bot).expect("the record");
+        assert!(
+            flag(&format!("{prefix}record_present")),
+            "{scenario}: {prefix}record_present"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}movement_paused")),
+            record.movement_paused,
+            "{scenario}: {prefix}movement_paused"
+        );
+        let speed = text(&format!("{prefix}speed_multiplier"));
+        if speed == "NaN" {
+            assert!(
+                record.speed_multiplier.is_nan(),
+                "{scenario}: {prefix}speed_multiplier"
+            );
+        } else {
+            assert_eq!(
+                speed.parse::<f32>().expect("the fixture's float"),
+                record.speed_multiplier,
+                "{scenario}: {prefix}speed_multiplier"
+            );
+        }
+        let presence = text(&format!("{prefix}presence_speed"));
+        let stored = scene
+            .presences
+            .get(&bot)
+            .expect("the seat")
+            .body
+            .speed_modifier();
+        if presence == "NaN" {
+            assert!(stored.is_nan(), "{scenario}: {prefix}presence_speed");
+        } else {
+            assert_eq!(
+                presence.parse::<f32>().expect("the fixture's float"),
+                stored,
+                "{scenario}: {prefix}presence_speed"
+            );
+        }
+        assert_eq!(
+            flag(&format!("{prefix}is_wandering")),
+            record.is_wandering,
+            "{scenario}: {prefix}is_wandering"
+        );
+        assert_eq!(
+            number(&format!("{prefix}wander_mode")),
+            record.wander_mode as i64,
+            "{scenario}: {prefix}wander_mode"
+        );
+        assert_eq!(
+            text(&format!("{prefix}wander_wait"))
+                .parse::<f32>()
+                .expect("the fixture's float"),
+            record.wander_wait,
+            "{scenario}: {prefix}wander_wait"
+        );
+        for (axis, key) in [
+            (0usize, "wander_origin_x"),
+            (1, "wander_origin_y"),
+            (2, "wander_origin_z"),
+        ] {
+            assert_eq!(
+                text(&format!("{prefix}{key}"))
+                    .parse::<f32>()
+                    .expect("the fixture's float"),
+                record.wander_origin[axis],
+                "{scenario}: {prefix}{key}"
+            );
+        }
+        for (axis, key) in [
+            (0usize, "wander_distances_x"),
+            (1, "wander_distances_y"),
+            (2, "wander_distances_z"),
+        ] {
+            assert_eq!(
+                text(&format!("{prefix}{key}"))
+                    .parse::<f32>()
+                    .expect("the fixture's float"),
+                record.wander_distances[axis],
+                "{scenario}: {prefix}{key}"
+            );
+        }
+    }
+
+    /// One stage's wander point against [`WanderPoint`]'s lines. `exact` is
+    /// the zero-distance stage, where the draw is the origin itself and the
+    /// fixture carries the point's three components; otherwise the box
+    /// relations. The clamp and the terrain relations are the same on both
+    /// sides: the clamp's bounds are the pin's literals (1350–1351) and the
+    /// terrain is the height the stage's map answers at the drawn cell — zero
+    /// for the default, the scenario's height for the lift stage.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_wander_point(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        prefix: &str,
+        scene: &Scene,
+        bot: Uuid,
+        origin: [f32; 3],
+        distances: [f32; 3],
+        terrain: f32,
+        exact: bool,
+    ) {
+        let flag = |key: &str| fixture_flag(rows, scenario, key);
+        let text = |key: &str| fixture_text(rows, scenario, key);
+        assert!(
+            flag(&format!("{prefix}point_present")),
+            "{scenario}: {prefix}point_present"
+        );
+        let record = nav_record(scene, bot).expect("the record");
+        let point = record
+            .nav_points
+            .as_ref()
+            .and_then(|points| points.first())
+            .copied()
+            .expect("the stage drew a point");
+        if exact {
+            for (axis, key) in [(0usize, "point_x"), (1, "point_y"), (2, "point_z")] {
+                assert_eq!(
+                    text(&format!("{prefix}{key}"))
+                        .parse::<f32>()
+                        .expect("the fixture's float"),
+                    point[axis],
+                    "{scenario}: {prefix}{key}"
+                );
+            }
+        } else {
+            assert_eq!(
+                flag(&format!("{prefix}point_x_within")),
+                (point[0] - origin[0]).abs() <= distances[0] + 1e-3,
+                "{scenario}: {prefix}point_x_within"
+            );
+            assert_eq!(
+                flag(&format!("{prefix}point_y_within")),
+                (point[1] - origin[1]).abs() <= distances[1] + 1e-3,
+                "{scenario}: {prefix}point_y_within"
+            );
+        }
+        assert_eq!(
+            flag(&format!("{prefix}point_clamped")),
+            (0.5..=255.5).contains(&point[0]) && (0.5..=255.5).contains(&point[1]),
+            "{scenario}: {prefix}point_clamped"
+        );
+        assert_eq!(
+            flag(&format!("{prefix}point_z_lifted")),
+            point[2] == origin[2].max(terrain),
+            "{scenario}: {prefix}point_z_lifted"
+        );
+    }
+
+    /// The pose's position, for the teleport stages' `pose_is_the_target`
+    /// relations.
+    fn pose_of(scene: &Scene, id: Uuid) -> [f32; 3] {
+        scene.presences.get(&id).expect("the seat").pose.position
+    }
+
+    /// The pose's velocity, for the `velocity_zeroed` relations.
+    fn velocity_of(scene: &Scene, id: Uuid) -> [f32; 3] {
+        scene.presences.get(&id).expect("the seat").pose.velocity
+    }
+
+    /// Q635: the oracle's wander, pause, resume, speed, rotation and
+    /// teleport-fallback scenarios through the frame's doors — `WanderWithin`
+    /// (1311–1337), `NewWanderPath` (1341–1373), `PauseBotMovement`
+    /// (1270–1278), `ResumeBotMovement` (1280–1298), `SetBotSpeed`
+    /// (1300–1309), `SetBotRotation` (1397–1405) and the poll's pause skip,
+    /// elapsed stamps and teleport fallback (761, 781–802) — comparing every
+    /// recorded verdict that has a Ferroan counterpart.
+    ///
+    /// The fixture's drawn point is random per run, so the random-point stages
+    /// carry the point's relations, the move's flags and how far each recorded
+    /// count reaches — its zero-ness, which decides whether a stored move
+    /// exists, and nothing above it, which has no counterpart here
+    /// ([`compare_move_counts`] records why) — and the zero-distance stages
+    /// carry the origin's own answer as literals. The
+    /// wall-clock stamps are pushed into the past on both sides and never
+    /// recorded as values. Three of the pin's statements have no counterpart
+    /// and are named in docs/found/Q635.md: the doubled presence keeps the
+    /// module's raw move argument across a stop (so a lifted stage records no
+    /// position), the doubled presence's `Rotation` is a plain property (so
+    /// the setter's usability guard is the unit test's), and the move's speed
+    /// product (3296) is not compiled here (D193), so the speed wiring is the
+    /// unit test's.
+    #[test]
+    fn movement_verdicts_match_the_movement_oracle() {
+        let rows = movement_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+
+        // The wander door over a real box: the flag and the box stored, the
+        // options at their defaults, the point drawn inside the box and
+        // clamped, and the bot sent at it with Walk's flags.
+        {
+            let s = "wander-basic";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63501);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            // The origin stands well off the bot's axis, as the oracle's
+            // scenario does: a draw inside the move's close-enough window
+            // would end the stored move on Ferroan's first update (docs/
+            // found/Q635.md).
+            let origin = [200.0, 200.0, 25.0];
+            let distances = [10.0, 10.0, 0.0];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                distances,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_counts(&rows, s, "start_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
+            compare_q635_state(&rows, s, "start_", &scene, bot);
+            compare_wander_point(
+                &rows, s, "start_", &scene, bot, origin, distances, 0.0, false,
+            );
+        }
+
+        // The zero-distance draw: the point is the origin itself, exact.
+        {
+            let s = "wander-zero-distance";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63502);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_stage(&rows, s, "start_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
+            compare_q635_state(&rows, s, "start_", &scene, bot);
+            compare_wander_point(&rows, s, "start_", &scene, bot, origin, zero, 0.0, true);
+        }
+
+        // The clamp's two sides, exact.
+        {
+            let s = "wander-clamp";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63503);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [300.0, -5.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_stage(&rows, s, "start_", &scene, bot, false);
+            // The navigation state the scenario records beside the move and
+            // the point, read as every other wander stage reads it: a recorded
+            // key no comparison reads is a key nothing checks.
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
+            compare_wander_point(&rows, s, "start_", &scene, bot, origin, zero, 0.0, true);
+        }
+
+        // The terrain lift: the stage's map is flat at 30 m, the low origin's
+        // point is lifted onto it and the high origin's keeps its height. The
+        // move's position is not compared — the double records the module's
+        // raw argument where Ferroan's move door lifts on top, and the origins
+        // stand two metres off the bot's axis because the real presence's
+        // first update ends a directly-overhead move on the XY tolerance
+        // (docs/found/Q635.md, Q634's great-height finding).
+        {
+            let s = "wander-terrain";
+            let mut scene = bare_scene();
+            let map = flat_map(256, 30.0);
+            let owner = Uuid::from_u128(63504);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let zero = [0.0; 3];
+            let low = [130.0, 128.0, 5.0];
+            let high = [130.0, 128.0, 40.0];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                low,
+                zero,
+                opts(&[]),
+                owner,
+                Some(&map)
+            ));
+            compare_move_counts(&rows, s, "lifted_", &scene, bot, false);
+            compare_wander_point(&rows, s, "lifted_", &scene, bot, low, zero, 30.0, true);
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                high,
+                zero,
+                opts(&[]),
+                owner,
+                Some(&map)
+            ));
+            compare_move_counts(&rows, s, "kept_", &scene, bot, false);
+            compare_wander_point(&rows, s, "kept_", &scene, bot, high, zero, 30.0, true);
+        }
+
+        // The wait option: the two-node path, and the arrival at the drawn
+        // point ending the walk into the hold.
+        {
+            let s = "wander-wait";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63505);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [200.0, 200.0, 25.0];
+            let distances = [10.0, 10.0, 0.0];
+            // The oracle stages the wait as a boxed integer (`Opts((2, 5))`),
+            // so this stage stages the same form and the recording is compared
+            // from the input that produced it; the float form has its own stage
+            // at the end of the scenario.
+            let options = opts(&[(2, crate::bot::BotOptionValue::Int(5))]);
+            assert!(wander_within(
+                &mut scene, bot, origin, distances, options, owner, None
+            ));
+            compare_move_counts(&rows, s, "start_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
+            compare_q635_state(&rows, s, "start_", &scene, bot);
+            compare_wander_point(
+                &rows, s, "start_", &scene, bot, origin, distances, 0.0, false,
+            );
+            // The seat the create gave the bot, which the stage below puts it
+            // back on before the re-wander. The re-wander draws into the same
+            // box the point the bot is standing on came from, and a second
+            // draw inside the move door's close-enough window would end the
+            // stored move on Ferroan's synchronous first update
+            // (`ScenePresence.cs` 3304, `HandleMoveToTargetUpdate(0.5f)`)
+            // where the doubled presence keeps the module's argument —
+            // `ScenePresence.cs` is not compiled here (D193), so the fixture
+            // records the count and not the ending. Left in place the stage
+            // fails on that unrelated draw about one run in 500, which
+            // docs/found/Q635.md measures. The seat is the oracle's
+            // `ScenarioPosition`, and the assertion is the geometry that makes
+            // the stage deterministic rather than the distance being assumed.
+            let seat = pose_of(&scene, bot);
+            let off_x = (seat[0] - origin[0]).abs() - distances[0];
+            let off_y = (seat[1] - origin[1]).abs() - distances[1];
+            assert!(
+                off_x > MOVE_TO_TOLERANCE || off_y > MOVE_TO_TOLERANCE,
+                "{s}: the seat stands off the wander box by {off_x} / {off_y}"
+            );
+            // The drawn point, read back as the oracle reads its record's.
+            let drawn = nav_record(&scene, bot)
+                .expect("the record")
+                .nav_points
+                .as_ref()
+                .expect("the point")[0];
+            set_pose(&mut scene, bot, drawn);
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "arrived_", &scene, bot, true);
+            compare_movement_nav_stage(&rows, s, "arrived_", &scene, bot);
+            assert!(flag(s, "hold_wait_in_future"));
+            let held = nav_record(&scene, bot).expect("the record");
+            assert!(
+                scene_now_ms() < held.nav_wait_until,
+                "{s}: the hold's deadline is not in the future"
+            );
+            // Back onto the seat the arrival left, as the oracle's scenario
+            // does, so the re-wander's draw cannot reach the move's window.
+            set_pose(&mut scene, bot, seat);
+            // The wait's float form, recorded from its own input: the binding
+            // boxes either an integer or a float (`LSLSystemAPI.cs`
+            // 19070–19075, 19094) and `Convert.ToSingle` (1332–1333) reads both
+            // to the same five seconds, so the read's two branches each have a
+            // stage whose recording was produced from that branch's input.
+            let floats = opts(&[(2, crate::bot::BotOptionValue::Float(5.0))]);
+            assert!(wander_within(
+                &mut scene, bot, origin, distances, floats, owner, None
+            ));
+            compare_move_counts(&rows, s, "float_", &scene, bot, false);
+            compare_q635_state(&rows, s, "float_", &scene, bot);
+        }
+
+        // The mode option's type test and range: Fly, the out-of-range Wait
+        // and zero, the float that fails the type test, and the two in-range
+        // integers no other stage boxes — Walk boxed as 1, which the default
+        // already answers but never from that input, and Run as 2. Run is the
+        // one mode whose move reaches the door with `running` true
+        // (`BotManager.cs` 710–711), so before these two stages every
+        // `move_running` line the fixture carried was false and neither arm of
+        // `wander_settings`'s match was read from its own input.
+        {
+            let s = "wander-mode";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63506);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            // The Fly stage runs last, as the oracle's scenario orders it: the
+            // move door's fly rule keeps a bot already flying flying
+            // (3266–3272), so a stage after it would enter flying and the raw
+            // no-fly argument would no longer read as the flight state's
+            // inverse (docs/found/Q635.md).
+            for (stage, value, expected) in [
+                (
+                    "wait_mode_",
+                    crate::bot::BotOptionValue::Int(5),
+                    crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "zero_",
+                    crate::bot::BotOptionValue::Int(0),
+                    crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "float_",
+                    crate::bot::BotOptionValue::Float(3.0),
+                    crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "walk_",
+                    crate::bot::BotOptionValue::Int(1),
+                    crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "run_",
+                    crate::bot::BotOptionValue::Int(2),
+                    crate::bot::TravelMode::Run,
+                ),
+                (
+                    "fly_",
+                    crate::bot::BotOptionValue::Int(3),
+                    crate::bot::TravelMode::Fly,
+                ),
+            ] {
+                assert!(wander_within(
+                    &mut scene,
+                    bot,
+                    origin,
+                    zero,
+                    opts(&[(1, value)]),
+                    owner,
+                    None
+                ));
+                compare_move_stage(&rows, s, stage, &scene, bot, false);
+                compare_q635_state(&rows, s, stage, &scene, bot);
+                assert_eq!(
+                    nav_record(&scene, bot).expect("the record").wander_mode,
+                    expected,
+                    "{s}: {stage} the mode"
+                );
+            }
+        }
+
+        // The new point at the path's end: the arrival holds a new path for one
+        // poll, and the next poll starts it.
+        {
+            let s = "wander-new-path";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63507);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_counts(&rows, s, "start_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
+            // One metre off the drawn point, as the oracle's scenario places
+            // it: inside the arrival window and outside the move's
+            // close-enough window, so the relaunched move stays stored
+            // (docs/found/Q635.md).
+            let drawn = nav_record(&scene, bot)
+                .expect("the record")
+                .nav_points
+                .as_ref()
+                .expect("the point")[0];
+            set_pose(&mut scene, bot, [drawn[0] + 1.0, drawn[1], drawn[2]]);
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "ended_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "ended_", &scene, bot);
+            assert!(flag(s, "hold_due_now"));
+            let held = nav_record(&scene, bot).expect("the record");
+            assert!(
+                scene_now_ms() >= held.nav_wait_until,
+                "{s}: the zero hold is not due"
+            );
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "relaunched_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "relaunched_", &scene, bot);
+        }
+
+        // The teleport mode: the drawn point is written onto the bot at once,
+        // the velocity is zeroed and the next point is held for the next poll.
+        {
+            let s = "wander-teleport";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63508);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            scene
+                .presences
+                .get_mut(&bot)
+                .expect("the seat")
+                .pose
+                .velocity = [3.0, 0.0, 0.0];
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            let options = opts(&[(1, crate::bot::BotOptionValue::Int(4))]);
+            assert!(wander_within(
+                &mut scene, bot, origin, zero, options, owner, None
+            ));
+            assert!(flag(s, "velocity_zeroed"));
+            assert_eq!(velocity_of(&scene, bot), [0.0, 0.0, 0.0], "{s}: velocity");
+            assert!(flag(s, "pose_is_the_point"));
+            assert_eq!(pose_of(&scene, bot), origin, "{s}: pose");
+            compare_move_counts(&rows, s, "tele_", &scene, bot, true);
+            compare_movement_nav_stage(&rows, s, "tele_", &scene, bot);
+            compare_q635_state(&rows, s, "tele_", &scene, bot);
+            compare_wander_point(&rows, s, "tele_", &scene, bot, origin, zero, 0.0, true);
+        }
+
+        // The stop's `IsWandering` clear: a navigation set after a wander ends
+        // at its last node instead of drawing a new point.
+        {
+            let s = "wander-stops-prior";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63509);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            let points = [[130.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            compare_move_counts(&rows, s, "set_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "set_", &scene, bot);
+            compare_q635_state(&rows, s, "set_", &scene, bot);
+            set_pose(&mut scene, bot, points[0]);
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "done_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "done_", &scene, bot);
+            compare_q635_state(&rows, s, "done_", &scene, bot);
+        }
+
+        // The wander path's reset of the bound (1368–1372): a set carrying the
+        // option's two-second bound, then a wander over it. The pair tells a
+        // reset apart from a bound the wander never saw — the set records 2000
+        // and the wander the default — and the moves record the stop the door's
+        // `StopAllMovement` (1317, 329–343) runs between them.
+        {
+            let s = "wander-teleport-after";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63529);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            let options = opts(&[(1, crate::bot::BotOptionValue::Int(2))]);
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], options),
+                owner
+            ));
+            compare_move_stage(&rows, s, "bounded_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "bounded_", &scene, bot);
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_stage(&rows, s, "wandered_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "wandered_", &scene, bot);
+            compare_q635_state(&rows, s, "wandered_", &scene, bot);
+            compare_wander_point(&rows, s, "wandered_", &scene, bot, origin, zero, 0.0, true);
+        }
+
+        // The gate: a refused caller runs no wander, and a bot the session
+        // does not hold answers the same way with no record to read.
+        {
+            let s = "wander-gate";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63510);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let stranger = Uuid::from_u128(63511);
+            let origin = [128.0, 128.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(
+                !wander_within(&mut scene, bot, origin, zero, opts(&[]), stranger, None),
+                "{s}: the refused caller"
+            );
+            compare_move_counts(&rows, s, "refused_", &scene, bot, true);
+            compare_movement_nav_stage(&rows, s, "refused_", &scene, bot);
+            compare_q635_state(&rows, s, "refused_", &scene, bot);
+            let missing = Uuid::from_u128(63512);
+            assert!(
+                !wander_within(&mut scene, missing, origin, zero, opts(&[]), owner, None),
+                "{s}: the missing record"
+            );
+            assert!(flag(s, "missing_record_absent"));
+            assert!(
+                nav_record(&scene, missing).is_none(),
+                "{s}: the missing record"
+            );
+        }
+
+        // The pause: the flag up, the move stopped, the waypoints in place, and
+        // the poll skipping the bot whole with the clock pushed past the bound.
+        {
+            let s = "pause-basic";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63513);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            compare_nav_stage(&rows, s, "set_", &scene, bot);
+            compare_move_stage(&rows, s, "set_", &scene, bot, false);
+            assert!(pause_bot(&mut scene, bot, owner));
+            compare_nav_stage(&rows, s, "paused_", &scene, bot);
+            compare_move_stage(&rows, s, "paused_", &scene, bot, true);
+            compare_q635_state(&rows, s, "paused_", &scene, bot);
+            push_nav_last_poll(&mut scene, bot, 61_000);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "polled_", &scene, bot);
+            compare_move_stage(&rows, s, "polled_", &scene, bot, true);
+            assert!(flag(s, "pose_unchanged"));
+            assert_eq!(pose_of(&scene, bot), [128.0, 128.0, 25.0], "{s}: pose");
+            assert!(flag(s, "elapsed_zero"));
+            assert_eq!(
+                nav_record(&scene, bot).expect("the record").nav_elapsed_ms,
+                0,
+                "{s}: the paused poll accumulated"
+            );
+        }
+
+        // The pause survives a new navigation set: `StopAllMovement` clears no
+        // pause flag, the door still sends the move and the poll keeps skipping.
+        {
+            let s = "pause-survives-set";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63514);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(pause_bot(&mut scene, bot, owner));
+            compare_q635_state(&rows, s, "paused_", &scene, bot);
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            compare_move_stage(&rows, s, "set_", &scene, bot, false);
+            compare_q635_state(&rows, s, "set_", &scene, bot);
+            nav_poll_once(&mut scene);
+            // The set's door sent the move and the paused poll skipped the bot,
+            // so the stored move is the set's — not stopped, as it is in
+            // `pause-basic` where the pause ran last.
+            compare_move_stage(&rows, s, "polled_", &scene, bot, false);
+            assert!(flag(s, "pose_unchanged"));
+            assert_eq!(pose_of(&scene, bot), [128.0, 128.0, 25.0], "{s}: pose");
+        }
+
+        // The resume's clock restart: the pushed span stays out of the elapsed
+        // count, the move is re-sent toward the stored target, and the poll
+        // after the resume neither advances nor teleports.
+        {
+            let s = "resume-restart";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63515);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            assert!(pause_bot(&mut scene, bot, owner));
+            push_nav_last_poll(&mut scene, bot, 90_000);
+            nav_poll_once(&mut scene);
+            assert!(flag(s, "paused_elapsed_zero"));
+            assert_eq!(
+                nav_record(&scene, bot).expect("the record").nav_elapsed_ms,
+                0,
+                "{s}: the paused poll accumulated"
+            );
+            // The clock's reading before the door, which is the bound the
+            // oracle's own relation uses — `last_poll_reset` is
+            // `NavLastPoll >= before`, taken at the door. The pushed stamp sits
+            // 90 s below this reading, so a resume that did not stamp leaves
+            // the record under the bound; `>= 0` would hold either way.
+            let before_resume = scene_now_ms();
+            assert!(resume_bot(&mut scene, bot, owner));
+            compare_nav_stage(&rows, s, "resumed_", &scene, bot);
+            compare_move_stage(&rows, s, "resumed_", &scene, bot, false);
+            compare_q635_state(&rows, s, "resumed_", &scene, bot);
+            assert!(flag(s, "last_poll_reset"));
+            let stamped = nav_record(&scene, bot).expect("the record").nav_last_poll;
+            assert!(
+                stamped >= before_resume,
+                "{s}: the resume did not stamp the clock"
+            );
+            assert!(flag(s, "resume_elapsed_zero"));
+            assert_eq!(
+                nav_record(&scene, bot).expect("the record").nav_elapsed_ms,
+                0,
+                "{s}: the restart left an elapsed count"
+            );
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "polled_", &scene, bot);
+            compare_move_stage(&rows, s, "polled_", &scene, bot, false);
+            assert!(flag(s, "pose_unchanged"));
+            assert_eq!(pose_of(&scene, bot), [128.0, 128.0, 25.0], "{s}: pose");
+        }
+
+        // The resume's wait branch: a due hold is left to the poll, which ends
+        // it and starts the node after it; the resume re-sends nothing.
+        {
+            let s = "resume-waiting";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63516);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[0.0, 0.0, 0.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(
+                    &points,
+                    vec![crate::bot::TravelMode::Wait, crate::bot::TravelMode::Walk],
+                    opts(&[])
+                ),
+                owner
+            ));
+            compare_nav_stage(&rows, s, "hold_", &scene, bot);
+            compare_move_stage(&rows, s, "hold_", &scene, bot, true);
+            assert!(pause_bot(&mut scene, bot, owner));
+            compare_nav_stage(&rows, s, "paused_", &scene, bot);
+            compare_move_stage(&rows, s, "paused_", &scene, bot, true);
+            assert!(resume_bot(&mut scene, bot, owner));
+            compare_nav_stage(&rows, s, "resumed_", &scene, bot);
+            compare_move_stage(&rows, s, "resumed_", &scene, bot, true);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "polled_", &scene, bot);
+            compare_move_stage(&rows, s, "polled_", &scene, bot, false);
+        }
+
+        // The pause's follow filter: a paused follower does not step, the
+        // resume re-sends nothing (a follow sets no in-flight move), and the
+        // next poll's follow pass steps it.
+        {
+            let s = "pause-follow-filter";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63517);
+            let target = Uuid::from_u128(63518);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            nav_target(&mut scene, target, [140.0, 128.0, 25.0]);
+            assert_eq!(
+                start_following(&mut scene, bot, target, opts(&[]), owner),
+                crate::bot::BotMovementResult::Success,
+                "{s}: the follow start"
+            );
+            compare_move_counts(&rows, s, "following_", &scene, bot, false);
+            compare_follow_stage(&rows, s, "following_", &scene, bot, target);
+            assert!(pause_bot(&mut scene, bot, owner));
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "polled_", &scene, bot, true);
+            assert!(resume_bot(&mut scene, bot, owner));
+            nav_poll_once(&mut scene);
+            compare_move_counts(&rows, s, "resumed_polled_", &scene, bot, false);
+            compare_follow_stage(&rows, s, "resumed_polled_", &scene, bot, target);
+        }
+
+        // The speed door: every value lands as it is, and a refused caller
+        // runs no write, so both fields stay at the NaN the stage before it
+        // left.
+        {
+            let s = "speed-basic";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63519);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            for (stage, speed) in [
+                ("two_and_half_", 2.5_f32),
+                ("zero_", 0.0),
+                ("minus_one_", -1.0),
+                ("nan_", f32::NAN),
+            ] {
+                assert!(set_bot_speed(&mut scene, bot, speed, owner));
+                compare_q635_state(&rows, s, stage, &scene, bot);
+            }
+            let stranger = Uuid::from_u128(63520);
+            assert!(
+                !set_bot_speed(&mut scene, bot, 7.5, stranger),
+                "{s}: the refused caller"
+            );
+            compare_q635_state(&rows, s, "refused_", &scene, bot);
+        }
+
+        // The rotation door: the quaternion is written as it is and the
+        // identity again after it; a refused caller keeps the identity.
+        {
+            let s = "rotation-basic";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63521);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let turn = [0.5_f32, 0.5, 0.5, 0.5];
+            assert!(set_bot_rotation(&mut scene, bot, turn, owner));
+            assert!(flag(s, "written_is_the_quaternion"));
+            let rotation = scene.presences.get(&bot).expect("the seat").pose.rotation;
+            assert_eq!(rotation, turn, "{s}: the rotation");
+            for (key, axis) in [("rot_x", 0usize), ("rot_y", 1), ("rot_z", 2), ("rot_w", 3)] {
+                assert_eq!(
+                    fixture_text(&rows, s, key)
+                        .parse::<f32>()
+                        .expect("the float"),
+                    rotation[axis],
+                    "{s}: {key}"
+                );
+            }
+            assert!(set_bot_rotation(
+                &mut scene,
+                bot,
+                [0.0, 0.0, 0.0, 1.0],
+                owner
+            ));
+            assert!(flag(s, "back_to_identity"));
+            let stranger = Uuid::from_u128(63522);
+            assert!(
+                !set_bot_rotation(&mut scene, bot, turn, stranger),
+                "{s}: the refused caller"
+            );
+            assert!(flag(s, "refused_keeps_identity"));
+            assert_eq!(
+                scene.presences.get(&bot).expect("the seat").pose.rotation,
+                [0.0, 0.0, 0.0, 1.0],
+                "{s}: the refused caller's rotation"
+            );
+        }
+
+        // The teleport fallback at the 60 s default: the unreached node is
+        // teleported onto and the path moves on from the node after it.
+        {
+            let s = "teleport-fallback";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63523);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            scene
+                .presences
+                .get_mut(&bot)
+                .expect("the seat")
+                .pose
+                .velocity = [3.0, 0.0, 0.0];
+            push_nav_last_poll(&mut scene, bot, 61_000);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "teleported_", &scene, bot);
+            compare_move_stage(&rows, s, "teleported_", &scene, bot, false);
+            assert!(flag(s, "pose_is_the_target"));
+            assert_eq!(pose_of(&scene, bot), points[0], "{s}: pose");
+            assert!(flag(s, "velocity_zeroed"));
+            assert_eq!(velocity_of(&scene, bot), [0.0, 0.0, 0.0], "{s}: velocity");
+            // The second poll with no new push: the node the fallback started
+            // (801 into 730–740) reset the elapsed and last-poll stamps
+            // (737–738), so this pass accumulates one poll's cadence and does
+            // nothing. Without that reset the elapsed is still past the bound
+            // and the fallback runs a second time here, onto the node after the
+            // one it just teleported onto.
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "polled_again_", &scene, bot);
+            compare_move_stage(&rows, s, "polled_again_", &scene, bot, false);
+            assert!(flag(s, "second_poll_did_not_teleport"));
+            assert_eq!(
+                pose_of(&scene, bot),
+                points[0],
+                "{s}: the second poll teleported again"
+            );
+        }
+
+        // The fallback's option and its boundary pair: 3 s past teleports at
+        // the 2 s bound, 1 s past does not.
+        {
+            let s = "teleport-fallback-option";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63524);
+            seat_owner(&mut scene, owner, 1);
+            let late = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the late bot");
+            let early = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the early bot");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            let options = opts(&[(1, crate::bot::BotOptionValue::Int(2))]);
+            assert!(set_nav_points(
+                &mut scene,
+                late,
+                nav_input(&points, vec![], options.clone()),
+                owner
+            ));
+            assert!(set_nav_points(
+                &mut scene,
+                early,
+                nav_input(&points, vec![], options),
+                owner
+            ));
+            compare_nav_stage(&rows, s, "option_", &scene, late);
+            push_nav_last_poll(&mut scene, late, 3_000);
+            push_nav_last_poll(&mut scene, early, 1_000);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "teleported_", &scene, late);
+            assert!(flag(s, "late_pose_is_the_target"));
+            assert_eq!(pose_of(&scene, late), points[0], "{s}: the late bot");
+            compare_nav_stage(&rows, s, "not_yet_", &scene, early);
+            assert!(flag(s, "early_pose_unchanged"));
+            assert_eq!(
+                pose_of(&scene, early),
+                [128.0, 128.0, 25.0],
+                "{s}: the early bot"
+            );
+        }
+
+        // The arrival test runs before the timeout: inside the window the bot
+        // arrives and its pose is untouched.
+        {
+            let s = "teleport-fallback-arrives-first";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63525);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            let close = [131.5_f32, 128.0, 25.0];
+            set_pose(&mut scene, bot, close);
+            push_nav_last_poll(&mut scene, bot, 61_000);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "arrived_", &scene, bot);
+            compare_move_stage(&rows, s, "arrived_", &scene, bot, false);
+            assert!(flag(s, "pose_unchanged"));
+            assert_eq!(pose_of(&scene, bot), close, "{s}: pose");
+        }
+
+        // The fallback at the last node: the node is teleported onto, the path
+        // ends and the bot leaves flight with no further move.
+        {
+            let s = "teleport-fallback-last";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63526);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0]];
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
+            ));
+            push_nav_last_poll(&mut scene, bot, 61_000);
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "teleported_", &scene, bot);
+            compare_move_stage(&rows, s, "teleported_", &scene, bot, true);
+            assert!(flag(s, "pose_is_the_target"));
+            assert_eq!(pose_of(&scene, bot), points[0], "{s}: pose");
+        }
+    }
+
+    /// Q635: the rotation door's usability guard — `ScenePresence.cs`
+    /// 958–968's `IsUsableRotation` (987–991), the 1e-6 squared-length bound
+    /// the avatar update's serializer already uses. The doubled presence's
+    /// `Rotation` is a plain property, so the fixture records the written
+    /// quaternion only (docs/found/Q635.md); the guard itself is compared here
+    /// against the cited lines: a zero, a NaN, a too-short rotation and one an
+    /// ulp under the bound keep the previous one, a usable one writes, and the
+    /// bound's own rung is carried by a rotation whose squared length *is* the
+    /// bound — the `>=` at 990 admits it and a `>` would not, which is the only
+    /// thing about the operator such a case can show.
+    #[test]
+    fn the_rotation_door_keeps_the_previous_rotation_for_an_unusable_one() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63527);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        let turn = [0.5_f32, 0.5, 0.5, 0.5];
+        assert!(set_bot_rotation(&mut scene, bot, turn, owner));
+        assert_eq!(
+            scene.presences.get(&bot).expect("the seat").pose.rotation,
+            turn,
+            "the usable rotation writes"
+        );
+        // The guard's four refusals: the zero rotation (a squared length of
+        // zero), a NaN (not finite), one too short to normalise (2.5e-7
+        // against the 1e-6 bound), and the f32 one ulp below 1e-3 alone, whose
+        // square lands one ulp under the bound (0x358637BC). Each keeps the
+        // previous rotation, as the pin's setter returns before the write.
+        for (name, refused) in [
+            ("zero", [0.0_f32; 4]),
+            ("nan", [f32::NAN, 0.0, 0.0, 1.0]),
+            ("too short", [0.0, 0.0, 5e-4, 0.0]),
+            ("one ulp under", [0.0, 0.0, 0.0, f32::from_bits(0x3a83126e)]),
+        ] {
+            assert!(
+                set_bot_rotation(&mut scene, bot, refused, owner),
+                "the refused rotation's door runs"
+            );
+            assert_eq!(
+                scene.presences.get(&bot).expect("the seat").pose.rotation,
+                turn,
+                "{name} keeps the previous rotation"
+            );
+            assert_eq!(
+                scene
+                    .presences
+                    .get(&bot)
+                    .expect("the seat")
+                    .body
+                    .view()
+                    .body_rotation,
+                turn,
+                "{name} keeps the motion's rotation"
+            );
+        }
+        // The bound's own rung, and it takes two components to reach it. The
+        // squares of the f32 values around 1e-3 land on every other ulp of the
+        // squared length and skip the bound's own — 0x358637BC for the ulp
+        // below, 0x358637BE for `1e-3` itself — so no single-component
+        // rotation is ever exactly at the bound, and a case built from one
+        // proves nothing about the operator: `1e-3` sits an ulp *above* it and
+        // a `>` admits it too. These two land on 0x358637BD exactly, in the
+        // pinned runtime's own arithmetic (.NET 10.0.15, x64, the probe the
+        // record cites): `>=` admits the pair and the same expression with `>`
+        // flipped refuses it, while the ulp below refuses under both.
+        let at_bound = [
+            f32::from_bits(0x34b504f3),
+            0.0,
+            0.0,
+            f32::from_bits(0x3a83126e),
+        ];
+        // The pin's own squared length (990), term for term over this case's
+        // components: the case is pinned to the bound rather than merely near
+        // it, so an edit to the literals above reddens here instead of quietly
+        // turning the boundary case into an ordinary one.
+        assert_eq!(
+            at_bound[0] * at_bound[0]
+                + at_bound[1] * at_bound[1]
+                + at_bound[2] * at_bound[2]
+                + at_bound[3] * at_bound[3],
+            1.0e-6,
+            "the case's squared length is the bound itself"
+        );
+        assert!(set_bot_rotation(&mut scene, bot, at_bound, owner));
+        assert_eq!(
+            scene.presences.get(&bot).expect("the seat").pose.rotation,
+            at_bound,
+            "the bound's rotation writes"
+        );
+        assert_eq!(
+            scene
+                .presences
+                .get(&bot)
+                .expect("the seat")
+                .body
+                .view()
+                .body_rotation,
+            at_bound,
+            "the bound's rotation reaches the motion's copy"
+        );
+        // The rung above: `1e-3` itself, one ulp over the bound, writes under
+        // either operator. It is kept beside the case above as the difference
+        // between them, not as the boundary.
+        let over_bound = [0.0_f32, 0.0, 0.0, 1e-3_f32];
+        assert!(set_bot_rotation(&mut scene, bot, over_bound, owner));
+        assert_eq!(
+            scene.presences.get(&bot).expect("the seat").pose.rotation,
+            over_bound,
+            "the rotation an ulp above the bound writes"
+        );
+    }
+
+    /// Q635: the speed door's wiring into the move. `ScenePresence.cs`
+    /// 3296 forms `m_moveToSpeed` as `AgentControlNormalVel * m_speedModifier`
+    /// on the `tau < 0` branch the module's call takes, `AgentControlNormalVel`
+    /// is `1.0f * 4.096f` at 1143, and the pin's only bot writer is
+    /// `SetBotSpeed` (`BotManager.cs` 1306–1308). The oracle does not compile
+    /// `ScenePresence.cs` (D193) and neither npc fixture records the product,
+    /// so both numbers are compared here as the pin's own literals — 4.096 at
+    /// the 1.0 field initial and 8.192 after the door writes 2, the two
+    /// differing by exactly a factor of two in f32 — and not as `NORMAL_SPEED`,
+    /// this crate's name for the first: an expectation composed from the
+    /// constant under test scales with it and cannot kill a wrong one. A NaN
+    /// modifier stores a NaN speed — the plain multiply's answer, the pin's
+    /// assignment carrying no guard.
+    #[test]
+    fn the_speed_door_scales_the_move_the_presence_stores() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63528);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        let far = [200.0_f32, 128.0, 25.0];
+        // The initial: the product reads the 1.0 field initial.
+        assert!(scene.move_to_target(bot, far, true, true, false, None));
+        assert_eq!(
+            nav_move(&scene, bot).0,
+            Some(far),
+            "the move stores its target"
+        );
+        let speed = scene
+            .presences
+            .get(&bot)
+            .expect("the seat")
+            .body
+            .move_to()
+            .expect("the move")
+            .speed;
+        assert_eq!(
+            speed, 4.096_f32,
+            "the initial stores the pin's normal speed (1143)"
+        );
+        // The door's 2.0: the next move stores the scaled product.
+        assert!(set_bot_speed(&mut scene, bot, 2.0, owner));
+        assert!(scene.move_to_target(bot, far, true, true, false, None));
+        let speed = scene
+            .presences
+            .get(&bot)
+            .expect("the seat")
+            .body
+            .move_to()
+            .expect("the move")
+            .speed;
+        assert_eq!(
+            speed, 8.192_f32,
+            "the door's multiplier scales the pin's normal speed (3296)"
+        );
+        // A NaN modifier stores a NaN speed — the plain multiply's answer
+        // (3296 carries no guard), the refusal downstream being the actor's,
+        // which the stand-in does not have.
+        assert!(set_bot_speed(&mut scene, bot, f32::NAN, owner));
+        assert!(scene.move_to_target(bot, far, true, true, false, None));
+        let speed = scene
+            .presences
+            .get(&bot)
+            .expect("the seat")
+            .body
+            .move_to()
+            .expect("the move")
+            .speed;
+        assert!(speed.is_nan(), "a NaN modifier stores a NaN speed");
     }
 
     /// Q628: the oracle's `DeleteNPC` scenarios (417–449) through the door.
