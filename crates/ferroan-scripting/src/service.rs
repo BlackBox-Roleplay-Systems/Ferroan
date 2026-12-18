@@ -1444,10 +1444,10 @@ mod tests {
                 current = Some((rest.to_owned(), Vec::new()));
                 continue;
             }
-            if let Some((_, lines)) = current.as_mut() {
-                if !line.is_empty() {
-                    lines.push(line.to_owned());
-                }
+            if let Some((_, lines)) = current.as_mut()
+                && !line.is_empty()
+            {
+                lines.push(line.to_owned());
             }
         }
         if let Some(done) = current {
