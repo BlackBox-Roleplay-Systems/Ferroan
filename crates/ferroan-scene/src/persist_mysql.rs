@@ -481,8 +481,13 @@ async fn insert_item(
         .bind(uuid_text(item.parent_id))
         .bind(&item.creator_id)
         .bind(uuid_text(item.owner_id))
-        .bind(uuid_text(item.last_owner_id))
+        // The pin's statement lists `groupID` before `lastOwnerID`; its
+        // `FillItemCommand` adds the two named parameters in the opposite
+        // order, and a positional bind copied from that fill order swaps the
+        // two cells. The swap fixture's item is the witness: its two ids
+        // differ, so the comparison reddens on either pairing.
         .bind(uuid_text(item.group_id))
+        .bind(uuid_text(item.last_owner_id))
         .bind(uuid_text(item.experience_id))
         .execute(&mut **tx)
         .await

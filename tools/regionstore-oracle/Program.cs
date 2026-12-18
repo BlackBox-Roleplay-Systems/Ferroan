@@ -1663,6 +1663,9 @@ static SceneObjectGroup SwapGroup()
         OwnerID = new UUID(SwapOwner),
         CreatorID = new UUID(SwapOwner),
         LastOwnerID = new UUID(SwapLastOwner),
+        // AddInventoryItem overwrites the item's GroupID with the part's —
+        // the pin's rule — so this value never reaches the cell and the
+        // dump records the part's zero.
         GroupID = new UUID(SwapItemGroup),
         ExperienceID = new UUID(SwapExperience),
         CreationDate = SwapClaim,
