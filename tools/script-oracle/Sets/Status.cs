@@ -313,6 +313,35 @@ internal static partial class Program
             "llSetStatus(32, FALSE);",
             StSayInt("st-sandbox off", "(string)llGetStatus(32)"),
         }),
+        // The two flag bits in one word, which is the case that tells the pin's
+        // re-read apart from a port that reads both bits before either write.
+        // Each flag write runs the group's `UpdateFlags`, and
+        // `ScriptSetPhysicsStatus` passes `IsPhantom` in while
+        // `ScriptSetPhantomStatus` passes `UsesPhysics`
+        // (`SceneObjectGroup.cs` 3601-3618), so the phantom write of a word
+        // naming both sees the physics write's result: 17 on a part holding
+        // neither leaves both on, where a port that read both first leaves
+        // physics off and phantom on. Nothing above reaches it — `st-physics`
+        // and `st-phantom` each write one bit, and `st-grab`'s combined word
+        // 1088 holds the two grab bits, neither of them a flag bit. The word
+        // read answers 0, the getter's switch having no combined case
+        // (`LSLSystemAPI.cs` 2518-2546), as it does for the axes and the edge
+        // bits. `st-flags-on` leaves the word set so the part's stored `flags`
+        // line carries both bits after the script settles, and `st-flags-off`
+        // clears it from both on and reads both back.
+        new("st-flags-on", 0x08, PrimName, false, false, new[]
+        {
+            "llSetStatus(17, TRUE);",
+            StSayInt("st-flags-on word", "(string)llGetStatus(17)"),
+            StSayInt("st-flags-on bits", J("(string)llGetStatus(1)", "(string)llGetStatus(16)")),
+        }),
+        new("st-flags-off", 0x09, PrimName, false, false, new[]
+        {
+            "llSetStatus(17, TRUE);",
+            StSayInt("st-flags-off on", J("(string)llGetStatus(1)", "(string)llGetStatus(16)")),
+            "llSetStatus(17, FALSE);",
+            StSayInt("st-flags-off off", J("(string)llGetStatus(1)", "(string)llGetStatus(16)")),
+        }),
     };
 
     private static StLink[] StatusLinkParts => new StLink[]

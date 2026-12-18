@@ -90,6 +90,28 @@ said 0 73742d73616e64626f78206f6e2031
 said 0 73742d73616e64626f78206f66662030
 queue 0
 run-state Waiting
+part st-flags-on root 00000000-0000-0000-0000-000046900008
+script st-flags-on 503fb5039db701fdd29f380a6f0e3f5fe9560cc85320a4e7abf55fac459ee136
+flags root physics=1 phantom=1 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d666c6167732d6f6e20776f72642030
+said 0 73742d666c6167732d6f6e206269747320312031
+queue 0
+run-state Waiting
+part st-flags-off root 00000000-0000-0000-0000-000046900009
+script st-flags-off 5be023b20cf20c5c12b9bbebc68ca099afc058c967371b0fb608dca5facc609b
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d666c6167732d6f6666206f6e20312031
+said 0 73742d666c6167732d6f6666206f666620302030
+queue 0
+run-state Waiting
 section linkstatus
 engine InWorldz.Phlox
 part ls-axes root 00000000-0000-0000-0000-000046900011 child 00000000-0000-0000-0000-000046900012
