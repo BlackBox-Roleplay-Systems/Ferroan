@@ -36,12 +36,11 @@
 //! P4.1b links does. The shipped doctest tests the exception-mode behaviour
 //! the tree ships with and does not pass under the longjmp error mode — at
 //! the pin three cases fail deterministically (docs/found/Q293.md) — so
-//! that result is reported evidence beside the tree-default verdict and
-//! does not change the command's exit code: the verdict is the doctest as
-//! the tree ships it, which is the row's subject and the only verdict a
-//! linked run could satisfy. A linked build or run that cannot be produced
-//! at all is reported as absent evidence with its reason, never an error,
-//! so no configuration outside the row's subject decides the exit code.
+//! that result sits beside the tree-default verdict, which is the doctest as
+//! the tree ships it and the row's subject. A linked build or run that
+//! cannot be produced at all is reported as absent evidence with its reason,
+//! never an error, so no configuration this host does not have decides the
+//! exit code.
 //!
 //! Those three are the cases the maintainer accepted as failures of the
 //! pinned engine itself on 17 December 2026
@@ -50,7 +49,10 @@
 //! it finds that the decision does not accept, and names any accepted case
 //! the run did not report — so the marking is exactly the three and nothing
 //! else, and a change on any side of it is visible in the output rather
-//! than absorbed by it.
+//! than absorbed by it. A linked failure outside that set fails the command
+//! (`linked_report`): the row tests the build P4.1b links, and the accepted
+//! set is what stopped the linked run failing by design at every pin, which
+//! was the reason an earlier round made the whole result evidence only.
 //!
 //! The tree-default run passes only when the full doctest exits zero and
 //! each VM-only case the row names (`lljson`, `lljson_replacer`,
@@ -255,29 +257,23 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
     // The same unchanged sources under the linked error mode the engine
     // build selects for this target. The shipped doctest tests the
     // exception-mode behaviour and does not pass under the longjmp error
-    // mode at this pin, so the linked result is the reported evidence
-    // beside the tree-default verdict, and the tree-default verdict — the
-    // doctest as the tree ships it, which is the row's subject — decides
-    // this command's exit code (first-pass review, 2026-12-08). A linked
-    // build or run that cannot be produced is reported as absent evidence
-    // with its reason, so nothing outside the row's subject decides the
-    // exit code (self-review of that fix, 2026-12-08). The three cases that
-    // failure consists of are the ones the maintainer accepted as upstream
-    // failures of the pinned engine on 17 December 2026
-    // (`LINKED_FAILURE_DECISION`), and the report marks each one it finds
-    // against that list and names every other side of it.
+    // mode at this pin, so the linked result sits beside the tree-default
+    // verdict, and the tree-default verdict — the doctest as the tree ships
+    // it, which is the row's subject — is the result the row is about
+    // (first-pass review, 2026-12-08). The three cases that failure consists
+    // of are the ones the maintainer accepted as upstream failures of the
+    // pinned engine on 17 December 2026 (`LINKED_FAILURE_DECISION`), and the
+    // report marks each one it finds against that list and names every other
+    // side of it. A linked failure the decision does not cover does fail the
+    // command (`linked_report`): the row tests the build P4.1b links, and
+    // the accepted set is what stopped the linked run failing by design at
+    // every pin, which was the whole reason the earlier round made it
+    // evidence only. A linked build or run that cannot be produced is
+    // reported as absent evidence with its reason, so a configuration this
+    // host does not have never decides the exit code.
     let linked = linked_run(&src, &scratch);
 
-    let verdict = match linked.outcome {
-        LinkedOutcome::Passed => "passed (reported evidence)",
-        LinkedOutcome::Accepted => {
-            "failed only in the cases the decision accepts (reported evidence)"
-        }
-        LinkedOutcome::Failed => {
-            "DID NOT PASS beyond the cases the decision accepts (reported evidence)"
-        }
-        LinkedOutcome::Unavailable => "COULD NOT BE PRODUCED (evidence absent)",
-    };
+    let (verdict, problem) = linked_report(&linked.outcome);
     println!("{LABEL}: the tree-default run passed; the linked configuration {verdict}");
     println!("  pin: {pin} (docs/REFERENCES.md)");
     println!("  sources: {origin}");
@@ -301,7 +297,42 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
         scratch.join("run.stdout.txt").display(),
         scratch.display()
     );
-    Ok(())
+    match problem {
+        Some(text) => Err(text),
+        None => Ok(()),
+    }
+}
+
+/// What the command prints for one linked outcome, and the error it returns
+/// when that outcome is a failure `LINKED_FAILURE_DECISION` does not cover.
+///
+/// The tree-default verdict is the doctest as the tree ships it and is the
+/// row's subject; the linked run is the build P4.1b links, which the same row
+/// says it tests, so a linked failure outside the accepted set fails the
+/// command rather than passing as display text. That is the past-review rule
+/// ("propagate linked-build failures to the gate") this row's second review
+/// reversed on 8 December 2026 while the linked run failed by design at every
+/// pin; the accepted set is what removes that design, and the reversal is
+/// recorded in the decision file and in `docs/found/Q293.md` (Q293
+/// self-review, check 7). `Accepted`, `Passed` and `Unavailable` stay reported
+/// evidence: the last because a configuration this host does not have is not a
+/// failure of the tree.
+fn linked_report(outcome: &LinkedOutcome) -> (&'static str, Option<String>) {
+    match outcome {
+        LinkedOutcome::Passed => ("passed (reported evidence)", None),
+        LinkedOutcome::Accepted => (
+            "failed only in the cases the decision accepts (reported evidence)",
+            None,
+        ),
+        LinkedOutcome::Failed => (
+            "DID NOT PASS beyond the cases the decision accepts",
+            Some(format!(
+                "the linked configuration did not pass in the cases {} accepts, and the lines above name them",
+                LINKED_FAILURE_DECISION
+            )),
+        ),
+        LinkedOutcome::Unavailable => ("COULD NOT BE PRODUCED (evidence absent)", None),
+    }
 }
 
 /// The `slua` revision in `docs/REFERENCES.md`.
@@ -1103,11 +1134,11 @@ struct LinkedRun {
     outcome: LinkedOutcome,
 }
 
-/// What the linked configuration produced. The row's subject is the doctest
-/// as the tree ships it, so no outcome here changes the command's exit code:
-/// the tree-default verdict decides it on every path (first-pass review,
-/// 2026-12-08, and the self-review of that fix, which traced the row's scope
-/// to the tree-default verdict alone).
+/// What the linked configuration produced. The tree-default verdict is the
+/// row's subject and decides the doctest-as-shipped result; `Failed` is the
+/// one outcome here that also fails the command, because the row tests the
+/// build P4.1b links and the decision's accepted set is what stopped the
+/// linked run failing by design (`linked_report`).
 #[derive(Debug)]
 enum LinkedOutcome {
     /// The unchanged doctest ran under the linked error mode and exited zero.
@@ -1118,7 +1149,9 @@ enum LinkedOutcome {
     Accepted,
     /// The unchanged doctest ran under the linked error mode and failed in a
     /// case the decision does not accept, or an accepted case did not fail,
-    /// or a truncated scan could not tell. The lines name which.
+    /// or a truncated scan could not tell. The lines name which, and the
+    /// command fails: a linked regression the decision does not cover must
+    /// not ship as display text.
     Failed,
     /// The linked build or run could not be produced; the lines carry the
     /// reason, and the reported evidence is absent.
@@ -1129,14 +1162,14 @@ enum LinkedOutcome {
 /// mode the engine build selects for this target (Q293 review). The result
 /// is the reported evidence beside the tree-default verdict. A build or a
 /// run that cannot be produced is reported as absent evidence with its
-/// reason, never an error: the tree-default verdict — the doctest as the
-/// tree ships it, the row's subject — decides the command's exit code, and
-/// failing here would let an out-of-scope configuration decide it instead
-/// (self-review of the first-pass fix, 2026-12-08). A run that fails is
-/// *not* an error here either: the shipped doctest tests the exception-mode
-/// behaviour the tree ships with and does not pass under the longjmp error
-/// mode at this pin, so the failure is the reported evidence. The three cases
-/// that failure consists of are the ones `LINKED_FAILURE_DECISION` accepts as
+/// reason, never an error: a configuration this host does not have must not
+/// decide the exit code (self-review of the first-pass fix, 2026-12-08). A
+/// run that fails is not an error *here* either — this function returns the
+/// lines and the outcome, and `linked_report` is what turns an outcome the
+/// decision does not cover into the command's error — because the shipped
+/// doctest tests the exception-mode behaviour the tree ships with and does
+/// not pass under the longjmp error mode at this pin. The three cases that
+/// failure consists of are the ones `LINKED_FAILURE_DECISION` accepts as
 /// upstream failures of the pinned engine, and this function names each one
 /// the run reports, any case the decision does not accept, and any accepted
 /// case the run did not report.
@@ -3085,6 +3118,41 @@ mod tests {
                 "the decision does not name {name}, so the marking is not its own"
             );
         }
+    }
+
+    /// The one linked outcome that fails the command, and the three that stay
+    /// reported evidence (Q293 self-review, check 7, against the past-review
+    /// rule that a linked failure reaches the gate). A linked regression the
+    /// decision does not cover must not ship as display text, and a run that
+    /// passes, a run that fails only in the accepted cases, and a
+    /// configuration this host does not have must not fail it.
+    #[test]
+    fn only_a_failure_outside_the_decision_fails_the_command() {
+        for outcome in [
+            LinkedOutcome::Passed,
+            LinkedOutcome::Accepted,
+            LinkedOutcome::Unavailable,
+        ] {
+            let (verdict, problem) = linked_report(&outcome);
+            assert!(
+                problem.is_none(),
+                "{outcome:?} is reported evidence and does not fail the command"
+            );
+            assert!(
+                verdict.contains("reported evidence") || verdict.contains("evidence absent"),
+                "{outcome:?} still says what it reported: {verdict}"
+            );
+        }
+        let (verdict, problem) = linked_report(&LinkedOutcome::Failed);
+        assert!(
+            !verdict.contains("reported evidence"),
+            "the failing outcome is not called evidence: {verdict}"
+        );
+        let problem = problem.expect("a linked failure outside the decision fails the command");
+        assert!(
+            problem.contains(LINKED_FAILURE_DECISION),
+            "the error names the decision the report's lines point at: {problem}"
+        );
     }
 
     /// The case-list scan is bounded the way the failure excerpt's and the

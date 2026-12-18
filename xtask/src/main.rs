@@ -178,15 +178,17 @@
 //! MSVC option set on a Windows MSVC host, the distinction
 //! `crates/ferroan-scripting/build.rs` makes — and that result is reported
 //! next to the tree-default verdict. The unchanged doctest fails there — it
-//! tests the exception-mode behaviour the tree ships with — so the linked
-//! result is reported evidence, and the tree-default verdict, the doctest as
-//! the tree ships it, decides this command's exit code. The cases that
-//! failure consists of are the ones D-Q293 accepts as upstream failures of
-//! the pinned engine: the report names each one it finds beside that decision
+//! tests the exception-mode behaviour the tree ships with — and the three
+//! cases it fails are the ones D-Q293 accepts as upstream failures of the
+//! pinned engine: the report names each one it finds beside that decision
 //! file, names any case the decision does not accept, and names any accepted
-//! case the run did not report. Source acquisition,
-//! the source walk, extraction and each run's captured output are bounded
-//! (`slua.*` ids in LIMITS.md). It is not part of `cargo xtask check`.
+//! case the run did not report. A linked failure outside that set fails this
+//! command, because the row tests the build P4.1b links; the tree-default
+//! verdict, the doctest as the tree ships it, is still the row's subject, and
+//! a linked build or run that cannot be produced at all is reported as absent
+//! evidence rather than as a failure. Source acquisition, the source walk,
+//! extraction and each run's captured output are bounded (`slua.*` ids in
+//! LIMITS.md). It is not part of `cargo xtask check`.
 //!
 //! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
 //! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
