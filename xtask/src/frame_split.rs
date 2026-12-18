@@ -55,7 +55,12 @@
 //! it resolves a merge in the child module that owns the changed item, or
 //! restores the `frame.rs` from before the declarations landed -- the merge
 //! base's, still holding every item -- carries main's changes into it and
-//! re-runs `split all`. The formatter runs over the written files and only
+//! re-runs `split all`. A base written for the old depth carries file-relative
+//! paths -- a doc link, an include -- that the move rebases one directory
+//! deeper; the run warns naming every moved line that carries a `../`, and the
+//! round gives those paths one more `../` level in the child, where the tree
+//! already carries the Q608 link's fix. The formatter runs over the written
+//! files and only
 //! those, and any failure after the pre-run images are captured -- a write or
 //! the formatter -- puts every file back exactly as the run found it, so a
 //! failed run leaves no half-split tree. `--list` prints every top-level item
@@ -2058,6 +2063,9 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
             for line in &plan.report {
                 println!("{line}");
             }
+            for warning in &plan.warnings {
+                println!("{warning}");
+            }
             if list {
                 return ExitCode::SUCCESS;
             }
@@ -2354,6 +2362,10 @@ struct Plan {
     frame_out: String,
     children: Vec<(&'static str, String)>,
     report: Vec<String>,
+    /// Lines the run names for the round to check after it: a child module
+    /// sits one directory deeper than `frame.rs`, so a file-relative path
+    /// the moved text carries -- a doc link, an include -- re-bases there.
+    warnings: Vec<String>,
 }
 
 fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String> {
@@ -2405,6 +2417,7 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
             frame_out: String::new(),
             children: Vec::new(),
             report,
+            warnings: Vec::new(),
         });
     }
 
@@ -2624,6 +2637,7 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
     // ------------------------------------------------------------------
     let mut children: Vec<(&'static str, String)> = Vec::new();
     let mut report: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let mut moved_lines = 0usize;
     let mut widened = 0usize;
     let mut proven = 0usize;
@@ -2668,6 +2682,29 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
                     "the {}-{} item changed by more than the inserted `{WIDEN}`",
                     p.start, p.end
                 ));
+            }
+            // A file-relative path in the moved text -- a doc link, an
+            // `include_str!` -- resolves against the file that holds it, and
+            // the child sits one directory deeper than `frame.rs`. The move
+            // copies the item verbatim, so the run cannot tell which relative
+            // paths mean to re-base and which are resolved at runtime against
+            // the working directory; it names every moved line that carries
+            // one and leaves the check to the round.
+            for (i, line) in block.iter().enumerate() {
+                if line.contains("../") {
+                    warnings.push(format!(
+                        "  warning: {} `{}` `{}` carries `{}` at frame line {}; a child \
+                         module sits one directory deeper than {FRAME}, so a file-relative \
+                         path there -- a doc link, an include -- needs one more `../` level; \
+                         check {} after the run",
+                        area.name,
+                        p.kind,
+                        p.label,
+                        line.trim(),
+                        p.start + i,
+                        area.file
+                    ));
+                }
             }
             area_lines += p.end - p.start + 1;
             area_widened += n;
@@ -2782,6 +2819,7 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
         frame_out,
         children,
         report,
+        warnings,
     })
 }
 
@@ -3945,6 +3983,34 @@ fn one() -> u32 {
             "the child the run never created is untouched"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_run_warns_on_a_relative_path_the_move_carries_deeper() {
+        // The fixture frame with a doc link written for `src/frame.rs`'s own
+        // depth inside one of the moved items. The move copies the item
+        // verbatim, and the path the child module needs is one `../` level
+        // deeper, so the run cannot fix it and must name it.
+        let fx = Fixture::new("warn");
+        let frame = FIXTURE_FRAME.replace(
+            "/// The queue's posts.\nenum Inbound {",
+            "/// The queue's posts, as [docs/found/Q608.md]: \
+             ../../../docs/found/Q608.md records.\nenum Inbound {",
+        );
+        assert_ne!(frame, FIXTURE_FRAME, "the anchor is the fixture's own");
+        fx.write_frame(&frame);
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let joined = plan.warnings.join("\n");
+        assert!(
+            joined.contains("Inbound") && joined.contains("../../../docs/found/Q608.md"),
+            "the warning names the item and the path it carries: {joined}"
+        );
+        // The control: the same fixture without the relative path warns of
+        // nothing, so what fired was the path and not the run.
+        let control = Fixture::new("warn-control");
+        let plain =
+            compute_split(control.root(), &["inbound", "run"], false).expect("the control split");
+        assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
     }
 
     #[test]
