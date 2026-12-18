@@ -3151,7 +3151,7 @@ mod tests {
     }
 
     fn rso_hex(what: &str, text: &str) -> Result<Vec<u8>, String> {
-        if text.len() % 2 != 0 {
+        if !text.len().is_multiple_of(2) {
             return Err(format!("{what} {text:?} is an odd number of hex digits"));
         }
         let mut out = Vec::with_capacity(text.len() / 2);
