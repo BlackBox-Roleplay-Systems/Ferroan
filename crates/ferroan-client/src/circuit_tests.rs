@@ -6274,6 +6274,169 @@ fn hex_text(hex: &str) -> String {
         .unwrap_or_else(|error| panic!("the recorded text is UTF-8: {error}"))
 }
 
+/// Q661's two circuit arms carry the packets the way the pin's `OutPacket` on
+/// the `Task` category writes them: the feed's `AvatarPacket::ParcelMediaUpdate`
+/// and `AvatarPacket::ParcelMediaCommandMessage` are taken by
+/// `take_avatar_packets` — the `else` branch of the throttle split, the land
+/// route belonging to `ParcelDwellReply` alone — and `drain_task` →
+/// `send_payload` frames each datagram as the pinned sender recorded it in
+/// `fixtures/parcel-media`: flag `0x40`, no extra header, the message id 420 or
+/// 419 and the payload the pin's own decoder read. Only the sequence is
+/// replaced: the recording frames every case with the harness client's
+/// sequence 1, while the circuit stamps its own monotonic counter, as the
+/// pin's `CurrentSequence` stamps each datagram it writes.
+///
+/// This is the circuit-side counterpart of
+/// `the_parcel_media_packets_match_the_pinned_sender`, which frames the raw
+/// message through the test helper's own `wire` — reliable and plain hardcoded
+/// — so it proves neither the arms' `encode_payload` choice nor the outbox's
+/// routing. Mutating either arm reddens this: zero coding or dropping the
+/// reliable flag moves the flag byte or the body off the capture, and routing
+/// either packet to the land bucket empties `pending_task` before a datagram
+/// leaves. (Neither message carries an `AgentData` or a session field as
+/// `RegionInfo` and `EstateOwnerMessage` do, so there is no session here for a
+/// mutation to stamp; a field added later and stamped would move the payload
+/// off the capture like any other change.)
+#[tokio::test]
+async fn the_parcel_media_packets_leave_on_the_task_outbox_as_the_pinned_sender_frames_them() {
+    let expect = identity(Uuid::from_u128(1));
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-media/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    let cases = fixture["cases"].as_array().expect("the cases");
+    assert_eq!(cases.len(), 25, "the recorded cases");
+
+    // Every recorded packet, built from its recorded input the way the frame
+    // builds it, pushed into the feed in the recording's order.
+    let source = Arc::new(BlockFeed::default());
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let input = &case["input"];
+        let packet = match case["kind"].as_str().expect("the kind") {
+            "update" => {
+                let args = ferroan_scene::parcel_media::ParcelMediaUpdateArgs {
+                    media_url: hex_text(input["url"].as_str().expect("the url")),
+                    media_id: Uuid::parse_str(input["texture"].as_str().expect("the texture"))
+                        .unwrap_or_else(|error| panic!("{id}: the texture parses: {error}")),
+                    media_auto_scale: input["autoScale"].as_u64().expect("the autoscale") as u8,
+                    media_type: hex_text(input["type"].as_str().expect("the type")),
+                    media_desc: hex_text(input["desc"].as_str().expect("the desc")),
+                    media_width: input["width"].as_i64().expect("the width") as i32,
+                    media_height: input["height"].as_i64().expect("the height") as i32,
+                    media_loop: input["loop"].as_u64().expect("the loop") != 0,
+                };
+                crate::AvatarPacket::ParcelMediaUpdate(Box::new(
+                    ferroan_scene::parcel_media::parcel_media_update(&args),
+                ))
+            }
+            "command" => crate::AvatarPacket::ParcelMediaCommandMessage(Box::new(
+                ferroan_scene::parcel_media::parcel_media_command(
+                    input["flags"].as_u64().expect("the flags") as u32,
+                    input["command"].as_u64().expect("the command") as u32,
+                    input["time"].as_f64().expect("the time") as f32,
+                ),
+            )),
+            other => panic!("unknown kind: {other}"),
+        };
+        source.packets.lock().unwrap().push(packet);
+    }
+
+    let shared: Arc<dyn crate::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    // The take `maintain` runs, called here to observe the split before any
+    // bucket drains: both packets queue on the task outbox, the category the
+    // pin writes them to (`LLClientView.cs` 13078 and 13096), and neither
+    // takes the land route `ParcelDwellReply` alone has.
+    state.take_avatar_packets().unwrap();
+    assert_eq!(
+        state.pending_task.len(),
+        25,
+        "both arms queue on the task outbox"
+    );
+    assert!(
+        state.pending_land.is_empty(),
+        "no parcel media packet routes to the land bucket"
+    );
+
+    // The task bucket drips them out; 25 datagrams over the 185-byte burst
+    // take a dozen or so ticks of the helper's 200 ms steps.
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let parcel: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes).is_ok_and(|packet| {
+                packet.id == ferroan_protocol::msgs::ParcelMediaUpdate::ID
+                    || packet.id == ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            })
+        })
+        .collect();
+    assert_eq!(
+        parcel.len(),
+        25,
+        "one datagram per pushed packet, and no other sender wrote either id"
+    );
+    let mut last_sequence: u32 = 0;
+    for (case, bytes) in cases.iter().zip(parcel.into_iter()) {
+        let id = case["id"].as_str().expect("the case name");
+        let packet = parse_packet(bytes).expect("the datagram parses");
+        assert!(
+            packet.reliable(),
+            "{id}: the circuit sent it reliable, as the pin's packet class sets"
+        );
+        assert_eq!(
+            packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+            0,
+            "{id}: plain, as the template's `Unencoded` marking says"
+        );
+        assert_eq!(
+            packet.id,
+            if case["kind"].as_str().expect("the kind") == "update" {
+                ferroan_protocol::msgs::ParcelMediaUpdate::ID
+            } else {
+                ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            },
+            "{id}: the message id the arm encoded"
+        );
+        assert!(
+            packet.sequence > last_sequence,
+            "{id}: the circuit's own sequence, in send order"
+        );
+        last_sequence = packet.sequence;
+        // The whole datagram is the pinned sender's, with the circuit's own
+        // sequence in the recording's place: the oracle framed every case with
+        // the harness client's sequence 1.
+        let mut want = hex_bytes(case["datagram"].as_str().expect("the datagram"));
+        want[1..5].copy_from_slice(&bytes[1..5]);
+        assert_eq!(
+            bytes.as_slice(),
+            want.as_slice(),
+            "{id}: the datagram is the pinned sender's"
+        );
+    }
+}
+
 /// Q651's reply is the one avatar packet whose size depends on stored state:
 /// a bucket past `udp.datagram` refuses with the readout and the circuit
 /// stays up while a bucket that still fits leaves as the framed 216. The
