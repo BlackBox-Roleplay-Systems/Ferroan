@@ -1335,14 +1335,20 @@ fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pi
         "a hit shouts nothing: {heard:?}"
     );
 
-    // The two arms that answer the empty text: a null asset, and a landmark
-    // whose `local_pos` token .NET's parser would have refused. Both post the
-    // text the pin's own null-asset branch and `catch` post, so both are the
-    // empty bracket and neither is a wrong position.
+    // The three arms that answer the empty text: a null asset, a landmark whose
+    // `local_pos` token .NET's parser would have refused, and one carrying the
+    // group separator .NET's parser **takes** and this port refuses —
+    // `D-Q448-dotnet-parse-leniency`'s first divergence, witnessed here through a
+    // running script and not only in the converter's own units. All three post
+    // the text the pin's own null-asset branch and `catch` post, so all three are
+    // the empty bracket and none is a wrong position.
     for fetch in [
         crate::inventory_edits::LandmarkFetch::Missing,
         crate::inventory_edits::LandmarkFetch::Data(
             b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec(),
+        ),
+        crate::inventory_edits::LandmarkFetch::Data(
+            b"Landmark version 2\nlocal_pos 1,500 2 3\n".to_vec(),
         ),
     ] {
         let (heard, ..) = ask_and_answer(fetch);
