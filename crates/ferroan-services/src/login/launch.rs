@@ -126,14 +126,15 @@
 //! The packed JSON is the pin's `OSDParser.SerializeJsonToBytes`: members in
 //! the map's insertion order, default scalars left out of maps (an empty
 //! string, `false`, `0`, `0.0` and a nil UUID) and array elements kept,
-//! strings escaped by `appendJsonString`. The floats are the pin's shortest
-//! round-trip spelling (`0.8`, not the widened `0.800000011920929` the
-//! region's own neighbour client writes): the launch wire is compared against
-//! the pin's connector by the flow oracle, and the widened form the region
-//! client uses was never compared that way. A float outside the launch's
-//! range (versions 0.3–0.8, heights 0.1–32, hover Z zero) would spell an
-//! exponent the way Rust writes it and .NET does not; nothing on this wire
-//! carries one.
+//! strings escaped by `appendJsonString`. The float members are the pin's
+//! widened doubles: C# widens every `float` member at the `OSD.FromReal`
+//! call site, so the writer spells `0.8f` as `0.800000011920929`, and the
+//! recording carries that form (`fixtures/login/flow/launch.json`'s version
+//! members). The one exception is `my_version`: 319's `String.Format`
+//! formats the float itself, so its text is the f32's own shortest
+//! spelling, `SIMULATION/0.3`. A float outside the launch's range (versions
+//! 0.3–0.8, heights 0.1–32, hover Z zero) would spell an exponent the way
+//! Rust writes it and .NET does not; nothing on this wire carries one.
 //!
 //! The circuit's appearance is the pin's `AvatarAppearance.Pack` (781–869)
 //! over what the avatar service fetched. The fetch path's appearance never
@@ -563,7 +564,12 @@ fn write_json(out: &mut Vec<u8>, value: &Osd) {
     match value {
         Osd::Bool(flag) => out.extend_from_slice(if *flag { b"true" } else { b"false" }),
         Osd::Int(number) => out.extend_from_slice(number.to_string().as_bytes()),
-        Osd::Real(number) => out.extend_from_slice(format!("{number}").as_bytes()),
+        // The pin's writer sees every float member widened to a double —
+        // C# widens at the `OSD.FromReal` call site — and spells it as the
+        // double's shortest round-trip text: `0.8f` answers
+        // `0.800000011920929`, and the recording carries that form
+        // (`fixtures/login/flow/launch.json`'s version members).
+        Osd::Real(number) => out.extend_from_slice(format!("{}", f64::from(*number)).as_bytes()),
         Osd::Str(text) => write_json_string(out, text),
         Osd::Uuid(id) => write_json_string(out, &id.to_string()),
         Osd::Bytes(bytes) => {

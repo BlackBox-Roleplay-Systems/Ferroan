@@ -2979,21 +2979,43 @@ mod tests {
             .next()
             .expect("the question");
         let value: serde_json::Value = serde_json::from_slice(&query.body).unwrap();
+        // The version members in the pin's widened spelling: C# widens the
+        // f32 constants at the `OSD.FromReal` call site, so the writer
+        // spells `0.3f` as `0.30000001192092896` and `0.8f` as
+        // `0.800000011920929` — the form the recording carries. The
+        // `my_version` text is the float's own shortest spelling: 319's
+        // `String.Format` formats the float, not the widened double.
         assert_eq!(value["my_version"].as_str(), Some("SIMULATION/0.3"));
-        assert_eq!(
-            value["simulation_service_supported_min"].as_f64(),
-            Some(0.3)
-        );
-        assert_eq!(
-            value["simulation_service_supported_max"].as_f64(),
-            Some(0.8)
-        );
-        assert_eq!(value["simulation_service_accepted_min"].as_f64(), Some(0.3));
-        assert_eq!(value["simulation_service_accepted_max"].as_f64(), Some(0.8));
+        for key in [
+            "simulation_service_supported_min",
+            "simulation_service_accepted_min",
+        ] {
+            assert_eq!(
+                value[key].to_string(),
+                "0.30000001192092896",
+                "{key} is not the pin's widened spelling"
+            );
+        }
+        for key in [
+            "simulation_service_supported_max",
+            "simulation_service_accepted_max",
+        ] {
+            assert_eq!(
+                value[key].to_string(),
+                "0.800000011920929",
+                "{key} is not the pin's widened spelling"
+            );
+        }
         assert_eq!(value["viaTeleport"].as_bool(), Some(true));
         assert_eq!(value["position"].as_str(), Some("<128, 128, 0>"));
-        assert_eq!(value["context"]["InboundVersion"].as_f64(), Some(0.8));
-        assert_eq!(value["context"]["OutboundVersion"].as_f64(), Some(0.8));
+        assert_eq!(
+            value["context"]["InboundVersion"].to_string(),
+            "0.800000011920929"
+        );
+        assert_eq!(
+            value["context"]["OutboundVersion"].to_string(),
+            "0.800000011920929"
+        );
         assert_eq!(value["context"]["WearablesCount"].as_i64(), Some(-1));
         assert!(
             value["features"]
