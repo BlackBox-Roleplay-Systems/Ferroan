@@ -18182,8 +18182,11 @@ const char kTakeControlsDenial[] =
 // With the bit set the call proceeds and writes the Control record
 // {controls, accept, pass_on} the recording reads (3439-3440). The pin's
 // granter-presence, child-agent, controls-registration and parcel checks are
-// the region's.
-int ll_take_controls(lua_State *L) {
+// the region's. The session's trampoline carries the `_perm` suffix the
+// session's say carries (`ll_say_perm`): Q475's production binding takes the
+// unsuffixed name in this file's generated include, and the two would be one
+// redefinition without it.
+int ll_take_controls_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -18224,7 +18227,7 @@ void register_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetPermissions");
         lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
         lua_rawsetfield(L, -2, "RequestPermissions");
-        lua_pushcfunction(L, ll_take_controls, "TakeControls");
+        lua_pushcfunction(L, ll_take_controls_perm, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");
     }
     lua_pop(L, 1);
