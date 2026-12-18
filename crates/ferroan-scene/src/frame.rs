@@ -2114,6 +2114,28 @@ pub(crate) enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// The prim facts the email family's lane bodies read (Q370), on the same
+    /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
+    /// below: the body runs on a lane worker and must not hold the scene, so
+    /// the facts cross the frame's own request channel as owned data. What
+    /// differs is the shape — this one is *per part* and *per script item*, the
+    /// nine facts the pin's `EmailModule.SendEmail` resolves from `m_Scenes`
+    /// (`EmailModule.cs` 316-360 at Pin10 `7dbaf74dd6`) and its three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent
+    /// (`LSLSystemAPI.cs` 21587, 21593-21594), where the simulator facts are
+    /// five region-wide values.
+    ///
+    /// `None` is the frame gone, which every body here reads as the pin's
+    /// `World == null` guard; a part the region does not hold is **not** `None`,
+    /// it is `Some` with [`EmailPartFacts::present`] false, as the pin's
+    /// `resolveNamePositionRegionName` false answers.
+    /// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records the
+    /// amendment to D240 this route replaces.
+    PartFacts {
+        prim: Uuid,
+        item: Uuid,
+        reply: Sender<Option<ferroan_scripting::PartFacts>>,
+    },
     /// The stored flag state of one part, for the osVolumeDetect replay
     /// test (Q531). Test-only.
     #[cfg(test)]
@@ -2507,28 +2529,6 @@ pub(crate) enum Request {
     /// frame always answers `Some`.
     SimulatorFacts {
         reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
-    },
-    /// The prim facts the email family's lane bodies read (Q370), on the same
-    /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
-    /// above: the body runs on a lane worker and must not hold the scene, so
-    /// the facts cross the frame's own request channel as owned data. What
-    /// differs is the shape — this one is *per part* and *per script item*, the
-    /// nine facts the pin's `EmailModule.SendEmail` resolves from `m_Scenes`
-    /// (`EmailModule.cs` 316-360 at Pin10 `7dbaf74dd6`) and its three-argument
-    /// `llTargetedEmail` reads off `m_host` and its parent
-    /// (`LSLSystemAPI.cs` 21587, 21593-21594), where the simulator facts are
-    /// five region-wide values.
-    ///
-    /// `None` is the frame gone, which every body here reads as the pin's
-    /// `World == null` guard; a part the region does not hold is **not** `None`,
-    /// it is `Some` with [`EmailPartFacts::present`] false, as the pin's
-    /// `resolveNamePositionRegionName` false answers.
-    /// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records the
-    /// amendment to D240 this route replaces.
-    PartFacts {
-        prim: Uuid,
-        item: Uuid,
-        reply: Sender<Option<ferroan_scripting::PartFacts>>,
     },
     /// The region's simulator geometry (Q460), installed by the region
     /// before its scripts start.
@@ -9189,6 +9189,20 @@ fn answer(
             scene.parcel_region = region;
             let _ = reply.send(());
         }
+        Request::PartFacts { prim, item, reply } => {
+            // Q370: the prim facts the email family's lane bodies read, on the
+            // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
+            // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
+            // at Pin10 `7dbaf74dd6`) and its three-argument `llTargetedEmail`
+            // reads them off `m_host` and its parent
+            // (`LSLSystemAPI.cs` 21587, 21593-21594), and a lane worker must not
+            // hold the scene (D39), so the frame answers here where it owns it.
+            // A live frame always answers `Some`; a part the region does not
+            // hold is `Some` with `present` false, as the pin's
+            // `resolveNamePositionRegionName` false answers, and `None` is the
+            // frame gone, which the body reads as its `World == null` guard.
+            let _ = reply.send(Some(scene.part_facts(prim, item)));
+        }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
             // The readback answers the bit the pin's getter masks
@@ -9704,20 +9718,6 @@ fn answer(
                 scope_id: scene.sim_geo.scope_id,
                 grid: scene.sim_grid.clone(),
             }));
-        }
-        Request::PartFacts { prim, item, reply } => {
-            // Q370: the prim facts the email family's lane bodies read, on the
-            // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
-            // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
-            // at Pin10 `7dbaf74dd6`) and its three-argument `llTargetedEmail`
-            // reads them off `m_host` and its parent
-            // (`LSLSystemAPI.cs` 21587, 21593-21594), and a lane worker must not
-            // hold the scene (D39), so the frame answers here where it owns it.
-            // A live frame always answers `Some`; a part the region does not
-            // hold is `Some` with `present` false, as the pin's
-            // `resolveNamePositionRegionName` false answers, and `None` is the
-            // frame gone, which the body reads as its `World == null` guard.
-            let _ = reply.send(Some(scene.part_facts(prim, item)));
         }
         Request::SimulatorGeo { geo, reply } => {
             scene.sim_geo = geo;
