@@ -83,10 +83,14 @@ static class Program
     /// The files the recorded values came from: the eight the layout, the
     /// console observations and the object writer's two options call, the three
     /// Q679 adds for the gatherer and the two asset writers, <c>DAMap.cs</c>
-    /// from the review round of 16 December, and the seven Q680 adds — the
-    /// environment class and the two frame classes whose <c>GatherAssets</c>
-    /// the region block calls, <c>RegionSettings.cs</c> whose eight terrain ids
-    /// and four defaults the block reads, <c>Util.cs</c> whose
+    /// from the review round of 16 December, and the seven Q680 adds — the four
+    /// environment classes the region block's gather walks
+    /// (<c>ViewerEnvironment.cs</c>, <c>ViewerDaycycle.cs</c>,
+    /// <c>ViewerSky.cs</c> and <c>ViewerWater.cs</c>, the daycycle's
+    /// <c>GatherAssets</c> at 377–388 fixing the water frames before the sky
+    /// frames order this row records),
+    /// <c>RegionSettings.cs</c> whose eight terrain ids and the eight defaults
+    /// they compare against the block reads, <c>Util.cs</c> whose
     /// <c>AddToGatheredIds</c> is the write every environment id goes through,
     /// and <c>LandData.cs</c> whose <c>Environment</c> and <c>MediaID</c> the
     /// parcel loop reads.
