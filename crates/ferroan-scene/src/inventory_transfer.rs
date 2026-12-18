@@ -3716,6 +3716,20 @@ mod replay {
             message.message_block.timestamp, 1_700_000_456,
             "{name}: the stamp"
         );
+        // The pin's GridInstantMessage holds the group flag and the sender's
+        // position too — the template's `FromGroup BOOL` and `Position
+        // LLVector3` — and the rebuild copies both from the forward, so the
+        // replay compares them against the recording beside the other
+        // rebuilt fields: dropping either in `response_message` reddens here.
+        assert_eq!(
+            message.message_block.from_group, recorded.from_group,
+            "{name}: the group flag is the recording's"
+        );
+        assert_eq!(
+            message.message_block.position.to_array(),
+            recorded.position,
+            "{name}: the position is the recording's"
+        );
         assert_eq!(
             message.message_block.from_agent_name,
             text_field(&recorded.from_agent_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
