@@ -170,6 +170,7 @@ mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
 pub mod terrain_image;
+pub mod terrain_terragen;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
