@@ -5264,9 +5264,7 @@ impl StoredScene {
         if local_id == 0 || self.hidden(local_id) {
             return None;
         }
-        let Some(&root) = self.group_local_ids(local_id)?.first() else {
-            return None;
-        };
+        let &root = self.group_local_ids(local_id)?.first()?;
         let view = self.view(local_id)?;
         let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
         let item = owned

@@ -1541,13 +1541,6 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentAnimationState>>,
     },
-    /// One presence's taken-controls state, for the controls scene-call
-    /// replay test (Q475). Test-only.
-    #[cfg(test)]
-    ControlState {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<AgentControlState>>,
-    },
     /// One presence's stored speed modifier, in its float bits, for the
     /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
     /// and not the float: the recording carries the value's own text and the
@@ -1689,6 +1682,13 @@ pub(crate) enum Request {
         agent: Uuid,
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
+    },
+    /// One presence's taken-controls state, for the controls scene-call
+    /// replay test (Q475). Test-only.
+    #[cfg(test)]
+    ControlState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentControlState>>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -8591,20 +8591,6 @@ fn answer(
             let _ = reply.send(state);
         }
         #[cfg(test)]
-        Request::ControlState { agent, reply } => {
-            let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
-                registrations: avatar
-                    .controls
-                    .registrations()
-                    .iter()
-                    .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
-                    .collect(),
-                ignored_controls: avatar.controls.ignored_controls,
-                last_commands: avatar.controls.last_commands,
-            });
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
         Request::AgentSpeed { agent, reply } => {
             // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
             // the float's own bits: the recording's speed line carries the
@@ -8816,6 +8802,20 @@ fn answer(
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
             let _ = reply.send(avatar.pose);
+        }
+        #[cfg(test)]
+        Request::ControlState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
+                registrations: avatar
+                    .controls
+                    .registrations()
+                    .iter()
+                    .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
+                    .collect(),
+                ignored_controls: avatar.controls.ignored_controls,
+                last_commands: avatar.controls.last_commands,
+            });
+            let _ = reply.send(state);
         }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with

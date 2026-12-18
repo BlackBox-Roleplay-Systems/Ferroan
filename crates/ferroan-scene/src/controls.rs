@@ -636,8 +636,10 @@ mod tests {
         );
 
         // The empty dictionary answers nothing and moves no word (6683-6686).
-        let mut empty = ControlState::default();
-        empty.last_commands = 0x55;
+        let mut empty = ControlState {
+            last_commands: 0x55,
+            ..Default::default()
+        };
         assert!(
             empty
                 .control_update(crate::motion::CONTROL_AT_POS)
