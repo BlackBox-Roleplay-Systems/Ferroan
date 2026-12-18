@@ -4998,6 +4998,19 @@ VALUES
             reason_of(&store, obot(4)).await,
             recorded(&table, "cleanup-pass", "bot4_reason")
         );
+        // The orphan sweep drops each orphaned row from the in-memory persistent
+        // set (825–841, the removal at 1356–1360) and leaves a standing row in it.
+        // The rows and report counts above observe the deactivation; these observe
+        // the set half, so deleting the removal reddens the first and a sweep that
+        // dropped every row reddens the second.
+        assert!(
+            !store.is_persistent(obot(3)),
+            "the orphaned row left the persistent set"
+        );
+        assert!(
+            store.is_persistent(obot(2)),
+            "the standing row stayed in the persistent set"
+        );
         store.close().await;
         dir.assert_removed();
     }
@@ -5218,6 +5231,19 @@ VALUES
             recorded(&table, "list-clear", "bot1_reason_after_owner_clear")
         );
         assert_eq!(active_flag(&store, obot(2)).await, 1);
+        // The set rebuild (1262–1273) drops the cleared owner's bot and keeps the
+        // other owner's. The rows above observe the deactivation; these observe the
+        // set half the count does not, so a rebuild that dropped nothing or the
+        // wrong ids reddens the first and one that dropped every id reddens the
+        // second.
+        assert!(
+            !store.is_persistent(obot(1)),
+            "the owner-clear dropped its bot from the persistent set"
+        );
+        assert!(
+            store.is_persistent(obot(2)),
+            "the owner-clear kept the other owner's bot in the set"
+        );
 
         let all_cleared = store.clear_all_persistent_bots().await;
         assert_eq!(
@@ -5228,6 +5254,13 @@ VALUES
         assert_eq!(
             reason_of(&store, obot(2)).await,
             recorded(&table, "list-clear", "bot2_reason_after_all_clear")
+        );
+        // The clear-all empties the persistent set (1228–1229), the half the
+        // cleared count does not observe.
+        assert_eq!(
+            store.persistent_count(),
+            0,
+            "the clear-all emptied the persistent set"
         );
         store.close().await;
         dir.assert_removed();
