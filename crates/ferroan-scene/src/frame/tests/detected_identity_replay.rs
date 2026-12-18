@@ -682,7 +682,15 @@ fn identity_pump(thread: &ScriptThread, item: u128, now: u64, what: &str) {
     );
 }
 
-/// Every say the sink hands over, up to `want` lines, in order.
+/// Every say the sink hands over, up to `want` lines, in order — and then
+/// nothing more. The pin recorded exactly `want` says, so a run that made
+/// more than those (a duplicated event delivery, a stray say) does not match
+/// the pin, and the loop's own stop hides that from `identity_compare`, whose
+/// length check reads two equal lengths by construction. The drain after the
+/// loop therefore reddens an excess the way the timeout above reddens a
+/// deficit. A synchronous drive leaves its notes in the channel before its
+/// reply (the scale replay's `drain_ready_notes` reads them the same way), so
+/// what the pump ran is all that is left to find.
 fn identity_collect_says(rx: &mpsc::Receiver<RegionNote>, want: usize, what: &str) -> Vec<Vec<u8>> {
     let mut got = Vec::new();
     while got.len() < want {
@@ -705,6 +713,23 @@ fn identity_collect_says(rx: &mpsc::Receiver<RegionNote>, want: usize, what: &st
                 want,
                 IDENTITY_WAIT.as_secs()
             ),
+        }
+    }
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(says) => {
+                let first = says
+                    .first()
+                    .map(|say| String::from_utf8_lossy(&say.message));
+                panic!(
+                    "the {what} run said more than the pin recorded: {} extra line(s) arrived after the {} compared, the first {:?}",
+                    says.len(),
+                    want,
+                    first
+                );
+            }
+            RegionNote::Ran(_) => continue,
+            other => panic!("the {what} sink carried a note after the recorded says: {other:?}"),
         }
     }
     got
