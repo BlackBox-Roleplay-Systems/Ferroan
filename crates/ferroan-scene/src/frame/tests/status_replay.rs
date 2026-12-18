@@ -1167,7 +1167,19 @@ fn st_state_of(frame: &TerrainFrame, uuid: Uuid) -> PartStatusState {
 /// nothing further arrived, so a side that should be silent is proved silent
 /// and not merely unchecked.
 fn drain_side(rx: &mpsc::Receiver<RegionNote>, want: usize, what: &str) -> StDrain {
-    let mut got = StDrain::default();
+    drain_side_from(rx, want, what, StDrain::default())
+}
+
+/// [`drain_side`] over a drain that already holds the notes an earlier wait
+/// collected, so the collide section's settle before its drive does not cost
+/// the trace comparison below the lines the settle already read. The two waits
+/// share one channel and one order, and the carried notes are the front of it.
+fn drain_side_from(
+    rx: &mpsc::Receiver<RegionNote>,
+    want: usize,
+    what: &str,
+    mut got: StDrain,
+) -> StDrain {
     while got.says.len() < want {
         let note = rx.recv_timeout(STATUS_WAIT).unwrap_or_else(|error| {
             panic!(
@@ -1195,6 +1207,66 @@ fn drain_side(rx: &mpsc::Receiver<RegionNote>, want: usize, what: &str) -> StDra
         }
     }
     got
+}
+
+/// One side's settle: the wait for its state entry to have run to completion,
+/// which is the witness that the script's own scene calls have been applied.
+///
+/// A scene call is synchronous — `scene_invoke` calls `ferroan_scene_call` and
+/// blocks the script thread until the frame thread answers (`executor.cpp`
+/// 3166, the call at 3189; the binding's own note at
+/// `crates/ferroan-scripting/src/bindings/collision_filter.cpp` 19-21) — so a
+/// `state_entry` that completed has stored every filter and pass flag the call
+/// made, and a drive issued after this note consults the part the pin's harness
+/// would have consulted. The note is the drive's own completion list
+/// (`ferroan-scripting/src/thread.rs` 441-449), posted when the event ran, and
+/// a start the engine's window cut short is driven on by the script thread's
+/// own scheduler, so the wait is bounded by `STATUS_WAIT` rather than by the
+/// start's two flags: `start_st_script`'s doc names why those are not a promise
+/// about the start, and Q546's record at `docs/found/Q546.md` 59 is this flag
+/// failing one run in thirty-one under load.
+///
+/// The notes collected here are the front of the side's trace and are carried
+/// into [`drain_side_from`], so the settle costs nothing and proves nothing
+/// twice. A side that dropped its state entry panics here rather than driving a
+/// part whose calls were never made, which is what [`assert_plain_trace`] would
+/// say later with the drive's own failure beside it.
+fn settle_side(rx: &mpsc::Receiver<RegionNote>, what: &str) -> StDrain {
+    let mut got = StDrain::default();
+    while !settled(&got) {
+        match rx.recv_timeout(STATUS_WAIT) {
+            Ok(note) => {
+                let before = got.ran.len();
+                st_note(note, what, &mut got);
+                assert!(
+                    !got.ran[before..]
+                        .iter()
+                        .any(|(event, completed)| ran_name(*event) == "STATE_ENTRY" && !completed),
+                    "{what} dropped its state entry, so the calls it makes were never \
+                     applied and a drive would read the defaults"
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let names: Vec<&str> = got.ran.iter().map(|(event, _)| ran_name(*event)).collect();
+                panic!(
+                    "{what}'s state entry did not complete within {STATUS_WAIT:?}; its trace \
+                     so far is {names:?}"
+                )
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the {what} sink closed"),
+        }
+    }
+    got
+}
+
+/// Whether a side's collected notes hold its state entry completed. The name is
+/// the harness's own spelling, as [`assert_trace`] and [`assert_plain_trace`]
+/// compare it, so the settle and the comparison cannot disagree about what the
+/// first line of a trace is.
+fn settled(got: &StDrain) -> bool {
+    got.ran
+        .iter()
+        .any(|(event, completed)| *completed && ran_name(*event) == "STATE_ENTRY")
 }
 
 /// One side's drained sink: its say lines and its event completions.
@@ -1483,10 +1555,10 @@ fn run_link_section(recording: &StatusRecording, name: &str) {
     }
 }
 
-/// The collision section: every case's linkset built, both scripts settled,
-/// the child driven through the door over the case's colliders, and the
-/// notifies, the events, the records, both parts' states and the two sides'
-/// says compared.
+/// The collision section: every case's linkset built, both scripts settled on
+/// their own state-entry completions, the child driven through the door over
+/// the case's colliders, and the notifies, the events, the records, both parts'
+/// states and the two sides' says compared.
 fn run_collide_section(recording: &StatusRecording) {
     let section = recording.section("passcollide");
     let groups: Vec<Vec<ObjectPart>> = section
@@ -1529,9 +1601,16 @@ fn run_collide_section(recording: &StatusRecording) {
         );
 
         // Both scripts settled before the drive, as the pin's harness requires
-        // (`Status.cs`'s `SettleGroup` and its two `ScriptEvents` tests).
+        // (`Status.cs`'s `SettleGroup` and its two `ScriptEvents` tests). The
+        // witness is each side's own state-entry completion, and the drive below
+        // is issued only once both are in hand: the calls these scripts make are
+        // scene calls, a scene call is applied before it answers, and a drive
+        // that outran one would consult a part whose filter is still the default
+        // — type 0, which filters nothing — and so notify a prim the recording
+        // posts no event to. `settle_side` names the witness and why the start's
+        // two flags are not it.
         let mut items: Vec<(Uuid, Uuid)> = Vec::new();
-        let mut sinks: Vec<(String, Uuid, mpsc::Receiver<RegionNote>)> = Vec::new();
+        let mut sinks: Vec<(String, Uuid, mpsc::Receiver<RegionNote>, StDrain)> = Vec::new();
         for (script_key, hash) in &case.scripts {
             let (part, suffix) = st_link_side(script_key, &case.key, root, child);
             let item = st_item(part);
@@ -1544,14 +1623,18 @@ fn run_collide_section(recording: &StatusRecording) {
             // The two sides say nothing at the start, and that silence is proved
             // by the drain below rather than by the start's own answer: each
             // side's sink is drained to the lines the recording tags to it, and
-            // `drain_side`'s quiet window fails the case if anything else
+            // `drain_side_from`'s quiet window fails the case if anything else
             // arrives. `pc-all-drop`'s two sides hold no lines at all, so their
             // drains wait out `STATUS_QUIET` on an empty channel and prove the
             // silence directly. `start_st_script`'s doc names why the start's
-            // own answer is not the witness.
+            // own answer is not the witness. The settle's own notes ride into
+            // that drain, so the start's silence is proved once and the trace
+            // comparison still sees the side's whole trace in order.
             let rx = start_st_script(&frame, part, item, &source);
+            let what = format!("the {} {suffix} side", case.key);
+            let notes = settle_side(&rx, &what);
             items.push((part, item));
-            sinks.push((suffix.to_owned(), part, rx));
+            sinks.push((suffix.to_owned(), part, rx, notes));
         }
         assert_eq!(
             items.len(),
@@ -1699,11 +1782,11 @@ fn run_collide_section(recording: &StatusRecording) {
         // The recording writes the child's lines then the root's
         // (`RequireStSaid` per side), and each side's script says its own
         // prefix, so the two are tellable apart.
-        for (suffix, _, rx) in &sinks {
+        for (suffix, _, rx, carried) in sinks {
             let tag = format!("{}-{suffix}", case.key);
             let what = format!("the {} {suffix} side", case.key);
             let want = side_says(case, &tag);
-            let got = drain_side(rx, want.len(), &what);
+            let got = drain_side_from(&rx, want.len(), &what, carried);
             assert_eq!(
                 got.says, want,
                 "the {} {} side's says are not the recording's",
