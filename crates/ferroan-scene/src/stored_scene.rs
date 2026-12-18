@@ -1899,7 +1899,10 @@ pub(crate) enum ScriptFieldEdit {
     /// `SetCollisionFilter` (`SceneObjectPart.cs` 2787-2815) writes it through
     /// [`crate::collision_filter::pack`]. The name arrives folded and the id
     /// as the text the LSL body resolved, both as `LSLSystemAPI.cs`
-    /// 11338-11347 hands them over.
+    /// 11338-11347 hands them over. The name is stored uncut, as the pin stores
+    /// it, and is the one script text in this match with no field limit:
+    /// [D-Q469-the-collision-filter-name-is-not-cut](../../../docs/decisions/D-Q469-the-collision-filter-name-is-not-cut.md)
+    /// records why, and where the two bounds that do apply to it live.
     CollisionFilter {
         access: bool,
         name: String,
