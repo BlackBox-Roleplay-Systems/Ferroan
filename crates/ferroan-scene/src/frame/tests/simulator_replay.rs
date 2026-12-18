@@ -989,8 +989,8 @@ fn the_recording_is_what_the_row_names() {
         threats.says.is_empty(),
         "the threats section records says: the readings are the process's own"
     );
-    assert_eq!(threats.verdict("stats-len").as_deref(), Some("41"));
-    assert_eq!(threats.verdict("version").as_deref(), Some("<version>"));
+    assert_eq!(threats.verdict("stats-len"), Some("41"));
+    assert_eq!(threats.verdict("version"), Some("<version>"));
     for key in [
         "memory-live-positive",
         "memory-live-bracket",
@@ -1004,7 +1004,7 @@ fn the_recording_is_what_the_row_names() {
             "the threats section's {key} verdict is not the proof"
         );
     }
-    assert_eq!(threats.verdict("console-answer").as_deref(), Some("1"));
+    assert_eq!(threats.verdict("console-answer"), Some("1"));
     assert_eq!(
         threats.verdicts.len(),
         8,
