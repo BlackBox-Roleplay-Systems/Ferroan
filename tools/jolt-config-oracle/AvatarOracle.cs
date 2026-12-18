@@ -3369,9 +3369,24 @@ static partial class RecordOracle
         text.Append("  a_desc_position ");
         text.Append(F(PositionProbeX)).Append(' ').Append(F(PositionProbeY)).Append(' ')
             .Append(F(PositionProbeCreateZ)).Append('\n');
-        // `_orientation` starts at `Quaternion.Identity` (JoltCharacter.cs 47)
-        // and nothing in these cases turns it.
-        text.Append("  a_desc_orientation 00000000 00000000 00000000 3F800000\n");
+        // The orientation lane is the actor's own field, read through the same
+        // reflection helper as `_position` and its siblings in
+        // `AppendActorState`. `CreateCharacterInternal` assigns
+        // `desc.Orientation = ToS(_orientation)` (JoltCharacter.cs 159) from
+        // the field the initialiser at 47 sets, and the `Orientation` setter
+        // (328-336) is its only writer — which none of these five cases call.
+        // `PushMovement` (239-249) sends the intent only, the drain
+        // (`ApplyCharacterState` 183-212) writes position, velocity and the
+        // ground state, and `KeepInRegion` (218-232) reads the facing to
+        // forward it without touching it. So the recording carries the pin's
+        // value and `record-verify` goes red if that initialiser ever moves; a
+        // literal written here would have recorded identity whatever the pin
+        // did, and the replay's pass-through assert could not notice.
+        Num.Quaternion orientation =
+            ToNum((Quaternion)ActorValue(c.Actor.GetType(), c.Actor, "_orientation"));
+        text.Append("  a_desc_orientation ");
+        AppendQuatWords(text, orientation);
+        text.Append('\n');
         text.Append("  a_half_height ").Append(F((float)Member(c.Rec, "CapsuleHalfHeight"))).Append('\n');
         text.Append("  a_radius ").Append(F((float)Member(c.Rec, "CapsuleRadius"))).Append('\n');
         text.Append("  a_mass ").Append(F((float)Member(c.Rec, "Mass"))).Append('\n');
@@ -3413,6 +3428,11 @@ static partial class RecordOracle
     }
 
     static Num.Vector3 ToNum(Vector3 v) => new Num.Vector3(v.X, v.Y, v.Z);
+
+    /// <summary>The actor's facing in the backend's terms: the pin's own
+    /// conversion is `new SQuaternion(q.X, q.Y, q.Z, q.W)` (JoltCharacter.cs
+    /// 275), component for component.</summary>
+    static Num.Quaternion ToNum(Quaternion q) => new Num.Quaternion(q.X, q.Y, q.Z, q.W);
 
     static Vector3 ToOm(Num.Vector3 v) => new Vector3(v.X, v.Y, v.Z);
 
