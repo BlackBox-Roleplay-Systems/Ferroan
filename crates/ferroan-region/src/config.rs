@@ -337,6 +337,14 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `[Estates]`: the estate handler's registration (Q663). The default is
+    /// the shipped region — `RegionServerDefaults.ini` carries no `[Estates]`
+    /// section — so the module is on with the port and token the absent
+    /// section leaves. A `Port` that is not a signed 32-bit integer stops
+    /// startup, as the pin's `GetInt` throwing `FormatException` out of
+    /// `Initialise` does (measured on the pin's own Nini 0.9.2.16: an empty
+    /// value throws too, and `+7` and padded ` 5 ` parse).
+    pub estates: EstatesSettings,
     /// The region's economy URL (Q709): `economy` read from `[Economy]`, then
     /// from `[GridInfo]`, the later section overwriting the earlier one
     /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
@@ -471,6 +479,44 @@ pub struct RemoteAdminSettings {
     /// (`RemoteAdminPlugin.cs` 170). Not trimmed and not lower-cased here: the
     /// pin lower-cases only the comparison against `"all"` (181).
     pub enabled_methods: String,
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96). Not `Debug`: `token` is the
+/// handler's shared secret.
+#[derive(Clone)]
+pub struct EstatesSettings {
+    /// False when `[Estates]` names any module other than `"EstateModule"`,
+    /// `None` included (`EstateModule.cs` 74–77, where the comparison is
+    /// against `Name`, 143–146). The section absent leaves the module on
+    /// (83–86), and so does the key absent — Nini's `GetString` answers the
+    /// default `"EstateModule"` (measured on the pin's Nini 0.9.2.16: an
+    /// empty stored value answers `""`, which names no module and turns the
+    /// handler off, exactly as the pin's comparison does). A disabled module
+    /// registers no route: `Initialise` returns at 77 before the handler at
+    /// 94–95.
+    pub enabled: bool,
+    /// `[Estates] Port` (`EstateModule.cs` 79), absent or `0` meaning the
+    /// region's own HTTP port (69 and 90–91). Kept as the `int` the pin's
+    /// `GetInt` answers; the pin casts it to `uint` (79), and a negative
+    /// value wraps there into a port no listener binds — Ferroan serves
+    /// `/estate` on the region's HTTP port whatever this says, the port the
+    /// grid's `ServerURI` resolves to and the connector posts to
+    /// (`EstateConnector.cs` 203–205), so the cast has nothing to bind and
+    /// docs/found/Q663.md records the divergence.
+    pub port: i32,
+    /// `[Estates] Token` (`EstateModule.cs` 81). `None` unless the operator
+    /// set the key — Ferroan does not ship the published default the pin
+    /// falls back to (`EstateModule.cs` 51), by section 5 question 16 of
+    /// [PHASE5-LAND-ESTATES-GROUPS.md](../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+    /// decided by the maintainer on 10 December 2026: a region with no
+    /// configured token refuses every request, and a C# neighbour in a shared
+    /// estate must set `[Estates] Token` to match. An empty stored value is
+    /// `Some("")` — Nini answers the value, not the default, for a key that
+    /// is present but empty (measured) — and a request whose `TOKEN` field
+    /// parses to the empty string matches it, as the pin's ordinal string
+    /// comparison does.
+    pub token: Option<String>,
 }
 
 impl RegionConfig {
@@ -811,6 +857,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            estates: estates_config(server)?,
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
@@ -1279,6 +1326,49 @@ fn money_config(
     config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
     config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
     Ok(config)
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96, Q663). The section absent leaves
+/// the module on with the defaults the pin's field initialisers carry (83–86)
+/// — Ferroan's are the on verdict, port 0 (the region's own HTTP port, 69 and
+/// 90–91) and no token, because the published default the pin falls back to
+/// (51) is not shipped (section 5 question 16 of
+/// [PHASE5-LAND-ESTATES-GROUPS.md](../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+/// decided 10 December 2026). The section present: the handler name decides
+/// (74–77) and a name that is not `"EstateModule"` returns before the `Port`
+/// and `Token` reads, so a disabled section is not validated here either —
+/// the same shape [`remote_admin_settings`] gives a disabled `[RemoteAdmin]`.
+/// Nini's `GetString` answers the stored value for a key that is present but
+/// empty and the default for one that is absent (measured on the pin's own
+/// Nini 0.9.2.16), so an empty `EstateCommunicationsHandler` names no module
+/// and turns the handler off, and an empty `Token` is `Some("")`.
+fn estates_config(server: &Config) -> Result<EstatesSettings, RegionConfigError> {
+    let name = server
+        .get("Estates", "EstateCommunicationsHandler")
+        .unwrap_or(crate::estate::ESTATE_MODULE_NAME);
+    if name != crate::estate::ESTATE_MODULE_NAME {
+        return Ok(EstatesSettings {
+            enabled: false,
+            port: 0,
+            token: None,
+        });
+    }
+    // The pin's read order (79, 81); `GetInt` throws on any text that is not
+    // a signed 32-bit integer — an empty value included (measured) — which
+    // stops startup here as [`RegionConfigError`], as it does the pin's
+    // `Initialise`.
+    let port = match server.get("Estates", "Port") {
+        None => 0,
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value("Estates", "Port", "expected a signed 32-bit integer"))?,
+    };
+    let token = server.get("Estates", "Token").map(str::to_owned);
+    Ok(EstatesSettings {
+        enabled: true,
+        port,
+        token,
+    })
 }
 
 /// Nini `GetInt` over `[Economy]`: absent keeps `default`; the pin's
