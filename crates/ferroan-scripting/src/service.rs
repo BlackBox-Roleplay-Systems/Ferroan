@@ -694,7 +694,7 @@ fn four_arg_targeted(
         );
         return EMAIL_SLEEP_MS;
     }
-    // `llEmail(address, subject, message)` (21655), whose own `finally` has
+    // `llEmail(address, subject, message)` (21657), whose own `finally` has
     // already added the first 20000 (15446-15449). The four-argument form
     // resolves no rule either, so this is its one ask.
     if let Some(facts) = asked(ask, host) {
@@ -1000,6 +1000,16 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone()
+        }
+
+        /// The account email every lookup of this door answers with, so the
+        /// replay can hold a targeted send's address to what the door gave
+        /// instead of to the recording's (the two harnesses answer the account
+        /// with different addresses).
+        fn account_answer(&self) -> Vec<u8> {
+            self.account
+                .clone()
+                .unwrap_or_else(|| panic!("the send door holds no account answer"))
         }
     }
 
@@ -1880,11 +1890,11 @@ mod tests {
         assert_eq!(
             outcome.delay_ms,
             EMAIL_SLEEP_MS * 2,
-            "TB173: the inner finally added 20000 and the outer adds 20000 (21655, 21664)"
+            "TB173: the inner finally added 20000 and the outer adds 20000 (21657, 21664)"
         );
         let sends = door.taken();
         assert_eq!(sends.len(), 1, "one send, as llEmail makes");
-        assert_eq!(sends[0].address, b"external@example.invalid", "21655");
+        assert_eq!(sends[0].address, b"external@example.invalid", "21657");
         assert_eq!(
             sends[0].owner_id, door.host.owner,
             "llEmail's own owner, m_host.OwnerID (15440), not parent.OwnerID"
@@ -1965,8 +1975,9 @@ mod tests {
     // the arrangement the recipient rules read, and the lines the script said.
     // This replays each section through the bodies above with the arrangement the
     // section itself records, and matches the two numbers the row is about — the
-    // wake and the send count — beside the owner the send was charged to and the
-    // absence of an event.
+    // wake and the send count — beside the owner the send was charged to, the
+    // three texts each recorded send carries decoded from the recording's own
+    // hex, and the absence of an event.
     //
     // What it does **not** replay is the scene side of the nine facts. The
     // recording's `owner`, `root-creator`, `item-creator` and `group` lines are
@@ -2049,6 +2060,50 @@ mod tests {
             .iter()
             .find_map(|line| line.strip_prefix(key))
             .map(str::trim)
+    }
+
+    /// One recorded `send` line's fields, as (key, value) pairs in the order the
+    /// oracle wrote them: `object`, `owner`, `address`, `subject`, `body`
+    /// (`tools/script-oracle/Sets/EmailSends.cs` 493-497). No field carries a
+    /// space — a UUID, a hex text or `(empty)` — so the line is key and value
+    /// alternating, and a line that ends with a key is a recording this test
+    /// cannot read.
+    fn recorded_send_fields(line: &str) -> Vec<(&str, &str)> {
+        let mut words = line.split(' ').filter(|word| !word.is_empty());
+        let mut out: Vec<(&str, &str)> = Vec::new();
+        while let Some(key) = words.next() {
+            let value = words.next().unwrap_or_else(|| {
+                panic!("the recorded send line ends with a key and no value: {line}")
+            });
+            out.push((key, value));
+        }
+        out
+    }
+
+    /// Decode one recorded text: `TextOf` is the hex of the UTF-8 bytes of the
+    /// pin's argument, or `(empty)` for an empty one
+    /// (`tools/script-oracle/Sets/ServiceEmail.cs` 498-499). The recording is
+    /// this row's fixture, so a value that is not hex fails the test here
+    /// rather than decoding to something wrong.
+    fn decode_recorded_text(section: &str, what: &str, value: &str) -> Vec<u8> {
+        if value == "(empty)" {
+            return Vec::new();
+        }
+        assert!(
+            value.len() % 2 == 0 && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "section {section}: the recorded {what} is not hex: {value}"
+        );
+        let mut out = Vec::with_capacity(value.len() / 2);
+        for pair in value.as_bytes().chunks(2) {
+            let digits = std::str::from_utf8(pair).unwrap_or_else(|error| {
+                panic!("section {section}: the recorded {what} is not UTF-8: {value}: {error}")
+            });
+            let byte = u8::from_str_radix(digits, 16).unwrap_or_else(|error| {
+                panic!("section {section}: the recorded {what} is not hex: {value}: {error}")
+            });
+            out.push(byte);
+        }
+        out
     }
 
     /// The scripts behind the `email-sends.lsl` markers, each with its body.
@@ -2270,25 +2325,73 @@ mod tests {
             );
             let taken = door.taken();
             assert_eq!(taken.len(), sends, "section {name}: the sends");
+            // Whether this section's address is the script's own: `llEmail`
+            // takes it as its first argument and passes it on unchanged
+            // (15432-15440), and the four-argument form hands it to `llEmail`
+            // (21657), so the recording's address is the literal the script
+            // wrote and both sides hold the same bytes. The three-argument
+            // form's address is the recipient's account email (21599-21602):
+            // the oracle's account stub answers `target@example.invalid`
+            // (`EmailSends.cs` 226) and Ferroan's door answers its own, so
+            // the two differ by harness and not by behaviour.
+            let script_address = name.starts_with("email-") || name.starts_with("targeted4-");
             for (index, sent) in taken.iter().enumerate() {
                 let recorded = send_field(lines, &format!("send {index} ")).unwrap_or_else(|| {
                     panic!("section {name} records {sends} sends and no line {index}")
                 });
                 // The owner is the one the section's own arrangement line names,
-                // so a body that charged the send to another key fails. The
-                // address is not matched: for the targeted forms it is the
-                // account's email, which the pin's account service answers with
-                // and Ferroan's door answers with its own, so the two differ by
-                // harness and not by behaviour — what the recipient rule decides
-                // is that there is a send at all, and `sends` above is that.
+                // so a body that charged the send to another key fails.
                 assert!(
                     recorded.contains(&format!("owner {owner}")),
                     "section {name}: send {index} was charged to another owner: {recorded}"
                 );
-                assert!(
-                    !sent.address.is_empty(),
-                    "section {name}: send {index} had no address"
+                // The recording's own three texts: the pin passed these five
+                // arguments to `SendEmail` (15440, 21602) and the oracle
+                // recorded them at the module (`EmailSends.cs` 123-127 and
+                // 493-497), so decoding the hex and matching it against what
+                // the body sent is a comparison against the pin. A body that
+                // swapped the subject and the message, dropped either, or sent
+                // a text the script did not write fails here.
+                let fields = recorded_send_fields(recorded);
+                let recorded_text = |key: &str| -> Vec<u8> {
+                    let value = fields
+                        .iter()
+                        .find(|(field, _)| *field == key)
+                        .map(|(_, value)| *value)
+                        .unwrap_or_else(|| panic!("section {name}: send {index} records no {key}"));
+                    decode_recorded_text(name, key, value)
+                };
+                assert_eq!(
+                    sent.subject,
+                    recorded_text("subject"),
+                    "section {name}: send {index} carried a subject the recording does not hold"
                 );
+                assert_eq!(
+                    sent.body,
+                    recorded_text("body"),
+                    "section {name}: send {index} carried a body the recording does not hold"
+                );
+                if script_address {
+                    assert_eq!(
+                        sent.address,
+                        recorded_text("address"),
+                        "section {name}: send {index} carried an address the recording does not hold"
+                    );
+                } else {
+                    // The targeted form's address is the recipient's account
+                    // email and is not matched against the recording: the two
+                    // harnesses answer the account with different addresses,
+                    // as the comment above the loop names. What is matched
+                    // instead is that the send carries the account answer the
+                    // door's lookup gave — the pin's third argument
+                    // (21602 `account.Email`) — so a body that rewrote it, or
+                    // sent an empty one, fails here.
+                    assert_eq!(
+                        sent.address,
+                        door.account_answer(),
+                        "section {name}: send {index} did not carry the account's answer"
+                    );
+                }
             }
             // The three lines below are the recording's own and not
             // observations of Ferroan, and they are held so that a recording
@@ -2296,8 +2399,8 @@ mod tests {
             // zero, or a state other than `Sleeping` fails here. What this side
             // reproduces of the same three facts is above: the wake, the
             // recipient the rule asked for, the send count, the owner each send
-            // was charged to, and the two `is_none()` checks.
-            // [`SENDS_NOT_REPLAYED`] is the accounting.
+            // was charged to, the three texts each send carries, and the two
+            // `is_none()` checks. [`SENDS_NOT_REPLAYED`] is the accounting.
             let said: Vec<&str> = lines
                 .iter()
                 .filter_map(|line| line.strip_prefix("said "))
