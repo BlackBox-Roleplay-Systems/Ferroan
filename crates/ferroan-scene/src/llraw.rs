@@ -47,11 +47,20 @@
 //! square from the file length: the integer cell count's square root, truncated
 //! to a multiple of 256 and raised to 256 when smaller, read with the file's
 //! first row landing in the channel's last. [`load_llraw`] is that guess and
-//! read. A file shorter than the square its length implies runs out of stream,
-//! where the pin's `BinaryReader` throws `EndOfStreamException`; a square
-//! trimmed above 4096 reports [`terrain.edge`](../../../docs/limits/terrain.edge.md)
-//! and is refused here, as the RAW32 square is (Q401), while the pin allocates
-//! it. The channel's own rules leave no trace on a load: a product of bytes is
+//! read. A file shorter than the square its length implies runs out of stream
+//! inside the read, and which call runs out decides the answer: at a cell's
+//! `ReadByte` (172) the pin's `BinaryReader` throws `EndOfStreamException`, and
+//! at the last cell's `ReadBytes(11)` (173) it does not, because that call
+//! answers the bytes a stream has instead. The eleven lengths one to eleven
+//! bytes under the full square are the second kind — the last cell's two height
+//! bytes are still in range, its skip short-reads, and the pin answers a
+//! complete 256×256 channel, the bytes the stream ran out of being skip bytes
+//! that carry no height. `skip` short-reads the same way, as `raw32`'s does,
+//! and the recording pins both ends of that window and the first refusing
+//! length below it. A square trimmed above 4096 reports
+//! [`terrain.edge`](../../../docs/limits/terrain.edge.md) and is refused here,
+//! as the RAW32 square is (Q401), while the pin allocates it.
+//! The channel's own rules leave no trace on a load: a product of bytes is
 //! never NaN or infinity, so the setter drops nothing (152-153), and the data
 //! setter's equal-cell skip leaves the +0 a zero height lands on as +0.
 //!
@@ -123,9 +132,12 @@ pub fn is_llraw_name(filename: &str) -> bool {
 /// [`terrain.edge`](../../../docs/limits/terrain.edge.md) and returns
 /// [`TerrainError::Edge`] before the cell buffer is allocated; the pin allocates
 /// that square. A length whose square root will not cast to an `int` is
-/// [`TerrainError::Llraw`], as the RAW32 guard is. A file shorter than the
-/// square it implies is [`TerrainError::Llraw`] where the pin's `BinaryReader`
-/// throws `EndOfStreamException`; the recording names the pin's exception.
+/// [`TerrainError::Llraw`], as the RAW32 guard is. A file that runs out of
+/// stream at a cell's `ReadByte` is [`TerrainError::Llraw`] where the pin's
+/// `BinaryReader` throws `EndOfStreamException`, and the recording names the
+/// pin's exception. Every length under the full square runs out of stream
+/// except the eleven one to eleven bytes under it: there the last cell's
+/// `ReadBytes(11)` short-reads and both sides answer a complete channel.
 pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     let edge = trimmed_edge(bytes.len())?;
     let side = usize::try_from(edge).map_err(|_| TerrainError::Llraw)?;
@@ -140,7 +152,7 @@ pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
             // no rounding anywhere.
             let whole = read_byte(bytes, &mut pos)?;
             let part = read_byte(bytes, &mut pos)?;
-            skip(bytes, &mut pos, CELL - 2)?;
+            skip(bytes, &mut pos, CELL - 2);
             let value = f32::from(whole) * (f32::from(part) / DIVISOR);
             // The file's first row lands in the channel's last (172): the
             // row is `edge - 1 - y`, and `y * edge + x` is the order
@@ -305,17 +317,18 @@ fn read_byte(bytes: &[u8], pos: &mut usize) -> Result<u8, TerrainError> {
     Ok(byte)
 }
 
-/// The eleven skipped bytes, the pin's `ReadBytes(11)`, which throws at the end
-/// of the stream. A well-formed square always holds them (the read consumed
-/// `trimmed * trimmed * 13` bytes and `trimmed * trimmed <= len / 13`); the
-/// check stands for a length the trim guard did not see.
-fn skip(bytes: &[u8], pos: &mut usize, count: usize) -> Result<(), TerrainError> {
-    let end = pos.checked_add(count).ok_or(TerrainError::Llraw)?;
-    if end > bytes.len() {
-        return Err(TerrainError::Llraw);
-    }
-    *pos = end;
-    Ok(())
+/// The eleven skipped bytes, the pin's `ReadBytes(11)` (173), which answers the
+/// bytes a stream has instead of throwing at the end: at the lengths one to
+/// eleven bytes under the full square the last cell's skip short-reads and the
+/// pin still answers a complete 256×256 channel, the bytes the stream runs out
+/// of being skip bytes that carry no height. A well-formed square always holds
+/// all eleven (the read consumed `trimmed * trimmed * 13` bytes and
+/// `trimmed * trimmed <= len / 13`), so the short-read stands for the lengths
+/// the trim guard does not refuse. `raw32::skip` is the same shape, for the
+/// same reason.
+fn skip(bytes: &[u8], pos: &mut usize, count: usize) {
+    let room = bytes.len().saturating_sub(*pos);
+    *pos += count.min(room);
 }
 
 #[cfg(test)]
@@ -609,6 +622,73 @@ mod tests {
         let err = load_llraw(&input("empty.raw")).unwrap_err();
         assert!(matches!(err, TerrainError::Llraw));
         let line = recorded(&cases(), "load empty ").join(" ");
+        assert!(
+            line.contains("EndOfStreamException"),
+            "the recording does not name the pin's exception: {line}"
+        );
+    }
+
+    /// The short-read window the pin's `ReadBytes(11)` (173) leaves: a body one
+    /// to eleven bytes under the full square still answers a complete
+    /// 256×256 channel, because the bytes the stream runs out of are the last
+    /// cell's skip bytes and carry no height. The oracle derives both ends of
+    /// the window from the committed body in both modes and records each
+    /// derived input's own length and SHA-256 beside the committed inputs'
+    /// lines, so the window is pinned by the recording and not by the
+    /// arithmetic here: `cut1` is the top, where ten of the eleven skip bytes
+    /// remain, and `cut11` the bottom, where none do.
+    #[test]
+    fn the_missing_skip_bytes_short_read_as_the_pins_does() {
+        let cases = cases();
+        let body = input("body.raw");
+        let whole = recorded(&cases, "load body ")[4].to_owned();
+        for (name, missing) in [("cut1", 1usize), ("cut11", 11)] {
+            let derived = recorded(&cases, &format!("{name} "));
+            assert_eq!(
+                derived[1],
+                (body.len() - missing).to_string(),
+                "{name} is not the body less {missing} bytes"
+            );
+            let cut = body[..body.len() - missing].to_vec();
+            assert_eq!(
+                derived[2],
+                sha256_hex(&cut),
+                "{name} is not the recorded bytes"
+            );
+
+            let map = load_llraw(&cut).unwrap();
+            let line = recorded(&cases, &format!("load {name} "));
+            assert_eq!(
+                line[3], "256x256",
+                "{name} is not the complete channel the pin answered"
+            );
+            assert_eq!(
+                channel_digest(&map),
+                line[4],
+                "{name} is not the channel the pin answered"
+            );
+            assert_recorded_cells(&map, &cells_after(&line));
+            // What the window claims: the bytes the stream ran out of are skip
+            // bytes, so the channel is the body's own and not a short read's.
+            assert_eq!(line[4], whole, "{name} is not the body's own channel");
+        }
+    }
+
+    /// One byte below the window the last cell's second `ReadByte` (172) is
+    /// past the end and the pin throws, which is the refusal `short.raw` and
+    /// `empty.raw` already record. The window belongs to `ReadBytes` and not to
+    /// `ReadByte`, and this is the length where this loader's refusal starts.
+    #[test]
+    fn one_byte_below_the_window_the_pins_read_byte_throws() {
+        let cases = cases();
+        let body = input("body.raw");
+        let derived = recorded(&cases, "cut12 ");
+        assert_eq!(derived[1], (body.len() - 12).to_string());
+        let cut = body[..body.len() - 12].to_vec();
+        assert_eq!(derived[2], sha256_hex(&cut));
+        let err = load_llraw(&cut).unwrap_err();
+        assert!(matches!(err, TerrainError::Llraw));
+        let line = recorded(&cases, "load cut12 ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),
             "the recording does not name the pin's exception: {line}"
