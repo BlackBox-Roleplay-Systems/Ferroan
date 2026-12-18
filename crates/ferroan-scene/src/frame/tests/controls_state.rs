@@ -59,6 +59,10 @@ const REFUSAL_SHOUT: &str = "Script error: llTakeControls: PERMISSION_TAKE_CONTR
 /// `AGENT_CONTROL_AT_POS` (1 << 0) maps onto unchanged.
 const CONTROL_FWD: u32 = 1;
 
+/// `ScriptControlled.CONTROL_RIGHT` (52), 8 — the word the pass-on cases take,
+/// distinct from `CONTROL_FWD` so a re-take's replacement is observable.
+const CONTROL_RIGHT: u32 = 8;
+
 fn part_uuid() -> Uuid {
     Uuid::from_u128(CTRL_PART)
 }
@@ -804,4 +808,131 @@ fn a_region_script_reads_the_key_and_releases_the_controls() {
     let (granter, mask) = ctrl_grant(&frame);
     assert_eq!(mask, 0, "the release ended the take-controls bit");
     assert_eq!(granter, Uuid::nil(), "the granter goes zero with the mask");
+}
+
+/// The row's oracle spec names the pass-on case, and every frame take above
+/// drives `pass_on = 0`, so the third `SendTakeControls` packet's
+/// `pass_to_agent` flag — `pass_on == 1` (`ScenePresence.cs` 6510) — and the
+/// `pass_on 1, accept 1` leg that clears the whole ignore word (6487) would go
+/// unobserved through the frame. This re-takes a live item with
+/// `pass_on = 1, accept = 1` and asserts the ignore word is cleared, the
+/// registration carries the event word with no ignore, and the third packet
+/// carries `pass_to_agent`. A third packet written with the wrong comparison —
+/// always false, say — goes red here where the `pass_on = 0` cases stay green.
+#[test]
+fn a_pass_on_with_accept_take_clears_the_ignore_word_and_marks_the_third_packet() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    // An accept 0 / pass_on 0 take first, so the ignore word holds FORWARD and
+    // the pass-on-with-accept leg's clearing of the whole word is observable.
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 0, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        CONTROL_FWD
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // The pass_on 1 / accept 1 re-take of the same item (6485-6490).
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_RIGHT as i32, 1, 1],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a pass-on take answers nothing, got {answer:?}"
+    );
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.ignored_controls, 0,
+        "the pass_on 1 / accept 1 leg clears the whole ignore word (6487)"
+    );
+    assert_eq!(
+        state.registrations,
+        vec![(item_uuid(), 0, CONTROL_RIGHT)],
+        "the re-take left the event word at RIGHT with no ignore (6488-6489)"
+    );
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets.last(),
+        Some(&(true, CONTROL_RIGHT, true)),
+        "the third packet carries pass_to_agent for pass_on 1 (6510), got {packets:?}"
+    );
+}
+
+/// The `pass_on 1, accept 0` re-take over a live registration — the removal leg
+/// (6495-6503), which the `pass_on = 0` cases never reach. It releases the
+/// registration, clears those bits from the ignore word, and still marks the
+/// third packet's `pass_to_agent`.
+#[test]
+fn a_pass_on_without_accept_retake_releases_the_live_registration() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    // A granted take with accept 1 / pass_on 0 leaves a live registration and
+    // an ignore word holding FORWARD.
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        !ctrl_state(&frame, agent)
+            .expect("the state")
+            .registrations
+            .is_empty(),
+        "the granted take registered the item"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // The pass_on 1 / accept 0 re-take of the same item releases it.
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 0, 1],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert!(
+        state.registrations.is_empty(),
+        "the pass_on 1 / accept 0 re-take released the live registration (6498-6501)"
+    );
+    assert_eq!(
+        state.ignored_controls, 0,
+        "the release leg cleared FORWARD from the ignore word (6497)"
+    );
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets.last(),
+        Some(&(true, CONTROL_FWD, true)),
+        "the release's third packet carries pass_to_agent for pass_on 1 (6510), got {packets:?}"
+    );
 }
