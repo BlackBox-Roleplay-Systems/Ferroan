@@ -115,14 +115,32 @@ pub const CONTROL_YAW_POS: u32 = 1 << 8;
 pub const CONTROL_YAW_NEG: u32 = 1 << 9;
 /// Left button down.
 pub const CONTROL_LBUTTON_DOWN: u32 = 1 << 28;
+/// Left button up (`ACFlags.AGENT_CONTROL_LBUTTON_UP`, 0x20000000): the
+/// release edge the control-event mapping resets over (`ScenePresence.cs`
+/// 6691, Q475).
+pub const CONTROL_LBUTTON_UP: u32 = 1 << 29;
+/// Middle/left-button-down pair bit: the right-button down (`ACFlags.
+/// AGENT_CONTROL_ML_LBUTTON_DOWN`, 0x40000000), the bit
+/// `ScriptControlled.CONTROL_ML_LBUTTON` (1073741824) sits on (Q475).
+pub const CONTROL_ML_LBUTTON_DOWN: u32 = 1 << 30;
+/// Right-button up (`ACFlags.AGENT_CONTROL_ML_LBUTTON_UP`, 0x80000000): the
+/// other release edge the mapping resets over (`ScenePresence.cs` 6691,
+/// Q475).
+pub const CONTROL_ML_LBUTTON_UP: u32 = 1 << 31;
 
-const NORM_MASK: u32 = CONTROL_AT_POS
+/// `ScenePresence.CONTROL_FLAG_NORM_MASK` (420-426 at Pin10, Q475): the six
+/// direction bits the control-event mapping rides over unchanged and
+/// `RemoveIgnoredControls` filters.
+pub(crate) const NORM_MASK: u32 = CONTROL_AT_POS
     | CONTROL_AT_NEG
     | CONTROL_LEFT_POS
     | CONTROL_LEFT_NEG
     | CONTROL_UP_POS
     | CONTROL_UP_NEG;
-const NUDGE_MASK: u32 = CONTROL_NUDGE_AT_POS
+/// `ScenePresence.CONTROL_FLAG_NUDGE_MASK` (427-433 at Pin10, Q475): the six
+/// nudge bits, which fold down by 19 onto the direction bits in both the
+/// control-event mapping and `RemoveIgnoredControls`.
+pub(crate) const NUDGE_MASK: u32 = CONTROL_NUDGE_AT_POS
     | CONTROL_NUDGE_AT_NEG
     | CONTROL_NUDGE_LEFT_POS
     | CONTROL_NUDGE_LEFT_NEG
