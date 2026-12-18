@@ -165,6 +165,31 @@ fn inner(writing: bool) -> Result<(), String> {
         )?);
     }
 
+    // The preset's class is cross-checked against the encoder preset that wrote
+    // it, which comes from the C# side and not from `pnj2k`: D-Q140 reserves
+    // exactness for a lossless stream, so a decoder reading a reversible
+    // transform as irreversible would have to fail here rather than score that
+    // stream under the tolerance. The stock textures have no encoder name to
+    // check against; their class is pinned by the fixture's own `lossless`
+    // column, so a decoder change fails `verify`, and the direction that risk
+    // runs in is the strict one — a lossy stream read as lossless has to match
+    // on every sample, which cannot pass.
+    for row in rows.iter().filter(|row| row.set == "preset") {
+        let named_lossless = row.name == "lossless";
+        if row.lossless != named_lossless {
+            return Err(format!(
+                "the {} preset probes as {}, but the encoder preset that wrote it is {}",
+                row.name,
+                if row.lossless {
+                    "the reversible 5/3 transform"
+                } else {
+                    "the irreversible 9/7 transform"
+                },
+                if named_lossless { "lossless" } else { "lossy" }
+            ));
+        }
+    }
+
     let textures = stock_dir(&reference)?;
     let mut args = vec!["decode".to_owned(), stock.display().to_string()];
     args.extend(textures.iter().map(|path| path.display().to_string()));
@@ -177,6 +202,25 @@ fn inner(writing: bool) -> Result<(), String> {
             &read_bounded(path)?,
             &stock.join(format!("{name}.cs.rgba.hex")),
         )?);
+    }
+
+    // The row closes on full pixel planes from the compressed bytes, so a decode
+    // that did not reach complete is not a measurement of the plane at all:
+    // refuse the run rather than record it, however the samples it did produce
+    // compared. Every stream in the recorded set reaches complete; the count
+    // stays in the fixture as the record of that.
+    let incomplete: Vec<&str> = rows
+        .iter()
+        .filter(|row| !row.reach_complete)
+        .map(|row| row.name.as_str())
+        .collect();
+    if !incomplete.is_empty() {
+        return Err(format!(
+            "{} of {} streams did not decode to a complete reach, so their planes are not the full planes the row asks for: {}",
+            incomplete.len(),
+            rows.len(),
+            incomplete.join(", ")
+        ));
     }
 
     // The rule first: a measurement the decision does not cover is a failure,
