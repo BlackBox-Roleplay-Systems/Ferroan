@@ -824,6 +824,50 @@ fn the_prefixed_children_take_no_case() {
     );
 }
 
+/// The inner switch takes a name, and a text child's name is `#text`, which no
+/// case carries — so the pin's loop skips it, whitespace or not
+/// (`XMRInstCtor.cs` 962-1046, the `switch (evt.Name)` at 971 with its two
+/// cases and no default). Every fixture document's own newlines inside an
+/// `<event>` are the whitespace half of that skip, and the prefixed-children
+/// case above is the element half; the content half had no case at all, which
+/// the briefed self-review's check 4 finding named and the battery's
+/// content-text refusal confirmed by surviving all twelve tests. A reader that
+/// refused a content text child here would match every document the row's
+/// fixtures carry and diverge from the pin, so this is the case that tells the
+/// two apart.
+#[test]
+fn the_event_takes_no_case_for_a_text_child() {
+    let (globals, names) = tables();
+    let document = STOPPED_DOC.replace(
+        "<event event=\"touch_start\">",
+        "<event event=\"touch_start\">stray text",
+    );
+    assert_ne!(
+        document, STOPPED_DOC,
+        "the substitution's target must be the document's own"
+    );
+    let plan = plan_document(document.as_bytes(), &globals, &names)
+        .expect("the content text child takes no case, as the pin's switch skips it");
+    let first = &plan.queue[0];
+    assert_eq!(first.name, "touch_start");
+    assert_eq!(
+        first.params.len(),
+        1,
+        "the text child displaced the parameter the switch still reads"
+    );
+    assert_eq!(first.params[0].value, ParamValue::Integer(3));
+    assert_eq!(
+        first.detect.len(),
+        2,
+        "the text child displaced the records the switch still reads"
+    );
+    assert_eq!(
+        plan.queue.len(),
+        5,
+        "the queue keeps its five events and their order"
+    );
+}
+
 /// The pin's arms at the degradation shapes the recording does not carry:
 /// the guarded block's per-block guard — an absent attribute abandons itself
 /// and every later one in the block's order, and the record is still added —
