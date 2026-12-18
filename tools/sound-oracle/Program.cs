@@ -23,6 +23,7 @@
 //   cargo xtask sound verify     rebuilds it and requires the same bytes
 
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -107,6 +108,11 @@ static class Program
         document["gain_scale"] = GainScale();
         document["max_distance"] = MaxDistance();
         document["sound_trigger_packet"] = Packets();
+        document["sound_flags"] = SoundFlags();
+        document["volume_clamp"] = VolumeClamp();
+        document["gain_change_packet"] = GainChangePackets();
+        document["attachment_points"] = AttachmentPoints();
+        document["utils_clamp_overloads"] = UtilsClampOverloads();
         return document;
     }
 
@@ -507,5 +513,408 @@ static class Program
             ["zerocoded"] = packet.Header.Zerocoded,
             ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
         };
+    }
+
+    // -----------------------------------------------------------------------
+    // Q612 — P5.73, Loop sound and gain change
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The bits of a <c>double</c>, in sixteen lowercase hex digits. The
+    /// clamps below answer values a decimal would round: a NaN keeps its
+    /// payload and a subnormal keeps its exponent, so the pattern is the
+    /// answer.
+    /// </summary>
+    static string Bits64(double value) =>
+        BitConverter.DoubleToInt64Bits(value).ToString("x16", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// <c>SoundModule.SoundFlags</c> (<c>SoundModule.cs</c> 46–56), the eight
+    /// names the pin's own enum carries and its underlying type.
+    /// <c>LoopSound</c> 329–336 writes <c>LOOP</c>, <c>SYNC_MASTER</c>,
+    /// <c>SYNC_SLAVE</c> and <c>QUEUE</c>; <c>SendSound</c> 389–395 writes
+    /// <c>SYNC_MASTER</c> and <c>SYNC_SLAVE</c>; <c>STOP</c> is
+    /// <c>StopSound</c>'s, P5.73a. Recording the whole enum is what lets the
+    /// Rust side check the four it writes and the three it does not against
+    /// the same document.
+    /// </summary>
+    static JsonObject SoundFlags()
+    {
+        var document = new JsonObject
+        {
+            ["underlying_type"] =
+                typeof(SoundModule.SoundFlags).GetEnumUnderlyingType().Name,
+        };
+        foreach (
+            (string name, SoundModule.SoundFlags value) in new (string, SoundModule.SoundFlags)[]
+            {
+                ("none", SoundModule.SoundFlags.NONE),
+                ("loop", SoundModule.SoundFlags.LOOP),
+                ("sync_master", SoundModule.SoundFlags.SYNC_MASTER),
+                ("sync_slave", SoundModule.SoundFlags.SYNC_SLAVE),
+                ("sync_pending", SoundModule.SoundFlags.SYNC_PENDING),
+                ("queue", SoundModule.SoundFlags.QUEUE),
+                ("stop", SoundModule.SoundFlags.STOP),
+                ("sync_mask", SoundModule.SoundFlags.SYNC_MASK),
+            }
+        )
+        {
+            document[name] = (byte) value;
+        }
+        // SYNC_MASK is SYNC_MASTER | SYNC_SLAVE | SYNC_PENDING (55), so the
+        // three bits it names are the ones above and not three more numbers.
+        if ((byte) SoundModule.SoundFlags.SYNC_MASK
+            != ((byte) SoundModule.SoundFlags.SYNC_MASTER
+                | (byte) SoundModule.SoundFlags.SYNC_SLAVE
+                | (byte) SoundModule.SoundFlags.SYNC_PENDING))
+        {
+            throw new InvalidOperationException("SYNC_MASK is not the three sync bits");
+        }
+        return document;
+    }
+
+    /// <summary>
+    /// <c>SendSound</c> 380 and 407: <c>volume = Utils.Clamp(volume, 0, 1);</c>.
+    ///
+    /// The symbol is <c>OpenMetaverse.Utils.Clamp(double, double, double)</c>
+    /// from the <c>using OpenMetaverse;</c> at <c>SoundModule.cs</c> 30 — not
+    /// <c>OpenSim.Framework.Util.Clamp&lt;T&gt;</c> at <c>Util.cs</c> 644–653,
+    /// which the same spelling almost suggests. The two disagree on a NaN,
+    /// because <c>Util.Clamp</c> orders with <c>CompareTo</c>, which puts NaN
+    /// below every value and so answers <c>min</c>, while the package the pin
+    /// calls answers <c>max</c>. Both are recorded for every case: the first is
+    /// what <c>SendSound</c> stores in the gain it sends, the second is the
+    /// port a reader of the call site is most likely to write.
+    ///
+    /// The program throws unless the two differ on at least one case, so the
+    /// section cannot record a pair that agrees everywhere and prove nothing.
+    /// Differing is counted by bit pattern: the negative zero is equal to zero
+    /// as a value and different in sign, and the count the Rust side reads has
+    /// to include it.
+    /// </summary>
+    static JsonObject VolumeClamp()
+    {
+        // Every value `llPlaySounds`'s volume argument can reach through a
+        // `double`: below the limit, at both limits, above it, a negative zero,
+        // the two infinities, a NaN, both extremes and the two subnormals, and
+        // the two neighbours of 1 that a `float` gain cannot hold.
+        double[] values =
+        [
+            -2.0, -1.0, -0.0, 0.0, 0.25, 0.5, 1.0, 1.5, 2.0,
+            double.NaN, double.PositiveInfinity, double.NegativeInfinity,
+            double.MaxValue, double.MinValue, 1e-300, -1e-300,
+            double.Epsilon, -double.Epsilon, 0.9999999999999999, 1.0000000000000002,
+        ];
+
+        var recorded = new JsonArray();
+        int differed = 0;
+        foreach (double value in values)
+        {
+            // The pin's own expression, with its own integer literals and the
+            // same `using OpenMetaverse;` in scope, so the overload resolves
+            // the way 380 resolves it.
+            double om = Utils.Clamp(value, 0, 1);
+            double util = Util.Clamp<double>(value, 0.0, 1.0);
+            // Counted by pattern, not by value. `-0.0 == 0.0` in C#, so a
+            // value comparison would call the negative-zero case an agreement
+            // and lose the one place the two clamps differ in sign; the Rust
+            // side compares patterns and reads this count, so the two must
+            // measure the same thing.
+            if (Bits64(om) != Bits64(util))
+            {
+                differed++;
+            }
+            recorded.Add(new JsonObject
+            {
+                ["value"] = value.ToString("R", CultureInfo.InvariantCulture),
+                ["value_bits"] = Bits64(value),
+                ["utils_bits"] = Bits64(om),
+                ["util_bits"] = Bits64(util),
+                ["utils"] = om.ToString("R", CultureInfo.InvariantCulture),
+                ["util"] = util.ToString("R", CultureInfo.InvariantCulture),
+            });
+        }
+        if (differed == 0)
+        {
+            throw new InvalidOperationException(
+                "OpenMetaverse.Utils.Clamp and OpenSim.Framework.Util.Clamp agree on "
+                    + "every case, so the recorded pair proves nothing about which one "
+                    + "SendSound 380 calls");
+        }
+        var document = new JsonObject
+        {
+            ["cases"] = recorded,
+            ["differ"] = differed,
+            ["limits"] = "0, 1",
+        };
+        return document;
+    }
+
+    /// <summary>
+    /// The <c>AttachedSoundGainChangePacket</c> <c>LLClientView</c>.
+    /// <c>SendAttachedSoundGainChange</c> (3341–3348) builds, filled with a
+    /// different object id and gain per case, encoded with <c>ToBytes</c>.
+    /// <c>payload_hex</c> is everything <c>ToBytes</c> writes after the
+    /// six-byte header: the message number and the block.
+    ///
+    /// <c>SendAttachedSoundGainChange</c> sets no header field, so the generated
+    /// packet's own defaults are the wire's, and the method clamps nothing:
+    /// <c>SceneObjectPart.AdjustSoundGain</c> (2209–2220) does, with its own two
+    /// <c>if</c>s, and a NaN survives them. The negative, negative-zero and NaN
+    /// cases are therefore recorded here even though a clamped caller cannot
+    /// produce them — the sender is what the row names, and a port that clamped
+    /// inside the sender would still match a recording that held only 0..1.
+    /// </summary>
+    static JsonArray GainChangePackets()
+    {
+        var cases = new JsonArray();
+        cases.Add(GainChangeCase(
+            "half",
+            new UUID("11111111-2222-3333-4444-555555555555"),
+            0.5f));
+        cases.Add(GainChangeCase(
+            "one",
+            new UUID("deadbeef-dead-beef-dead-beefdeadbeef"),
+            1.0f));
+        cases.Add(GainChangeCase(
+            "zero",
+            new UUID("00000000-0000-0000-0000-000000000001"),
+            0.0f));
+        // The four the sender itself does not refuse. `float.MaxValue` is the
+        // largest finite gain the sender writes into the block as it stands,
+        // and no caller reaches it: 2211–2212 clamps every `double` above 1 —
+        // every one above the float range included — to 1 before 2218's
+        // narrowing, and that cast answers Infinity, not saturation, for a
+        // `double` above the range. The NaN is what `AdjustSoundGain`'s two
+        // `if`s let through at 2211–2214, and the negative zero is what the
+        // `< 0` at 2213 lets stand with its sign, which 2218's narrowing
+        // carries into the block: `80000000` and `00000000` are two different
+        // datagrams.
+        cases.Add(GainChangeCase(
+            "max-float",
+            new UUID("00000000-0000-0000-0000-000000000002"),
+            float.MaxValue));
+        cases.Add(GainChangeCase(
+            "negative",
+            new UUID("00000000-0000-0000-0000-000000000003"),
+            -0.25f));
+        cases.Add(GainChangeCase(
+            "nan",
+            new UUID("00000000-0000-0000-0000-000000000004"),
+            float.NaN));
+        cases.Add(GainChangeCase(
+            "neg-zero",
+            new UUID("00000000-0000-0000-0000-000000000005"),
+            -0.0f));
+        return cases;
+    }
+
+    static JsonObject GainChangeCase(string name, UUID objectId, float gain)
+    {
+        var packet = new AttachedSoundGainChangePacket();
+        packet.Header.Sequence = 1;
+        packet.DataBlock.ObjectID = objectId;
+        packet.DataBlock.Gain = gain;
+
+        byte[] bytes = packet.ToBytes();
+        // The header is six bytes. This packet is a Medium message, and a
+        // Medium message number is two bytes: the `FF` that tells a viewer a
+        // High number does not follow, then the number itself, 14. The block is
+        // a 16-byte UUID and a 4-byte float, so the datagram is 6 + 2 + 20 = 28
+        // bytes. A High message such as `SoundTrigger` omits the `FF` and is
+        // one byte shorter for the same block.
+        const int header = 6;
+        const int number = 2;
+        if (bytes.Length != header + number + packet.DataBlock.Length)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected datagram length " + bytes.Length
+                + ", expected " + (header + number + packet.DataBlock.Length));
+        }
+        if (bytes[header] != 0xFF || bytes[header + 1] != 14)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected message number "
+                + bytes[header].ToString("X2") + " " + bytes[header + 1].ToString("X2"));
+        }
+        var payload = new byte[bytes.Length - header];
+        Array.Copy(bytes, header, payload, 0, payload.Length);
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["object_id"] = objectId.ToString(),
+            ["gain"] = gain.ToString("R", CultureInfo.InvariantCulture),
+            ["gain_bits"] = Bits(gain),
+            ["length"] = bytes.Length,
+            ["flags"] = bytes[0],
+            ["reliable"] = packet.Header.Reliable,
+            ["zerocoded"] = packet.Header.Zerocoded,
+            ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
+        };
+    }
+
+    /// <summary>
+    /// <c>OpenMetaverse.AttachmentPoint</c>, the enum
+    /// <c>SceneObjectGroup.HasPrivateAttachmentPoint</c> (467–474) orders
+    /// against: the private range runs <c>HUDCenter2</c> through
+    /// <c>HUDBottomRight</c>, and Q612's F9 records that range as the private
+    /// half of the attachment full-update divergence — the pin's
+    /// <c>SendAttachmentUpdate</c> sends a private attachment's full update to
+    /// its wearer alone. The whole enum is recorded by name - all 58 names,
+    /// the package's two alias pairs (Root/Center, HindRightFoot/LastValid)
+    /// included, because <c>GetValues</c> would collapse them - with its
+    /// underlying type, so the Rust side reads the range, and the point 4
+    /// (<c>RightShoulder</c>) the F9 frame test marks with, from the same
+    /// document instead of restating either. The program throws unless the
+    /// range is non-empty, so the section cannot record a "private" set that
+    /// excludes everything.
+    /// </summary>
+    static JsonObject AttachmentPoints()
+    {
+        var type = typeof(OpenMetaverse.AttachmentPoint);
+        var points = new JsonObject();
+        // By name, not by value: GetValues collapses the package's two alias
+        // pairs (Root and Center at 40, HindRightFoot and LastValid at 55),
+        // and the record is the whole enum - every name the package ships,
+        // the aliases in it visible as the aliases they are.
+        foreach (string name in Enum.GetNames(type))
+        {
+            points[name] = (byte) (OpenMetaverse.AttachmentPoint) Enum.Parse(type, name);
+        }
+        byte from = (byte) OpenMetaverse.AttachmentPoint.HUDCenter2;
+        byte to = (byte) OpenMetaverse.AttachmentPoint.HUDBottomRight;
+        if (from > to)
+        {
+            throw new InvalidOperationException(
+                "HUDCenter2 is above HUDBottomRight, so the private range is empty");
+        }
+        return new JsonObject
+        {
+            ["underlying_type"] = type.GetEnumUnderlyingType().Name,
+            ["points"] = points,
+            ["private_from"] = from,
+            ["private_to"] = to,
+        };
+    }
+
+    /// <summary>
+    /// The <c>OpenMetaverse.Utils.Clamp</c> overload list behind
+    /// <c>SendSound</c> 380 and 407's spelling, and the assembly that carries
+    /// it. Q612's F1 records that the symbol resolves to this package and not
+    /// to <c>OpenSim.Framework.Util.Clamp&lt;T&gt;</c>; <c>volume_clamp</c>
+    /// records the two clamps' differing answers, and this section records the
+    /// identity half the resolution claim rests on: the assembly's full name,
+    /// the three overloads with their parameter and return types, the pin's
+    /// own argument type reflected off the built <c>SoundModule</c> (both
+    /// <c>SendSound</c> overloads take a <c>double volume</c>, so the probe's
+    /// spellings are the pin's and not this file's), and the probe below —
+    /// those spellings, a <c>double</c> against two <c>int</c> literals —
+    /// whose runtime return type says which overload bound: <c>Double</c>,
+    /// where the <c>Single</c> and <c>Int32</c> overloads answer <c>Float</c>
+    /// and <c>Int32</c>. The probe is declared with <c>var</c> on purpose: a
+    /// variable declared <c>double</c> answers <c>Double</c> whatever bound,
+    /// and the measurement would be the declaration. The program throws unless
+    /// exactly three overloads exist, both volume parameters are <c>Double</c>
+    /// and the probe binds the <c>Double</c> one, so the section cannot record
+    /// a package that changed under the claim.
+    /// </summary>
+    static JsonObject UtilsClampOverloads()
+    {
+        var collected = new List<(string signature, JsonObject json)>();
+        foreach (
+            MethodInfo method
+            in typeof(Utils).GetMethods(BindingFlags.Public | BindingFlags.Static)
+        )
+        {
+            if (method.Name != "Clamp")
+            {
+                continue;
+            }
+            string[] names = Array.ConvertAll(method.GetParameters(), p => p.ParameterType.Name);
+            var parameters = new JsonArray();
+            foreach (string name in names)
+            {
+                parameters.Add(name);
+            }
+            collected.Add((
+                string.Join(",", names) + "->" + method.ReturnType.Name,
+                new JsonObject
+                {
+                    ["parameters"] = parameters,
+                    ["returns"] = method.ReturnType.Name,
+                }
+            ));
+        }
+        // GetMethods' order is not guaranteed, and verify compares bytes.
+        collected.Sort((a, b) => string.CompareOrdinal(a.signature, b.signature));
+        var overloads = new JsonArray();
+        foreach (var entry in collected)
+        {
+            overloads.Add(entry.json);
+        }
+        // 380's and 407's own argument, off the built module: both SendSound
+        // overloads declare a double volume, so the spellings the probe uses
+        // are the pin's parameter type against the two int literals 380 and
+        // 407 write, and not this file's choice.
+        var volumes = new List<string>();
+        foreach (
+            MethodInfo send
+            in typeof(SoundModule).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+        )
+        {
+            if (send.Name != "SendSound")
+            {
+                continue;
+            }
+            foreach (ParameterInfo parameter in send.GetParameters())
+            {
+                if (parameter.Name == "volume")
+                {
+                    volumes.Add(parameter.ParameterType.Name);
+                }
+            }
+        }
+        volumes.Sort((a, b) => string.CompareOrdinal(a, b));
+        var volumeParameters = new JsonArray();
+        foreach (string name in volumes)
+        {
+            volumeParameters.Add(name);
+        }
+        // 380's and 407's own spellings: a double volume against two int
+        // literals. `var`, not `double`: a variable declared `double` reports
+        // `Double` whatever bound, and only the inferred type is the overload
+        // the compiler picked.
+        var bound = Utils.Clamp(0.5, 0, 1);
+        var document = new JsonObject
+        {
+            ["assembly"] = typeof(Utils).Assembly.FullName,
+            ["overloads"] = overloads,
+            ["send_sound_volume_parameters"] = volumeParameters,
+            ["probe_arguments"] = "0.5, 0, 1",
+            ["probe_returns"] = bound.GetType().Name,
+            ["probe_value"] = bound.ToString("R", CultureInfo.InvariantCulture),
+        };
+        if (overloads.Count != 3)
+        {
+            throw new InvalidOperationException(
+                "OpenMetaverse.Utils carries " + overloads.Count
+                + " Clamp overloads; F1 recorded three");
+        }
+        if (volumes.Count != 2 || volumes[0] != "Double" || volumes[1] != "Double")
+        {
+            throw new InvalidOperationException(
+                "the pin's SendSound carries " + volumes.Count
+                + " volume parameters (" + string.Join(",", volumes)
+                + "); 380 and 407 clamp a double"
+            );
+        }
+        if (bound.GetType().Name != "Double")
+        {
+            throw new InvalidOperationException(
+                "the probe bound " + bound.GetType().Name
+                + ", not the Double overload 380 resolves to");
+        }
+        return document;
     }
 }

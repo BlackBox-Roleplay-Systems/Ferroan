@@ -203,6 +203,13 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and zero-coded like the other task
     /// packets.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateCovenantInformation` (Q724): the `EstateCovenantReply` (204)
+    /// the (203) `EstateCovenantRequest` answers, built by
+    /// [`crate::region_info::RegionInfoModel::estate_covenant_reply`] from the
+    /// live model. C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
+    /// marks it `Unencoded`, so the circuit carries it reliable and plain.
+    EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
     /// `SendEstateList` (Q617): one chunk of the estate access list reply —
     /// the `setaccess` method of the estate owner message — built by
     /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
@@ -255,6 +262,11 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendParcelDwellReply` (Q654): the dwell answer to one viewer's
+    /// `ParcelDwellRequest`, built for the recipient with its own agent id
+    /// (`DwellModule.cs` 97-106, `LLClientView.cs` 4437-4450). C# writes it
+    /// on the land category; the circuit encodes it from the land bucket.
+    ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply),
     /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the
     /// `ParcelInfoRequest` handler answers with, built by
     /// [`crate::parcels::info::reply_packet`] from the 30-second cache or a
@@ -281,6 +293,48 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// parcel access and ban lists, built by the frame for the requesting
+    /// viewer (`LandObject.SendAccessList` 1075-1113,
+    /// `LLClientView.SendLandAccessListData` 6895-6920). C# writes it on the
+    /// task category, reliable and zero-coded (`OutPacket`, 6917); the packet
+    /// class defaults the reliable flag and the template marks 216 zerocoded,
+    /// which is what the circuit's default encoding gives.
+    AccessListReply(Box<ferroan_protocol::msgs::ParcelAccessListReply>),
+    /// `LLClientView.SendAttachedSoundGainChange` (3341–3348): one viewer's
+    /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
+    AttachedSoundGainChange(AttachedSoundGainChange),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply — the `estateupdateinfo` packet or one `setaccess`
+    /// list — built by [`crate::estate_floater::estate_floater`] for the one
+    /// client that opened the floater. C# writes both through
+    /// `LLClientView.OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6563 and 6724), so this rides the task outbox reliable and zero-coded
+    /// as the template marks 260. On the `setaccess` packets the frame stamps
+    /// `AgentID` and `TransactionID` and leaves `SessionID` nil; the
+    /// `estateupdateinfo` packet leaves both ids nil (6698-6701), so the
+    /// circuit stamps a session into neither.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+}
+
+/// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348) writes into `DataBlock`: the part's own UUID and the gain it
+/// narrows from the `double` `AdjustSoundGain` clamped (`SceneObjectPart.cs`
+/// 2211–2214, 2218).
+///
+/// `gain` stays an `f32` because the packet carries an `F32`, and the clamp
+/// that produced it is `AdjustSoundGain`'s own pair of `if`s, not
+/// `SendSound`'s `Utils.Clamp`: a NaN survives the first and reaches the
+/// packet, while the second answers 1 for it (`crate::sound`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSoundGainChange {
+    /// `DataBlock.ObjectID`: `SceneObjectPart.UUID`, the part the volume
+    /// belongs to. The packet carries no sound id, so the viewer reads it off
+    /// the object it already knows.
+    pub object_id: Uuid,
+    /// `DataBlock.Gain`, already narrowed as 2218 narrows it.
+    pub gain: f32,
 }
 
 /// The seven fields `SendTriggeredSound` writes into `SoundData`, in the

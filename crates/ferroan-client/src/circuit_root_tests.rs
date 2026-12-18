@@ -277,6 +277,8 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
                     login_scene: None,
                     names: None,
                     world_map: None,
+                    teleport_hub: None,
+                    home: None,
                     throttles: None,
                     seated: None,
                 },
@@ -373,6 +375,24 @@ impl crate::MapBlockSource for ServeCells {
     }
 }
 
+/// The name source the serve-path test's installed map carries: this test
+/// sends no `MapNameRequest`, so the worker it spawns is never asked, and an
+/// answer of nothing is the shape a failed grid call takes anyway
+/// (GridServicesConnector.cs 412-417).
+struct ServeNames;
+
+impl crate::MapNameSource for ServeNames {
+    fn names(
+        &self,
+        _scope: Uuid,
+        _name: &str,
+        _max: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+}
+
 /// The serve path hands the circuit the region's world map and the map answers
 /// a `MapBlockRequest` off the wire. This drives `serve_socket_reporting` with
 /// the `ServeExtra.world_map` slot filled — production's one construction site
@@ -394,7 +414,9 @@ async fn a_served_circuit_answers_a_map_block_request_on_land() {
     let source = Arc::new(ServeCells);
     let world = WorldMap::start(
         Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(ServeNames) as Arc<dyn crate::MapNameSource>,
         identity().region_id,
+        "Region".to_owned(),
     );
     let serving_io = Arc::clone(&io);
     let serving = tokio::spawn(async move {
@@ -418,6 +440,8 @@ async fn a_served_circuit_answers_a_map_block_request_on_land() {
                 login_scene: None,
                 names: None,
                 world_map: Some(world),
+                teleport_hub: None,
+                home: None,
                 throttles: None,
                 seated: None,
             },
@@ -591,6 +615,144 @@ async fn a_view_child_completes_movement_without_a_root_report() {
         Err(oneshot::error::TryRecvError::Empty)
     ));
     assert!(slot.is_view());
+}
+
+/// The pin raises `OnCompleteMovementToRegion` for every
+/// `CompleteAgentMovement` whose circuit code matches — `LLClientView.cs`
+/// 9456–9463 carries no root-or-child guard and no dedup — so the region's
+/// arrival listener sees a second root packet too, and a packet with another
+/// circuit code raises nothing.
+#[tokio::test]
+async fn the_arrival_listener_fires_on_every_matching_complete_movement() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let arrival = ArrivalConfig {
+        movement: Some(tx),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+    let io = RecordedIo::default();
+    connect(&mut state, &io).await;
+    for sequence in [2, 3] {
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), sequence), 0)
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
+    let mut other = movement();
+    other.agent_data.circuit_code += 1;
+    state
+        .handle(&io, peer(), &identity(), &wire(&other, 4), 0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+/// A view child's and a staged child's completed movement fire the listener
+/// as well: the pin's event has no root-or-child guard, so a Hypergrid
+/// visitor's arrival on either circuit kind reaches the handler.
+#[tokio::test]
+async fn a_view_child_and_a_child_complete_movement_fire_the_arrival_listener() {
+    for slot in [
+        crate::return_hop::ReturnSlot::new_view(),
+        crate::return_hop::ReturnSlot::new(true),
+    ] {
+        let (tx, mut rx) = mpsc::channel(4);
+        let arrival = ArrivalConfig {
+            return_slot: Some(slot.clone()),
+            movement: Some(tx),
+            ..ArrivalConfig::default()
+        };
+        let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+        let io = RecordedIo::default();
+        connect(&mut state, &io).await;
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), 2), 0)
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
+}
+
+/// A full listener channel drops the event and the packet loop moves on: a
+/// dropped firing costs nothing, because the region's wiring holds its fetch
+/// back while its forward delivers nothing, so no firing consumes the stored
+/// set. The dropped firing is the bound hit, so its readout reports the
+/// channel's configured depth — the bound the
+/// `docs/limits/region.movement-listener.md` entry names — and not the live
+/// remaining capacity, which is 0 at the instant the full send failed. A channel whose receiver is gone is closed rather than full: its
+/// drop is not a bound hit and reports nothing. Both phases live in one test
+/// because the counter is process-global and no other test in this binary
+/// raises the id.
+#[tokio::test]
+async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let arrival = ArrivalConfig {
+        movement: Some(tx),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+    let io = RecordedIo::default();
+    connect(&mut state, &io).await;
+    // Five firings on the depth-4 channel: the first four queue, the fifth
+    // is dropped, and the packet loop never waits on the listener.
+    for sequence in [2, 3, 4, 5, 6] {
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), sequence), 0)
+            .await
+            .unwrap();
+    }
+    for _ in 0..4 {
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(state.arrived);
+    // The drop is a bound, so it leaves a readout
+    // (`docs/limits/region.movement-listener.md`) with the configured depth
+    // as the bound and one past it as the value.
+    let report = ferroan_diag::render();
+    assert!(
+        report.contains(
+            "limit region.movement-listener hard drop configured=4 observed=5 route=movement"
+        ),
+        "the dropped firing reported the configured depth, not the live capacity: {report}"
+    );
+    assert!(
+        ferroan_diag::metrics().lines().any(|line| line.starts_with(
+            "ferroan_limit_hits_total{limit=\"region.movement-listener\",action=\"drop\"}"
+        )),
+        "the dropped firing reported its limit"
+    );
+    // The receiver is gone: the next firing fails closed, which is not the
+    // bound, so the counter stands still.
+    drop(rx);
+    let hits = || {
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"region.movement-listener\",action=\"drop\"} ",
+                )
+                .and_then(|count| count.parse::<u64>().ok())
+            })
+            .expect("the full channel's drop was counted above")
+    };
+    let before = hits();
+    state
+        .handle(&io, peer(), &identity(), &wire(&movement(), 7), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits(),
+        before,
+        "a closed listener is gone, not full: its drop is not a bound hit"
+    );
 }
 
 #[tokio::test]

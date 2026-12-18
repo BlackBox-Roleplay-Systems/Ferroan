@@ -52,9 +52,16 @@
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
 //      11017–11042, the `setregioninfo` case at 11030–11039, the
 //      `texturedetail` case at 11056–11073, the `textureheights` case at
-//      11074–11091, the `estateaccessdelta` case at 11148–11152, and the
-//      `refreshmapvisibility` case at 11290–11316)
-//   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
+//      11074–11091, the `texturecommit` case at 11092–11094, the
+//      `setregionterrain` case at 11095–11125 (Q622), the
+//      `estatechangecovenantid` case at 11137–11146 (Q724), the
+//      `estateaccessdelta` case at 11148–11152, the
+//      `setregiondebug` case at 11202–11214 and the `refreshmapvisibility`
+//      case at 11290–11316)
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
+//     (HandleEstateDebugRegionRequest 1633–1656)
+//   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349,
+//     EstateDebugRegionRequest 388–389, SetRegionTerrainSettings 931)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // and OpenMetaverse.Types/UtilsConversions.cs (BytesToString 1894–1902) at
@@ -75,18 +82,21 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The estate owner message (260) methods this crate converts: `setregioninfo`
-//! (Q616), the two terrain methods `texturedetail` and `textureheights` (Q621),
-//! `estateaccessdelta` (Q617) and `refreshmapvisibility` (Q740). The circuit
-//! decodes them and posts the converted arguments; the gate, the list and the
-//! replies are the region side's.
-//!
-//! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the method
-//! name and, for `setregioninfo`, gates on `CanIssueEstateCommand` and then
-//! converts the nine parameter blocks into the `SetEstateFlagsRequest`
-//! arguments (IClientAPI.cs 347–349). This module is the conversion; the
-//! gate runs on the region side, where the staff state lives, and a gate
-//! failure is silent — no alert, no write — exactly as `None` posts nothing.
+//! The estate owner message (260) methods this crate decodes, converted at the circuit:
+//! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
+//! (Q621), `setregionterrain` (Q622), `estatechangecovenantid` (Q724),
+//! `estateaccessdelta` (Q617), `refreshmapvisibility` (Q740), `texturecommit`
+//! (Q623) and `setregiondebug` (Q741). `texturecommit` reads nothing beyond the
+//! method name and its handler is empty, so the commit changes no setting and
+//! resends no handshake.
+//! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
+//! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
+//! and then converts the nine parameter blocks into the `SetEstateFlagsRequest`
+//! arguments (IClientAPI.cs 347–349); for `refreshmapvisibility` (11290–11316)
+//! it reads nothing else — the name is the whole input. This module is the
+//! decoding; the gates run on the region side, where the staff state lives,
+//! and a gate failure is silent — no alert, no write — exactly as `None`
+//! posts nothing.
 //!
 //! The terrain methods (11056–11073 and 11074–11091) walk every parameter
 //! block instead of reading nine of them, and fire one event per block, so
@@ -95,6 +105,15 @@
 //! each block then writes — the four corners, the zero id, the viewer's PBR
 //! flag — is the region's, in `ferroan-scene`'s `terrain_handshake`.
 //!
+//! `setregiondebug` (Q741) is the same shape with three parameters: the
+//! `scripted`, `collisionEvents` and `physics` words of 11207–11209 become
+//! [`RegionDebugMessage`], which the region stores as the three
+//! `RegionSettings` disable flags and passes on to the frame
+//! (`EstateManagementModule.cs` 1633–1656). Both methods share
+//! [`convert_param_string_to_bool`], so the accepting and rejecting words
+//! the fixture's `param260` rows record are the same table for both.
+//!
+
 //! The `estateaccessdelta` case (LLClientView.cs 11148–11152, Q617) gates on
 //! the same `CanIssueEstateCommand(agentId, false)` and then converts
 //! parameter 1 with `Convert.ToInt16` and parameter 2 with the
@@ -278,6 +297,110 @@ pub fn terrain_heights(message: &msgs::EstateOwnerMessage) -> Option<Vec<Terrain
     Some(converted)
 }
 
+/// The `estatechangecovenantid` ids of one (260) message, converted in the
+/// pin's order, or `None` when the method name is another one.
+///
+/// The pin walks every parameter block and fires one event per block
+/// (11140-11144), so one packet can carry several writes, and each event
+/// stores its id. A conversion that throws escapes the `foreach`, so the
+/// blocks after it are not converted and the packet job logs and continues
+/// (`JobEngine.cs` 246-250) — the answer is therefore the converted
+/// **prefix**, exactly as [`terrain_textures`]' is. Each block's whole
+/// parameter is the id text: `new UUID(Utils.BytesToString(block.Parameter))`
+/// (11142), with no `Split` between the two, so the leading-space skip and
+/// the read-the-head rule are [`parse_uuid_ctor`]'s, measured by the
+/// `covenant260 uuid` rows of fixtures/region-write, which run this very
+/// composition on the pin.
+pub fn estate_covenant_change(message: &msgs::EstateOwnerMessage) -> Option<Vec<Uuid>> {
+    if bytes_to_string(&message.method_data.method) != "estatechangecovenantid" {
+        return None;
+    }
+    let mut converted = Vec::new();
+    for block in message.param_list.as_slice() {
+        // 11142: the OpenMetaverse constructor reads its head and ignores
+        // everything past it; a malformed id throws and escapes the walk, so
+        // the blocks behind it are not converted.
+        let Some(id) = parse_uuid_ctor(&bytes_to_string(&block.parameter)) else {
+            break;
+        };
+        converted.push(id);
+    }
+    Some(converted)
+}
+/// One `setregionterrain` message with the nine arguments of
+/// `SetRegionTerrainSettings` (`EstateManagementModule.cs` 720–723) already
+/// converted (Q622).
+///
+/// The five `Convert.ToSingle` parameters (11106–11108, 11111 and 11114) run
+/// under the pin's own `Culture.NumberFormatInfo`, the same call
+/// [`terrain_heights`] runs at 11084–11085, and the four
+/// `convertParamStringToBool` parameters (11109–11110, 11112–11113) cannot
+/// throw. All nine are converted even though the method reads three, because
+/// one `try` wraps all nine (11104–11121) and the event fires only after the
+/// last (11116): a field that throws at index 5 or 8 refuses the whole message,
+/// so the decoder has to run those five conversions to answer `None` where the
+/// pin logs and writes nothing. The method itself assigns only the first three
+/// — 743–745 leave the sun arguments assigned to commented-out lines and
+/// `UseGlobal` is never read — so the other six are carried as the pin converts
+/// them and nothing reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionTerrainMessage {
+    /// Parameter 0 (11106): the method's `WaterHeight`.
+    pub water_height: f32,
+    /// Parameter 1 (11107): `TerrainRaiseLimit`.
+    pub terrain_raise_limit: f32,
+    /// Parameter 2 (11108): `TerrainLowerLimit`.
+    pub terrain_lower_limit: f32,
+    /// Parameter 3 (11109): `UseEstateSun`, which 743 leaves commented out.
+    pub use_estate_sun: bool,
+    /// Parameter 4 (11110): `UseFixedSun`, which 744 leaves commented out.
+    pub use_fixed_sun: bool,
+    /// Parameter 5 (11111): `SunHour`, which 745 leaves commented out.
+    pub sun_hour: f32,
+    /// Parameter 6 (11112): `UseGlobal`, which the method never reads.
+    pub use_global: bool,
+    /// Parameter 7 (11113): `EstateFixedSun`, likewise.
+    pub estate_fixed_sun: bool,
+    /// Parameter 8 (11114): `EstateSunHour`, likewise.
+    pub estate_sun_hour: f32,
+}
+
+/// The `setregionterrain` arguments of one (260) message, converted, or `None`
+/// when the pin writes nothing.
+///
+/// Three of the pin's answers are `None` here and all three are silent to the
+/// viewer: another method name falls to the `switch`'s `default`
+/// (11329–11341); a `ParamList` whose length is not nine logs
+/// `EstateOwnerMessage: SetRegionTerrain method has a ParamList of invalid
+/// length` and writes nothing (11098–11101); and a conversion that throws is
+/// caught at 11118–11121, logged and writes nothing.
+///
+/// The length is the exact nine, not the region-info path's "at least nine"
+/// (11098 against `set_region_info`'s `< 9`), and a throw leaves **no** prefix
+/// behind: this case's `try` wraps all nine conversions and fires the event
+/// only after the last one (11104–11116), so unlike the two terrain walks
+/// there is nothing for a later block to have converted.
+pub fn set_region_terrain(message: &msgs::EstateOwnerMessage) -> Option<RegionTerrainMessage> {
+    if bytes_to_string(&message.method_data.method) != "setregionterrain" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() != 9 {
+        return None;
+    }
+    let field = |index: usize| bytes_to_string(&params[index].parameter);
+    Some(RegionTerrainMessage {
+        water_height: single_en_us(&field(0)).ok()?,
+        terrain_raise_limit: single_en_us(&field(1)).ok()?,
+        terrain_lower_limit: single_en_us(&field(2)).ok()?,
+        use_estate_sun: convert_param_string_to_bool(&params[3].parameter),
+        use_fixed_sun: convert_param_string_to_bool(&params[4].parameter),
+        sun_hour: single_en_us(&field(5)).ok()?,
+        use_global: convert_param_string_to_bool(&params[6].parameter),
+        estate_fixed_sun: convert_param_string_to_bool(&params[7].parameter),
+        estate_sun_hour: single_en_us(&field(8)).ok()?,
+    })
+}
 /// `string.Split(' ')` (11059, 11081): the field decodes first, and every
 /// empty field stays, so `"0  1"` is three fields and `" 0 1"` is three with
 /// an empty first one. The separator is the space character only — a tab, a
@@ -300,6 +423,92 @@ fn split_fields(field: &[u8]) -> Vec<String> {
 /// answers nothing.
 pub fn refresh_map_visibility(message: &msgs::EstateOwnerMessage) -> bool {
     bytes_to_string(&message.method_data.method) == "refreshmapvisibility"
+}
+
+/// One `setregiondebug` message with the three flags of
+/// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs` 1633–1635)
+/// already converted, in the delegate's order. `LLClientView.cs` 11207–11209
+/// names them `scripted`, `collisionEvents` and `physics`; the handler stores
+/// the first two as `DisableScripts` and `DisableCollisions` and the third as
+/// `DisablePhysics`, so this carries them under the stored names.
+///
+/// The gate is not here: `LLClientView.cs` 11203 asks
+/// `CanIssueEstateCommand` before the conversions, on the region side where
+/// the staff state lives, and a gate failure is silent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionDebugMessage {
+    /// Parameter 0, stored as `RegionSettings.DisableScripts` (205).
+    pub disable_scripts: bool,
+    /// Parameter 1, stored as `RegionSettings.DisableCollisions` (212).
+    pub disable_collisions: bool,
+    /// Parameter 2, stored as `RegionSettings.DisablePhysics` (219).
+    pub disable_physics: bool,
+}
+
+/// One `setregiondebug` message converted, or `None` when the pin writes
+/// nothing: another method name, or fewer than three parameter blocks, where
+/// `ParamList[2]` throws `IndexOutOfRangeException` and the pin's job queue
+/// logs it and continues (`JobEngine.cs` 218–252), exactly as the nine-block
+/// case above. Nothing is stored, because the three conversions are three
+/// statements before the one `Invoke` at 11211: a throw on any of them leaves
+/// the delegate unsent.
+///
+/// The conversions cannot throw — `convertParamStringToBool` answers false
+/// for every field it does not accept — so this is the only refusal the
+/// method has.
+pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebugMessage> {
+    if bytes_to_string(&message.method_data.method) != "setregiondebug" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 3 {
+        return None;
+    }
+    let parameter = |index: usize| params[index].parameter.as_slice();
+    Some(RegionDebugMessage {
+        disable_scripts: convert_param_string_to_bool(parameter(0)),
+        disable_collisions: convert_param_string_to_bool(parameter(1)),
+        disable_physics: convert_param_string_to_bool(parameter(2)),
+    })
+}
+
+/// Whether a (260) message carries the `texturecommit` method
+/// (LLClientView.cs 11092–11094). The case reads no parameter block and no
+/// other field of the message: the method name, decoded by [`bytes_to_string`]
+/// like every other case's, is the whole input. Unlike `setregioninfo` (11031),
+/// `texturedetail` (11057) and `textureheights` (11075), which gate on
+/// `CanIssueEstateCommand` first, the case carries no gate, so any client's
+/// commit reaches the handler. The pin fires
+/// `OnCommitEstateTerrainTextureRequest`, whose only subscriber is
+/// `HandleCommitEstateTerrainTextureRequest` (EstateManagementModule.cs
+/// 715–718, subscribed at 2339): an empty handler whose one line is the
+/// commented-out `sendRegionHandshakeToAll()` (717). The commit therefore
+/// changes no setting and resends no handshake; the region's arm is that empty
+/// handler (Q623, P5.18d). A name that differs by case, by a second trailing
+/// NUL or by any other byte is another method: the pin's `switch` falls to its
+/// `default` (11329–11341), which logs the unknown method and answers nothing.
+pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool {
+    bytes_to_string(&message.method_data.method) == "texturecommit"
+}
+
+/// `LLClientView.cs` 11024–11029, the `getinfo` case: the viewer opened the
+/// region's estate floater. The case reads nothing but the method name and
+/// `MethodData.Invoice`, which the reply carries back unchanged
+/// (`EstateManagementModule.ClientSendDetailedEstateData` 495–499 passes it to
+/// both senders, and `SendEstateList`/`SendDetailedEstateData` write it at
+/// 6520 and 6699). It reads no parameter block and runs no conversion, so
+/// unlike [`set_region_info`] there is no count and no grammar that can throw:
+/// a `getinfo` message with no parameter blocks at all still answers.
+///
+/// `None` is every other method name, which posts nothing — the pin's switch
+/// has no case for them and falls through to its end. The `CanIssueEstateCommand`
+/// gate of 11025 is the region's, where the staff state lives, and a refusal
+/// there is silent exactly as `None` posts nothing here.
+pub fn estate_info_invoice(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
+    if bytes_to_string(&message.method_data.method) != "getinfo" {
+        return None;
+    }
+    Some(message.method_data.invoice)
 }
 
 /// One `estateaccessdelta` message with the arguments the pin reads at
@@ -490,9 +699,10 @@ fn dotnet_trim(text: &str) -> &str {
 /// and 5 (LLClientView.cs 11035–11036): the field decodes, trims, takes one
 /// optional sign, then ASCII digits, group commas the parser skips wherever
 /// a digit came before them in the integer part, and one decimal point. The
-/// fixture's `convert260` rows (`fixtures/region-write/cases.txt`, generated
-/// at Pin10 `7dbaf74dd6` through the same `Convert` calls the pin makes)
-/// fix the grammar:
+/// fixture's `convert260` rows
+/// (`fixtures/region-write/cases/convert260.txt`, generated at Pin10
+/// `7dbaf74dd6` through the same `Convert` calls the pin makes) fix the
+/// grammar:
 ///
 /// - `1,00`, `10,00`, `1,000,`, `1,,00`, `1,2,3`, `5,,` and `0,0` parse;
 ///   `,100`, `+,100`, `-,100`, `,5`, `,,5`, `1.000,5` and `1,000.5,` throw.
@@ -745,11 +955,11 @@ fn single_en_us(field: &str) -> Result<f32, ConversionError> {
 ///
 /// This is the same measured grammar
 /// `ferroan-region`'s `region_info_write` carries for the cap's String
-/// coercions, recorded in `fixtures/region-write/cases.txt`'s `coerce real
-/// String` rows and re-measured here by the `terrain260 single` rows. The
-/// copy stays in this crate because the (260) decode runs on the circuit and
-/// `ferroan-client` sits below `ferroan-region`; docs/found/Q621.md records
-/// it.
+/// coercions, recorded in `fixtures/region-write/cases/coerce.txt`'s
+/// `coerce real String` rows and re-measured here by the `terrain260 single`
+/// rows. The copy stays in this crate because the (260) decode runs on the
+/// circuit and `ferroan-client` sits below `ferroan-region`;
+/// docs/found/Q621.md records it.
 fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
     // The symbol retry runs first: the two stages are disjoint, so the order
     // is unobservable, and the fixture pins both sides of it.
@@ -890,11 +1100,13 @@ fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConversionError, Decimal, EstateAccessDeltaMessage, SetRegionInfoMessage,
-        TerrainHeightsMessage, TerrainTextureMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, estate_access_delta, int16_from_text,
-        omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_info, single_en_us,
-        split_fields, terrain_heights, terrain_textures, to_int16_plain,
+        ConversionError, Decimal, EstateAccessDeltaMessage, RegionDebugMessage,
+        RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
+        bytes_to_string, commit_estate_terrain_texture, convert_param_string_to_bool,
+        decimal_en_us, estate_access_delta, estate_covenant_change, estate_info_invoice,
+        int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
+        set_region_info, set_region_terrain, single_en_us, split_fields, terrain_heights,
+        terrain_textures, to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -1481,6 +1693,54 @@ mod tests {
         }
     }
 
+    /// The `texturecommit` name match (Q623): the case at LLClientView.cs
+    /// 11092–11094 reads nothing beyond the method name, so the recognizer is
+    /// the exact decoded string and nothing else decides it. The two gated
+    /// terrain methods are other names — `texturecommit` is its own case, not a
+    /// prefix or a variant of `texturedetail` or `textureheights`.
+    #[test]
+    fn commit_estate_terrain_texture_matches_only_its_name() {
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[]
+        )));
+        // The case reads no parameter block: none, one or many all match.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[b"anything", b"at all"]
+        )));
+        // One trailing NUL drops (Utils.BytesToString); two do not.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit\0",
+            &[]
+        )));
+        assert!(!commit_estate_terrain_texture(&message(
+            b"texturecommit\0\0",
+            &[]
+        )));
+        // The switch compares the decoded string exactly: case, padding, a
+        // prefix and a suffix are other names.
+        for other in [
+            "TextureCommit",
+            "texturecommit ",
+            " texturecommit",
+            "texturecommi",
+            "texturecommitx",
+            "texturedetail",
+            "textureheights",
+            "setregionterrain",
+            "setregioninfo",
+            "getinfo",
+            "refreshmapvisibility",
+            "",
+        ] {
+            assert!(
+                !commit_estate_terrain_texture(&message(other.as_bytes(), &[])),
+                "{other:?} is another method"
+            );
+        }
+    }
+
     /// The fixture's name rows, measured row by row against
     /// `fixtures/map-refresh/cases.txt`: the method hex each row ran is the
     /// decoder's input, and whether the pin answered a datagram is what the
@@ -1646,6 +1906,49 @@ mod tests {
         assert_eq!(write.max_agents, 2);
         assert_eq!(write.object_bonus_factor, 0.5);
         assert_eq!(write.mature_level, 13);
+    }
+
+    /// `getinfo` (LLClientView.cs 11024–11029): the method name and the
+    /// invoice, and nothing else. The two cases of the pin's switch are told
+    /// apart by the name and each returns, so one message answers one of them.
+    #[test]
+    fn estate_info_invoice_reads_the_method_and_the_invoice() {
+        let invoice = Uuid::from_u128(0x715);
+        let mut request = message(b"getinfo", &[]);
+        request.method_data.invoice = invoice;
+        assert_eq!(estate_info_invoice(&request), Some(invoice));
+        // The name with one trailing NUL is the name; two is not.
+        let mut one_nul = request.clone();
+        one_nul.method_data.method = b"getinfo\0".to_vec();
+        assert_eq!(estate_info_invoice(&one_nul), Some(invoice));
+        let mut two_nul = request.clone();
+        two_nul.method_data.method = b"getinfo\0\0".to_vec();
+        assert_eq!(estate_info_invoice(&two_nul), None);
+        // The other methods post nothing here, `getinfo` with a pad included.
+        for method in [
+            &b""[..],
+            b"setregioninfo".as_slice(),
+            b"texturedetail",
+            b"getinfo ",
+            b"GETINFO",
+            b"get",
+        ] {
+            let mut other = message(b"getinfo", &[]);
+            other.method_data.method = method.to_vec();
+            assert_eq!(estate_info_invoice(&other), None, "{method:?}");
+        }
+        // No parameter blocks, and blocks the case never reads: both answer,
+        // because 11024–11029 reads neither.
+        let mut with_blocks = request.clone();
+        with_blocks.param_list = vec![msgs::estate_owner_message::ParamList {
+            parameter: b"ignored".to_vec(),
+        }];
+        assert_eq!(estate_info_invoice(&with_blocks), Some(invoice));
+        // The nil invoice is a real answer: the pin passes whatever the packet
+        // carried, and a viewer that sent none gets a nil back.
+        let mut nil = request.clone();
+        nil.method_data.invoice = Uuid::nil();
+        assert_eq!(estate_info_invoice(&nil), Some(Uuid::nil()));
     }
 
     /// The `Decimal` value the parse produces keeps the exact digits, so the
@@ -2213,8 +2516,8 @@ mod tests {
     /// can produce that are not finite numbers ride through: `nan` is the
     /// culture's symbol word and `1e400` saturates past the `float` range, and
     /// the estate module's elevation properties clamp both to the maximum
-    /// (`fixtures/region-write/cases.txt`, `terrain260 heights low_nan` and
-    /// `high_infinite`).
+    /// (`fixtures/region-write/cases/terrain260.txt`, `terrain260 heights
+    /// low_nan` and `high_infinite`).
     #[test]
     fn textureheights_converts_the_prefix_and_stops_at_the_throw() {
         let first = b"0 11.5 61.25".to_vec();
@@ -2277,6 +2580,355 @@ mod tests {
         assert_eq!(
             terrain_heights(&message(b"textureheights", &[])),
             Some(Vec::new())
+        );
+    }
+
+    /// The `estatechangecovenantid` walk (`LLClientView.cs` 11137-11146), with
+    /// the whole parameter as the id text: `new UUID(Utils.BytesToString(block
+    /// .Parameter))` at 11142, no `Split` between the two. The walk fires one
+    /// event per block and stops at the first throw, so the answer is the
+    /// converted prefix, as the two terrain walks' is. The rows mirror the
+    /// fixture's `covenant260 uuid` group, which runs the same composed
+    /// conversion on the pin.
+    #[test]
+    fn estate_covenant_walks_convert_the_prefix_and_stop_at_the_throw() {
+        let hyphenated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let plain = b"b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        // The constructor skips leading spaces only (UUID.cs 105-111) and
+        // reads its head, ignoring the tail (the `covenant260 uuid` rows).
+        let spaced = b"  b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let tailed = b"b8d3965a-ad78-bf43-699b-bff8eca6c975tail".to_vec();
+        let terminated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975\0".to_vec();
+        // A malformed head: a non-hex digit inside the first 36, a hyphen in
+        // the wrong slot, and 31 characters — each throws FormatException and
+        // ends the walk.
+        let bad_hex = b"b8d3965z-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let bad_hyphen = b"b8d3965a-ad78bf43-bf43-699b-bff8eca6c97".to_vec();
+        let short = b"b8d3965aad78bf43699bbff8eca6c97".to_vec();
+        let embedded_nul = b"b8d3965a\0ad78-bf43-699b-bff8eca6c975".to_vec();
+        // The group's last two shapes: a zero-byte parameter, which decodes
+        // to the empty string, and 0xff 0xfe 0x41, which `bytes_to_string`
+        // decodes lossily to two replacement characters and an `A`. Neither
+        // is a head the constructor can read, and the fixture records the
+        // pin throwing `FormatException` for both — the `empty` and
+        // `invalid_utf8` rows.
+        let empty: Vec<u8> = Vec::new();
+        let invalid_utf8: Vec<u8> = vec![0xff, 0xfe, 0x41];
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &plain, &spaced, &tailed, &terminated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![
+                texture_id(),
+                texture_id(),
+                texture_id(),
+                texture_id(),
+                texture_id()
+            ]),
+            "every shape the constructor accepts converts, in the packet's order"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &bad_hex, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a non-hex digit ends the walk before the blocks behind it"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &bad_hyphen, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a hyphen in the wrong slot ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&short, &hyphenated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(Vec::new()),
+            "31 characters end the walk before the first push"
+        );
+
+        let params: Vec<&[u8]> = vec![&embedded_nul, &hyphenated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(Vec::new()),
+            "an embedded NUL is not a hex digit and ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &empty, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "an empty parameter throws and ends the walk before the blocks behind it"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &invalid_utf8, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a parameter that does not decode ends the walk at its replacements"
+        );
+
+        // A packet with no blocks at all converts to nothing, which the
+        // circuit's `!is_empty()` guard does not post.
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &[])),
+            Some(Vec::new())
+        );
+        // Another method name converts nothing, and this method answers for no
+        // other name. The third is the pin's own name in capitals, and it is the
+        // case witness: another name falls to the `switch`'s `default`
+        // (11329–11341), whose comparison is ordinal, so a matcher that folded
+        // case would answer `Some` here and this assertion would go red.
+        assert!(estate_covenant_change(&message(b"setregioninfo", &[&hyphenated])).is_none());
+        assert!(estate_covenant_change(&message(b"texturedetail", &[&hyphenated])).is_none());
+        assert!(
+            estate_covenant_change(&message(b"ESTATECHANGECOVENANTID", &[&hyphenated])).is_none()
+        );
+    }
+
+    /// The `setregionterrain` case (`LLClientView.cs` 11095–11125): the nine
+    /// arguments of `SetRegionTerrainSettings` (`EstateManagementModule.cs`
+    /// 720–723), the exact length the pin demands at 11098, and the one `try`
+    /// whose catch at 11118–11121 leaves nothing behind.
+    ///
+    /// The conversions themselves are the fixture's `terrain260 single` and
+    /// `param260 bool` rows: 11106–11108, 11111 and 11114 run the same
+    /// `Convert.ToSingle(s, Culture.NumberFormatInfo)` as 11084–11085 and
+    /// 11109–11113 the same private `convertParamStringToBool`. What is new
+    /// here is the shape — nine blocks read by index, not a walk — so a throw
+    /// at any index answers `None` and there is no converted prefix to keep.
+    #[test]
+    fn setregionterrain_converts_the_nine_and_keeps_no_prefix() {
+        let nine = [
+            b"21.5".to_vec(),
+            b"111.5".to_vec(),
+            b"-111.5".to_vec(),
+            b"true".to_vec(),
+            b"t".to_vec(),
+            b"7.5".to_vec(),
+            b"1".to_vec(),
+            b"yes".to_vec(),
+            b"19.25".to_vec(),
+        ];
+        fn fields(values: &[Vec<u8>]) -> Vec<&[u8]> {
+            values.iter().map(Vec::as_slice).collect()
+        }
+        assert_eq!(
+            set_region_terrain(&message(b"setregionterrain", &fields(&nine))),
+            Some(RegionTerrainMessage {
+                water_height: 21.5,
+                terrain_raise_limit: 111.5,
+                terrain_lower_limit: -111.5,
+                use_estate_sun: true,
+                use_fixed_sun: true,
+                sun_hour: 7.5,
+                use_global: true,
+                estate_fixed_sun: true,
+                estate_sun_hour: 19.25,
+            }),
+            "the nine convert in the pin's order"
+        );
+
+        // 11098–11101: the length is exactly nine, so ten is as refused as
+        // eight. That is what tells this case's `!= 9` apart from the
+        // region-info path's `< 9` (11031), which writes with ten.
+        let mut over = nine.to_vec();
+        over.push(b"0".to_vec());
+        assert!(
+            set_region_terrain(&message(b"setregionterrain", &fields(&over))).is_none(),
+            "ten blocks are refused"
+        );
+        assert!(
+            set_region_terrain(&message(b"setregionterrain", &fields(&nine[..8]))).is_none(),
+            "eight blocks are refused"
+        );
+        assert!(
+            set_region_terrain(&message(b"setregionterrain", &fields(&[]))).is_none(),
+            "no blocks are refused"
+        );
+
+        // 11104–11116: one `try` around all nine conversions and the event
+        // fires only after the last, so a throw at any index leaves nothing
+        // written — the difference from the two terrain walks' prefix.
+        for index in [0usize, 1, 2, 5, 8] {
+            let mut broken = nine.to_vec();
+            broken[index] = b"abc".to_vec();
+            assert!(
+                set_region_terrain(&message(b"setregionterrain", &fields(&broken))).is_none(),
+                "parameter {index} that throws leaves nothing converted"
+            );
+        }
+
+        // The four `convertParamStringToBool` parameters cannot throw: an
+        // unaccepting field is false and the conversion goes on, so a junk one
+        // converts and the write still happens.
+        //
+        // The five blocks this case does not touch are spelled out from the
+        // fixture's own words rather than read back through
+        // `set_region_terrain`: an expected value taken from the function under
+        // test is the same number on both sides of the comparison, so a wrong
+        // index or a swapped conversion in any of the five would pass here.
+        // 11106–11108 and 11111, 11114 run `Convert.ToSingle` over blocks 0, 1,
+        // 2, 5 and 8 of the same nine, which is what the first assertion above
+        // measures; repeating those literals here costs nothing and leaves this
+        // assertion standing on its own.
+        let mut junk = nine.to_vec();
+        junk[3] = b"abc".to_vec();
+        junk[4] = Vec::new();
+        junk[6] = b"TRUE ".to_vec();
+        junk[7] = b"  y".to_vec();
+        assert_eq!(
+            set_region_terrain(&message(b"setregionterrain", &fields(&junk))),
+            Some(RegionTerrainMessage {
+                water_height: 21.5,
+                terrain_raise_limit: 111.5,
+                terrain_lower_limit: -111.5,
+                use_estate_sun: false,
+                use_fixed_sun: false,
+                sun_hour: 7.5,
+                use_global: false,
+                estate_fixed_sun: false,
+                estate_sun_hour: 19.25,
+            }),
+            "a junk boolean field is false and the rest still convert"
+        );
+
+        // 728 refuses a non-finite argument, but the conversion at 11106 has
+        // already answered one: `nan` is the culture's symbol word, `1e400`
+        // saturates past the `float` range and U+221E is the signed negative
+        // infinity symbol (the fixture's `terrain260 single` rows). The decoder
+        // carries all three and the method's finite test is what refuses them.
+        let mut symbols = nine.to_vec();
+        symbols[0] = b"nan".to_vec();
+        symbols[1] = b"1e400".to_vec();
+        symbols[2] = "-∞".as_bytes().to_vec();
+        let converted = set_region_terrain(&message(b"setregionterrain", &fields(&symbols)))
+            .expect("the three symbol words convert");
+        assert!(
+            converted.water_height.is_nan(),
+            "nan is the culture's symbol word"
+        );
+        assert_eq!(
+            converted.terrain_raise_limit,
+            f32::INFINITY,
+            "1e400 saturates past the float range"
+        );
+        assert_eq!(
+            converted.terrain_lower_limit,
+            f32::NEG_INFINITY,
+            "U+221E with a sign is the negative infinity symbol"
+        );
+
+        // The name is the pin's `switch` label: a case difference, or another
+        // method's name, is another case and falls to the `default` at
+        // 11329–11341, which logs and answers nothing.
+        let params = fields(&nine);
+        assert!(set_region_terrain(&message(b"SetRegionTerrain", &params)).is_none());
+        assert!(set_region_terrain(&message(b"textureheights", &params)).is_none());
+        assert!(set_region_terrain(&message(b"setregioninfo", &params)).is_none());
+        assert!(set_region_terrain(&message(b"setregionterrain ", &params)).is_none());
+    }
+
+    /// The three words of `LLClientView.cs` 11207–11209 convert through the
+    /// same table as the nine, in the delegate's order: `scripted`,
+    /// `collisionEvents`, `physics`.
+    #[test]
+    fn set_region_debug_converts_the_three_words() {
+        let truthy = message(b"setregiondebug", &[b"1", b"y", b"TRUE"]);
+        assert_eq!(
+            set_region_debug(&truthy),
+            Some(RegionDebugMessage {
+                disable_scripts: true,
+                disable_collisions: true,
+                disable_physics: true,
+            })
+        );
+        let falsey = message(b"setregiondebug", &[b"0", b"no", b""]);
+        assert_eq!(
+            set_region_debug(&falsey),
+            Some(RegionDebugMessage {
+                disable_scripts: false,
+                disable_collisions: false,
+                disable_physics: false,
+            })
+        );
+    }
+
+    /// The accepting and rejecting words are `convertParamStringToBool`'s,
+    /// not `bool.TryParse`'s: `"yes "` and `"  y"` are refused here because
+    /// the comparison is exact, while `"T"`, `"True"` and `"1"` are accepted.
+    /// A trailing NUL drops with the rest of the field.
+    #[test]
+    fn set_region_debug_uses_the_param_table_not_bool_parse() {
+        let case = |word: &[u8]| {
+            set_region_debug(&message(b"setregiondebug", &[word, b"0", b"0"]))
+                .expect("the field converts")
+                .disable_scripts
+        };
+        let accepted: [&[u8]; 9] = [
+            b"1", b"y", b"Y", b"yes", b"YES", b"t", b"T", b"true", b"TRUE",
+        ];
+        for word in accepted {
+            assert!(case(word), "{:?}", String::from_utf8_lossy(word));
+        }
+        let refused: [&[u8]; 10] = [
+            b"0", b"", b"yes ", b"  y", b"true ", b" t", b"no", b"false", b"2", b"on",
+        ];
+        for word in refused {
+            assert!(!case(word), "{:?}", String::from_utf8_lossy(word));
+        }
+        // One trailing NUL drops, so `"true\0"` is `"true"`; two do not.
+        assert!(case(b"true\0"));
+        assert!(!case(b"true\0\0"));
+    }
+
+    /// What posts nothing: another method name, the name with a trailing NUL
+    /// or two, and fewer than three parameter blocks — the pin's
+    /// `IndexOutOfRangeException` at `ParamList[2]`, which the job queue logs
+    /// and continues past. More blocks than three post the first three, as
+    /// the pin reads them.
+    #[test]
+    fn set_region_debug_rejects() {
+        let three: &[&[u8]] = &[b"1", b"1", b"1"];
+        assert!(set_region_debug(&message(b"setregioninfo", three)).is_none());
+        assert!(set_region_debug(&message(b"getinfo", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug ", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug\0", three)).is_some());
+        assert!(set_region_debug(&message(b"setregiondebug\0\0", three)).is_none());
+        assert!(set_region_debug(&message(b"", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &three[..2])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &three[..1])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &[])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", three)).is_some());
+        let four: &[&[u8]] = &[b"1", b"0", b"1", b"0"];
+        assert_eq!(
+            set_region_debug(&message(b"setregiondebug", four)),
+            Some(RegionDebugMessage {
+                disable_scripts: true,
+                disable_collisions: false,
+                disable_physics: true,
+            })
+        );
+    }
+
+    /// The three fields never throw, so a garbage field answers false rather
+    /// than refusing the request: an invalid UTF-8 sequence, an embedded NUL
+    /// and a megabyte of digits all convert, as `convertParamStringToBool`
+    /// has no parse that can fail.
+    #[test]
+    fn set_region_debug_holds_on_garbage() {
+        let huge = vec![b'9'; 1 << 20];
+        let fields: [&[u8]; 3] = [huge.as_slice(), b"\xff\xfe", b"a\0b"];
+        let message = message(b"setregiondebug", &fields);
+        assert_eq!(
+            set_region_debug(&message),
+            Some(RegionDebugMessage {
+                disable_scripts: false,
+                disable_collisions: false,
+                disable_physics: false,
+            })
         );
     }
 }

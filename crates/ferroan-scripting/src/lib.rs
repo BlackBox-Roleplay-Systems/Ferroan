@@ -154,6 +154,7 @@ mod tokenize;
 mod touchcollision;
 mod wallclock;
 mod write;
+mod xstate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -175,8 +176,8 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use detect::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
-    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
-    TOUCH_INVALID_TEXCOORD,
+    DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
+    TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
@@ -201,10 +202,11 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
-    ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
-    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES, POST_MESSAGE_BYTES,
-    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, LinkMessagePost,
+    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
+    POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
+    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
+    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
@@ -212,7 +214,7 @@ pub use functions::{
     iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
     iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
     ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
-    string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
+    strict_utf8_text, string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -234,6 +236,7 @@ pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_head
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+    parse_openmetaverse_uuid,
 };
 pub use routing::{
     Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
@@ -255,7 +258,7 @@ pub mod scene_ids {
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start.
 pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
-pub use slots::{GlobalArray, assign_global_slots};
+pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
 // snapshot blob and the refusal of a snapshot that carries stack frames.
@@ -280,8 +283,8 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS,
-    PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
+    DEBUG_CHANNEL, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS,
+    POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
     REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
     RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
     SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
@@ -296,3 +299,7 @@ pub use wallclock::{
     unix_seconds, wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
+pub use xstate::{
+    DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, EnvelopeRefusal, Outcome,
+    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Plan, plan_document,
+};

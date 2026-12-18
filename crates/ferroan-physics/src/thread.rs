@@ -1423,6 +1423,35 @@ impl Physics {
         })
     }
 
+    /// `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs`
+    /// 101–126): the hint that keyframed motion is moving a part now. Core
+    /// plays llSetKeyframedMotion: the hint goes on before the motion and off
+    /// at its last tick, and the pose sets in between go through
+    /// [`Self::scene_prim_keyframed_pose`]. `false` answers every refusal the
+    /// pin makes silently — a part the scene does not hold, a welded child or
+    /// a root with children, a physical, phantom or volume-detect part,
+    /// `[Jolt] KeyframedMotionCarriesRiders` off, and a hint state already
+    /// the one asked for. Q195 (P3.75); the recording is
+    /// `fixtures/jolt-record/shuttle-keyframed-0.txt`.
+    pub fn scene_prim_keyframed(&self, local: u32, on: bool) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_keyframed(local, on)))
+    }
+
+    /// The Position set on a moving support (`JoltPrim.cs` 1059 →
+    /// `NoteKinematicPose`, `JoltPrim.Kinematic.cs` 172–189): the pose is
+    /// recorded for the next heartbeat's covered time, and the body itself is
+    /// left to the step the heartbeat runs. `false` answers a pose that is not
+    /// a number, a part the scene does not hold or that is not a moving
+    /// support, and a pose equal to the one the object cache holds. Q195
+    /// (P3.75).
+    pub fn scene_prim_keyframed_pose(
+        &self,
+        local: u32,
+        position: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.note_prim_pose(local, position)))
+    }
+
     /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
     /// forwarded to the actor: the flag goes to the actor only. Under Jolt
     /// the actor's `FloatOnWater` setter is the base virtual that does
@@ -1744,6 +1773,27 @@ impl Physics {
         self.with_scene(move |scene| scene.add_angular_force(local, torque, push))
     }
 
+    /// `JoltPrim.LockAngularMotion` for one placed part (`JoltPrim.cs`
+    /// 2150–2155, Pin9): one of the six axis-lock and unlock controls. A
+    /// child forwards to its root, and the root masks the byte with 0x0E
+    /// (`axisSelect`'s 0x02 X, 0x04 Y, 0x08 Z, set = locked), stores it and
+    /// writes it to the body: a locked axis gets an infinite inertia, so a
+    /// fixed backend impulse that would spin a free body does not spin a
+    /// locked one, and locking stops a turning body (`SetBodyRotationLocks`'
+    /// zero rule, `JoltPhysicsBackend.cs` 2511–2514). The byte survives the
+    /// part's next body — a rebuild, a re-place or a physicality toggle
+    /// re-applies it (`JoltPrim.cs` 650–651, 894–895).
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`].
+    pub fn lock_scene_prim_angular_motion(
+        &self,
+        local: u32,
+        axislocks: u8,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.lock_angular_motion(local, axislocks))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1998,6 +2048,13 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] KeyframedMotionCarriesRiders`
+                        // (`JoltConfig.cs` 141): the hint arm of
+                        // `KinematicWanted` (`JoltPrim.Kinematic.cs`
+                        // 137–139) — Q195 (P3.75).
+                        .with_keyframed_motion_carries_riders(
+                            loaded.config.keyframed_motion_carries_riders,
+                        )
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
