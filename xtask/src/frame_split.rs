@@ -55,8 +55,11 @@
 //! it resolves a merge in the child module that owns the changed item, or
 //! restores the `frame.rs` from before the declarations landed -- the merge
 //! base's, still holding every item -- carries main's changes into it and
-//! re-runs `split all`. `--list` prints every top-level item with its range,
-//! which is how a new area's rows are chosen.
+//! re-runs `split all`. The formatter runs over the written files and only
+//! those, and a formatter failure puts every file back exactly as the run
+//! found it, so a failed run leaves no half-split tree. `--list` prints
+//! every top-level item with its range, which is how a new area's rows are
+//! chosen.
 //!
 //! None of the four is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
@@ -2069,6 +2072,38 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                 }
             };
             let frame = root.join(FRAME);
+            // The pre-run image of every file this command is about to write,
+            // so a formatter failure can put the tree back exactly as the run
+            // found it. `frame.rs` exists -- the plan was computed from it --
+            // and a child module the tree does not hold yet is recorded as
+            // absent, which the restore removes again.
+            let original_frame = match std::fs::read_to_string(&frame) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!(
+                        "frame-split split: cannot read {} for the restore image: {error}",
+                        frame.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
+            for &(path, _) in &plan.children {
+                let target = root.join(path);
+                match std::fs::read_to_string(&target) {
+                    Ok(text) => original_children.push((path, Some(text))),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        original_children.push((path, None));
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "frame-split split: cannot read {} for the restore image: {error}",
+                            target.display()
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             if let Err(error) = std::fs::write(&frame, &plan.frame_out) {
                 eprintln!(
                     "frame-split split: cannot write {}: {error}",
@@ -2130,11 +2165,29 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
             match status {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
+                    let failures = restore_tree(&root, &frame, &original_frame, &original_children);
                     eprintln!("frame-split split: rustfmt exited with {status}");
+                    if failures.is_empty() {
+                        eprintln!("frame-split split: every file is back as the run found it");
+                    } else {
+                        eprintln!("frame-split split: the restore failed for:");
+                        for failure in &failures {
+                            eprintln!("  {failure}");
+                        }
+                    }
                     return ExitCode::FAILURE;
                 }
                 Err(error) => {
+                    let failures = restore_tree(&root, &frame, &original_frame, &original_children);
                     eprintln!("frame-split split: could not run rustfmt: {error}");
+                    if failures.is_empty() {
+                        eprintln!("frame-split split: every file is back as the run found it");
+                    } else {
+                        eprintln!("frame-split split: the restore failed for:");
+                        for failure in &failures {
+                            eprintln!("  {failure}");
+                        }
+                    }
                     return ExitCode::FAILURE;
                 }
             }
@@ -2228,6 +2281,34 @@ fn workspace_edition(root: &Path) -> Result<String, String> {
         "{} holds no edition under [workspace.package]",
         path.display()
     ))
+}
+
+/// Put every file the run wrote back exactly as the run found it, so a failed
+/// formatter does not leave a half-split tree that the command's own refusal
+/// will not accept on the next run. A child module the run created and the
+/// tree did not hold before is removed again. The returned list names every
+/// file the restore itself could not write or remove.
+fn restore_tree(
+    root: &Path,
+    frame: &Path,
+    original_frame: &str,
+    children: &[(&'static str, Option<String>)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if let Err(error) = std::fs::write(frame, original_frame) {
+        failures.push(format!("{}: {error}", frame.display()));
+    }
+    for (path, before) in children {
+        let target = root.join(path);
+        let result = match before {
+            Some(text) => std::fs::write(&target, text),
+            None => std::fs::remove_file(&target),
+        };
+        if let Err(error) = result {
+            failures.push(format!("{path}: {error}"));
+        }
+    }
+    failures
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
@@ -3767,8 +3848,11 @@ fn one() -> u32 {
             "2024",
             "the scan reads the workspace edition and skips the lookalikes"
         );
-        std::fs::write(dir.join("Cargo.toml"), "[workspace.package]\nedition = \"2021\"\n")
-            .expect("the fixture manifest");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nedition = \"2021\"\n",
+        )
+        .expect("the fixture manifest");
         assert_eq!(
             workspace_edition(&dir).expect("the edition"),
             "2021",
@@ -3781,6 +3865,50 @@ fn one() -> u32 {
             Err(text) => text,
         };
         assert!(problem.contains("[workspace.package]"), "{problem}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_restore_puts_every_file_back_as_the_run_found_it() {
+        let dir = std::env::temp_dir().join(format!("q795b-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let frame_dir = dir.join("crates").join("ferroan-scene").join("src");
+        std::fs::create_dir_all(frame_dir.join("frame")).expect("the fixture tree");
+        let frame = frame_dir.join("frame.rs");
+        std::fs::write(&frame, "the original frame\n").expect("the fixture frame");
+        std::fs::write(
+            frame_dir.join("frame").join("inbound.rs"),
+            "the stale child\n",
+        )
+        .expect("the fixture child");
+        // The run overwrote both and created one the tree did not hold.
+        std::fs::write(&frame, "the split frame\n").expect("the fixture frame");
+        std::fs::write(frame_dir.join("frame").join("run.rs"), "the new child\n")
+            .expect("the fixture child");
+        let children = [
+            (
+                "crates/ferroan-scene/src/frame/inbound.rs",
+                Some("the stale child\n".to_string()),
+            ),
+            ("crates/ferroan-scene/src/frame/run.rs", None),
+        ];
+        let failures = restore_tree(&dir, &frame, "the original frame\n", &children);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            std::fs::read_to_string(&frame).expect("the fixture frame"),
+            "the original frame\n",
+            "the frame is back as the run found it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(frame_dir.join("frame").join("inbound.rs"))
+                .expect("the fixture child"),
+            "the stale child\n",
+            "the stale child is back as the run found it"
+        );
+        assert!(
+            !frame_dir.join("frame").join("run.rs").exists(),
+            "the child the run created is removed again"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
