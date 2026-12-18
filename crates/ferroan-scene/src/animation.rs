@@ -56,11 +56,15 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (NextAnimationSequenceNumber, HandleAgentAnimation)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// Q476's rows — the scripted add and remove, the full table's script-path
+// lookups and `MovementAnimationOverrides` — follow the same files, plus
+//   Source/OpenSim.Region.Framework/Scenes/Animation/MovementAnimationOverrides.cs
+// at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Movement animation ids from
 //   OpenMetaverse/Animations.cs
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The avatar's movement animation: `ScenePresenceAnimator` and its
 //! `AnimationSet`, on the frame thread ([D6], [D39]).
@@ -82,19 +86,29 @@
 //! which is when C# sends the animation pack ([`Animator::take_pack_due`]);
 //! the frame then queues `AvatarAnimation` for every viewer
 //! ([`crate::avatars`]). A viewer's `AgentAnimation` starts and stops the
-//! other animations ([`Animator::viewer_change`]). The movement overrides that scripts set
-//! (`MovementAnimationOverrides`) are empty: no script runs yet. Nothing
-//! puts the presence in transit or sits it on an object, so those branches
-//! are not here.
+//! other animations ([`Animator::viewer_change`]), and the script paths of
+//! the same two runs do it for a script's calls
+//! ([`Animator::add_scripted`] and [`Animator::remove_scripted`], Q476).
+//! `MovementAnimationOverrides` — the movement-state overrides a script sets
+//! on the presence, created beside the animator (`ScenePresence.cs`
+//! 1187-1188 at Pin10) — is ported as [`AnimationOverrides`], the presence
+//! state the row's three override calls read and write. What is not ported
+//! is the pin's reading of the overrides when a movement state changes:
+//! `TrySetMovementAnimation` asks them first
+//! (`ScenePresenceAnimator.cs` 207 at Pin10), and Ferroan's animator never
+//! does — no recording moves a presence under a script's override, and the
+//! gap is recorded in docs/found/Q476.md. Nothing puts the presence in
+//! transit or sits it on an object, so those branches are not here.
 //!
-//! The default-animation table here holds the movement states only, by the
-//! names `avataranimations.xml` gives them.
+//! The default-animation table here is the full `avataranimations.xml`
+//! table, by the names it gives them and the ids libopenmetaverse's
+//! `Animations` gives them.
 //!
 //! [D6]: ../../../docs/DECISIONS.md
 //! [D38]: ../../../docs/DECISIONS.md
 //! [D39]: ../../../docs/DECISIONS.md
 
-use ferroan_diag::{Kind, REGION_AGENT_ANIMATIONS, drop_bound};
+use ferroan_diag::{Kind, REGION_AGENT_ANIMATIONS, REGION_ANIMATION_OVERRIDES, drop_bound};
 use uuid::Uuid;
 
 use crate::motion::{
@@ -159,6 +173,11 @@ pub enum Movement {
     FallDown,
     /// Sitting on the ground. The animation is the presence's sit animation.
     SitGround,
+    /// Sitting on an object (`ScenePresence.IsSatOnObject`, `ParentID != 0`).
+    /// The animation is the presence's sit animation, which `HandleAgentSit`
+    /// resets to the part's `SitAnimation` or `"SIT"`
+    /// (`ScenePresence.cs` 3932–3936).
+    Sit,
 }
 
 impl Movement {
@@ -184,13 +203,73 @@ impl Movement {
             Self::Jump => "JUMP",
             Self::FallDown => "FALLDOWN",
             Self::SitGround => "SITGROUND",
+            Self::Sit => "SIT",
         }
     }
 }
 
-/// The movement rows of `avataranimations.xml`, with the ids
-/// libopenmetaverse's `Animations` gives them.
-const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
+/// The full `avataranimations.xml` table — every name the pin's
+/// `DefaultAvatarAnimations` loads, in name order — with the ids
+/// libopenmetaverse's `Animations` gives them (all 135 cross-checked against
+/// the dump of that file's fields at the recorded revision; NOTICE.md). The
+/// movement states `TrySetDefaultAnimation` reads are a subset.
+const DEFAULT_ANIMATIONS: [(&str, Uuid); 135] = [
+    (
+        "AIM_L_BOW",
+        Uuid::from_u128(0x46bb4359_de38_4ed8_6a22_f1f52fe8f506),
+    ),
+    (
+        "AIM_R_BAZOOKA",
+        Uuid::from_u128(0xb5b4a67d_0aee_30d2_72cd_77b333e932ef),
+    ),
+    (
+        "AIM_R_HANDGUN",
+        Uuid::from_u128(0x3147d815_6338_b932_f011_16b56d9ac18b),
+    ),
+    (
+        "AIM_R_RIFLE",
+        Uuid::from_u128(0xea633413_8006_180a_c3ba_96dd1d756720),
+    ),
+    (
+        "ANGRY_FINGERWAG",
+        Uuid::from_u128(0xc1bc7f36_3ba0_d844_f93c_93be945d644f),
+    ),
+    (
+        "ANGRY_TANTRUM",
+        Uuid::from_u128(0x11000694_3f41_adc2_606b_eee1d66f3724),
+    ),
+    (
+        "AWAY",
+        Uuid::from_u128(0xfd037134_85d4_f241_72c6_4f42164fedee),
+    ),
+    (
+        "BACKFLIP",
+        Uuid::from_u128(0xc4ca6188_9127_4f31_0158_23c4e2f93304),
+    ),
+    (
+        "BLOWKISS",
+        Uuid::from_u128(0xdb84829b_462c_ee83_1e27_9bbee66bd624),
+    ),
+    (
+        "BOW",
+        Uuid::from_u128(0x82e99230_c906_1403_4d9c_3889dd98daba),
+    ),
+    (
+        "BRUSH",
+        Uuid::from_u128(0x349a3801_54f9_bf2c_3bd0_1ac89772af01),
+    ),
+    (
+        "BUSY",
+        Uuid::from_u128(0xefcf670c_2d18_8128_973a_034ebc806b67),
+    ),
+    (
+        "CLAP",
+        Uuid::from_u128(0x9b0c1c4e_8ac7_7969_1494_28c874c4f668),
+    ),
+    (
+        "COURTBOW",
+        Uuid::from_u128(0x9ba1c942_08be_e43a_fb29_16ad440efc50),
+    ),
     (
         "CROUCH",
         Uuid::from_u128(0x201f3fdf_cb1f_dbec_201f_7333e328ae7c),
@@ -200,8 +279,180 @@ const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
         Uuid::from_u128(0x47f5f6fb_22e5_ae44_f871_73aaaf4a6022),
     ),
     (
+        "DANCE1",
+        Uuid::from_u128(0xb68a3d7c_de9e_fc87_eec8_543d787e5b0d),
+    ),
+    (
+        "DANCE2",
+        Uuid::from_u128(0x928cae18_e31d_76fd_9cc9_2f55160ff818),
+    ),
+    (
+        "DANCE3",
+        Uuid::from_u128(0x30047778_10ea_1af7_6881_4db7a3a5a114),
+    ),
+    (
+        "DANCE4",
+        Uuid::from_u128(0x951469f4_c7b2_c818_9dee_ad7eea8c30b7),
+    ),
+    (
+        "DANCE5",
+        Uuid::from_u128(0x4bd69a1d_1114_a0b4_625f_84e0a5237155),
+    ),
+    (
+        "DANCE6",
+        Uuid::from_u128(0xcd28b69b_9c95_bb78_3f94_8d605ff1bb12),
+    ),
+    (
+        "DANCE7",
+        Uuid::from_u128(0xa54d8ee2_28bb_80a9_7f0c_7afbbe24a5d6),
+    ),
+    (
+        "DANCE8",
+        Uuid::from_u128(0xb0dc417c_1f11_af36_2e80_7e7489fa7cdc),
+    ),
+    (
+        "DEAD",
+        Uuid::from_u128(0x57abaae6_1d17_7b1b_5f98_6d11a6411276),
+    ),
+    (
+        "DRINK",
+        Uuid::from_u128(0x0f86e355_dd31_a61c_fdb0_3a96b9aad05f),
+    ),
+    (
+        "EXPRESS_AFRAID",
+        Uuid::from_u128(0x6b61c8e8_4747_0d75_12d7_e49ff207a4ca),
+    ),
+    (
+        "EXPRESS_AFRAID_EMOTE",
+        Uuid::from_u128(0xaa2df84d_cf8f_7218_527b_424a52de766e),
+    ),
+    (
+        "EXPRESS_ANGER",
+        Uuid::from_u128(0x5747a48e_073e_c331_f6f3_7c2149613d3e),
+    ),
+    (
+        "EXPRESS_ANGER_EMOTE",
+        Uuid::from_u128(0x1a03b575_9634_b62a_5767_3a679e81f4de),
+    ),
+    (
+        "EXPRESS_BORED",
+        Uuid::from_u128(0xb906c4ba_703b_1940_32a3_0c7f7d791510),
+    ),
+    (
+        "EXPRESS_BORED_EMOTE",
+        Uuid::from_u128(0x214aa6c1_ba6a_4578_f27c_ce7688f61d0d),
+    ),
+    (
+        "EXPRESS_CRY",
+        Uuid::from_u128(0x92624d3e_1068_f1aa_a5ec_8244585193ed),
+    ),
+    (
+        "EXPRESS_CRY_EMOTE",
+        Uuid::from_u128(0xd535471b_85bf_3b4d_a542_93bea4f59d33),
+    ),
+    (
+        "EXPRESS_DISDAIN",
+        Uuid::from_u128(0xd4416ff1_09d3_300f_4183_1b68a19b9fc1),
+    ),
+    (
+        "EXPRESS_EMBARRASED",
+        Uuid::from_u128(0x514af488_9051_044a_b3fc_d4dbf76377c6),
+    ),
+    (
+        "EXPRESS_EMBARRASSED_EMOTE",
+        Uuid::from_u128(0x0b8c8211_d78c_33e8_fa28_c51a9594e424),
+    ),
+    (
+        "EXPRESS_FROWN",
+        Uuid::from_u128(0xfee3df48_fa3d_1015_1e26_a205810e3001),
+    ),
+    (
+        "EXPRESS_KISS",
+        Uuid::from_u128(0x1e8d90cc_a84e_e135_884c_7c82c8b03a14),
+    ),
+    (
+        "EXPRESS_LAUGH",
+        Uuid::from_u128(0x18b3a4b5_b463_bd48_e4b6_71eaac76c515),
+    ),
+    (
+        "EXPRESS_LAUGH_EMOTE",
+        Uuid::from_u128(0x62570842_0950_96f8_341c_809e65110823),
+    ),
+    (
+        "EXPRESS_OPEN_MOUTH",
+        Uuid::from_u128(0xd63bc1f9_fc81_9625_a0c6_007176d82eb7),
+    ),
+    (
+        "EXPRESS_REPULSED",
+        Uuid::from_u128(0x36f81a92_f076_5893_dc4b_7c3795e487cf),
+    ),
+    (
+        "EXPRESS_REPULSED_EMOTE",
+        Uuid::from_u128(0xf76cda94_41d4_a229_2872_e0296e58afe1),
+    ),
+    (
+        "EXPRESS_SAD",
+        Uuid::from_u128(0x0eb702e2_cc5a_9a88_56a5_661a55c0676a),
+    ),
+    (
+        "EXPRESS_SAD_EMOTE",
+        Uuid::from_u128(0xeb6ebfb2_a4b3_a19c_d388_4dd5c03823f7),
+    ),
+    (
+        "EXPRESS_SHRUG",
+        Uuid::from_u128(0x70ea714f_3a97_d742_1b01_590a8fcd1db5),
+    ),
+    (
+        "EXPRESS_SHRUG_EMOTE",
+        Uuid::from_u128(0xa351b1bc_cc94_aac2_7bea_a7e6ebad15ef),
+    ),
+    (
+        "EXPRESS_SMILE",
+        Uuid::from_u128(0xb7c7c833_e3d3_c4e3_9fc0_131237446312),
+    ),
+    (
+        "EXPRESS_SURPRISE",
+        Uuid::from_u128(0x313b9881_4302_73c0_c7d0_0e7a36b6c224),
+    ),
+    (
+        "EXPRESS_SURPRISE_EMOTE",
+        Uuid::from_u128(0x728646d9_cc79_08b2_32d6_937f0a835c24),
+    ),
+    (
+        "EXPRESS_TONGUE_OUT",
+        Uuid::from_u128(0x835965c6_7f2f_bda2_5deb_2478737f91bf),
+    ),
+    (
+        "EXPRESS_TOOTHSMILE",
+        Uuid::from_u128(0xb92ec1a5_e7ce_a76b_2b05_bcdb9311417e),
+    ),
+    (
+        "EXPRESS_WINK",
+        Uuid::from_u128(0x869ecdad_a44b_671e_3266_56aef2e3ac2e),
+    ),
+    (
+        "EXPRESS_WINK_EMOTE",
+        Uuid::from_u128(0xda020525_4d94_59d6_23d7_81fdebf33148),
+    ),
+    (
+        "EXPRESS_WORRY",
+        Uuid::from_u128(0x9f496bd2_589a_709f_16cc_69bf7df1d36c),
+    ),
+    (
+        "EXPRESS_WORRY_EMOTE",
+        Uuid::from_u128(0x9c05e5c7_6f07_6ca4_ed5a_b230390c3950),
+    ),
+    (
         "FALLDOWN",
         Uuid::from_u128(0x666307d9_a860_572d_6fd4_c3ab8865c094),
+    ),
+    (
+        "FEMALE_WALK",
+        Uuid::from_u128(0xf5fc7433_043d_e819_8298_f519a119b688),
+    ),
+    (
+        "FIST_PUMP",
+        Uuid::from_u128(0x7db00ccd_f380_f3ee_439d_61968ec69c8a),
     ),
     (
         "FLY",
@@ -210,6 +461,30 @@ const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
     (
         "FLYSLOW",
         Uuid::from_u128(0x2b5a38b2_5e00_3a97_a495_4c826bc443e6),
+    ),
+    (
+        "HELLO",
+        Uuid::from_u128(0x9b29cd61_c45b_5689_ded2_91756b8d76a9),
+    ),
+    (
+        "HOLD_L_BOW",
+        Uuid::from_u128(0x8b102617_bcba_037b_86c1_b76219f90c88),
+    ),
+    (
+        "HOLD_R_BAZOOKA",
+        Uuid::from_u128(0xef62d355_c815_4816_2474_b1acc21094a6),
+    ),
+    (
+        "HOLD_R_HANDGUN",
+        Uuid::from_u128(0xefdc1727_8b8a_c800_4077_975fc27ee2f2),
+    ),
+    (
+        "HOLD_R_RIFLE",
+        Uuid::from_u128(0x3d94bad0_c55b_7dcc_8763_033c59405d33),
+    ),
+    (
+        "HOLD_THROW_R",
+        Uuid::from_u128(0x7570c7b5_1f22_56dd_56ef_a9168241bbb6),
     ),
     (
         "HOVER",
@@ -224,24 +499,157 @@ const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
         Uuid::from_u128(0x62c5de58_cb33_5743_3d07_9e4cd4352864),
     ),
     (
+        "IMPATIENT",
+        Uuid::from_u128(0x5ea3991f_c293_392e_6860_91dfa01278a3),
+    ),
+    (
         "JUMP",
         Uuid::from_u128(0x2305bd75_1ca9_b03b_1faa_b176b8a8c49e),
+    ),
+    (
+        "JUMPFORJOY",
+        Uuid::from_u128(0x709ea28e_1573_c023_8bf8_520c8bc637fa),
+    ),
+    (
+        "KICK_ROUNDHOUSE_R",
+        Uuid::from_u128(0x49aea43b_5ac3_8a44_b595_96100af0beda),
+    ),
+    (
+        "KISSMYBUTT",
+        Uuid::from_u128(0x19999406_3a3a_d58c_a2ac_d72e555dcf51),
     ),
     (
         "LAND",
         Uuid::from_u128(0x7a17b059_12b2_41b1_570a_186368b6aa6f),
     ),
     (
+        "LAUGH_SHORT",
+        Uuid::from_u128(0xca5b3f14_3194_7a2b_c894_aa699b718d1f),
+    ),
+    (
+        "MOTORCYCLE_SIT",
+        Uuid::from_u128(0x08464f78_3a8e_2944_cba5_0c94aff3af29),
+    ),
+    (
+        "MUSCLEBEACH",
+        Uuid::from_u128(0x315c3a41_a5f3_0ba4_27da_f893f769e69b),
+    ),
+    (
+        "NO_HEAD",
+        Uuid::from_u128(0x5a977ed9_7f72_44e9_4c4c_6e913df8ae74),
+    ),
+    (
+        "NO_UNHAPPY",
+        Uuid::from_u128(0xd83fa0e5_97ed_7eb2_e798_7bd006215cb4),
+    ),
+    (
+        "NYANYA",
+        Uuid::from_u128(0xf061723d_0a18_754f_66ee_29a44795a32f),
+    ),
+    (
+        "PEACE",
+        Uuid::from_u128(0xb312b10e_65ab_a0a4_8b3c_1326ea8e3ed9),
+    ),
+    (
+        "POINT_ME",
+        Uuid::from_u128(0x17c024cc_eef2_f6a0_3527_9869876d7752),
+    ),
+    (
+        "POINT_YOU",
+        Uuid::from_u128(0xec952cca_61ef_aa3b_2789_4d1344f016de),
+    ),
+    (
         "PREJUMP",
         Uuid::from_u128(0x7a4e87fe_de39_6fcb_6223_024b00893244),
+    ),
+    (
+        "PUNCH_L",
+        Uuid::from_u128(0xf3300ad9_3462_1d07_2044_0fef80062da0),
+    ),
+    (
+        "PUNCH_ONETWO",
+        Uuid::from_u128(0xeefc79be_daae_a239_8c04_890f5d23654a),
+    ),
+    (
+        "PUNCH_R",
+        Uuid::from_u128(0xc8e42d32_7310_6906_c903_cab5d4a34656),
+    ),
+    (
+        "RPS_COUNTDOWN",
+        Uuid::from_u128(0x35db4f7e_28c2_6679_cea9_3ee108f7fc7f),
+    ),
+    (
+        "RPS_PAPER",
+        Uuid::from_u128(0x0836b67f_7f7b_f37b_c00a_460dc1521f5a),
+    ),
+    (
+        "RPS_ROCK",
+        Uuid::from_u128(0x42dd95d5_0bc6_6392_f650_777304946c0f),
+    ),
+    (
+        "RPS_SCISSORS",
+        Uuid::from_u128(0x16803a9f_5140_e042_4d7b_d28ba247c325),
     ),
     (
         "RUN",
         Uuid::from_u128(0x05ddbff8_aaa9_92a1_2b74_8fe77a29b445),
     ),
     (
+        "SALUTE",
+        Uuid::from_u128(0xcd7668a6_7011_d7e2_ead8_fc69eff1a104),
+    ),
+    (
+        "SHOOT_L_BOW",
+        Uuid::from_u128(0xe04d450d_fdb5_0432_fd68_818aaf5935f8),
+    ),
+    (
+        "SHOUT",
+        Uuid::from_u128(0x6bd01860_4ebd_127a_bb3d_d1427e8e0c42),
+    ),
+    // `SIT` is the sit animation once a presence can sit on an object.
+    (
+        "SIT",
+        Uuid::from_u128(0x1a5fe8ac_a804_8a5d_7cbd_56bd83184568),
+    ),
+    (
+        "SIT_FEMALE",
+        Uuid::from_u128(0xb1709c8d_ecd3_54a1_4f28_d55ac0840782),
+    ),
+    (
+        "SIT_GENERIC",
+        Uuid::from_u128(0x245f3c54_f1c0_bf2e_811f_46d8eeb386e7),
+    ),
+    (
+        "SIT_GROUND",
+        Uuid::from_u128(0x1c7600d6_661f_b87b_efe2_d7421eb93c86),
+    ),
+    (
         "SIT_GROUND_CONSTRAINED",
         Uuid::from_u128(0x1a2bd58e_87ff_0df8_0b4c_53e047b0bb6e),
+    ),
+    (
+        "SIT_TO_STAND",
+        Uuid::from_u128(0xa8dee56f_2eae_9e7a_05a2_6fb92b97e21e),
+    ),
+    (
+        "SLEEP",
+        Uuid::from_u128(0xf2bed5f9_9d44_39af_b0cd_257b2a17fe40),
+    ),
+    (
+        "SMOKE_IDLE",
+        Uuid::from_u128(0xd2f2ee58_8ad1_06c9_d8d3_3827ba31567a),
+    ),
+    (
+        "SMOKE_INHALE",
+        Uuid::from_u128(0x6802d553_49da_0778_9f85_1599a2266526),
+    ),
+    (
+        "SMOKE_THROW_DOWN",
+        Uuid::from_u128(0x0a9fb970_8b44_9114_d3a9_bf69cfe804d6),
+    ),
+    (
+        "SNAPSHOT",
+        Uuid::from_u128(0xeae8905b_271a_99e2_4c0e_31106afd100c),
     ),
     (
         "SOFT_LAND",
@@ -253,6 +661,54 @@ const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
         Uuid::from_u128(0x3da1d753_028a_5446_24f3_9c9b856d9422),
     ),
     (
+        "STAND_1",
+        Uuid::from_u128(0x15468e00_3400_bb66_cecc_646d7c14458e),
+    ),
+    (
+        "STAND_2",
+        Uuid::from_u128(0x370f3a20_6ca6_9971_848c_9a01bc42ae3c),
+    ),
+    (
+        "STAND_3",
+        Uuid::from_u128(0x42b46214_4b44_79ae_deb8_0df61424ff4b),
+    ),
+    (
+        "STAND_4",
+        Uuid::from_u128(0xf22fed8b_a5ed_2c93_64d5_bdd8b93c889f),
+    ),
+    (
+        "STRETCH",
+        Uuid::from_u128(0x80700431_74ec_a008_14f8_77575e73693f),
+    ),
+    (
+        "STRIDE",
+        Uuid::from_u128(0x1cb562b0_ba21_2202_efb3_30f82cdf9595),
+    ),
+    (
+        "SURF",
+        Uuid::from_u128(0x41426836_7437_7e89_025d_0aa4d10f1d69),
+    ),
+    (
+        "SWORD_STRIKE_R",
+        Uuid::from_u128(0x85428680_6bf9_3e64_b489_6f81087c24bd),
+    ),
+    (
+        "TALK",
+        Uuid::from_u128(0x5c682a95_6da4_a463_0bf6_0f5b7be129d1),
+    ),
+    (
+        "THROW_R",
+        Uuid::from_u128(0xaa134404_7dac_7aca_2cba_435f9db875ca),
+    ),
+    (
+        "TRYON_SHIRT",
+        Uuid::from_u128(0x83ff59fe_2346_f236_9009_4e3608af64c1),
+    ),
+    (
+        "TURNBACK_180",
+        Uuid::from_u128(0x6883a61a_b27b_5914_a61e_dda118a9ee2c),
+    ),
+    (
         "TURNLEFT",
         Uuid::from_u128(0x56e0ba0d_4a9f_7f27_6117_32f2ebbf6135),
     ),
@@ -261,13 +717,40 @@ const DEFAULT_ANIMATIONS: [(&str, Uuid); 20] = [
         Uuid::from_u128(0x2d6daa51_3192_6794_8e2e_a15f8338ec30),
     ),
     (
+        "TURN_180",
+        Uuid::from_u128(0x038fcec9_5ebd_8a8e_0e2e_6e71a0a1ac53),
+    ),
+    (
+        "TYPE",
+        Uuid::from_u128(0xc541c47f_e0c0_058b_ad1a_d6ae3a4584d9),
+    ),
+    (
         "WALK",
         Uuid::from_u128(0x6ed24bd8_91aa_4b12_ccc7_c97c857ab4e0),
     ),
-    // `SIT` is the sit animation once a presence can sit on an object.
     (
-        "SIT",
-        Uuid::from_u128(0x1a5fe8ac_a804_8a5d_7cbd_56bd83184568),
+        "WHISPER",
+        Uuid::from_u128(0x7693f268_06c7_ea71_fa21_2b30d6533f8f),
+    ),
+    (
+        "WHISTLE",
+        Uuid::from_u128(0xb1ed7982_c68e_a982_7561_52a88a5298c0),
+    ),
+    (
+        "WINK_HOLLYWOOD",
+        Uuid::from_u128(0xc0c4030f_c02b_49de_24ba_2331f43fe41c),
+    ),
+    (
+        "YES_HAPPY",
+        Uuid::from_u128(0xb8c8b2a3_9008_1771_3bfc_90924955ab2d),
+    ),
+    (
+        "YES_HEAD",
+        Uuid::from_u128(0x15dd911d_be82_2856_26db_27659b142875),
+    ),
+    (
+        "YOGA_FLOAT",
+        Uuid::from_u128(0x42ecd00b_9947_a97c_400a_bbc9174c7aeb),
     ),
 ];
 
@@ -279,12 +762,48 @@ pub const MAX_OTHER_ANIMATIONS: usize = 254;
 pub const STAND: Uuid = Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f);
 
 /// `DefaultAvatarAnimations.AnimsUUIDbyName` for the movement states. The
-/// lookup is case-sensitive, as `TrySetDefaultAnimation`'s is.
+/// lookup is case-sensitive, as `TrySetDefaultAnimation`'s is. The script
+/// path's lookup is [`get_default_animation`].
 pub fn default_animation(name: &str) -> Option<Uuid> {
     DEFAULT_ANIMATIONS
         .iter()
         .find(|(known, _)| *known == name)
         .map(|(_, id)| *id)
+}
+
+/// `DefaultAvatarAnimations.GetDefaultAnimation` (Q476, P4.G9.2): the
+/// script path's lookup — the name upper-cased against the table first, as
+/// the pin compares `name.ToUpper()` (`DefaultAvatarAnimations.cs` at Pin10),
+/// then the id the text parses to when the table holds that id, and nothing
+/// otherwise. `AnimationToStart`, `AnimationToStop` and
+/// `llSetAnimationOverride` resolve names through it (`LSLSystemAPI.cs`
+/// 4701, 4715 and 4829 at Pin10), so a script may name a built-in animation
+/// by its UUID text and the pin plays it; a UUID the table does not hold
+/// resolves to nothing and the caller's not-found branch answers it. The
+/// parse is the pin's own grammar, [`crate::descendents::try_parse_uuid`].
+pub fn get_default_animation(name: &str) -> Option<Uuid> {
+    let upper = name.to_uppercase();
+    if let Some(id) = DEFAULT_ANIMATIONS
+        .iter()
+        .find(|(known, _)| *known == upper.as_str())
+        .map(|(_, id)| *id)
+    {
+        return Some(id);
+    }
+    let id = crate::descendents::try_parse_uuid(name)?;
+    animation_name(id).is_some().then_some(id)
+}
+
+/// `DefaultAvatarAnimations.AnimsNamesbyUUID`: the table's name for an id it
+/// holds, `None` for one it does not. The pin's `GetDefaultAnimationName`
+/// answers the UUID's own text when the table does not know the id
+/// (`DefaultAvatarAnimations.cs` at Pin10), and `llGetAnimationOverride`
+/// reads through that rule (`LSLSystemAPI.cs` 4800-4805 at Pin10).
+pub fn animation_name(animation: Uuid) -> Option<&'static str> {
+    DEFAULT_ANIMATIONS
+        .iter()
+        .find(|(_, id)| *id == animation)
+        .map(|(name, _)| *name)
 }
 
 /// `OpenSim.Framework.Animation`.
@@ -481,6 +1000,83 @@ impl AnimationSet {
     }
 }
 
+/// Override entries one presence keeps (Q476). `MovementAnimationOverrides`'
+/// dictionary is uncapped at the pin, and a script may set an override per
+/// call; Ferroan keeps this many entries per presence and refuses a set past
+/// the count with a readout (`region.animation-overrides`). Each state string
+/// is a script's own text, bounded by the scene argument's chunk cap before
+/// it gets here.
+pub const MAX_ANIMATION_OVERRIDES: usize = 64;
+
+/// `MovementAnimationOverrides` (Q476, P4.G9.2): the movement-state
+/// overrides a script sets on the presence — `ScenePresence.Overrides`,
+/// created beside the animator (`ScenePresence.cs` 1187-1188 at Pin10) — as
+/// Ferroan's bounded copy, kept on the frame's presence state. The
+/// pin's lock guards its dictionary across threads; the frame owns this state
+/// on its own thread (D39) and needs no lock. `TryGetOverriddenAnimation` is
+/// not ported: its one reader is `TrySetMovementAnimation`
+/// (`ScenePresenceAnimator.cs` 207 at Pin10), and Ferroan's animator does not
+/// read the overrides (the module's notes record the gap). `CopyAOPairsFrom`
+/// is not ported either: its readers are the teleport riders
+/// (`ScenePresence.CopyFrom`, 5407 at Pin10), and no Ferroan path copies
+/// overrides between presences yet — docs/found/Q476.md names the gap.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnimationOverrides {
+    entries: Vec<(String, Uuid)>,
+}
+
+impl AnimationOverrides {
+    /// `SetOverride`: the zero id clears — every entry for the `"ALL"` state,
+    /// that one state otherwise — and a non-zero id replaces the state's
+    /// entry or adds it. A set past [`MAX_ANIMATION_OVERRIDES`] entries is
+    /// refused with a readout and stores nothing; a replacement of a state
+    /// already held is never refused.
+    pub fn set_override(&mut self, state: &str, animation: Uuid) {
+        if animation.is_nil() {
+            if state == "ALL" {
+                self.entries.clear();
+            } else {
+                self.entries.retain(|(known, _)| known != state);
+            }
+            return;
+        }
+        match self.entries.iter().position(|(known, _)| known == state) {
+            Some(index) => self.entries[index].1 = animation,
+            None => {
+                if self.entries.len() >= MAX_ANIMATION_OVERRIDES {
+                    drop_bound(
+                        REGION_ANIMATION_OVERRIDES,
+                        Kind::Hard,
+                        MAX_ANIMATION_OVERRIDES as u64,
+                        self.entries.len() as u64 + 1,
+                        "animation-override",
+                    );
+                    return;
+                }
+                self.entries.push((state.to_owned(), animation));
+            }
+        }
+    }
+
+    /// `GetOverriddenAnimation`: the state's entry, or the zero id for one
+    /// the map does not hold.
+    pub fn get_override(&self, state: &str) -> Uuid {
+        self.entries
+            .iter()
+            .find(|(known, _)| known == state)
+            .map_or(Uuid::nil(), |(_, animation)| *animation)
+    }
+
+    /// `CloneAOPairs`, sorted by state name: the order the recording's `ovr`
+    /// lines and the replay's readback compare. The pin answers its
+    /// dictionary's own enumeration, which the recorder sorts the same way.
+    pub fn sorted_pairs(&self) -> Vec<(String, Uuid)> {
+        let mut out = self.entries.clone();
+        out.sort_by(|left, right| left.0.cmp(&right.0));
+        out
+    }
+}
+
 /// `LLClientView.NextAnimationSequenceNumber`: a counter from a clock-masked
 /// start that skips zero and negatives by starting again.
 #[derive(Clone, Copy, Debug)]
@@ -514,6 +1110,12 @@ fn clock_bits() -> i32 {
 pub struct Inputs {
     /// `SitGround`.
     pub sit_ground: bool,
+    /// `IsSatOnObject` (`ParentID != 0`, 1019), the first half of
+    /// `DetermineMovementAnimation`'s sit gate (277–283). The gate's second
+    /// half, `ParentUUID`, names the same sit; Ferroan's sit state stores the
+    /// part's uuid, so one flag answers both. A presence seated on an object
+    /// keeps the `SIT` movement animation whatever its control flags say.
+    pub sitting_on_object: bool,
     /// `AgentControlFlags`.
     pub control_flags: u32,
     /// `PhysicsActor`; none while sitting on the ground.
@@ -623,6 +1225,42 @@ impl Animator {
         self.pack_due = true;
     }
 
+    /// `ScenePresenceAnimator.AddAnimation(animID, objectID)` (Q476, P4.G9.2),
+    /// the script path's add: the next sequence number whether or not the set
+    /// takes the animation — C# evaluates the argument before `Add` answers
+    /// false for an id the set already holds, and the number is spent either
+    /// way — and the pack owed when the set takes it. The caller refuses a
+    /// child first: the pin's `IsChildAgent` check runs before the add
+    /// (`ScenePresenceAnimator.cs` 81-98 at Pin10), and the frame's handler
+    /// answers the pin's granter-absent branch for a child, which has no
+    /// counterpart here (docs/found/Q476.md).
+    pub fn add_scripted(&mut self, animation: Uuid, object_id: Uuid) -> bool {
+        let sequence = self.sequence.next();
+        if self.set.add(animation, sequence, object_id) {
+            self.pack_due = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `ScenePresenceAnimator.RemoveAnimation(animID, false)` (Q476,
+    /// P4.G9.2) — the stop script path's remove, with the flag the pin's LSL
+    /// call passes: no sequence number is taken (C# hands the remove the id
+    /// and the flag alone, `ScenePresenceAnimator.cs` 122-139 at Pin10), and
+    /// the pack is owed when the set gave one up. Removing the default answers
+    /// false either way — the set resets it to `STAND` — and so does an id
+    /// the set does not hold. The caller refuses a child first, as
+    /// [`Self::add_scripted`] does.
+    pub fn remove_scripted(&mut self, animation: Uuid) -> bool {
+        if self.set.remove(animation, false) {
+            self.pack_due = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// `ResetAnimations` (`MakeChildAgent`). The movement state and the
     /// motion state stay.
     pub fn reset(&mut self) {
@@ -640,6 +1278,16 @@ impl Animator {
     pub fn stand_up(&mut self) {
         self.sit_animation = "SIT";
         self.set_movement(Movement::Stand);
+    }
+
+    /// `HandleAgentSit`'s pair (3932–3936): the sit animation resets to the
+    /// part's `SitAnimation` or `"SIT"`, then `SetMovementAnimations("SIT")`.
+    /// The part's own name is not stored in Ferroan's part model, so the reset
+    /// is always to `"SIT"`; a custom name arrives with the sit-flag scripting
+    /// row (docs/found/Q629.md).
+    pub fn sit_on_object(&mut self) {
+        self.sit_animation = "SIT";
+        self.set_movement(Movement::Sit);
     }
 
     /// `SetMovementAnimations`.
@@ -678,7 +1326,9 @@ impl Animator {
     /// animation. A sequence number is taken whether or not the name is known.
     fn try_set_movement(&mut self, movement: Movement) -> bool {
         let name = match movement {
-            Movement::SitGround => self.sit_animation,
+            // `ScenePresenceAnimator.cs` 227–229: `"SIT"` and `"SITGROUND"`
+            // both translate to the presence's sit animation.
+            Movement::Sit | Movement::SitGround => self.sit_animation,
             other => other.name(),
         };
         let sequence = self.sequence.next();
@@ -731,6 +1381,14 @@ impl Animator {
             self.jumping = false;
             self.falling = false;
             return (Movement::SitGround, false);
+        }
+        // `ScenePresenceAnimator.cs` 277–283: seated on an object, the
+        // movement animation stays `SIT` whatever the control flags say.
+        if inputs.sitting_on_object {
+            self.state = MOTION_SITTED;
+            self.jumping = false;
+            self.falling = false;
+            return (Movement::Sit, false);
         }
 
         let flags = inputs.control_flags;
@@ -931,6 +1589,7 @@ mod tests {
     fn ground(control_flags: u32, now_ms: i64) -> Inputs {
         Inputs {
             sit_ground: false,
+            sitting_on_object: false,
             control_flags,
             actor: Some(Actor {
                 flying: false,
@@ -998,6 +1657,37 @@ mod tests {
         assert_eq!(stand.animation, STAND);
         assert_eq!(stand.sequence, first.sequence + 1);
         assert_eq!(animator.state(), MOTION_ON_SURFACE);
+    }
+
+    /// `DetermineMovementAnimation`'s seat branch (`ScenePresenceAnimator.cs`
+    /// 277–283): seated on an object the movement stays `SIT` whatever the
+    /// control flags say, and the branch answers before the actor is read, so
+    /// a seated presence holding a movement key does not walk. Every non-zero
+    /// flag set below would move a standing animator off `Stand`, which is
+    /// what tells the branch from the ground-sit one above it and from no
+    /// branch at all.
+    #[test]
+    fn a_seat_holds_sit_against_every_control_flag() {
+        for flags in [
+            0,
+            CONTROL_AT_POS,
+            CONTROL_UP_POS,
+            CONTROL_AT_POS | CONTROL_TURN_LEFT,
+            CONTROL_FINISH_ANIM,
+        ] {
+            let mut animator = Animator::new(AGENT);
+            let seated = Inputs {
+                sitting_on_object: true,
+                ..ground(flags, 1_000)
+            };
+            let update = animator.update(&seated);
+            assert!(
+                update.changed,
+                "flags {flags:#x}: the sit is a change from the standing default"
+            );
+            assert_eq!(animator.current(), Movement::Sit, "flags {flags:#x}");
+            assert_eq!(animator.state(), MOTION_SITTED, "flags {flags:#x}");
+        }
     }
 
     #[test]
@@ -1601,5 +2291,84 @@ mod tests {
         assert_eq!(animator.animations().others().len(), MAX_OTHER_ANIMATIONS);
         assert_eq!(animator.animations().arrays().len(), 255);
         assert_eq!(animator.sequence.next(), 256);
+    }
+
+    /// The override map's own bound (Q476): the pin's dictionary is uncapped
+    /// and a script may set an override per call, so Ferroan keeps at most
+    /// [`MAX_ANIMATION_OVERRIDES`] entries per presence and refuses a set
+    /// past the count with a readout — while a replacement of a state the map
+    /// already holds is never refused, the named zero-id removal and the
+    /// `"ALL"` reset work at any count, and a refused set stores nothing.
+    #[test]
+    fn the_override_map_caps_at_its_bound_and_reads_out() {
+        let mut overrides = AnimationOverrides::default();
+        for n in 0..MAX_ANIMATION_OVERRIDES {
+            overrides.set_override(
+                &format!("STATE{n:03}"),
+                Uuid::from_u128((0x5000 + n) as u128),
+            );
+        }
+        assert_eq!(
+            overrides.sorted_pairs().len(),
+            MAX_ANIMATION_OVERRIDES,
+            "the map did not fill to its bound"
+        );
+        // A replacement of a held state is never refused, past the bound or
+        // not: the entry takes the new id and the count stands.
+        overrides.set_override("STATE000", Uuid::from_u128(0x7777));
+        assert_eq!(overrides.get_override("STATE000"), Uuid::from_u128(0x7777));
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES);
+        // The next new state is refused: the readout, and nothing stored.
+        overrides.set_override("TOO-MANY", Uuid::from_u128(0x9999));
+        assert_eq!(
+            overrides.get_override("TOO-MANY"),
+            Uuid::nil(),
+            "the refused set stored an entry"
+        );
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES);
+        assert!(
+            ferroan_diag::metrics().contains("region.animation-overrides"),
+            "the refused set left no readout"
+        );
+        // The named removal and the ALL reset work at any count.
+        overrides.set_override("STATE001", Uuid::nil());
+        assert_eq!(overrides.get_override("STATE001"), Uuid::nil());
+        assert_eq!(overrides.get_override("STATE000"), Uuid::from_u128(0x7777));
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES - 1);
+        overrides.set_override("ALL", Uuid::nil());
+        assert!(
+            overrides.sorted_pairs().is_empty(),
+            "the ALL reset left entries behind"
+        );
+    }
+
+    /// The table's own shape: the loader's row count, unique names and
+    /// unique ids, in name order. The pin's two dictionaries guarantee the
+    /// first two at load — `Add` throws on a duplicate key
+    /// (`DefaultAvatarAnimations.cs` 74-75 at Pin10) — and the recording's
+    /// `tbl` lines tie every row through the two lookups; this test holds
+    /// the shape on Ferroan's side so a mistranscribed row fails before any
+    /// section runs.
+    #[test]
+    fn the_default_animation_table_holds_unique_rows_in_name_order() {
+        assert_eq!(
+            DEFAULT_ANIMATIONS.len(),
+            135,
+            "the table is not the loader's row count"
+        );
+        let names: Vec<&str> = DEFAULT_ANIMATIONS.iter().map(|(name, _)| *name).collect();
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
+        assert_eq!(names, ordered, "the table is not in name order");
+        assert!(
+            names.windows(2).all(|pair| pair[0] != pair[1]),
+            "the table holds a duplicate name"
+        );
+        let mut ids: Vec<Uuid> = DEFAULT_ANIMATIONS.iter().map(|(_, id)| *id).collect();
+        ids.sort_unstable();
+        assert!(
+            ids.windows(2).all(|pair| pair[0] != pair[1]),
+            "the table holds two names under one id"
+        );
     }
 }

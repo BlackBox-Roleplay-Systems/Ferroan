@@ -1,0 +1,3336 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTextureModule.cs",
+    "Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs",
+    "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTexture.cs",
+    "Source/OpenSim.Framework/Cache.cs",
+    "Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
+    "Source/OpenSim.Region.Framework/Interfaces/IDynamicTextureManager.cs"
+  ],
+  "culture": "",
+  "font": {
+    "family": "DejaVu Sans",
+    "typeface_family": "DejaVu Sans",
+    "path": "fonts/DejaVuSans.ttf",
+    "sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c",
+    "size_bytes": 759720
+  },
+  "nini_getboolean": {
+    "probes": [
+      {
+        "value": "true",
+        "result": true
+      },
+      {
+        "value": "True",
+        "result": true
+      },
+      {
+        "value": "TRUE",
+        "result": true
+      },
+      {
+        "value": "tRue",
+        "result": true
+      },
+      {
+        "value": "false",
+        "result": false
+      },
+      {
+        "value": "False",
+        "result": false
+      },
+      {
+        "value": "FALSE",
+        "result": false
+      },
+      {
+        "value": " true ",
+        "result": true
+      },
+      {
+        "value": "\ttrue",
+        "result": true
+      },
+      {
+        "value": "yes",
+        "error": "System.ArgumentException: Alias value not found: yes. Add it to the Alias property."
+      },
+      {
+        "value": "1",
+        "error": "System.ArgumentException: Alias value not found: 1. Add it to the Alias property."
+      },
+      {
+        "value": "0",
+        "error": "System.ArgumentException: Alias value not found: 0. Add it to the Alias property."
+      },
+      {
+        "value": "",
+        "error": "System.ArgumentException: Alias value not found: . Add it to the Alias property."
+      },
+      {
+        "value": "garbage",
+        "error": "System.ArgumentException: Alias value not found: garbage. Add it to the Alias property."
+      },
+      {
+        "value": "truefalse",
+        "error": "System.ArgumentException: Alias value not found: truefalse. Add it to the Alias property."
+      },
+      {
+        "value": "TrU e",
+        "error": "System.ArgumentException: Alias value not found: TrU e. Add it to the Alias property."
+      }
+    ],
+    "absent_key_false_default": false,
+    "absent_key_true_default": true,
+    "absent_section": true
+  },
+  "cache_facts": {
+    "strategy": 0,
+    "strategy_name": "Conservative",
+    "medium": 0,
+    "medium_name": "Memory",
+    "default_ttl_hours": 24,
+    "size": 1024,
+    "module_flags": {
+      "reuse_textures": true,
+      "reuse_low_data_textures": false
+    },
+    "stored_item_expires_minus_entered_hours": 24,
+    "store_no_update": {
+      "first_kept": true,
+      "count": 1
+    },
+    "no_count_eviction": {
+      "stored": 1025,
+      "count": 1026
+    }
+  },
+  "string_sizes": {
+    "module_family": "DejaVu Sans",
+    "font_sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c",
+    "cases": [
+      {
+        "name": "hello-14",
+        "text": "Hello",
+        "font_name": "DejaVu Sans",
+        "font_size": 14,
+        "x": 37,
+        "y": 16
+      },
+      {
+        "name": "three-lines-24",
+        "text": "One\nTwo\nThree",
+        "font_name": "DejaVu Sans",
+        "font_size": 24,
+        "x": 70,
+        "y": 83
+      },
+      {
+        "name": "crlf-14",
+        "text": "a\r\nb",
+        "font_name": "DejaVu Sans",
+        "font_size": 14,
+        "x": 9,
+        "y": 32
+      },
+      {
+        "name": "lone-cr-14",
+        "text": "a\rb",
+        "font_name": "DejaVu Sans",
+        "font_size": 14,
+        "x": 26,
+        "y": 16
+      },
+      {
+        "name": "trailing-newline-14",
+        "text": "ab\n",
+        "font_name": "DejaVu Sans",
+        "font_size": 14,
+        "x": 18,
+        "y": 32
+      },
+      {
+        "name": "empty-14",
+        "text": "",
+        "font_name": "DejaVu Sans",
+        "font_size": 14,
+        "x": 0,
+        "y": 16
+      },
+      {
+        "name": "wide-32",
+        "text": "WWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 32,
+        "x": 320,
+        "y": 37
+      },
+      {
+        "name": "narrow-48",
+        "text": "iii",
+        "font_name": "DejaVu Sans",
+        "font_size": 48,
+        "x": 39,
+        "y": 55
+      },
+      {
+        "name": "huge-size",
+        "text": "Hello",
+        "font_name": "DejaVu Sans",
+        "font_size": 2000000000,
+        "x": 2147483647,
+        "y": 2147483647
+      },
+      {
+        "name": "negative-size",
+        "text": "Hello",
+        "font_name": "DejaVu Sans",
+        "font_size": -5,
+        "x": 0,
+        "y": 1
+      },
+      {
+        "name": "zero-size",
+        "text": "Hello",
+        "font_name": "DejaVu Sans",
+        "font_size": 0,
+        "x": 0,
+        "y": 1
+      },
+      {
+        "name": "cccc-10",
+        "text": "cccc",
+        "font_name": "DejaVu Sans",
+        "font_size": 10,
+        "x": 24,
+        "y": 11
+      },
+      {
+        "name": "uuu-28",
+        "text": "UUU",
+        "font_name": "DejaVu Sans",
+        "font_size": 28,
+        "x": 63,
+        "y": 32
+      },
+      {
+        "name": "question-16",
+        "text": "???",
+        "font_name": "DejaVu Sans",
+        "font_size": 16,
+        "x": 27,
+        "y": 18
+      },
+      {
+        "name": "hyphen-18",
+        "text": "---",
+        "font_name": "DejaVu Sans",
+        "font_size": 18,
+        "x": 21,
+        "y": 20
+      },
+      {
+        "name": "quote-20",
+        "text": "\u0027\u0027\u0027",
+        "font_name": "DejaVu Sans",
+        "font_size": 20,
+        "x": 18,
+        "y": 23
+      },
+      {
+        "name": "lettered-hyphens-18",
+        "text": "A-B-C-D-E",
+        "font_name": "DejaVu Sans",
+        "font_size": 18,
+        "x": 90,
+        "y": 20
+      },
+      {
+        "name": "eeee-72",
+        "text": "EEEE",
+        "font_name": "DejaVu Sans",
+        "font_size": 72,
+        "x": 184,
+        "y": 83
+      },
+      {
+        "name": "wide-256",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 256,
+        "x": 4048,
+        "y": 298
+      },
+      {
+        "name": "wide-257",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 257,
+        "x": 4065,
+        "y": 299
+      },
+      {
+        "name": "www-300",
+        "text": "WWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 300,
+        "x": 2373,
+        "y": 349
+      },
+      {
+        "name": "www-512",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 512,
+        "x": 8100,
+        "y": 596
+      }
+    ],
+    "metrics": [
+      {
+        "font_size": 1,
+        "ascent": -0.92822265625,
+        "descent": 0.23583984375,
+        "top": -1.232421875,
+        "bottom": 0.462890625,
+        "x_height": 1,
+        "cap_height": 1,
+        "spacing": 1.1640625
+      },
+      {
+        "font_size": 10,
+        "ascent": -9.2822265625,
+        "descent": 2.3583984375,
+        "top": -12.32421875,
+        "bottom": 4.62890625,
+        "x_height": 5,
+        "cap_height": 7,
+        "spacing": 11.640625
+      },
+      {
+        "font_size": 14,
+        "ascent": -12.9951171875,
+        "descent": 3.3017578125,
+        "top": -17.25390625,
+        "bottom": 6.48046875,
+        "x_height": 8,
+        "cap_height": 10,
+        "spacing": 16.296875
+      },
+      {
+        "font_size": 16,
+        "ascent": -14.8515625,
+        "descent": 3.7734375,
+        "top": -19.71875,
+        "bottom": 7.40625,
+        "x_height": 9,
+        "cap_height": 12,
+        "spacing": 18.625
+      },
+      {
+        "font_size": 18,
+        "ascent": -16.7080078125,
+        "descent": 4.2451171875,
+        "top": -22.18359375,
+        "bottom": 8.33203125,
+        "x_height": 10,
+        "cap_height": 13,
+        "spacing": 20.953125
+      },
+      {
+        "font_size": 20,
+        "ascent": -18.564453125,
+        "descent": 4.716796875,
+        "top": -24.6484375,
+        "bottom": 9.2578125,
+        "x_height": 11,
+        "cap_height": 15,
+        "spacing": 23.28125
+      },
+      {
+        "font_size": 24,
+        "ascent": -22.27734375,
+        "descent": 5.66015625,
+        "top": -29.578125,
+        "bottom": 11.109375,
+        "x_height": 13,
+        "cap_height": 18,
+        "spacing": 27.9375
+      },
+      {
+        "font_size": 28,
+        "ascent": -25.990234375,
+        "descent": 6.603515625,
+        "top": -34.5078125,
+        "bottom": 12.9609375,
+        "x_height": 15,
+        "cap_height": 20,
+        "spacing": 32.59375
+      },
+      {
+        "font_size": 32,
+        "ascent": -29.703125,
+        "descent": 7.546875,
+        "top": -39.4375,
+        "bottom": 14.8125,
+        "x_height": 18,
+        "cap_height": 23,
+        "spacing": 37.25
+      },
+      {
+        "font_size": 48,
+        "ascent": -44.5546875,
+        "descent": 11.3203125,
+        "top": -59.15625,
+        "bottom": 22.21875,
+        "x_height": 26,
+        "cap_height": 35,
+        "spacing": 55.875
+      },
+      {
+        "font_size": 72,
+        "ascent": -66.83203125,
+        "descent": 16.98046875,
+        "top": -88.734375,
+        "bottom": 33.328125,
+        "x_height": 39,
+        "cap_height": 52,
+        "spacing": 83.8125
+      }
+    ],
+    "measure_text": [
+      {
+        "font_size": 14,
+        "text": "Hello",
+        "width": 37,
+        "unhinted_width": 35.4853515625
+      },
+      {
+        "font_size": 14,
+        "text": "AV",
+        "width": 20,
+        "unhinted_width": 19.154296875
+      },
+      {
+        "font_size": 14,
+        "text": "To",
+        "width": 18,
+        "unhinted_width": 17.1171875
+      },
+      {
+        "font_size": 14,
+        "text": "yo",
+        "width": 17,
+        "unhinted_width": 16.8505859375
+      },
+      {
+        "font_size": 14,
+        "text": "We",
+        "width": 23,
+        "unhinted_width": 22.4560546875
+      },
+      {
+        "font_size": 14,
+        "text": "AVWA",
+        "width": 44,
+        "unhinted_width": 42.57421875
+      },
+      {
+        "font_size": 14,
+        "text": "WWWW",
+        "width": 56,
+        "unhinted_width": 55.37109375
+      },
+      {
+        "font_size": 14,
+        "text": "iii",
+        "width": 12,
+        "unhinted_width": 11.6689453125
+      },
+      {
+        "font_size": 14,
+        "text": "",
+        "width": 0,
+        "unhinted_width": 0
+      },
+      {
+        "font_size": 24,
+        "text": "Hello",
+        "width": 62,
+        "unhinted_width": 60.83203125
+      },
+      {
+        "font_size": 24,
+        "text": "AV",
+        "width": 32,
+        "unhinted_width": 32.8359375
+      },
+      {
+        "font_size": 24,
+        "text": "To",
+        "width": 30,
+        "unhinted_width": 29.34375
+      },
+      {
+        "font_size": 24,
+        "text": "yo",
+        "width": 29,
+        "unhinted_width": 28.88671875
+      },
+      {
+        "font_size": 24,
+        "text": "We",
+        "width": 39,
+        "unhinted_width": 38.49609375
+      },
+      {
+        "font_size": 24,
+        "text": "AVWA",
+        "width": 72,
+        "unhinted_width": 72.984375
+      },
+      {
+        "font_size": 24,
+        "text": "WWWW",
+        "width": 96,
+        "unhinted_width": 94.921875
+      },
+      {
+        "font_size": 24,
+        "text": "iii",
+        "width": 21,
+        "unhinted_width": 20.00390625
+      },
+      {
+        "font_size": 24,
+        "text": "",
+        "width": 0,
+        "unhinted_width": 0
+      },
+      {
+        "font_size": 10,
+        "text": "cccc",
+        "width": 24,
+        "unhinted_width": 21.9921875
+      },
+      {
+        "font_size": 28,
+        "text": "UUU",
+        "width": 63,
+        "unhinted_width": 61.482421875
+      },
+      {
+        "font_size": 16,
+        "text": "???",
+        "width": 27,
+        "unhinted_width": 25.4765625
+      },
+      {
+        "font_size": 18,
+        "text": "---",
+        "width": 21,
+        "unhinted_width": 19.4853515625
+      },
+      {
+        "font_size": 20,
+        "text": "\u0027\u0027\u0027",
+        "width": 18,
+        "unhinted_width": 16.494140625
+      },
+      {
+        "font_size": 18,
+        "text": "A-B-C-D-E",
+        "width": 90,
+        "unhinted_width": 88.4443359375
+      },
+      {
+        "font_size": 72,
+        "text": "EEEE",
+        "width": 184,
+        "unhinted_width": 181.96875
+      }
+    ],
+    "per_glyph": [
+      {
+        "char": "A",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8408203125
+      },
+      {
+        "char": "B",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8603515625
+      },
+      {
+        "char": "C",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.982421875
+      },
+      {
+        "char": "D",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.7001953125
+      },
+      {
+        "char": "U",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 7.3193359375
+      },
+      {
+        "char": "H",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.51953125
+      },
+      {
+        "char": "O",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.87109375
+      },
+      {
+        "char": "V",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8408203125
+      },
+      {
+        "char": "T",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1083984375
+      },
+      {
+        "char": "W",
+        "font_size": 10,
+        "width": 10,
+        "unhinted_width": 9.8876953125
+      },
+      {
+        "char": "E",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.318359375
+      },
+      {
+        "char": "a",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1279296875
+      },
+      {
+        "char": "b",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.34765625
+      },
+      {
+        "char": "c",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 5.498046875
+      },
+      {
+        "char": "e",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.15234375
+      },
+      {
+        "char": "h",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.337890625
+      },
+      {
+        "char": "i",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7783203125
+      },
+      {
+        "char": "l",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7783203125
+      },
+      {
+        "char": "n",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.337890625
+      },
+      {
+        "char": "o",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1181640625
+      },
+      {
+        "char": "r",
+        "font_size": 10,
+        "width": 4,
+        "unhinted_width": 4.111328125
+      },
+      {
+        "char": "w",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 8.1787109375
+      },
+      {
+        "char": "y",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 5.91796875
+      },
+      {
+        "char": "?",
+        "font_size": 10,
+        "width": 5,
+        "unhinted_width": 5.3076171875
+      },
+      {
+        "char": "-",
+        "font_size": 10,
+        "width": 4,
+        "unhinted_width": 3.6083984375
+      },
+      {
+        "char": "\u0027",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7490234375
+      },
+      {
+        "char": "A",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.5771484375
+      },
+      {
+        "char": "B",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.6044921875
+      },
+      {
+        "char": "C",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.775390625
+      },
+      {
+        "char": "D",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 10.7802734375
+      },
+      {
+        "char": "U",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 10.2470703125
+      },
+      {
+        "char": "H",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 10.52734375
+      },
+      {
+        "char": "O",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 11.01953125
+      },
+      {
+        "char": "V",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.5771484375
+      },
+      {
+        "char": "T",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5517578125
+      },
+      {
+        "char": "W",
+        "font_size": 14,
+        "width": 14,
+        "unhinted_width": 13.8427734375
+      },
+      {
+        "char": "E",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.845703125
+      },
+      {
+        "char": "a",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5791015625
+      },
+      {
+        "char": "b",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.88671875
+      },
+      {
+        "char": "c",
+        "font_size": 14,
+        "width": 8,
+        "unhinted_width": 7.697265625
+      },
+      {
+        "char": "e",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.61328125
+      },
+      {
+        "char": "h",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.873046875
+      },
+      {
+        "char": "i",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8896484375
+      },
+      {
+        "char": "l",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8896484375
+      },
+      {
+        "char": "n",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.873046875
+      },
+      {
+        "char": "o",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5654296875
+      },
+      {
+        "char": "r",
+        "font_size": 14,
+        "width": 6,
+        "unhinted_width": 5.755859375
+      },
+      {
+        "char": "w",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 11.4501953125
+      },
+      {
+        "char": "y",
+        "font_size": 14,
+        "width": 8,
+        "unhinted_width": 8.28515625
+      },
+      {
+        "char": "?",
+        "font_size": 14,
+        "width": 7,
+        "unhinted_width": 7.4306640625
+      },
+      {
+        "char": "-",
+        "font_size": 14,
+        "width": 5,
+        "unhinted_width": 5.0517578125
+      },
+      {
+        "char": "\u0027",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8486328125
+      },
+      {
+        "char": "A",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9453125
+      },
+      {
+        "char": "B",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9765625
+      },
+      {
+        "char": "C",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 11.171875
+      },
+      {
+        "char": "D",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 12.3203125
+      },
+      {
+        "char": "U",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 11.7109375
+      },
+      {
+        "char": "H",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 12.03125
+      },
+      {
+        "char": "O",
+        "font_size": 16,
+        "width": 13,
+        "unhinted_width": 12.59375
+      },
+      {
+        "char": "V",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9453125
+      },
+      {
+        "char": "T",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.7734375
+      },
+      {
+        "char": "W",
+        "font_size": 16,
+        "width": 16,
+        "unhinted_width": 15.8203125
+      },
+      {
+        "char": "E",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.109375
+      },
+      {
+        "char": "a",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.8046875
+      },
+      {
+        "char": "b",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.15625
+      },
+      {
+        "char": "c",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 8.796875
+      },
+      {
+        "char": "e",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.84375
+      },
+      {
+        "char": "h",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.140625
+      },
+      {
+        "char": "i",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.4453125
+      },
+      {
+        "char": "l",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.4453125
+      },
+      {
+        "char": "n",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.140625
+      },
+      {
+        "char": "o",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.7890625
+      },
+      {
+        "char": "r",
+        "font_size": 16,
+        "width": 7,
+        "unhinted_width": 6.578125
+      },
+      {
+        "char": "w",
+        "font_size": 16,
+        "width": 13,
+        "unhinted_width": 13.0859375
+      },
+      {
+        "char": "y",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 9.46875
+      },
+      {
+        "char": "?",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 8.4921875
+      },
+      {
+        "char": "-",
+        "font_size": 16,
+        "width": 6,
+        "unhinted_width": 5.7734375
+      },
+      {
+        "char": "\u0027",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.3984375
+      },
+      {
+        "char": "A",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3134765625
+      },
+      {
+        "char": "B",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3486328125
+      },
+      {
+        "char": "C",
+        "font_size": 18,
+        "width": 13,
+        "unhinted_width": 12.568359375
+      },
+      {
+        "char": "D",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 13.8603515625
+      },
+      {
+        "char": "U",
+        "font_size": 18,
+        "width": 13,
+        "unhinted_width": 13.1748046875
+      },
+      {
+        "char": "H",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 13.53515625
+      },
+      {
+        "char": "O",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 14.16796875
+      },
+      {
+        "char": "V",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3134765625
+      },
+      {
+        "char": "T",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 10.9951171875
+      },
+      {
+        "char": "W",
+        "font_size": 18,
+        "width": 18,
+        "unhinted_width": 17.7978515625
+      },
+      {
+        "char": "E",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.373046875
+      },
+      {
+        "char": "a",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.0302734375
+      },
+      {
+        "char": "b",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.42578125
+      },
+      {
+        "char": "c",
+        "font_size": 18,
+        "width": 10,
+        "unhinted_width": 9.896484375
+      },
+      {
+        "char": "e",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.07421875
+      },
+      {
+        "char": "h",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.408203125
+      },
+      {
+        "char": "i",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 5.0009765625
+      },
+      {
+        "char": "l",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 5.0009765625
+      },
+      {
+        "char": "n",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.408203125
+      },
+      {
+        "char": "o",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.0126953125
+      },
+      {
+        "char": "r",
+        "font_size": 18,
+        "width": 7,
+        "unhinted_width": 7.400390625
+      },
+      {
+        "char": "w",
+        "font_size": 18,
+        "width": 15,
+        "unhinted_width": 14.7216796875
+      },
+      {
+        "char": "y",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 10.65234375
+      },
+      {
+        "char": "?",
+        "font_size": 18,
+        "width": 10,
+        "unhinted_width": 9.5537109375
+      },
+      {
+        "char": "-",
+        "font_size": 18,
+        "width": 7,
+        "unhinted_width": 6.4951171875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 4.9482421875
+      },
+      {
+        "char": "A",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.681640625
+      },
+      {
+        "char": "B",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.720703125
+      },
+      {
+        "char": "C",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.96484375
+      },
+      {
+        "char": "D",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 15.400390625
+      },
+      {
+        "char": "U",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 14.638671875
+      },
+      {
+        "char": "H",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 15.0390625
+      },
+      {
+        "char": "O",
+        "font_size": 20,
+        "width": 16,
+        "unhinted_width": 15.7421875
+      },
+      {
+        "char": "V",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.681640625
+      },
+      {
+        "char": "T",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.216796875
+      },
+      {
+        "char": "W",
+        "font_size": 20,
+        "width": 20,
+        "unhinted_width": 19.775390625
+      },
+      {
+        "char": "E",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.63671875
+      },
+      {
+        "char": "a",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.255859375
+      },
+      {
+        "char": "b",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.6953125
+      },
+      {
+        "char": "c",
+        "font_size": 20,
+        "width": 11,
+        "unhinted_width": 10.99609375
+      },
+      {
+        "char": "e",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.3046875
+      },
+      {
+        "char": "h",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.67578125
+      },
+      {
+        "char": "i",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.556640625
+      },
+      {
+        "char": "l",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.556640625
+      },
+      {
+        "char": "n",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.67578125
+      },
+      {
+        "char": "o",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.236328125
+      },
+      {
+        "char": "r",
+        "font_size": 20,
+        "width": 8,
+        "unhinted_width": 8.22265625
+      },
+      {
+        "char": "w",
+        "font_size": 20,
+        "width": 16,
+        "unhinted_width": 16.357421875
+      },
+      {
+        "char": "y",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 11.8359375
+      },
+      {
+        "char": "?",
+        "font_size": 20,
+        "width": 11,
+        "unhinted_width": 10.615234375
+      },
+      {
+        "char": "-",
+        "font_size": 20,
+        "width": 7,
+        "unhinted_width": 7.216796875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.498046875
+      },
+      {
+        "char": "A",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.41796875
+      },
+      {
+        "char": "B",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.46484375
+      },
+      {
+        "char": "C",
+        "font_size": 24,
+        "width": 17,
+        "unhinted_width": 16.7578125
+      },
+      {
+        "char": "D",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 18.48046875
+      },
+      {
+        "char": "U",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 17.56640625
+      },
+      {
+        "char": "H",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 18.046875
+      },
+      {
+        "char": "O",
+        "font_size": 24,
+        "width": 19,
+        "unhinted_width": 18.890625
+      },
+      {
+        "char": "V",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.41796875
+      },
+      {
+        "char": "T",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.66015625
+      },
+      {
+        "char": "W",
+        "font_size": 24,
+        "width": 24,
+        "unhinted_width": 23.73046875
+      },
+      {
+        "char": "E",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.1640625
+      },
+      {
+        "char": "a",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.70703125
+      },
+      {
+        "char": "b",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.234375
+      },
+      {
+        "char": "c",
+        "font_size": 24,
+        "width": 13,
+        "unhinted_width": 13.1953125
+      },
+      {
+        "char": "e",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.765625
+      },
+      {
+        "char": "h",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.2109375
+      },
+      {
+        "char": "i",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.66796875
+      },
+      {
+        "char": "l",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.66796875
+      },
+      {
+        "char": "n",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.2109375
+      },
+      {
+        "char": "o",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.68359375
+      },
+      {
+        "char": "r",
+        "font_size": 24,
+        "width": 10,
+        "unhinted_width": 9.8671875
+      },
+      {
+        "char": "w",
+        "font_size": 24,
+        "width": 20,
+        "unhinted_width": 19.62890625
+      },
+      {
+        "char": "y",
+        "font_size": 24,
+        "width": 14,
+        "unhinted_width": 14.203125
+      },
+      {
+        "char": "?",
+        "font_size": 24,
+        "width": 13,
+        "unhinted_width": 12.73828125
+      },
+      {
+        "char": "-",
+        "font_size": 24,
+        "width": 9,
+        "unhinted_width": 8.66015625
+      },
+      {
+        "char": "\u0027",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.59765625
+      },
+      {
+        "char": "A",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.154296875
+      },
+      {
+        "char": "B",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.208984375
+      },
+      {
+        "char": "C",
+        "font_size": 28,
+        "width": 20,
+        "unhinted_width": 19.55078125
+      },
+      {
+        "char": "D",
+        "font_size": 28,
+        "width": 22,
+        "unhinted_width": 21.560546875
+      },
+      {
+        "char": "U",
+        "font_size": 28,
+        "width": 21,
+        "unhinted_width": 20.494140625
+      },
+      {
+        "char": "H",
+        "font_size": 28,
+        "width": 21,
+        "unhinted_width": 21.0546875
+      },
+      {
+        "char": "O",
+        "font_size": 28,
+        "width": 22,
+        "unhinted_width": 22.0390625
+      },
+      {
+        "char": "V",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.154296875
+      },
+      {
+        "char": "T",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.103515625
+      },
+      {
+        "char": "W",
+        "font_size": 28,
+        "width": 28,
+        "unhinted_width": 27.685546875
+      },
+      {
+        "char": "E",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.69140625
+      },
+      {
+        "char": "a",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.158203125
+      },
+      {
+        "char": "b",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.7734375
+      },
+      {
+        "char": "c",
+        "font_size": 28,
+        "width": 15,
+        "unhinted_width": 15.39453125
+      },
+      {
+        "char": "e",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.2265625
+      },
+      {
+        "char": "h",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.74609375
+      },
+      {
+        "char": "i",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.779296875
+      },
+      {
+        "char": "l",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.779296875
+      },
+      {
+        "char": "n",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.74609375
+      },
+      {
+        "char": "o",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.130859375
+      },
+      {
+        "char": "r",
+        "font_size": 28,
+        "width": 12,
+        "unhinted_width": 11.51171875
+      },
+      {
+        "char": "w",
+        "font_size": 28,
+        "width": 23,
+        "unhinted_width": 22.900390625
+      },
+      {
+        "char": "y",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 16.5703125
+      },
+      {
+        "char": "?",
+        "font_size": 28,
+        "width": 15,
+        "unhinted_width": 14.861328125
+      },
+      {
+        "char": "-",
+        "font_size": 28,
+        "width": 10,
+        "unhinted_width": 10.103515625
+      },
+      {
+        "char": "\u0027",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.697265625
+      },
+      {
+        "char": "A",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.890625
+      },
+      {
+        "char": "B",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.953125
+      },
+      {
+        "char": "C",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 22.34375
+      },
+      {
+        "char": "D",
+        "font_size": 32,
+        "width": 25,
+        "unhinted_width": 24.640625
+      },
+      {
+        "char": "U",
+        "font_size": 32,
+        "width": 23,
+        "unhinted_width": 23.421875
+      },
+      {
+        "char": "H",
+        "font_size": 32,
+        "width": 24,
+        "unhinted_width": 24.0625
+      },
+      {
+        "char": "O",
+        "font_size": 32,
+        "width": 25,
+        "unhinted_width": 25.1875
+      },
+      {
+        "char": "V",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.890625
+      },
+      {
+        "char": "T",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.546875
+      },
+      {
+        "char": "W",
+        "font_size": 32,
+        "width": 32,
+        "unhinted_width": 31.640625
+      },
+      {
+        "char": "E",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.21875
+      },
+      {
+        "char": "a",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.609375
+      },
+      {
+        "char": "b",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.3125
+      },
+      {
+        "char": "c",
+        "font_size": 32,
+        "width": 18,
+        "unhinted_width": 17.59375
+      },
+      {
+        "char": "e",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.6875
+      },
+      {
+        "char": "h",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.28125
+      },
+      {
+        "char": "i",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.890625
+      },
+      {
+        "char": "l",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.890625
+      },
+      {
+        "char": "n",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.28125
+      },
+      {
+        "char": "o",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.578125
+      },
+      {
+        "char": "r",
+        "font_size": 32,
+        "width": 13,
+        "unhinted_width": 13.15625
+      },
+      {
+        "char": "w",
+        "font_size": 32,
+        "width": 26,
+        "unhinted_width": 26.171875
+      },
+      {
+        "char": "y",
+        "font_size": 32,
+        "width": 19,
+        "unhinted_width": 18.9375
+      },
+      {
+        "char": "?",
+        "font_size": 32,
+        "width": 17,
+        "unhinted_width": 16.984375
+      },
+      {
+        "char": "-",
+        "font_size": 32,
+        "width": 12,
+        "unhinted_width": 11.546875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.796875
+      },
+      {
+        "char": "A",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.8359375
+      },
+      {
+        "char": "B",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.9296875
+      },
+      {
+        "char": "C",
+        "font_size": 48,
+        "width": 34,
+        "unhinted_width": 33.515625
+      },
+      {
+        "char": "D",
+        "font_size": 48,
+        "width": 37,
+        "unhinted_width": 36.9609375
+      },
+      {
+        "char": "U",
+        "font_size": 48,
+        "width": 35,
+        "unhinted_width": 35.1328125
+      },
+      {
+        "char": "H",
+        "font_size": 48,
+        "width": 36,
+        "unhinted_width": 36.09375
+      },
+      {
+        "char": "O",
+        "font_size": 48,
+        "width": 38,
+        "unhinted_width": 37.78125
+      },
+      {
+        "char": "V",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.8359375
+      },
+      {
+        "char": "T",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.3203125
+      },
+      {
+        "char": "W",
+        "font_size": 48,
+        "width": 47,
+        "unhinted_width": 47.4609375
+      },
+      {
+        "char": "E",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.328125
+      },
+      {
+        "char": "a",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.4140625
+      },
+      {
+        "char": "b",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.46875
+      },
+      {
+        "char": "c",
+        "font_size": 48,
+        "width": 26,
+        "unhinted_width": 26.390625
+      },
+      {
+        "char": "e",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 29.53125
+      },
+      {
+        "char": "h",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.421875
+      },
+      {
+        "char": "i",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.3359375
+      },
+      {
+        "char": "l",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.3359375
+      },
+      {
+        "char": "n",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.421875
+      },
+      {
+        "char": "o",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.3671875
+      },
+      {
+        "char": "r",
+        "font_size": 48,
+        "width": 20,
+        "unhinted_width": 19.734375
+      },
+      {
+        "char": "w",
+        "font_size": 48,
+        "width": 39,
+        "unhinted_width": 39.2578125
+      },
+      {
+        "char": "y",
+        "font_size": 48,
+        "width": 28,
+        "unhinted_width": 28.40625
+      },
+      {
+        "char": "?",
+        "font_size": 48,
+        "width": 25,
+        "unhinted_width": 25.4765625
+      },
+      {
+        "char": "-",
+        "font_size": 48,
+        "width": 17,
+        "unhinted_width": 17.3203125
+      },
+      {
+        "char": "\u0027",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.1953125
+      },
+      {
+        "char": "A",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.25390625
+      },
+      {
+        "char": "B",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.39453125
+      },
+      {
+        "char": "C",
+        "font_size": 72,
+        "width": 50,
+        "unhinted_width": 50.2734375
+      },
+      {
+        "char": "D",
+        "font_size": 72,
+        "width": 55,
+        "unhinted_width": 55.44140625
+      },
+      {
+        "char": "U",
+        "font_size": 72,
+        "width": 53,
+        "unhinted_width": 52.69921875
+      },
+      {
+        "char": "H",
+        "font_size": 72,
+        "width": 54,
+        "unhinted_width": 54.140625
+      },
+      {
+        "char": "O",
+        "font_size": 72,
+        "width": 57,
+        "unhinted_width": 56.671875
+      },
+      {
+        "char": "V",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.25390625
+      },
+      {
+        "char": "T",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 43.98046875
+      },
+      {
+        "char": "W",
+        "font_size": 72,
+        "width": 71,
+        "unhinted_width": 71.19140625
+      },
+      {
+        "char": "E",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.4921875
+      },
+      {
+        "char": "a",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.12109375
+      },
+      {
+        "char": "b",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.703125
+      },
+      {
+        "char": "c",
+        "font_size": 72,
+        "width": 40,
+        "unhinted_width": 39.5859375
+      },
+      {
+        "char": "e",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.296875
+      },
+      {
+        "char": "h",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.6328125
+      },
+      {
+        "char": "i",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 20.00390625
+      },
+      {
+        "char": "l",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 20.00390625
+      },
+      {
+        "char": "n",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.6328125
+      },
+      {
+        "char": "o",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.05078125
+      },
+      {
+        "char": "r",
+        "font_size": 72,
+        "width": 30,
+        "unhinted_width": 29.6015625
+      },
+      {
+        "char": "w",
+        "font_size": 72,
+        "width": 59,
+        "unhinted_width": 58.88671875
+      },
+      {
+        "char": "y",
+        "font_size": 72,
+        "width": 43,
+        "unhinted_width": 42.609375
+      },
+      {
+        "char": "?",
+        "font_size": 72,
+        "width": 38,
+        "unhinted_width": 38.21484375
+      },
+      {
+        "char": "-",
+        "font_size": 72,
+        "width": 26,
+        "unhinted_width": 25.98046875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 19.79296875
+      }
+    ],
+    "kerning": {
+      "font_size": 14,
+      "letters": 52,
+      "checked": 2704,
+      "differing": 0,
+      "pairs": []
+    },
+    "beyond": {
+      "sizes": [
+        256,
+        257,
+        300,
+        512
+      ],
+      "per_glyph": [
+        {
+          "char": "W",
+          "font_size": 256,
+          "width": 253,
+          "unhinted_width": 253.125
+        },
+        {
+          "char": "i",
+          "font_size": 256,
+          "width": 71,
+          "unhinted_width": 71.125
+        },
+        {
+          "char": "w",
+          "font_size": 256,
+          "width": 209,
+          "unhinted_width": 209.375
+        },
+        {
+          "char": "W",
+          "font_size": 257,
+          "width": 254.11376953125,
+          "unhinted_width": 254.11376953125
+        },
+        {
+          "char": "i",
+          "font_size": 257,
+          "width": 71.40283203125,
+          "unhinted_width": 71.40283203125
+        },
+        {
+          "char": "w",
+          "font_size": 257,
+          "width": 210.19287109375,
+          "unhinted_width": 210.19287109375
+        },
+        {
+          "char": "W",
+          "font_size": 300,
+          "width": 296.630859375,
+          "unhinted_width": 296.630859375
+        },
+        {
+          "char": "i",
+          "font_size": 300,
+          "width": 83.349609375,
+          "unhinted_width": 83.349609375
+        },
+        {
+          "char": "w",
+          "font_size": 300,
+          "width": 245.361328125,
+          "unhinted_width": 245.361328125
+        },
+        {
+          "char": "W",
+          "font_size": 512,
+          "width": 506.25,
+          "unhinted_width": 506.25
+        },
+        {
+          "char": "i",
+          "font_size": 512,
+          "width": 142.25,
+          "unhinted_width": 142.25
+        },
+        {
+          "char": "w",
+          "font_size": 512,
+          "width": 418.75,
+          "unhinted_width": 418.75
+        }
+      ]
+    }
+  },
+  "manager_get_draw_string_size": {
+    "vector": {
+      "x": 37,
+      "y": 16
+    },
+    "missing_content_type": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "reuse_cases": [
+    {
+      "name": "reuse-off-two-calls",
+      "scene": {
+        "reuse_textures": false,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": false,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": false
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "expire-old-asset-off",
+      "scene": {
+        "reuse_textures": false,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": false,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 210,20;LineTo 20,200;LineTo 200,200;FillRectangle 50,50,90,70;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": false
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 5203
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-hit",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": true,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": false,
+          "face_after_equals_first_returned": true,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-mixed-case-params",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;Width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "Width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "Width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-blend",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": true,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": true,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "threw": true,
+          "error": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)",
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-image-command",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": false,
+        "width": 256,
+        "height": 256,
+        "data_len": 2238,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 2238,
+        "result": true
+      },
+      "generated_key": "MoveTo 10,10;Image 15,16,http://127.0.0.1:9/x.png;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 10,10;Image 15,16,http://127.0.0.1:9/x.png;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 2238
+            }
+          }
+        },
+        {
+          "data": "MoveTo 10,10;Image 15,16,http://127.0.0.1:9/x.png;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 2238
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 2238
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-low-data-refused",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 1024,
+        "height": 1024,
+        "data_len": 335,
+        "input_commands_matches_data": true,
+        "input_params": "width:1024,height:1024"
+      },
+      "size_reuse": {
+        "width": 1024,
+        "height": 1024,
+        "data_len": 335,
+        "result": false
+      },
+      "generated_key": "MoveTo 0,0;width:1024,height:1024",
+      "calls": [
+        {
+          "data": "MoveTo 0,0;",
+          "extra_params": "width:1024,height:1024",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 335
+            }
+          }
+        },
+        {
+          "data": "MoveTo 0,0;",
+          "extra_params": "width:1024,height:1024",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 335
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 335
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-expired",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": "age-cache-entry",
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": true,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": false,
+          "face_after_equals_first_returned": true,
+          "cache_count": 0,
+          "cache_keys": [],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": false
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": false
+            },
+            "call2": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-asset-removed",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": "remove-asset",
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": false
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-two-keys",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "height:512,width:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 2,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;height:512,width:256",
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4315
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "expire-old-asset-on",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": false
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "input_commands_matches_data": true,
+        "input_params": "width:256,height:256"
+      },
+      "size_reuse": {
+        "width": 256,
+        "height": 256,
+        "data_len": 4169,
+        "result": true
+      },
+      "generated_key": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+      "calls": [
+        {
+          "data": "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            }
+          }
+        },
+        {
+          "data": "MoveTo 210,20;LineTo 20,200;LineTo 200,200;FillRectangle 50,50,90,70;",
+          "extra_params": "width:256,height:256",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": false,
+          "cache_count": 2,
+          "cache_keys": [
+            "MoveTo 20,20;LineTo 200,20;LineTo 200,200;LineTo 20,200;LineTo 20,20;FillRectangle 40,40,80,60;FillPolygon 100,120,150,120,125,170;width:256,height:256",
+            "MoveTo 210,20;LineTo 20,200;LineTo 200,200;FillRectangle 50,50,90,70;width:256,height:256"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 4169
+            },
+            "call1": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 5203
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reuse-on-low-data-stored",
+      "scene": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": true
+      },
+      "manager_flags": {
+        "reuse_textures": true,
+        "reuse_low_data_textures": true
+      },
+      "manager_registered": true,
+      "after_call0": null,
+      "convert_data": {
+        "is_reusable": true,
+        "width": 1024,
+        "height": 1024,
+        "data_len": 335,
+        "input_commands_matches_data": true,
+        "input_params": "width:1024,height:1024"
+      },
+      "size_reuse": {
+        "width": 1024,
+        "height": 1024,
+        "data_len": 335,
+        "result": false
+      },
+      "generated_key": "MoveTo 0,0;width:1024,height:1024",
+      "calls": [
+        {
+          "data": "MoveTo 0,0;",
+          "extra_params": "width:1024,height:1024",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": false,
+          "returned_equals_first_returned": null,
+          "face_after_equals_returned": true,
+          "face_after_equals_first_returned": null,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 0,0;width:1024,height:1024"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 335
+            }
+          }
+        },
+        {
+          "data": "MoveTo 0,0;",
+          "extra_params": "width:1024,height:1024",
+          "blending": false,
+          "disp": 3,
+          "alpha": 255,
+          "face": -1,
+          "face_after_zero": false,
+          "returned_zero": true,
+          "returned_equals_first_returned": false,
+          "face_after_equals_returned": false,
+          "face_after_equals_first_returned": true,
+          "cache_count": 1,
+          "cache_keys": [
+            "MoveTo 0,0;width:1024,height:1024"
+          ],
+          "assets": {
+            "call0": {
+              "present": true,
+              "local": true,
+              "temporary": true,
+              "type": 0,
+              "description": "URL image : Local image",
+              "name_prefix": "DynamicImage",
+              "data_len": 335
+            },
+            "call1": {
+              "present": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

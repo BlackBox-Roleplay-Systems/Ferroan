@@ -1,0 +1,110 @@
+Ferroan's patch to the pinned SLua engine's state import (D167's patch
+machinery, Q247).
+
+secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The patched files
+are MIT: Executor/include/Luau/Script.h and Executor/src/Script.cpp are
+covered by that tree's LICENSE.txt (Copyright (c) 2025 Linden Lab, Copyright
+(c) 2019-2026 Roblox Corporation, Copyright (c) 1994-2019 Lua.org, PUC-Rio),
+the licence NOTICE.md's SLua row names. The context lines below are theirs;
+the added lines - the `importState` declaration, its comment and its
+definition - are Ferroan's, Copyright (c) 2026 Ferroan contributors,
+SPDX-License-Identifier: MIT, and carry no other project's text.
+
+crates/ferroan-scripting/build.rs applies this to a copy of the pinned tree
+under OUT_DIR, never to a checkout, with no fuzz: every context and removed
+line must sit at its hunk's own line. PATCH_FINGERPRINT in build.rs covers
+this file beside ossl-builtins.txt, ll-builtins.txt, ossl-routing.patch,
+ll-declarations.patch, ll-entry-type-sniff.patch and ll-uuid-dash-check.patch.
+To change it, edit a copy of the pinned files, regenerate with
+`git diff --no-index` (paths relative to the slua root), and update the
+fingerprint.
+
+- Executor/include/Luau/Script.h, Executor/src/Script.cpp: `Script::
+  importState`, the host-facing state setter the P4.13a document restore
+  needs. The engine's LSL state registers (`mCurrentState`, `mNextState`,
+  Script.h 272-273 at the pin) are private and have exactly three writers:
+  `loadDefaultState` (Script.cpp 237-238, both 0), a handler's
+  `lsl.change_state` yield (574) and `restoreState`'s payload (892-893). The
+  public surface (Script.h 72-206) carries no setter: `nextState()` commits
+  what a handler yielded, and `restoreState()` takes the registers off the
+  engine's own binary payload, which the pin's `<Variables>` document is not.
+  The method moves a freshly loaded LSL script into one of the asset's states
+  the way a host state import does - both registers, the handler set off the
+  asset as `nextState()` sets it, and nothing pending, so the import does not
+  get a `state_entry` - and refuses, having faulted the script, a script that
+  is not loaded LSL or a state the asset lacks. The pin's reader for the form
+  this carries is `processXstate`
+  (`Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstCtor.cs` 800-1147),
+  which sets `stateCode`, `m_Running` and `doGblInit = false` in one place
+  (1093-1105) and posts no `state_entry`; the Tranquillity fork's portable
+  state plan names the same host-side move (docs/SLUA_TRANQUILLITY.md, "the
+  host can set both on import" and M3's "state through the host"). The
+  upstream at the pin carries no such setter, and the newest upstream commit
+  touching Executor/ does not either (docs/found/Q247.md), so moving the pin
+  would not bring one.
+
+diff --git a/Executor/include/Luau/Script.h b/Executor/include/Luau/Script.h
+index afa9d1043..083543464 100644
+--- a/Executor/include/Luau/Script.h
++++ b/Executor/include/Luau/Script.h
+@@ -162,6 +162,16 @@ public:
+     // as the only pending event if the state handles it. Returns the new
+     // handler set.
+     uint64_t nextState();
++    // Ferroan (Q247): moves a freshly loaded LSL script into `state`, the way
++    // a host state import does. The host calls this after loadDefaultState and
++    // before the first drive, having placed the imported globals: both
++    // registers move together so no change is left pending, the handler set
++    // follows the state as nextState() sets it, and the event register is
++    // cleared, so an imported script does not get a state_entry. The staged
++    // main is untouched and still runs as the script's entry. Returns false,
++    // having moved nothing and faulted the script, when the script is not a
++    // loaded LSL script or `state` is not one of the asset's states.
++    bool importState(int state);
+     // True when the handler thread holds a resumable in-progress handler
+     bool isHandlerActive() const;
+     // Discards a resumable in-progress handler without completing it, for a
+diff --git a/Executor/src/Script.cpp b/Executor/src/Script.cpp
+index dc560b66e..b049faad9 100644
+--- a/Executor/src/Script.cpp
++++ b/Executor/src/Script.cpp
+@@ -648,6 +648,39 @@ uint64_t Script::nextState()
+     return mEventHandlers;
+ }
+ 
++// Ferroan (Q247): the host state import's move into a named state. The host
++// calls this after loadDefaultState and before the first drive, having placed
++// the imported globals: both registers move together so no change is left
++// pending, the handler set follows the state as nextState() sets it, and
++// nothing is pending, so an imported script does not get a state_entry. The
++// staged main thread is untouched: loadDefaultState left it active, and the
++// first drive still resumes it as the script's entry.
++bool Script::importState(int state)
++{
++    // Between drives only: a resume in flight owns the registers.
++    LUAU_ASSERT(!mInExecution);
++    // Only LSL scripts have states, and the asset's are the only ones.
++    if (!mIsLSL || !mInstance)
++    {
++        logWarn(logSource(), "State import needs a loaded LSL script");
++        setFault(FaultKind::Runtime, "invalid state import");
++        return false;
++    }
++    const std::vector<uint64_t>& masks = mImage->getStateHandlerMasks();
++    if (state < 0 || (size_t)state >= masks.size())
++    {
++        logWarn(logSource(), "State import names a state the asset lacks (%d of %d)", state,
++                (int)masks.size());
++        setFault(FaultKind::Runtime, "invalid state import");
++        return false;
++    }
++    mCurrentState = state;
++    mNextState = state;
++    mEventHandlers = stateHandlerMask(state);
++    mCurrentEvents = 0;
++    return true;
++}
++
+ void Script::pushEventHandlerFunction(lua_State* L, const char* event_name)
+ {
+     LUAU_ASSERT(mIsLSL);

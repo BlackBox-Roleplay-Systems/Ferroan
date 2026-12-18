@@ -1,0 +1,5 @@
+# `client.server-teleport-home-reads`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `client.server-teleport-home-reads` | 16 home reads in flight per viewer circuit | `crates/ferroan-client/src/circuit.rs` | hard | no | No matching cap: the pin's `EntityTransferModule.TeleportHome` (1679-1757) runs synchronously on the caller's thread — `llTeleportAgentHome` sleeps 5 s on every path (`LSLSystemAPI.cs` 4452-4473) and the sibling bodies carry `SlTeleportBurst = 4` (4383) — so only the agent's racing scripts can be reading at once. Ferroan's seat queue (`client.server-teleport-queue`) bounds queued commands, but a command drained into a read leaves the queue while the read runs, so the circuit counts its in-flight reads like the 386 bridges do (`client.group-updates`) and drops a command past sixteen with a readout and no packet, the shape the pin's connector exception already has (1722). The readout's observed value is the cap plus one. |

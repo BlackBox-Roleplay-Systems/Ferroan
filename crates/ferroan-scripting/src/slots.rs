@@ -34,7 +34,7 @@
 //     top-level variable, function and constant forms that fill variablesStack
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Slots for ordinary global variables.
 //!
@@ -193,6 +193,46 @@ pub fn assign_global_slots(tokens: &[Token]) -> Vec<Global> {
         }
     }
     globals
+}
+
+/// The state name table the pin's compiler records for `tokens`.
+///
+/// `MMRScriptCodeGen` gives `default` index 0 and assigns every
+/// `state <name>` block the next index in the order its token walk visits
+/// them (236-252), and `processXstate` resolves a document's state name by
+/// a linear search over that table (XMRInstCtor.cs 1092-1101). The pinned
+/// engine's asset header carries the handler masks but no names, so this
+/// walk recovers the table from the same token stream: `default` first,
+/// then each top-level `state <name>` in source order. The grammar cannot
+/// produce a redeclared state — the compiler refuses one — and a name that
+/// comes twice is recorded as it comes; the linear search answers the
+/// first.
+#[must_use]
+pub fn state_names(tokens: &[Token]) -> Vec<String> {
+    let mut names = vec!["default".to_string()];
+    let mut index = 0;
+    let mut braces = 0i32;
+    let mut parens = 0i32;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Token::Sym("{") => braces = braces.saturating_add(1),
+            Token::Sym("}") => braces = braces.saturating_sub(1),
+            Token::Sym("(") => parens = parens.saturating_add(1),
+            Token::Sym(")") => parens = parens.saturating_sub(1),
+            // A top-level `state` opens a declaration; the name follows.
+            // Inside a function or a state block the keyword cannot appear
+            // (it is reserved), and the depth guard keeps a malformed
+            // stream from naming one.
+            Token::Sym("state") if braces == 0 && parens == 0 => {
+                if let Some(Token::Name(name)) = tokens.get(index + 1) {
+                    names.push(name.clone());
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    names
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

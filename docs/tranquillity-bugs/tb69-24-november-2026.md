@@ -1,0 +1,1 @@
+TB69 (24 November 2026, Q56, reclassified by QR23). At Pin8 `c401bceecd`, the legacy fixed sun is intentionally disabled. A stored `fixed_sun` value of 1 leaves `SunFixed` clear in the region handshake. Sun position and vector have no handshake fields. Ferroan follows the captured flags (D52 withdrawn).

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`
@@ -22,17 +22,55 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScheduleError,
-    ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
+    SceneAnswer, SceneBridge, SceneCall, SceneValue, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+/// The scene-call bridge the region path installs (Q432c), standing in for
+/// the frame in the two kill tests that run the recorded script: the kill
+/// script's one scene call is `llGetTime`, and Q510's binding answers it
+/// from the region frame — the engine's own `GetTime` native (`lll.cpp`
+/// 833-844, registered on the `lllib` table at 865) is overridden by the
+/// binding on every environment now. The answer is the pin's fresh-script
+/// reading, `0.0`;
+/// any number would do, as the script multiplies it by `0.0`. Any other
+/// call is a shape these tests do not run, and answers the refusal.
+struct KillTimeBridge;
+
+impl SceneBridge for KillTimeBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        if call.func == SCENE_GET_TIME {
+            SceneAnswer::Value(SceneValue::Float(0.0))
+        } else {
+            SceneAnswer::Failed(format!("the kill bridge has no {}", call.func).into())
+        }
+    }
+}
+
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// Q432c's refusal of a scene call the script's environment has no host for
+/// (`executor.rs` 4062-4069, the `None` arm of the installed bridge's
+/// context). Q510's eight bindings are scene calls, so this is the text one
+/// of them meets at an entry with no region host — and the text the recorded
+/// kill script meets there, which is what the worker-entry test below pins.
+const NO_HOST: &str = "scene call without a host: the script is not a region script";
 
 /// The longest a test waits for the script thread's scheduler loop.
 const WAIT: Duration = Duration::from_secs(30);
@@ -213,31 +251,17 @@ fn kill_recording() -> KillRecording {
 }
 
 /// Every case, replayed on the Ferroan engine: the default-script run says
-/// the recorded text byte for byte. The recording is the pin's, and the
-/// digest covers the whole recording set, so the comparison is against
-/// Phlox's own answers, not a Ferroan round trip.
+/// the recorded text byte for byte. The recording is the pin's, and its own
+/// digest (`int.sha256`, written by the oracle beside it) covers it, so the
+/// comparison is against Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_int_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let stringcodec = include_str!("../../../fixtures/script-oracle/stringcodec.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/int.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{stringcodec}"
-            )
-            .as_bytes(),
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = int_recording();
@@ -399,6 +423,8 @@ fn a_region_start_sees_the_phlox_int_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -411,8 +437,17 @@ fn a_region_start_sees_the_phlox_int_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The ran-event trace (P4.6) rides the sink beside the says: this test
+    // carries the says, and the start's completed events are the trace.
+    // Only the trace is tolerated — a stray note in the window is a failure,
+    // as thread.rs's assert_quiet and region_trace.rs's says_then_settle
+    // make it; the old `if let` swallowed a note that was not the trace.
+    loop {
+        match rx.recv_timeout(SETTLE) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
     }
     assert!(
         worker.region_state(item).unwrap().is_some(),
@@ -433,6 +468,20 @@ fn a_region_start_sees_the_phlox_int_values() {
 /// (RunState Killed, GeneralEnable off, off the run queue — the recording
 /// asserts all three at the pin) and Ferroan's counterpart is the item no
 /// longer held.
+///
+/// Which drive meets the kill is the host's, not the recording's. The
+/// drive's slices run under the engine's timed window (`kRegionStartQuanta`
+/// in executor.cpp), and a loaded host can stall the script thread inside
+/// one: the engine charges the window's wall time to the script and, at a
+/// safepoint past the window, breaks the handler — an overrun past three
+/// times the quanta adds a punishment sleep on top (`Script.cpp`
+/// `tryYield`, `calculate_slowness_punishment`). A start the stall parks answers `Ok`
+/// with the handler's says and the punishment sleep instead of the kill;
+/// the scheduler then serves the sleep and drives the session again, and
+/// the resume drive meets the kill with the notes below. The sibling test
+/// drives that shape deliberately with a sleep in the script; this one
+/// takes it wherever the host puts it. Both answers carry the recording's
+/// facts, and the notes arrive in the pin's order either way.
 #[test]
 fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let recording = kill_recording();
@@ -444,18 +493,55 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
 
     let source = include_bytes!("../../../fixtures/script-oracle/int-kill.lsl");
     let mut worker = ScriptThread::start().unwrap();
+    // The region path's bridge (Q432c, Q510): the recorded script's
+    // `llGetTime` is a scene call now, answered here as the pin's
+    // fresh-script reading stands in for the frame's.
+    worker.set_scene_bridge(Arc::new(KillTimeBridge)).unwrap();
     let item = Uuid::from_u128(0x33604);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink);
+    let result = worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+        None,
+    );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
             message, recording.terminated,
             "the start's answer is not the pin's termination reason"
         ),
-        Ok(start) => panic!("the killed start returned: {start:?}"),
+        Ok(start) => {
+            // The drive was stalled inside its window and parked the start
+            // on the engine's punishment sleep: the handler ran as far as
+            // the stall, the kill waits for the resume drive, and the notes
+            // below arrive from it. The record is the parked shape — the
+            // say before the stall, the handler not run to completion, the
+            // start not finished; a start that finished here would be a
+            // kill the recording does not have.
+            assert!(
+                !start.finished,
+                "the start finished; the recorded kill did not stop it"
+            );
+            assert!(
+                !start.ran_state_entry,
+                "the preempted handler did not run to completion"
+            );
+            assert_eq!(
+                start.says,
+                vec![HostSay {
+                    channel: recording.says[0].0,
+                    message: recording.says[0].1.clone(),
+                }],
+                "the parked drive's say"
+            );
+        }
         Err(other) => panic!("the killed start refused: {other}"),
     }
     match rx.recv_timeout(WAIT) {
@@ -522,12 +608,24 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     // compiler folding can answer the call.
     let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llSleep(0.05);\n        integer m = (integer)(llGetTime() * 0.0);\n        llModPow(1, 0, m);\n        llSay(0, \"after\");\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
+    // As above: the resume drive's `llGetTime` is a scene call, answered
+    // by the bridge the region path installs (Q432c, Q510).
+    worker.set_scene_bridge(Arc::new(KillTimeBridge)).unwrap();
     let item = Uuid::from_u128(0x33605);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+    let start = match worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+        None,
+    ) {
         Ok(start) => start,
         Err(other) => panic!("the start that parks on its sleep refused: {other}"),
     };
@@ -594,21 +692,49 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
 }
 
 /// The kill on the worker entries: the same engine message the pin records
-/// as the termination reason comes back from the default-script run (the
-/// recorded kill script itself), from the scheduled quanta entry and from
-/// the one-shot quanta entry, and the failed open keeps no session. The
-/// pin's stop applies to a scheduled script; these entries have no session
-/// to stop, and the engine's message is what they carry.
+/// as the termination reason comes back from the default-script run, from
+/// the scheduled quanta entry and from the one-shot quanta entry, and the
+/// failed open keeps no session. The pin's stop applies to a scheduled
+/// script; these entries have no session to stop, and the engine's message
+/// is what they carry.
 #[test]
 fn the_kill_error_reaches_the_worker_entries() {
     let recording = kill_recording();
-    let lsl = include_str!("../../../fixtures/script-oracle/int-kill.lsl");
     // The Luau entries take the literal modulus: the engine has no
     // compiler that could fold the call away, which is what the recording's
     // run-time modulus guards against on the pin's side.
     let luau = b"ll.ModPow(1, 0, 0)\n";
     let mut worker = ScriptThread::start().unwrap();
-    match worker.run_script(lsl.as_bytes(), true) {
+    // The recorded script reaches this entry, and its `llGetTime` is refused
+    // here: Q510's binding overrides the engine's own `GetTime` native on
+    // every environment, and a worker entry has no region host to answer
+    // from, so the run stops at the script's `llGetTime` with Q432c's text
+    // instead of reaching the kill. That refusal is the row's behaviour
+    // change at this entry — before it the engine answered from underneath
+    // the host and the script ran on to the kill — and nothing else pinned
+    // it, so it is asserted here rather than left in a comment.
+    match worker.run_script(
+        include_bytes!("../../../fixtures/script-oracle/int-kill.lsl"),
+        true,
+    ) {
+        Err(ExecError::Engine(message)) => assert!(
+            message.contains(NO_HOST),
+            "the recorded script's refusal is not Q432c's no-host text: {message}"
+        ),
+        Ok((say, _)) => panic!(
+            "the recorded script answered its own llGetTime and ran on: channel {} message {:?}",
+            say.channel,
+            String::from_utf8_lossy(&say.message)
+        ),
+        Err(other) => panic!("the recorded script's refusal is not an engine error: {other}"),
+    }
+    // The literal is the part the fixture cannot run: that the kill itself
+    // still reaches the worker entries, the default-script run taking the
+    // same modulus the two Luau entries take. The fixture stays byte for
+    // byte the recording's, and the two region tests above run it under the
+    // bridge the production path installs.
+    let lsl = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llModPow(1, 0, 0);\n        llSay(0, \"after\");\n    }\n}\n";
+    match worker.run_script(lsl, true) {
         Err(ExecError::Engine(message)) => assert_eq!(
             message, recording.terminated,
             "the default-script run does not carry the pin's message"

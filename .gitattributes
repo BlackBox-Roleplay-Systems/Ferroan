@@ -6,5 +6,11 @@
 *.iar binary
 *.bin binary
 *.pcap binary
+*.ttf binary
 fixtures/object-cross/*.http -text whitespace=cr-at-eol
 fixtures/seated-cross/*.http -text whitespace=cr-at-eol
+fixtures/login/* -text
+# The flow mode's captured request body carries the request serializer's own
+# CRLF, so the rule above — which does not reach a subdirectory — is repeated
+# here: normalising it would store bytes the pin never put on the wire.
+fixtures/login/flow/* -text
