@@ -71,8 +71,11 @@
 //!   `ArgumentOutOfRangeException` when the backward window would start
 //!   before the string (TB167), the scheduler stops the script with
 //!   [`LAST_INDEX_OF_COUNT_MSG`], and the region path's shout carries that
-//!   exact text. [`WindowThrow`] marks it; the shim turns it into the kill
-//!   fault the way `llModPow`'s zero modulus does.
+//!   exact text. [`WindowThrow`] marks it and
+//!   [`os_string_last_index_of_range_entry`] answers it as [`Outcome::Kill`],
+//!   the status the pure path raises as the pin's throw stop with the fault
+//!   marked and the text recorded as this thread's kill — the route Q353's
+//!   `osAES` decryptor and Q432d's gated draw bodies already take.
 //! - The two replace-all bodies run under the same cap
 //!   [`REPLACE_MAX_CHARS`](super::strings::REPLACE_MAX_CHARS) and limit id
 //!   `script.replace-chars` as `llReplaceSubString`: the pin builds the
@@ -94,16 +97,23 @@
 //! names with `register_iw` binding the `iw` namespace the way P4.F1.7's do.
 //! The three overloaded names dispatch on arity inside their one trampoline,
 //! the way `llSubStringIndex` does, and each form has its own id. The gated
-//! names make the master-switch stop first — the pin's `OsslCheck()` — and
-//! `osStringRemove`, `osStringReplace` and the two `iw` helpers are ungated
-//! upstream and answer with the switch off.
+//! names run the pin's `OsslCheck()` — the bare master-switch test — in their
+//! own Rust body through [`ossl_pure_gate_check`], the region's gate the
+//! command loop delivered, and a denial leaves as [`Outcome::Kill`]; that is
+//! the rule a pure marker follows on main (the generator refuses a `gate` key
+//! on one, `bindings_gen.rs`), and Q432d's draw and pen-colour bodies are the
+//! precedent. `osStringRemove`, `osStringReplace` and the two `iw` helpers are
+//! ungated upstream and answer with the switch off.
 //!
-//! The three bodies that throw answer an [`Outcome`] themselves, so the
-//! generated dispatch arm needs no error handling of its own:
-//! [`os_string_last_index_of_range_entry`], [`os_string_replace_entry`] and
-//! [`iw_replace_string_entry`], the way `llReplaceSubString`'s does.
+//! Ten of the twelve markers name a body answering an [`Outcome`] itself, so
+//! the generated dispatch arm needs no error handling of its own: the eight
+//! gated entries, whose pin body opens with the gate, and the two replace-all
+//! entries — [`os_string_replace_entry`] and [`iw_replace_string_entry`] —
+//! whose pin builds the result with no cap and whose refusal is Ferroan's, the
+//! way `llReplaceSubString`'s does. [`os_string_remove`] answers a text and
+//! [`iw_validate_url`] an integer directly.
 
-use crate::executor::Outcome;
+use crate::executor::{Outcome, ossl_pure_gate_check};
 use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
 
 use super::collation_tables::{CI_REPS, CS_REPS, SW_REJECT_AFTER, class_rep};
@@ -115,10 +125,12 @@ use super::strings::{
 /// The exact .NET 10 `ArgumentOutOfRangeException.Message` the pin's
 /// five-argument `osStringLastIndexOf` raises when `offset - count + 1 < 0`
 /// (TB167), probed against the runtime the pin runs on
-/// (docs/found/Q346.md). The parameter's wording is .NET's own. The shim's
-/// `kLastIndexOfCountThrow` is the same text: it marks the fault so
-/// `handler_killed` reads it back, and the region path's kill shout must
-/// carry it byte for byte, so the two literals are one contract.
+/// (docs/found/Q346.md). The parameter's wording is .NET's own. This one
+/// literal is the whole contract: [`os_string_last_index_of_range_entry`]
+/// answers it as [`Outcome::Kill`], the shim's pure-invoke kill path marks
+/// the fault with it and records it as this thread's kill, and the region
+/// path's kill shout must carry it byte for byte, so the replay's shout is
+/// the referee if the wording ever drifts.
 pub(crate) const LAST_INDEX_OF_COUNT_MSG: &str = "Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')";
 
 /// The window throw's marker, the way [`super::strings::PastEnd`] marks the
@@ -178,7 +190,7 @@ fn collate(src: &[u8], table: &[(u32, u32)]) -> Collation {
     Collation { els, ends, raws }
 }
 
-/// `osStringStartsWith` (LSLSystemAPI.cs 12479-12485): the pin's guard
+/// `osStringStartsWith` (LSLSystemAPI.cs 12479-12484): the pin's guard
 /// first — an empty source or value answers 0 before any comparison — then
 /// the culture's prefix answer over the element model.
 pub(crate) fn os_string_starts_with(src: &[u8], value: &[u8], ignorecase: i32) -> i32 {
@@ -218,7 +230,31 @@ pub(crate) fn os_string_starts_with(src: &[u8], value: &[u8], ignorecase: i32) -
     1
 }
 
-/// `osStringEndsWith` (LSLSystemAPI.cs 12487-12493): the same guard and
+/// The binding entry the generated dispatch calls for a gated form of this
+/// family (Q432b): the pin's `OsslCheck()` — the bare master-switch test,
+/// `OsslGate.cs` 115-119 — runs first and its denial leaves as
+/// [`Outcome::Kill`], the status the pure path raises as the pin's throw
+/// stop, the way [`super::ossl_draw`]'s gated bodies do. The eight gated
+/// forms of the `os*` family each carry one; the four ungated names carry no
+/// gate, which is the pin's own statement and not this row's reading:
+/// `osStringRemove` and `osStringReplace` sit under an "ungated upstream"
+/// comment (LSLSystemAPI.cs 12530 and 12540) and their bodies open with the
+/// empty guard (12531-12538, 12541-12546), and the two `iw` helpers carry no
+/// comment and no `OsslCheck()` line either — `iwValidateURL` opens with
+/// `Uri.TryCreate` (15423-15428) and `iwReplaceString` with its empty guard
+/// (15674-15680).
+///
+/// [`ossl_pure_gate_check`] is the region's gate the command loop delivered,
+/// and a thread that never received one runs with the switch on, as the
+/// pin's `OsslGate(null)` does.
+pub(crate) fn os_string_starts_with_entry(src: &[u8], value: &[u8], ignorecase: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Int(os_string_starts_with(src, value, ignorecase))
+}
+
+/// `osStringEndsWith` (LSLSystemAPI.cs 12487-12492): the same guard and
 /// elements, the value a suffix. No trailing rule: nothing follows a
 /// suffix, and the model answered all 60000 suffix-bearing comparisons
 /// with zero mismatches (round 9), including values that start or end on an
@@ -238,9 +274,17 @@ pub(crate) fn os_string_ends_with(src: &[u8], value: &[u8], ignorecase: i32) -> 
     if sc.els[off..] == vc.els[..] { 1 } else { 0 }
 }
 
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_ends_with_entry(src: &[u8], value: &[u8], ignorecase: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Int(os_string_ends_with(src, value, ignorecase))
+}
+
 // ── The searches ──────────────────────────────────────────────────────────
 
-/// `osStringIndexOf` of three arguments (LSLSystemAPI.cs 12495-12501): the
+/// `osStringIndexOf` of three arguments (LSLSystemAPI.cs 12495-12500): the
 /// guard, then the ordinal or ordinal-ignore-case search over the whole
 /// string — [`super::strings::found`], the same `StringComparison` pair
 /// `llSubStringIndex` runs on.
@@ -249,6 +293,14 @@ pub(crate) fn os_string_index_of(src: &[u8], value: &[u8], ignorecase: i32) -> i
         return -1;
     }
     found(&units(src), &units(value), 0, ignorecase != 0)
+}
+
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_index_of_entry(src: &[u8], value: &[u8], ignorecase: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Int(os_string_index_of(src, value, ignorecase))
 }
 
 /// The windowed forward search the five-argument form makes: the match
@@ -320,7 +372,7 @@ fn clamp_window(len: usize, offset: i32, count: i32) -> Option<(usize, usize)> {
     Some((offset, offset + count))
 }
 
-/// `osStringIndexOf` of five arguments (LSLSystemAPI.cs 12503-12511).
+/// `osStringIndexOf` of five arguments (LSLSystemAPI.cs 12503-12510).
 pub(crate) fn os_string_index_of_range(
     src: &[u8],
     value: &[u8],
@@ -338,7 +390,23 @@ pub(crate) fn os_string_index_of_range(
     find_in(&s, &units(value), from, to, ignorecase != 0)
 }
 
-/// `osStringLastIndexOf` of three arguments (LSLSystemAPI.cs 12513-12519):
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_index_of_range_entry(
+    src: &[u8],
+    value: &[u8],
+    offset: i32,
+    count: i32,
+    ignorecase: i32,
+) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Int(os_string_index_of_range(
+        src, value, offset, count, ignorecase,
+    ))
+}
+
+/// `osStringLastIndexOf` of three arguments (LSLSystemAPI.cs 12513-12518):
 /// the whole-string backward search, the form that does not throw.
 pub(crate) fn os_string_last_index_of(src: &[u8], value: &[u8], ignorecase: i32) -> i32 {
     if src.is_empty() || value.is_empty() {
@@ -348,7 +416,15 @@ pub(crate) fn os_string_last_index_of(src: &[u8], value: &[u8], ignorecase: i32)
     last_in(&s, &units(value), 0, s.len() - 1, ignorecase != 0)
 }
 
-/// `osStringLastIndexOf` of five arguments (LSLSystemAPI.cs 12521-12529):
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_last_index_of_entry(src: &[u8], value: &[u8], ignorecase: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Int(os_string_last_index_of(src, value, ignorecase))
+}
+
+/// `osStringLastIndexOf` of five arguments (LSLSystemAPI.cs 12521-12528):
 /// the same clamps, then the backward window `[offset - count + 1,
 /// offset]`. When that window would start before the string the pin throws
 /// and the script dies — [`WindowThrow`] carries it out and
@@ -395,9 +471,11 @@ pub(crate) fn os_string_last_index_of_range(
 /// outcome, with the pin's window throw. The throw text moved here from the
 /// dispatch arm, the way [`super::strings::sub_string_index_iw_entry`] carries
 /// the `iwSubStringIndex` one, so a binding's error behaviour stays beside its
-/// body. The shim marks this exact text as the fault when the trampoline asks
-/// for the kill (TB167), and `kLastIndexOfCountThrow` in executor.cpp is the
-/// same literal; the replay's byte-exact shout is the referee.
+/// body. It leaves as [`Outcome::Kill`], not a throw: the pin's tick catch is
+/// its `TerminateWithError` stop (TB167), so the shim marks the fault, records
+/// it as this thread's kill and raises with the same text — the `osAES`
+/// decryptor's kill (Q353) taking the same route — and the region path's shout
+/// carries it byte for byte; the replay is the referee.
 pub(crate) fn os_string_last_index_of_range_entry(
     src: &[u8],
     value: &[u8],
@@ -413,14 +491,14 @@ pub(crate) fn os_string_last_index_of_range_entry(
             // script with the message, so the throw is the kill. The text is
             // the .NET 10 message exactly, probed against the runtime the pin
             // runs on (docs/found/Q346.md).
-            Outcome::Throw(LAST_INDEX_OF_COUNT_MSG.into())
+            Outcome::Kill(LAST_INDEX_OF_COUNT_MSG.into())
         }
     }
 }
 
 // ── Remove, replace and substring ─────────────────────────────────────────
 
-/// `osStringRemove` (LSLSystemAPI.cs 12531-12539): ungated. An empty
+/// `osStringRemove` (LSLSystemAPI.cs 12531-12538): ungated. An empty
 /// source or an offset past the end answers `""`, a negative offset becomes
 /// 0, the count clamps to the remainder, and a count at or past the length
 /// answers `""` — so offset 0 with count 0 answers `""`, the plan's first
@@ -509,7 +587,7 @@ pub(crate) fn iw_replace_string_entry(src: &[u8], pattern: &[u8], replacement: &
         Err(observed) => {
             // As above: the refusal is Ferroan's, the readout is
             // `script.replace-chars`, and the pin builds the result with no
-            // cap (LSLSystemAPI.cs 15674-15679).
+            // cap (LSLSystemAPI.cs 15674-15680).
             refuse(
                 SCRIPT_REPLACE_CHARS,
                 Kind::Hard,
@@ -529,7 +607,7 @@ pub(crate) fn iw_replace_string_entry(src: &[u8], pattern: &[u8], replacement: &
     }
 }
 
-/// `iwReplaceString` (LSLSystemAPI.cs 15674-15679): the original when the
+/// `iwReplaceString` (LSLSystemAPI.cs 15674-15680): the original when the
 /// string or the pattern is empty; the empty replacement is checked before
 /// the 1024 limit, so an over-long pattern with an empty replacement is
 /// still removed; a non-empty replacement or pattern over 1024 units
@@ -608,7 +686,15 @@ pub(crate) fn os_string_sub_string(src: &[u8], offset: i32) -> Vec<u8> {
     bytes(&s[offset as usize..])
 }
 
-/// `osStringSubString` of three arguments (LSLSystemAPI.cs 12558-12566):
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_sub_string_entry(src: &[u8], offset: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Str(os_string_sub_string(src, offset))
+}
+
+/// `osStringSubString` of three arguments (LSLSystemAPI.cs 12558-12565):
 /// gated. `""` when the length is 0 or less or the offset is past the end;
 /// the whole string when the offset is 0 or less and the length equals the
 /// source's; otherwise the offset becomes 0 at most, the length clamps to
@@ -636,9 +722,17 @@ pub(crate) fn os_string_sub_string_len(src: &[u8], offset: i32, length: i32) -> 
     bytes(&s[offset as usize..(offset + length) as usize])
 }
 
+/// The gated form's binding entry, as [`os_string_starts_with_entry`]'s is.
+pub(crate) fn os_string_sub_string_len_entry(src: &[u8], offset: i32, length: i32) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
+    Outcome::Str(os_string_sub_string_len(src, offset, length))
+}
+
 // ── iwValidateURL ─────────────────────────────────────────────────────────
 
-/// `iwValidateURL` (LSLSystemAPI.cs 15423-15427):
+/// `iwValidateURL` (LSLSystemAPI.cs 15423-15428):
 /// `Uri.TryCreate(url, UriKind.Absolute)` with the scheme `http` or
 /// `https`, as `Convert.ToInt32` of the boolean. The port is the accept
 /// matrix docs/found/Q346.md rounds 7-9 recorded, not a URI parser: every

@@ -1,0 +1,454 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "backend": "mysql",
+  "cases": [
+    {
+      "label": "get missing",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6d697373696e673c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": null,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "count empty",
+      "call": "getkeycount",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=COUNT\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e303c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 0,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "size empty",
+      "call": "getsize",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=SIZE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e303c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 0,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys empty",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": 0,
+        "count": 10
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=0\u0026COUNT=10",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e7365202f3e",
+      "result": [],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "create alpha",
+      "call": "createkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "one"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=CREATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=one",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "create alpha again",
+      "call": "createkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "two"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=CREATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=two",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6578697374733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "exists",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "create wide key",
+      "call": "createkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "\u043A\u043B\u044E\u0447",
+        "value": "x"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=CREATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=%d0%ba%d0%bb%d1%8e%d1%87\u0026VALUE=x",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "result": "Failure",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "get alpha",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c76616c75653e6f6e653c2f76616c75653e3c2f536572766572526573706f6e73653e",
+      "result": "one",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "get key case",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "ALPHA"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=ALPHA",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6d697373696e673c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": null,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "create beta spaced",
+      "call": "createkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "beta",
+        "value": "a b c"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=CREATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=beta\u0026VALUE=a\u002Bb\u002Bc",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "get beta",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "beta"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=beta",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c76616c75653e61206220633c2f76616c75653e3c2f536572766572526573706f6e73653e",
+      "result": "a b c",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "create gamma empty",
+      "call": "createkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "gamma",
+        "value": ""
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=CREATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=gamma\u0026VALUE",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "get gamma empty",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "gamma"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=gamma",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c76616c75653e3c2f76616c75653e3c2f536572766572526573706f6e73653e",
+      "result": "",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "update no check",
+      "call": "updatekeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "two",
+        "check": false,
+        "original": ""
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=UPDATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=two\u0026CHECK=FALSE\u0026ORIGINAL",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "get alpha after update",
+      "call": "getkeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GET\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c76616c75653e74776f3c2f76616c75653e3c2f536572766572526573706f6e73653e",
+      "result": "two",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "update mismatch",
+      "call": "updatekeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "three",
+        "check": true,
+        "original": "one"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=UPDATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=three\u0026CHECK=TRUE\u0026ORIGINAL=one",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6d69736d617463683c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "mismatch",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "update checked",
+      "call": "updatekeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "three",
+        "check": true,
+        "original": "two"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=UPDATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=three\u0026CHECK=TRUE\u0026ORIGINAL=two",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "update missing key",
+      "call": "updatekeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "delta",
+        "value": "x",
+        "check": false,
+        "original": ""
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=UPDATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=delta\u0026VALUE=x\u0026CHECK=FALSE\u0026ORIGINAL",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6d697373696e673c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "missing",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "update check off stale original",
+      "call": "updatekeyvalue",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha",
+        "value": "three",
+        "check": false,
+        "original": "one"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=UPDATE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha\u0026VALUE=three\u0026CHECK=FALSE\u0026ORIGINAL",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "count",
+      "call": "getkeycount",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=COUNT\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e333c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 3,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "size",
+      "call": "getsize",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=SIZE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e32343c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 24,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": 0,
+        "count": 10
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=0\u0026COUNT=10",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c6b65795f303e616c7068613c2f6b65795f303e3c6b65795f313e626574613c2f6b65795f313e3c6b65795f323e67616d6d613c2f6b65795f323e3c2f536572766572526573706f6e73653e",
+      "result": [
+        "alpha",
+        "beta",
+        "gamma"
+      ],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys window",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": 1,
+        "count": 1
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=1\u0026COUNT=1",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c6b65795f303e626574613c2f6b65795f303e3c2f536572766572526573706f6e73653e",
+      "result": [
+        "beta"
+      ],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys past end",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": 50,
+        "count": 10
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=50\u0026COUNT=10",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e7365202f3e",
+      "result": [],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys negative",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": -1,
+        "count": 1
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=-1\u0026COUNT=1",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "result": [
+        "Failure"
+      ],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys other experience",
+      "call": "getkeys",
+      "input": {
+        "experience": "77777777-7777-4777-8777-777777777777",
+        "start": 0,
+        "count": 10
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=77777777-7777-4777-8777-777777777777\u0026START=0\u0026COUNT=10",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e7365202f3e",
+      "result": [],
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "delete alpha",
+      "call": "deletekey",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=DELETE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "success",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "delete alpha again",
+      "call": "deletekey",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "alpha"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=DELETE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=alpha",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6d697373696e673c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "result": "missing",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "delete wide key",
+      "call": "deletekey",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "key": "\u043A\u043B\u044E\u0447"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=DELETE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026KEY=%d0%ba%d0%bb%d1%8e%d1%87",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "result": "Failure",
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "count after",
+      "call": "getkeycount",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=COUNT\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e323c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 2,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "size after",
+      "call": "getsize",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666"
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=SIZE\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e737563636573733c2f726573756c743e3c636f756e743e31343c2f636f756e743e3c2f536572766572526573706f6e73653e",
+      "result": 14,
+      "threw": false,
+      "threw_type": ""
+    },
+    {
+      "label": "keys after",
+      "call": "getkeys",
+      "input": {
+        "experience": "66666666-6666-4666-8666-666666666666",
+        "start": 0,
+        "count": 10
+      },
+      "form": "METHOD=accesskvdatabase\u0026ACTION=GETKEYS\u0026EXPERIENCE=66666666-6666-4666-8666-666666666666\u0026START=0\u0026COUNT=10",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c6b65795f303e626574613c2f6b65795f303e3c6b65795f313e67616d6d613c2f6b65795f313e3c2f536572766572526573706f6e73653e",
+      "result": [
+        "beta",
+        "gamma"
+      ],
+      "threw": false,
+      "threw_type": ""
+    }
+  ]
+}

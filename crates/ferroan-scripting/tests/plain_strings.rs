@@ -99,6 +99,10 @@ fn start(
             true,
             sink,
             routing(),
+            // The region's URL module (P4.F3.9, Q373): this row calls none of
+            // the session's four URL calls, so the missing module is what the
+            // drive carries.
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -290,7 +294,9 @@ fn the_denied_run_matches_the_phlox_recording() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(std::sync::Arc::new(gate(
+            "[OSSL]\nAllowOSFunctions = false\n",
+        )))
         .unwrap();
     let item = Uuid::from_u128(0x346_0002);
     let (result, notes) = start(&worker, item.as_u128(), asset, source);

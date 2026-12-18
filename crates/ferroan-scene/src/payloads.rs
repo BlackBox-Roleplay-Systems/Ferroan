@@ -128,7 +128,7 @@ static OBJECT_ANIMATION_SEQUENCE: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const KFM_MAX_FRAMES: i32 = 1 << 20;
 const KFM_MAX_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const LINKSET_MAX: i32 = 131_072;
+pub(crate) const LINKSET_MAX: i32 = crate::linkset_store::LINKSETDATA_MAX;
 const SEEN_ALL: u8 = 63;
 
 /// Namespaces, then stores, then each store's own entries.
@@ -509,7 +509,16 @@ pub(crate) fn parse_linkset(text: &str) -> Option<LinksetData> {
     linkset_fallback(obj)
 }
 
-pub(crate) fn parse_media(text: &str) -> Option<Vec<MediaFace>> {
+/// The stored column, as `PrimitiveBaseShape.MediaList.ReadXml` reads it
+/// (libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`
+/// `PrimitiveBaseShape.cs` 1631–1677 at Pin10): every item becomes an entry,
+/// and an item that is not a map — the `<undef />` the pin's own writer emits
+/// for a null — becomes `new MediaEntry()`, a default face, never a null. The
+/// element type still carries the `Option` the media writes need: an update or
+/// a `SetMediaEntry` stores a null entry the reader never produces, and the
+/// reply and the column writer both render it (`MoapModule.cs` 311 and
+/// `PrimitiveBaseShape.cs` 1605 at Pin10).
+pub(crate) fn parse_media(text: &str) -> Option<Vec<Option<MediaFace>>> {
     let root = ferroan_llsd::xml::parse(text.as_bytes()).ok()?;
     if root.attr("type") != Some("sl") || root.name != "OSMedia" {
         return None;
@@ -523,7 +532,7 @@ pub(crate) fn parse_media(text: &str) -> Option<Vec<MediaFace>> {
     if items.is_empty() {
         return None;
     }
-    Some(items.iter().map(media_face).collect())
+    Some(items.iter().map(|item| Some(media_face(item))).collect())
 }
 
 pub(crate) fn parse_materials(data: &[u8]) -> Option<RenderMaterials> {
@@ -854,8 +863,23 @@ fn json_string(value: Option<&Value>) -> Option<Option<String>> {
     }
 }
 
-fn utf8_len(text: &str) -> i32 {
+pub(crate) fn utf8_len(text: &str) -> i32 {
     i32::try_from(text.len()).unwrap_or(i32::MAX)
+}
+
+/// `MediaEntry.FromOSD` under `ObjectMediaUpdate.Deserialize`'s map test
+/// (`LindenMessages.cs` 4893–4900 at a3596616): a map item is a face, and
+/// anything else — the `<undef />` a viewer writes for a cleared face
+/// included — is the wire's null entry. The pin's `(OSDMap)osd` cast only
+/// ever runs on a map here, so it cannot throw on this path, and the
+/// non-map branch of [`media_face`] below belongs to the stored-column
+/// reader, not to this one.
+pub fn media_face_wire(value: &Llsd) -> Option<MediaFace> {
+    if value.is_map() {
+        Some(media_face(value))
+    } else {
+        None
+    }
 }
 
 fn media_face(value: &Llsd) -> MediaFace {

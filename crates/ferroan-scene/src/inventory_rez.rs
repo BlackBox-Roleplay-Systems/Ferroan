@@ -545,7 +545,10 @@ pub fn bounding_box(group: &ObjectGroup) -> ([f32; 3], f32) {
 
 /// `Matrix4.CreateFromQuaternion(rot)`'s `AtAxis`, `LeftAxis` and `UpAxis`:
 /// the columns `(M11, M21, M31)`, `(M12, M22, M32)` and `(M13, M23, M33)`.
-fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
+/// `crate::stored_scene::group_bounding_box` reads the same three for
+/// `SceneObjectGroup.GetBoundingBox`, which takes them in that order for its
+/// X, Y and Z extents.
+pub(crate) fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
     let [x, y, z, w] = rot;
     let (x2, y2, z2) = (x + x, y + y, z + z);
     let (wx2, wy2, wz2) = (w * x2, w * y2, w * z2);
@@ -764,7 +767,7 @@ fn pre_rez_group(
 }
 
 /// `SceneObjectPartInventory.ChangeInventoryOwner` (234–261).
-fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
+pub(crate) fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
     for item in &mut part.items {
         if owner != item.owner_id {
             item.last_owner_id = item.owner_id;
@@ -775,7 +778,7 @@ fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
 
 /// `SceneObjectPart.ApplyNextOwnerPermissions` (5645–5657) with the
 /// inventory's (1820–1831).
-fn apply_next_owner_permissions(part: &mut ObjectPart) {
+pub(crate) fn apply_next_owner_permissions(part: &mut ObjectPart) {
     part.base_mask &= part.next_owner_mask | PERM_EXPORT;
     part.owner_mask &= part.next_owner_mask;
     part.everyone_mask &= part.next_owner_mask | PERM_EXPORT;
@@ -788,7 +791,7 @@ fn apply_next_owner_permissions(part: &mut ObjectPart) {
 }
 
 /// `SceneObjectPart.TrimPermissions` (4759–4766), on the root only.
-fn trim_permissions(part: &mut ObjectPart) {
+pub(crate) fn trim_permissions(part: &mut ObjectPart) {
     part.base_mask &= PERM_ALL | PERM_EXPORT;
     part.owner_mask &= PERM_ALL | PERM_EXPORT;
     part.group_mask &= PERM_ALL;
@@ -799,7 +802,7 @@ fn trim_permissions(part: &mut ObjectPart) {
 /// `SceneObjectGroup.ResetIDs` (3971–3983): every part a random uuid and no
 /// local id, link numbers kept, and every task item a random id parented to
 /// its part's new uuid.
-fn reset_ids(group: &mut ObjectGroup) {
+pub(crate) fn reset_ids(group: &mut ObjectGroup) {
     for part in &mut group.parts {
         part.uuid = Uuid::new_v4();
         part.local_id = 0;
@@ -812,7 +815,7 @@ fn reset_ids(group: &mut ObjectGroup) {
 }
 
 /// `SceneObjectGroup.SetGroup` (6597–6617) with each part's inventory.
-fn set_group(group: &mut ObjectGroup, group_id: Uuid) {
+pub(crate) fn set_group(group: &mut ObjectGroup, group_id: Uuid) {
     for part in &mut group.parts {
         part.group_id = group_id;
         for item in &mut part.items {
@@ -823,7 +826,7 @@ fn set_group(group: &mut ObjectGroup, group_id: Uuid) {
 
 /// `SceneObjectGroup.AbsolutePosition`'s setter: the root's group position,
 /// which every part shares.
-fn set_absolute_position(group: &mut ObjectGroup, position: [f32; 3]) {
+pub(crate) fn set_absolute_position(group: &mut ObjectGroup, position: [f32; 3]) {
     for part in &mut group.parts {
         part.group_position = position;
     }

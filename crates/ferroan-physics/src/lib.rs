@@ -54,19 +54,34 @@
 //! split past 64 cells is coarsened. Materialising a split past
 //! `physics.prim-cells` is refused. The cook is P3.71.
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
-//! linear velocity and unparks. Out of bounds clamps Z and zeros both
-//! velocities. A crossing that succeeds is Phase 4.
+//! linear velocity and unparks; P3.84 adds the vehicle's motor stop there
+//! (`_vehicle?.StopMotors()`, queued like every state change the stepping host
+//! defers). Out of bounds clamps Z and zeros both velocities. A crossing that
+//! succeeds is Phase 4.
 //! P3.19 stores a vehicle type, its documented and legacy presets, and script
 //! parameter changes for both behaviour modes. The clamps, the per-axis times,
 //! and flag add and remove are the stored result. No body is stepped. The
 //! replay is P3.20a.
+//! P3.20b steps that controller from the region scene: `JoltScene.StepVehicles`
+//! runs ahead of the solve, `JoltPrim.StepVehicle`'s guards and its three
+//! branches decide what runs, and `StepVehicleInEngine` arms the step force
+//! provider the engine calls once per collision step and the last step
+//! disarms. The provider is `VehicleStepProvider.cs` 35-179 over a native view
+//! of the body, the controller and its snapshot live in the hub's entry while
+//! attached and in the prim's host while a destroyed body hands them back, and
+//! a vehicle the provider list's cap refuses gets the whole step now. The
+//! channel is the pin's own harness boat scenario
+//! (`fixtures/jolt-record/boat.txt`), which the replay matches bit for bit on
+//! linux-x64 and inside the row's 2 percent and 3 percent vehicle envelope
+//! everywhere; what the row does not port is in
+//! [docs/found/Q161.md](../../../docs/found/Q161.md).
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
 //! probes — `terraintest`, `probe` and `heights` — against a recording ray
 //! surface and heightmap; a coordinate token past 64 bytes is refused as
-//! `physics.probe-token-bytes`. The avatar, sit and vehicle queries are
-//! later rows. No command is added to the Ferroan console.
+//! `physics.probe-token-bytes`. The sit, ray and reload queries are later
+//! rows. No command is added to the Ferroan console.
 //! P3.80 closes `jolt sensortest`, the avatar query marker diagnostic
 //! (`JoltScene.cs` 963–994): the missing backend and the missing subject,
 //! the two `Avatar`-filter overlap queries at the avatar and 100 m away,
@@ -74,6 +89,30 @@
 //! verdict order, and the 32-hit window, where Pin9 truncates silently and
 //! Ferroan reports `physics.sensor-query-hits`. No wall-clock field is in
 //! the text. The replay is `fixtures/jolt-file/sensor`.
+//! P3.81 closes `jolt avatarstatus`, the per-avatar character diagnostic
+//! (`JoltScene.cs` 811–845): the missing backend and the missing subject with its
+//! early return, the raw header count and step, one terrain raycast per avatar
+//! that is not NaN about, the `expectedCentre = terrainZ + StandHalf + FeetOffset`
+//! seat and its `dZ`, the three `groundBody` spellings, and the verdict chain in
+//! the pin's order — NaN, flying, terrain PASS, prim PASS, unsupported, OFF. A
+//! report past 256 avatars is refused as
+//! `physics.avatar-status-avatars`, the depth of the scene's own character table.
+//! No wall-clock field is in the text. The replay is
+//! `fixtures/jolt-file/avatar-status`.
+//! P3.83 closes `jolt vehiclestatus`, the live vehicle-state diagnostic
+//! (`JoltScene.cs` 854–866): the missing backend line before the region stamp,
+//! the raw prim and vehicle counts and the water level in the header, the
+//! NO-prim line with no early return — an empty scene still prints the legend,
+//! unlike `avatarstatus` — and one line per vehicle: the LocalID left-aligned
+//! at six, the raw name, the physical flag, and `VehicleInfo`'s four live
+//! reads (`JoltPrim.cs` 194–200): the type member name from the pin's own
+//! mapping, the active flag derived from the same source, and the Buoyancy and
+//! HoverHeight params at two decimals. The legend's hardcoded `type=Boat`
+//! differs from the lines' `TYPE_BOAT`; the found record names the pair. A
+//! report past 8,388,606 prims is refused as `physics.vehicle-status-prims`,
+//! the scene's own admission depth. No wall-clock field is in the text and the
+//! report reads no body. The replay is `fixtures/jolt-file/vehicle-status`. No
+//! command is added to the Ferroan console.
 //! P3.58 records an interval with physics disabled. The constructor reads the
 //! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
 //! debug request and the console physics key change it later. `UpdatePhysics`
@@ -90,6 +129,16 @@
 //! body: a move, a cancel that restores gravity, hover and repel at two
 //! heights, a grab that suppresses hover, and a switch to the Second Life
 //! spring. This is not vehicle hover.
+//! P3.43 replays two airborne drags through the core grab handler and its
+//! release bit for bit (`fixtures/jolt-record/grab.txt`): the release leaves
+//! the velocity alone and gravity acts again from the release step.
+//! P3.48 steps the rotation look-at from the same pose: the Second Life
+//! critically damped spring and the InWorldz Halcyon law over one body, the
+//! quaternion a request carries, refused when it is not finite or is shorter
+//! than the minimum length, and the cancellation that ends the spin. A
+//! strength under the 0.0445 minimum acts nothing and keeps the request, and a
+//! spin a script wrote is given back when the target is switched off. This is
+//! not a vehicle's steering.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -97,6 +146,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod angular_spring;
+mod avatar_status;
 mod body_flags;
 #[cfg(all(test, target_os = "linux"))]
 mod bounded_observation;
@@ -107,7 +158,10 @@ mod console_cmds;
 mod cook_select;
 mod crossing;
 mod dilation;
+mod engine_identity;
 mod falling;
+#[cfg(test)]
+mod grab;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
@@ -129,6 +183,7 @@ mod prim_rings;
 mod ray_budget;
 mod ray_casts;
 mod rez_ray;
+mod script_force;
 mod sculpt;
 mod sensor_query;
 mod sit_ray;
@@ -143,11 +198,16 @@ mod vehicle_laws;
 mod vehicle_math;
 mod vehicle_params;
 mod vehicle_solver;
+mod vehicle_status;
 mod vehicle_step;
 
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
     free_flight,
+};
+pub use avatar_status::{
+    AvatarState, CAST_DIRECTION, CAST_MAX, CAST_ORIGIN_Z, MAX_REPORTED_AVATARS, SUPPORT_TOLERANCE,
+    avatar_status, dz, expected_centre,
 };
 pub use body_flags::{
     BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, ResizeReply, StepOwner,
@@ -159,15 +219,16 @@ pub use camera_ray::{
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
-    MarkerDesc, MarkerRequest, RegionClamp, ShapeState, SpeedFactors, capsule_from_size,
-    contact_wanted_after_subscribe, contact_wanted_after_unsubscribe, desired_velocity,
-    ground_flags, jump_latch_after_drain, jump_latch_on_press, keep_in_region,
+    MarkerDesc, MarkerRequest, RegionClamp, ShapeState, SpeedFactors, TERRAIN_UNBURY_EPS,
+    capsule_from_size, contact_wanted_after_subscribe, contact_wanted_after_unsubscribe,
+    desired_velocity, ground_flags, jump_latch_after_drain, jump_latch_on_press, keep_in_region,
     marker_body_user_data, marker_descriptor, mass_for, movement_sends_latch, stand_half_for,
-    store_buoyancy, store_target,
+    store_buoyancy, store_target, try_compute_unbury,
 };
 pub use collision::{
-    Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
-    MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
+    AVATAR_FEET_NORMAL_Z, Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput,
+    FrameOutput, KeptContact, MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, TOP_COLLIDER_CAP, UNIT_W,
+    collision_plane, collision_sound, top_colliders,
 };
 pub use console_cmds::{
     JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
@@ -178,12 +239,14 @@ pub use cook_select::{
     select_cook_with_backend, use_hull_list,
 };
 pub use crossing::{
-    BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+    BoundsPrim, CrossingError, CrossingVehicle, EdgePrim, RegionAway, Unpark, crossing_failure,
+    crossing_failure_vehicle, leave_out_of_bounds,
 };
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
 };
+pub use engine_identity::{ENGINE_NAME, ENGINE_TYPE};
 pub use falling::falling_sample_matches;
 pub use gravity::{
     GravityActor, GravityScale, GravityWrite, legacy_buoyancy, script_gravity_factor, set_buoyancy,
@@ -212,10 +275,11 @@ pub use mesh_cache::{
     same_asset, wants_mesh_asset,
 };
 pub use native::{
-    AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneCharacterState,
-    SceneContactPhase, SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState,
-    SceneRayHit, ShapeId, ShapeStore,
+    AnalyticKind, CarriedPose, ComplexityRefusal, CompoundChild, JOLT_COMMIT, JOLT_VERSION,
+    JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind,
+    PrimDynamics, PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore, VehicleBranch, VehicleDrive, VehicleStatus,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
@@ -264,8 +328,8 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
-    Step, StockBox,
+    BodyEdit, BodyReply, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
+    SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,
@@ -274,6 +338,9 @@ pub use vehicle_body::{
 pub use vehicle_laws::VehicleSettings;
 pub use vehicle_math::{Quat, Vec3};
 pub use vehicle_params::{Kind, VehicleLimits, VehicleParams};
+pub use vehicle_status::{
+    MAX_REPORTED_PRIMS, VehicleStatusPrim, type_name, vehicle_info, vehicle_status,
+};
 pub use vehicle_step::{DriverView, Dynamics, VehicleController};
 
 #[cfg(test)]

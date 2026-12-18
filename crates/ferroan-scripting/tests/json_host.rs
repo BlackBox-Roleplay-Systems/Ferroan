@@ -514,6 +514,7 @@ fn a_region_start_sees_the_json_getters() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

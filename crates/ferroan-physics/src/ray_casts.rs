@@ -858,10 +858,12 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: shape.local,
                 friction: 18.0,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             });
         }
         if !placed.is_empty() {

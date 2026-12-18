@@ -409,10 +409,12 @@ mod tests {
                     phantom,
                     physical,
                     convex: false,
+                    shape_none: false,
                     dynamics: None,
                     link_root: local,
                     friction: 18.0,
                     restitution: 0.5,
+                    rotation_axis_locks: 0,
                 });
             } else {
                 physics

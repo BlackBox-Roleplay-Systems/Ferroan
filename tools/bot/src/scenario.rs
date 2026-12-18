@@ -24,8 +24,11 @@ pub mod perm_deny;
 mod prim_arrival;
 mod rez_prim;
 mod rez_ray;
+mod script_teleport;
 #[path = "seated_cross.rs"]
 mod seated_cross;
+#[path = "seeded_sit.rs"]
+mod seeded_sit;
 mod set_appearance;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
@@ -152,6 +155,20 @@ pub struct Harness {
     /// The home region is Ferroan (`--region ferroan`). `object-cross` then
     /// stops at the eastbound arrival: the crossing back is P2.10c.
     pub home_ferroan: bool,
+    /// The home region's remote console, which the grid harness sets for the
+    /// Ferroan side of `script-teleport`: the bot issues `teleport home`
+    /// through it once the scene has settled. The C# side is triggered by
+    /// the capture patch's probe module instead and leaves this `None`.
+    pub home_console: Option<RegionConsole>,
+}
+
+/// The home region's remote console: its HTTP base, the console user and the
+/// password. Both are synthetic test credentials the harness generates, and
+/// the scenario reads the command's answer line from `/ReadResponses`.
+pub struct RegionConsole {
+    pub url: String,
+    pub user: String,
+    pub pass: String,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.
@@ -204,6 +221,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::ObjectCross) => object_cross::run(&http, harness).await,
         Some(Bot::SeatedCross) => seated_cross::run(&http, harness).await,
+        Some(Bot::SeatedSit) => seeded_sit::run(&http, harness).await,
         Some(Bot::PrimArrival) => prim_arrival::run(&http, harness).await,
         Some(Bot::MaterialOverride) => material_override::run(&http, harness).await,
         Some(Bot::ObjectProperties) => object_properties::run(&http, harness).await,
@@ -282,6 +300,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::SetAppearance) => {
             let line = set_appearance::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::ScriptTeleport) => {
+            let line = script_teleport::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(
@@ -1805,12 +1827,26 @@ async fn cross_to_seeded(
     parked: &mut Vec<Session>,
     landing: Option<&mut HopLanding>,
 ) -> Result<(Session, String), String> {
-    let eq_url = from.caps().get("EventQueueGet").cloned();
     let request = world::teleport_to(from.agent(), handle, ARRIVE_AT);
     from.send(&request, true)
         .await
         .map_err(|error| error.to_string())?;
+    cross_arrival(http, from, handle, parked, landing).await
+}
 
+/// The wait half of [`cross_to_seeded`], shared with the server-initiated
+/// teleport: a region that starts the teleport itself sends the same
+/// transfer without a request, so `script-teleport` waits from the arrival
+/// onward and never sends one. The event-queue hint, the destination
+/// circuit and the root resume are the same in both.
+async fn cross_arrival(
+    http: &reqwest::Client,
+    mut from: Session,
+    handle: u64,
+    parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
+) -> Result<(Session, String), String> {
+    let eq_url = from.caps().get("EventQueueGet").cloned();
     let deadline = std::time::Instant::now() + CROSS;
     let mut ack = None;
     let mut dest: Option<Dest> = None;

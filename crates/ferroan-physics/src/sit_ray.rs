@@ -1529,6 +1529,7 @@ mod tests {
             phantom: false,
             physical: part.physical,
             convex: false,
+            shape_none: false,
             dynamics: part.physical.then_some(crate::PrimDynamics {
                 density: part.density,
                 gravity_modifier: 1.0,
@@ -1537,6 +1538,7 @@ mod tests {
             link_root: part.local,
             friction: 0.6,
             restitution: part.restitution,
+            rotation_axis_locks: 0,
         }
     }
 

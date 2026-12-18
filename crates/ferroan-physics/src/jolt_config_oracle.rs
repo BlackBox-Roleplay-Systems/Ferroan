@@ -68,6 +68,7 @@ const FIELDS: &[&str] = &[
     "ScaleCapsWithArea",
     "SledContactFriction",
     "SleepVelocityThreshold",
+    "SleepVelocityThresholdSet",
     "SpeculativeContactDistance",
     "TerrainFriction",
     "TerrainRestitution",
@@ -103,7 +104,7 @@ fn jolt_config_matches_the_csharp_reader() {
     let mut sorted = FIELDS.to_vec();
     sorted.sort_unstable();
     assert_eq!(FIELDS, sorted.as_slice(), "field names are not ordinal");
-    assert_eq!(FIELDS.len(), 77);
+    assert_eq!(FIELDS.len(), 78);
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/jolt-config");
     let manifest = std::fs::read_to_string(root.join("manifest.txt"))
@@ -266,6 +267,7 @@ fn field_payload(config: &JoltConfig, name: &str) -> String {
         "ScaleCapsWithArea" => flag(config.scale_caps_with_area),
         "SledContactFriction" => float(config.sled_contact_friction),
         "SleepVelocityThreshold" => float(config.sleep_velocity_threshold),
+        "SleepVelocityThresholdSet" => flag(config.sleep_velocity_threshold_set),
         "SpeculativeContactDistance" => float(config.speculative_contact_distance),
         "TerrainFriction" => float(config.terrain_friction),
         "TerrainRestitution" => float(config.terrain_restitution),
@@ -328,14 +330,20 @@ fn enum_payload(name: &str) -> String {
     format!("enum\t{name}")
 }
 
-fn preset_name(value: VehiclePresetSet) -> &'static str {
+/// The pin's own spelling of a preset set. `pub(crate)` because the boat
+/// recording's captured word is compared against it (`native.rs`'s
+/// `boat_configure`): the recording carries what the C# run's scene said, and
+/// this is the name this crate's setting answers under the same spelling.
+pub(crate) fn preset_name(value: VehiclePresetSet) -> &'static str {
     match value {
         VehiclePresetSet::Documented => "Documented",
         VehiclePresetSet::Legacy => "Legacy",
     }
 }
 
-fn behaviour_name(value: VehicleBehaviour) -> &'static str {
+/// The pin's own spelling of a vehicle behaviour, for the same comparison as
+/// [`preset_name`].
+pub(crate) fn behaviour_name(value: VehicleBehaviour) -> &'static str {
     match value {
         VehicleBehaviour::SecondLife => "SecondLife",
         VehicleBehaviour::InWorldz => "InWorldz",

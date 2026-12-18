@@ -11,26 +11,28 @@
 //
 // Both markers name one trampoline, one `lsl` name and one table, and build.rs
 // registers the entry once; the two ids carry the two bodies, id 34602 for
-// crate::functions::os_string_index_of and id 34603 for
-// crate::functions::os_string_index_of_range. The name is gated: the pin's
-// OsslCheck() is the function's first statement, so the trampoline makes the
-// master-switch stop before it reads an argument (executor.cpp's
-// ossl_gate_stop, Q418) — after the arity check, which is not a call to
-// either function and so never reaches the gate.
+// crate::functions::os_string_index_of_entry over os_string_index_of and id
+// 34603 for crate::functions::os_string_index_of_range_entry. The name is
+// gated: the pin's OsslCheck() is the function's first statement (12497 and
+// 12505), and a pure marker runs the gate in its own Rust body — the generator
+// refuses a `gate` key on one — so each entry makes the master-switch test
+// first and a denial leaves as the kill the pure path raises, the route Q432d's
+// draw and pen-colour bodies take. The arity check stays in the trampoline: it
+// is not a call to either function and so never reaches the gate.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure site
 // in executor.cpp, where FerroanPureArgs, pure_string, pure_int, pure_invoke
-// and ossl_gate_stop are already declared and the FERROAN_PURE_* enum sits
-// above. build.rs scans this directory and generates the enum, the
+// are already declared and the FERROAN_PURE_* enum sits above. build.rs scans
+// this directory and generates the enum, the
 // registration and the Rust dispatch from the markers below, so no shared
 // file lists this binding. The row that adds one edits no shared listing on
 // that side; its Rust bodies still go into the `mod` declaration and the
 // `pub(crate) use` list of src/functions/mod.rs, the one shared file a row
 // edits.
 
-// ferroan-binding id=34602 name=OS_STRING_INDEX_OF rust=os_string_index_of args=ssi result=int lsl=osStringIndexOf cfn=ll_os_string_index_of tables=ossl
-// ferroan-binding id=34603 name=OS_STRING_INDEX_OF_RANGE rust=os_string_index_of_range args=ssiii result=int lsl=osStringIndexOf cfn=ll_os_string_index_of tables=ossl
+// ferroan-binding id=34602 name=OS_STRING_INDEX_OF rust=os_string_index_of_entry args=ssi result=outcome lsl=osStringIndexOf cfn=ll_os_string_index_of tables=ossl
+// ferroan-binding id=34603 name=OS_STRING_INDEX_OF_RANGE rust=os_string_index_of_range_entry args=ssiii result=outcome lsl=osStringIndexOf cfn=ll_os_string_index_of tables=ossl
 
 int ll_os_string_index_of(lua_State *L) {
     int n = lua_gettop(L);
@@ -38,7 +40,6 @@ int ll_os_string_index_of(lua_State *L) {
         luaL_error(L, "osStringIndexOf takes three or five arguments");
         return 0;
     }
-    ossl_gate_stop(L);
     FerroanPureArgs args{};
     size_t len = 0;
     args.str[0] = pure_string(L, 1, &len);
