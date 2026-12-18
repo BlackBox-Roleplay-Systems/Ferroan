@@ -2973,7 +2973,12 @@ mod tests {
     ///
     /// What this test does not do is prove the save runs before the fan-out. Both
     /// steps happening is; their order is the code's and is cited to 122 and 124,
-    /// and the reverse order the (260) water path takes (753 then 754) is what
+    /// and swapping the two leaves this test green — measured, with the fan-out
+    /// moved above the save `cargo test -p ferroan-region --locked` still answered
+    /// 974 passed and 0 failed.
+    /// [`a_console_write_whose_save_fails_fans_out_nothing`] is the test that
+    /// proves it, by failing the save and asserting the fan-out never ran; the
+    /// reverse order the (260) water path takes (753 then 754) is what
     /// [`a_water_packet_moves_the_row_and_fans_out_without_a_handshake`] proves by
     /// reading the row as the barrier for the fan-out.
     #[tokio::test]
@@ -3131,6 +3136,78 @@ mod tests {
         );
         assert_eq!(row.terrain_raise_limit, before.terrain_raise_limit);
         assert_eq!(row.terrain_lower_limit, before.terrain_lower_limit);
+        drop(dir);
+    }
+
+    /// A console write whose save fails fans out nothing, which is the pin's
+    /// 122 before 124 made observable rather than cited.
+    ///
+    /// [`a_console_command_moves_the_row_and_resends_the_handshake`] counts the
+    /// fan-out and reads the final row, so a worker that fanned out first would
+    /// answer both the same. That is measured, not assumed: moving
+    /// [`write_console_job`]'s `send_region_handshake_to_all` above its save
+    /// leaves `cargo test -p ferroan-region --locked` at 974 passed, 0 failed
+    /// over 19 result sections. This test tells the two orders apart, because a
+    /// `Save()` that throws escapes the handler before 124 runs and the pin's
+    /// viewer is then offered nothing.
+    ///
+    /// The store is a file that exists and is not a database, so
+    /// `open_region_settings` takes neither the missing-file leg — which
+    /// answers `Row(None)` and skips the save with a warning — nor a readable
+    /// row: SQLite refuses it, which is the `Err` [`save_settings_row`] returns
+    /// at its read and which [`run_job`] logs and drops, as the other four
+    /// paths do. The worker is **awaited** rather than polled, so an empty feed
+    /// is the walk having run and sent nothing and not a fan-out that had not
+    /// happened yet; dropping the sender is the worker's stop, and the join is
+    /// the point at which no handshake can still be on its way.
+    ///
+    /// Witness: the fan-out moved above the save reddens this test with one
+    /// handshake on the feed.
+    #[tokio::test]
+    async fn a_console_write_whose_save_fails_fans_out_nothing() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-info-write-console-save-failed");
+        let path = dir.path().join("RegionStore.db");
+        std::fs::write(&path, b"this file is not a SQLite database").unwrap();
+        let store = ObjectStore {
+            connection: format!("URI=file:{};UseUTF16Encoding=True", path.display()),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed = open_viewer(&frame, Uuid::from_u128(7279)).await;
+        // A stand-in for the region's builder, so an empty feed is the walk
+        // having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+        drop(jobs);
+        worker.await.unwrap();
+
+        // One take: `handshakes` is destructive, and a second call would read
+        // the empty queue the first left behind.
+        let served = handshakes(&feed);
+        assert!(
+            served.is_empty(),
+            "the save failed, so 124 must not have run: {} handshake(s) on the feed",
+            served.len()
+        );
         drop(dir);
     }
 
