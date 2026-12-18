@@ -494,6 +494,57 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         ));
     }
 
+    let measurement = measure(&pj_rgb, &cs_rgb, info.width);
+    let verdict = rule_verdict(
+        measurement.diffs,
+        info.reversible,
+        measurement.max_abs_delta,
+    );
+
+    Ok(Row {
+        set,
+        name: name.to_owned(),
+        bytes: u64::try_from(bytes.len())
+            .map_err(|_| format!("{name}: the codestream length does not fit a u64"))?,
+        sha256: sha256_upper(bytes),
+        lossless: info.reversible,
+        width: info.width,
+        height: info.height,
+        components: info.components,
+        samples: pj_rgb.len(),
+        strict,
+        parse_warnings: warnings(codestream.warnings()),
+        decode_warnings: warnings(image.warnings()),
+        reach_complete: image.reach().is_complete(),
+        cs_plane_sha256: sha256_upper(&cs_rgb),
+        pj_plane_sha256: sha256_upper(&pj_rgb),
+        all_match: measurement.diffs == 0,
+        diffs: measurement.diffs,
+        max_abs_delta: measurement.max_abs_delta,
+        histogram: measurement.histogram,
+        first_diff: measurement.first_diff,
+        verdict: verdict.to_owned(),
+    })
+}
+
+/// What one stream's two planes measured: the counts, the signed histogram and
+/// the first difference, each already in the form the fixture records.
+struct Measurement {
+    diffs: usize,
+    max_abs_delta: i64,
+    histogram: String,
+    first_diff: String,
+}
+
+/// The per-sample comparison, pure and over two planes rather than over a
+/// decoder's output. It is factored out because `generate` writes the recording
+/// and `verify` re-checks it with the same code, so a defect here would record
+/// itself and then reproduce, and `verify` needs the .NET SDK and the pinned
+/// checkout and is not part of `cargo xtask check`: without this the counts the
+/// closure rests on would be witnessed nowhere a test run reaches. The caller
+/// has already required the two planes to hold the same number of RGB samples,
+/// so the walk cannot stop silently at the shorter one.
+fn measure(pj_rgb: &[u8], cs_rgb: &[u8], width: u32) -> Measurement {
     let mut diffs = 0usize;
     let mut max_abs_delta: i64 = 0;
     let mut hist: BTreeMap<i16, usize> = BTreeMap::new();
@@ -513,8 +564,6 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         }
     }
 
-    let verdict = rule_verdict(diffs, info.reversible, max_abs_delta);
-
     let histogram = if hist.is_empty() {
         "-".to_owned()
     } else {
@@ -526,8 +575,10 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
     let first_diff = match first {
         None => "-".to_owned(),
         Some((index, corej2k_value, pnj2k_value)) => {
-            let x = (index / 3) as u32 % info.width;
-            let y = (index / 3) as u32 / info.width;
+            // The index is into the RGB plane, so a pixel is three samples and
+            // the channel is the sample's place inside it.
+            let x = (index / 3) as u32 % width;
+            let y = (index / 3) as u32 / width;
             let channel = ["R", "G", "B"][index % 3];
             format!(
                 "sample {index} (x {x}, y {y}, {channel}): CoreJ2K {corej2k_value} pnj2k {pnj2k_value} delta {:+}",
@@ -536,30 +587,12 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         }
     };
 
-    Ok(Row {
-        set,
-        name: name.to_owned(),
-        bytes: u64::try_from(bytes.len())
-            .map_err(|_| format!("{name}: the codestream length does not fit a u64"))?,
-        sha256: sha256_upper(bytes),
-        lossless: info.reversible,
-        width: info.width,
-        height: info.height,
-        components: info.components,
-        samples: pj_rgb.len(),
-        strict,
-        parse_warnings: warnings(codestream.warnings()),
-        decode_warnings: warnings(image.warnings()),
-        reach_complete: image.reach().is_complete(),
-        cs_plane_sha256: sha256_upper(&cs_rgb),
-        pj_plane_sha256: sha256_upper(&pj_rgb),
-        all_match: diffs == 0,
+    Measurement {
         diffs,
         max_abs_delta,
         histogram,
         first_diff,
-        verdict: verdict.to_owned(),
-    })
+    }
 }
 
 /// D-Q140's rule as a function of the measurement, and pure so the rule the row
@@ -1145,5 +1178,65 @@ mod tests {
                 .unwrap_err()
                 .contains("is not a hex digit")
         );
+    }
+
+    /// The per-sample comparison, on a hand-written plane with differences at
+    /// known indices. Every number the closure rests on — the counts, the
+    /// maximum, the histogram and the first difference's position, row and
+    /// channel — comes out of this walk, and `verify` re-checks the recording
+    /// with the same code, so a defect here would record itself and then
+    /// reproduce rather than show up as a mismatch.
+    #[test]
+    fn the_comparison_measures_a_known_difference() {
+        // 4x2 RGB: 24 samples, so a pixel is three samples, x is the pixel's
+        // place in its row and y the row, and the channel is the sample's place
+        // inside its pixel.
+        let mut corej2k = vec![0u8; 4 * 2 * 3];
+        let mut pnj2k = corej2k.clone();
+        // Four differences, all in the second row and the lowest of them first,
+        // so the position the walk reports is the one recorded. 13 over 3 is 4
+        // while 13 over 4 is 3, so x and y here tell a pixel derived from three
+        // samples per pixel apart from one derived from anything else.
+        pnj2k[13] = 1;
+        // pixel 4, x 0, y 1, G, one above CoreJ2K.
+        corej2k[16] = 30;
+        pnj2k[16] = 29;
+        // pixel 5, x 1, y 1, G, one below.
+        corej2k[18] = 5;
+        pnj2k[18] = 4;
+        // pixel 6, x 2, y 1, R, one below.
+        corej2k[23] = 200;
+        pnj2k[23] = 198;
+        // pixel 7, x 3, y 1, B, two below — past the tolerance.
+
+        let measured = measure(&pnj2k, &corej2k, 4);
+        assert_eq!(measured.diffs, 4);
+        assert_eq!(measured.max_abs_delta, 2);
+        // Grouped by delta and ordered by it: -2 once, -1 twice, +1 once.
+        assert_eq!(measured.histogram, "-2x1 -1x2 +1x1");
+        assert_eq!(
+            measured.first_diff,
+            "sample 13 (x 0, y 1, G): CoreJ2K 0 pnj2k 1 delta +1"
+        );
+
+        // A difference in the first row reports y 0 and the channel of its place
+        // inside the pixel, which the second row cannot show.
+        corej2k[2] = 7;
+        pnj2k[2] = 8;
+        let row_zero = measure(&pnj2k, &corej2k, 4);
+        assert_eq!(row_zero.diffs, 5);
+        assert_eq!(row_zero.max_abs_delta, 2);
+        assert_eq!(
+            row_zero.first_diff,
+            "sample 2 (x 0, y 0, B): CoreJ2K 7 pnj2k 8 delta +1"
+        );
+
+        // Two identical planes measure nothing, and the dashes above are what a
+        // stream that matches on every sample records.
+        let same = measure(&corej2k, &corej2k, 4);
+        assert_eq!(same.diffs, 0);
+        assert_eq!(same.max_abs_delta, 0);
+        assert_eq!(same.histogram, "-");
+        assert_eq!(same.first_diff, "-");
     }
 }
