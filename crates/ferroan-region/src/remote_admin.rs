@@ -111,7 +111,7 @@ use ferroan_scene::TerrainFrame;
 use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
-use crate::xmlrpc::try_parse_uuid;
+use crate::xmlrpc::{construct_uuid_option, try_parse_uuid};
 
 /// `XmlRpcAlertUserMethod` (401–432), registered as `admin_alert_user` (124).
 const ADMIN_ALERT_USER: &str = "admin_alert_user";
@@ -975,16 +975,21 @@ impl RemoteAdmin {
     /// and answers the same text: the guard and the miss are one read here,
     /// and no state answers a frame the caller must re-check. A malformed
     /// `region_id` throws: `(UUID)(string)` at 2482 is OpenMetaverse's
-    /// explicit operator, which answers `Invalid UUID` on text the parse
-    /// refuses rather than reading the nil uuid, and `messages.json` records
-    /// the throw's face — the catch writes it as the reply's `error`, with no
-    /// `accepted` and no region's text before it.
+    /// constructor, not `TryParse` — it reads the uuid head and ignores
+    /// everything after it, so a trailing non-space is accepted and the head
+    /// resolved, where [`try_parse_uuid`] would refuse the tail — and only
+    /// the text the head itself refuses answers `Invalid UUID` rather than
+    /// reading the nil uuid. `messages.json` records both faces at this call
+    /// site: the throw's text, which the catch writes as the reply's `error`
+    /// with no `accepted` and no region's text before it, and the three
+    /// trailing-junk cases, which name the host or miss with the parsed
+    /// head's canonical form.
     fn region_for(&self, members: &[(String, Value)]) -> Result<&Arc<TerrainFrame>, String> {
         // 2479–2488: `region_id` first, and only when the key is present and
         // not empty after the `(string)` cast. An empty value, a `<nil/>`
         // member and an absent key all fall through to the name.
         if let Some(text) = optional_string(members, "region_id")? {
-            let Some(id) = try_parse_uuid(&text) else {
+            let Some(id) = construct_uuid_option(&text) else {
                 return Err("Invalid UUID".to_owned());
             };
             return match &self.region {

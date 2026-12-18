@@ -1194,7 +1194,7 @@ async fn the_five_bodies_answer_the_recording() {
         deliveries(label, method, case, host);
         seen += 1;
     }
-    assert_eq!(seen, 47, "every recorded case ran");
+    assert_eq!(seen, 50, "every recorded case ran");
 }
 
 async fn seated_host(regions: &[&Value], identity: &Value) -> Host {

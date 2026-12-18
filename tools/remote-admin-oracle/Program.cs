@@ -2261,6 +2261,51 @@ static class Program
         };
         yield return new MessageCall
         {
+            Label = "the region id carries trailing junk and names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // `(UUID)(string)` at 2482 is OpenMetaverse's constructor, not
+            // `TryParse`: the `uuid-constructor-spellings` probe records it
+            // reading the head and ignoring the tail — `long`, `simple-33`
+            // and `hyphenated-38-junk` are each accepted where `TryParse`
+            // answers false — so a canonical spelling plus a trailing
+            // non-space still names the host and the reply carries the
+            // count. The first-pass review's check 7: the acceptance face
+            // at this call site, measured end to end through the plugin's
+            // own dispatch rather than read off the type's other call
+            // sites.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", RegionOne.ToString() + "x")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id carries trailing junk and names no region",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // The same acceptance on the miss face: the head parses to the
+            // absent region's uuid, the manager misses, and 2483-2484
+            // writes the parsed UUID's canonical form — the tail is not in
+            // the text.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", Absent.ToString() + "x")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the flat region id carries trailing junk and names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // The flat spelling's tail is the one face the nineteen
+            // spellings left unmeasured: `simple-33` carries a hex tail,
+            // this one carries a non-hex tail, which the hyphenated face
+            // accepts (`hyphenated-38-junk` ends in `z`). The head is
+            // RegionOne's own flat form, derived from its spelling rather
+            // than typed as a literal (`UUID` carries no
+            // `ToString(format)` overload), so the reply carries the count.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", RegionOne.ToString().Replace("-", "") + "x")),
+        };
+        yield return new MessageCall
+        {
             Label = "no region parameter at all",
             Method = "XmlRpcGetAgentCount",
             Host = Host(first),
