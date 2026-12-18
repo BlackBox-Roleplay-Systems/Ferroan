@@ -332,7 +332,7 @@ pub(super) struct Scene {
     /// A claim whose owner is no longer a presence reads free (D203), the
     /// read-side guard the removal paths that do not evict rely on.
     ///
-    /// [docs/found/Q608.md]: ../../../docs/found/Q608.md
+    /// [docs/found/Q608.md]: ../../../../docs/found/Q608.md
     pub(super) sit_claims: HashMap<Uuid, Uuid>,
     /// `Scene.m_useTrashOnDelete`, `[Startup] UseTrashOnDelete`, true by
     /// default (`Scene.cs` 272). A `Delete` joins the deleter queue with
