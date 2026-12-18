@@ -1061,6 +1061,19 @@ pub fn construct_uuid(raw: &str) -> Result<Uuid, Throw> {
         .ok_or(Throw::BadChannel)
 }
 
+/// The same head, with no fault to answer: `None` is the text the constructor
+/// and `UUID.Parse` both throw `FormatException` on.
+///
+/// `estate_console` (Q727) reads the console's `<uuid>` argument through
+/// `UUID.Parse` (`EstateManagementCommands.cs` 101, 140), which is this
+/// grammar — the tail after the fixed part is ignored, as
+/// `ferroan-scene`'s `parse_uuid_ignoring_tail` measures — and has no XML-RPC
+/// fault of its own, so [`Throw::BadChannel`] would name a request this row
+/// never sees.
+pub(crate) fn parse_uuid_head(raw: &str) -> Option<Uuid> {
+    uuid_head(raw).map(|(value, _)| value)
+}
+
 #[derive(Clone, Debug, Default)]
 struct ReplyState {
     processed: bool,

@@ -17,6 +17,7 @@ pub mod create_region;
 pub mod currency;
 pub mod email;
 pub mod estate_access;
+pub mod estate_console;
 pub mod experience;
 pub mod fetch_caps;
 pub mod give_drive;
