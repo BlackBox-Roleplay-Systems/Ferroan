@@ -724,8 +724,8 @@ int ferroan_executor_region_handler_active(const FerroanRegion *region);
  * thread's command loop runs only between execute calls, and the entry
  * refuses while one of the session's own drives is in flight. Returns 0
  * when the sleep stands, 1 on a refusal (text in err): a null handle, a
- * duration that is not finite and positive, or a session inside an
- * execute call. A refusal changes nothing.
+ * duration that is not finite and positive, a session that holds no
+ * script, or a session inside an execute call. A refusal changes nothing.
  */
 int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *region, float seconds,
                                                   char *err, size_t err_cap);

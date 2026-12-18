@@ -3185,7 +3185,8 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
 /// Production never calls this; the script thread is the caller and the
 /// command loop runs only between execute calls, which the shim's own
 /// executing guard backs. A refusal (a null handle, a duration that is not
-/// finite and positive, a session inside an execute call) changes nothing.
+/// finite and positive, a session that holds no script, or a session inside
+/// an execute call) changes nothing.
 pub(crate) fn region_inject_unmarked_sleep(
     session: &RegionSession,
     seconds: f32,
