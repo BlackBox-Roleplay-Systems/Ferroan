@@ -21912,6 +21912,16 @@ impl Scene {
     /// expectation exists for which code went;
     /// `a_none_type_reaches_the_worker_and_stores_nothing` is the test that
     /// says it.
+    ///
+    /// One thing the pin does here and this handler does not: `SetVehicleType`
+    /// calls `StopTargetsForVehicleType()` on every accepted set (3883 and
+    /// 3893), which ends the parent group's move-to and look-at targets while
+    /// the physics actor reports `VehicleTypeStopsTargets` — true under Jolt
+    /// exactly for `VehicleBehaviour.InWorldz` (`JoltPrim.cs` 2067), the value
+    /// `JoltConfig`'s default selects (`jolt_config.rs` 182 and 213). Ferroan
+    /// stores, forwards and stops nothing; the divergence, its measurements and
+    /// the routing still open on it are
+    /// `docs/decisions/D-Q472-vehicle-type-stops-targets-diverges.md`.
     fn scene_set_vehicle_type(
         &mut self,
         call: &SceneCall,
