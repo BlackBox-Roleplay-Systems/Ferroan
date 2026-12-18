@@ -11,12 +11,16 @@
 //! The cases: the refusal's shout over an empty mask, the three
 //! `SendTakeControls` packets a granted take writes and the two a release
 //! writes, the grant-bit end on the stored item, the key answer, the
-//! control-word mapping an agent update leaves on the presence, and the
+//! control-word mapping an agent update leaves on the presence, the
 //! `control` event end to end — a region-start script that takes the
 //! controls, an agent update, and the event the fan-out posts reaching the
-//! script's handler with the pin's held and changed words. The pin's bodies
-//! are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs` 6455-6741,
-//! `LLClientView.SendTakeControls` 2948-2964 at Pin10 7dbaf74dd6.
+//! script's handler with the pin's held and changed words — and the
+//! call-site gates the review round added: a dropped (child, in-transit or
+//! stale-sequence), a camera-only and a repeatedly-held update each post
+//! exactly what `LLClientView.HandleAgentUpdate`'s gate lets them (8833-8893).
+//! The pin's bodies are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs`
+//! 6455-6741, `LLClientView.SendTakeControls` 2948-2964 and
+//! `LLClientView.HandleAgentUpdate` 8784-8893 at Pin10 7dbaf74dd6.
 //!
 //! The row's stated pass — this row's script-oracle recording at the pin,
 //! matched by Ferroan, and the live bot comparison — is a follow-on: the
@@ -26,8 +30,8 @@
 //! region-start path, the entry the production region start runs.
 
 use super::*;
-use crate::motion::{CONTROL_AT_POS, clock_ms};
-use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
+use crate::motion::{CONTROL_AT_NEG, CONTROL_AT_POS, clock_ms};
+use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, ScriptThread, SessionId};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -460,16 +464,21 @@ fn the_agent_update_maps_the_control_words_onto_the_presence() {
 }
 
 /// The ignored-control filter's wiring into the agent-update path — the
-/// mutation this reddens is the filter itself at the `Inbound::Agent` handler
-/// (`frame.rs`'s `remove_ignored_controls(update.control_flags, ignored)`). A
-/// take with `accept` puts the word in the ignore union
-/// (`ScenePresence.RegisterControlEventsToScript` 6474-6503 at Pin10
-/// 7dbaf74dd6), and the filter over the update's flags
+/// mutation this reddens is the filter itself, which now runs inside the
+/// movement half (`motion.rs`'s `handle_movement`, fed the presence's ignore
+/// word by the `Inbound::Agent` handler). A take with `accept` puts the word
+/// in the ignore union (`ScenePresence.RegisterControlEventsToScript`
+/// 6474-6503 at Pin10 7dbaf74dd6), and the filter over the update's flags
 /// (`RemoveIgnoredControls` 6743-6765, run by `HandleAgentUpdate` 2847) drops
 /// it before the movement half reads them. The first update, with nothing
 /// registered, rides the forward word onto the presence; once FORWARD is
-/// taken, the same `AGENT_CONTROL_AT_POS` update leaves the presence's control
-/// flags clear, so the avatar gets no forward movement from it.
+/// taken, the same `AGENT_CONTROL_AT_POS` update 25 ms later leaves the
+/// presence's control flags clear, so the avatar gets no forward movement
+/// from it. The second update's significance comes from the raw held-key rule
+/// (`LLClientView.cs` 8784-8790): the raw word is unchanged and no change
+/// rule fires, so a gate that read the filtered word — the pre-fix shape —
+/// would skip the movement half and leave the stale forward word on the
+/// presence.
 #[test]
 fn the_ignored_filter_clears_the_taken_forward_before_the_movement_half() {
     let frame = ctrl_frame(PERM_TAKE);
@@ -480,11 +489,9 @@ fn the_ignored_filter_clears_the_taken_forward_before_the_movement_half() {
     // and the forward word rides through. This is also the frame's first agent
     // update — login and arrival post a pose, not an update — so the force gap
     // keeps it significant whatever the words are.
+    let base = clock_ms(Instant::now());
     frame
-        .agent_update(
-            agent,
-            walking_update(clock_ms(Instant::now()), 1, CONTROL_AT_POS),
-        )
+        .agent_update(agent, walking_update(base, 1, CONTROL_AT_POS))
         .expect("the frame is running");
     wait_frames(&frame, 2);
     assert_eq!(
@@ -495,9 +502,10 @@ fn the_ignored_filter_clears_the_taken_forward_before_the_movement_half() {
         "with no registration the forward word is not ignored"
     );
 
-    // Taking FORWARD with `accept` adds it to the ignore union, so the next
-    // update's same forward word is filtered out before the movement half: the
-    // change from the stored word keeps this update significant too.
+    // Taking FORWARD with `accept` adds it to the ignore union. The next
+    // update, 25 ms later and carrying the same raw word: the raw held-key
+    // rule keeps it significant, the movement half runs on the filtered word,
+    // and the presence's control flags go clear.
     ctrl_answer(
         &frame,
         ctrl_call(
@@ -509,10 +517,7 @@ fn the_ignored_filter_clears_the_taken_forward_before_the_movement_half() {
         ),
     );
     frame
-        .agent_update(
-            agent,
-            walking_update(clock_ms(Instant::now()), 2, CONTROL_AT_POS),
-        )
+        .agent_update(agent, walking_update(base + 25, 2, CONTROL_AT_POS))
         .expect("the frame is running");
     wait_frames(&frame, 2);
     assert_eq!(
@@ -660,6 +665,280 @@ fn the_control_event_reaches_the_taking_scripts_handler() {
             format!("control {} 0 1", agent),
         ],
         "the held and released edges each reach the handler with the granter's key and the pin's words"
+    );
+}
+
+/// The region-start script the call-site cases drive: it takes FORWARD with
+/// accept inside `state_entry` — the wiki's default take, the
+/// (pass_on 0, accept 1) leg that writes the ignore and the event word
+/// (`ScenePresence.cs` 6481-6485) — and its `control` handler says the agent
+/// key and the held and changed words of every event the fan-out posts to it.
+/// Returns the note channel and the script thread the cases pump after each
+/// update; the same start [`the_control_event_reaches_the_taking_scripts_handler`]
+/// runs inline.
+fn held_forward_script(
+    frame: &TerrainFrame,
+) -> (std::sync::mpsc::Receiver<RegionNote>, Arc<ScriptThread>) {
+    let source = concat!(
+        "default\n",
+        "{\n",
+        "    state_entry()\n",
+        "    {\n",
+        "        llTakeControls(0x00000001, TRUE, FALSE);\n",
+        "        llSay(0, \"took\");\n",
+        "    }\n",
+        "    control(key id, integer held, integer chg)\n",
+        "    {\n",
+        "        llSay(0, \"control \" + (string)id + \" \" + (string)held + \" \" + (string)chg);\n",
+        "    }\n",
+        "}\n",
+    );
+    let item = RegionScriptItem {
+        item_id: item_uuid(),
+        part_id: part_uuid(),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the script started");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle was read")
+        .expect("the frame's worker started no script thread");
+    (rx, thread)
+}
+
+/// Pump the script thread and collect the channel-0 `control` says the
+/// handler made, in order.
+fn control_says(thread: &ScriptThread, rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<String> {
+    let mut says = drain_ready_notes(rx);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(!report.capped, "the pump hit a cap");
+    says.extend(drain_ready_notes(rx));
+    says.iter()
+        .filter(|say| {
+            say.channel == 0 && String::from_utf8_lossy(&say.message).starts_with("control ")
+        })
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect()
+}
+
+/// `LLClientView.HandleAgentUpdate` (8833-8844) returns with no scene call
+/// for a child, an agent in transit, or a sequence that is not newer, so
+/// neither half runs and `SendControlsToScripts` is not reached: a late older
+/// packet cannot move `LastCommands` and post a press or a release while the
+/// movement half ignores it (the call-site round's FIX). The kept update
+/// before each dropped shape posts the held word onto the presence; each
+/// dropped one leaves `LastCommands` and the movement half's word exactly as
+/// it found them. A drop gate that let any of the three shapes through would
+/// move `LastCommands` to the back word, because the dropped packets all
+/// carry `AGENT_CONTROL_AT_NEG` and the raw change alone keeps them
+/// significant.
+#[test]
+fn a_dropped_update_moves_nothing_and_posts_nothing() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+
+    let base = clock_ms(Instant::now());
+    // The kept update: the presence's first, so the force gap keeps it, and
+    // the raw word changes from the stored zero. It posts the held forward
+    // word, and the movement half stores the filtered zero.
+    frame
+        .agent_update(agent, walking_update(base, 1, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(state.last_commands, CONTROL_FWD, "the kept update posts");
+    assert_eq!(
+        state.pose_control_flags, 0,
+        "the ignored forward is filtered before the movement half"
+    );
+
+    // A late older packet: the sequence is not newer (1 <= the stored 1).
+    let stale = walking_update(base + 30, 1, CONTROL_AT_NEG);
+    frame
+        .agent_update(agent, stale)
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.last_commands, CONTROL_FWD,
+        "the stale packet moved no LastCommands"
+    );
+    assert_eq!(
+        state.pose_control_flags, 0,
+        "the stale packet ran no movement half"
+    );
+
+    // A child agent's update: the pin's child check (8838-8841) runs before
+    // the sequence one, and the packet carries a newer sequence, so only the
+    // child drop can refuse it.
+    let mut child = walking_update(base + 40, 2, CONTROL_AT_NEG);
+    child.child = true;
+    frame
+        .agent_update(agent, child)
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.last_commands, CONTROL_FWD,
+        "the child packet posted nothing"
+    );
+
+    // An agent in transit.
+    let mut transit = walking_update(base + 50, 3, CONTROL_AT_NEG);
+    transit.in_transit = true;
+    frame
+        .agent_update(agent, transit)
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.last_commands, CONTROL_FWD,
+        "the in-transit packet posted nothing"
+    );
+    assert_eq!(
+        state.pose_control_flags, 0,
+        "the dropped packets ran no movement half"
+    );
+}
+
+/// A camera-only update runs the camera half alone at the pin
+/// (`LLClientView.cs` 8884-8893 reaches `OnAgentCameraUpdate`, and
+/// `SendControlsToScripts` lives behind `OnAgentUpdate`'s `if (movement)` at
+/// 8867-8880), and a dropped packet reaches neither exit — so neither posts a
+/// control event. The handler's say is the post's only observable: the
+/// camera-only update carries the same held raw word, so a send that ran
+/// would post the held repeat (`localHeld != 0`, 6722-6733) exactly like the
+/// kept update's, and the stale packet's different word would post a release
+/// edge. Exactly one control say — the held edge — is the pin's shape; an
+/// ungated send goes red here.
+#[test]
+fn a_camera_only_and_stale_update_send_no_control_event() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+    let (rx, thread) = held_forward_script(&frame);
+
+    let base = clock_ms(Instant::now());
+    // The held edge: the first update is forced, the movement half runs, and
+    // the fan-out posts held 1 changed 1 (6717-6735).
+    frame
+        .agent_update(agent, walking_update(base, 1, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        control_says(&thread, &rx),
+        vec![format!("control {agent} 1 1")],
+        "the held edge posts"
+    );
+
+    // The camera-only update 5 ms later: the same raw word held — within the
+    // 20 ms window, so the held-key rule does not fire — with the camera
+    // center moved past VDELTA (0.01, 8808-8819). The movement half does not
+    // run, so the send does not either.
+    let mut camera = walking_update(base + 5, 2, CONTROL_AT_POS);
+    camera.camera_center = [128.5, 128.0, 26.0];
+    frame
+        .agent_update(agent, camera)
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let says = control_says(&thread, &rx);
+    assert!(says.is_empty(), "the camera-only update posted {says:?}");
+
+    // A late older packet carrying a different word: dropped before either
+    // half (8833-8844), so it posts no release edge either.
+    let stale = walking_update(base + 10, 2, CONTROL_AT_NEG);
+    frame
+        .agent_update(agent, stale)
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let says = control_says(&thread, &rx);
+    assert!(says.is_empty(), "the stale packet posted {says:?}");
+}
+
+/// While a key is held, the pin's rate is the significance gate: the raw
+/// held-key rule (`LLClientView.cs` 8784-8790, 20 ms) keeps the movement half
+/// running, and `SendControlsToScripts` posts on every such call while
+/// anything interesting is held (6722-6733) — including for a script that
+/// took the only held direction bit, whose filtered word stays zero and whose
+/// raw word never changes. The repeat posts held 1 changed 0: the word is
+/// still held and nothing changed since the last call. An implementation that
+/// gated the send on the movement half while the ignore filter sat in front
+/// of the significance gate would stop after the first post — the filtered
+/// word neither changes nor holds, so the half stops, and the post stops with
+/// it; this case is the call-site round's named trap.
+#[test]
+fn a_held_ignored_key_keeps_posting_while_the_movement_half_filters_it() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+    let (rx, thread) = held_forward_script(&frame);
+
+    let base = clock_ms(Instant::now());
+    frame
+        .agent_update(agent, walking_update(base, 1, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        control_says(&thread, &rx),
+        vec![format!("control {agent} 1 1")],
+        "the held edge posts"
+    );
+
+    // The same raw word, still held, 25 ms later: past the 20 ms window the
+    // held-key rule fires on the raw flags, the movement half runs — and the
+    // ignored forward still filters to zero on the presence — and the send
+    // posts the held repeat.
+    frame
+        .agent_update(agent, walking_update(base + 25, 2, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        control_says(&thread, &rx),
+        vec![format!("control {agent} 1 0")],
+        "the held repeat posts while the ignored key stays held"
+    );
+
+    // And again 25 ms after that: the pin posts on every such call, not once.
+    frame
+        .agent_update(agent, walking_update(base + 50, 3, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        control_says(&thread, &rx),
+        vec![format!("control {agent} 1 0")],
+        "every significant call while the key is held posts"
+    );
+
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.pose_control_flags, 0,
+        "the movement half ran on the filtered word the whole time"
     );
 }
 

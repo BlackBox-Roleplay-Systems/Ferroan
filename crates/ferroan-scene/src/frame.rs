@@ -166,7 +166,7 @@ use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
-use crate::controls::{ControlState, remove_ignored_controls};
+use crate::controls::ControlState;
 use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
@@ -8321,28 +8321,37 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             }
         }
         Inbound::Agent { agent, update } => {
-            // `HandleAgentUpdate` (2847-2848): the ignored-control filter
-            // runs over the update's flags before the movement half reads
-            // them — `flags = RemoveIgnoredControls(allFlags, IgnoredControls)`
-            // and `m_AgentControlFlags = flags` — while the STAND_UP and
-            // SIT_ON_GROUND reads at 2832 and 2844 take the raw words, and
-            // the control-event mapping at 2859 and 3027 takes the raw words
-            // too (Q475). The filter never touches those two bits and the two
-            // button bits (docs/found/Q475.md carries the dead legs), so the
-            // reads that follow are the pin's either way.
+            // The pin's call-site order, which the significance gate and the
+            // control-event send both hang on (Q475's call-site round).
+            // `LLClientView.HandleAgentUpdate` (8833-8844) returns with no
+            // scene call for a child, an agent in transit, or a sequence that
+            // is not newer, and its movement significance
+            // (`CheckAgentMovementUpdateSignificance` 8784-8790 — the 20 ms
+            // held-key rule and the stored-word comparison, stored raw at
+            // 8872) reads the raw `ControlFlags`. `OnAgentUpdate` runs only
+            // when that movement half is significant (8867-8880); a
+            // camera-only update runs `OnAgentCameraUpdate` (8884-8893)
+            // alone. `ScenePresence.HandleAgentUpdate` then reads STAND_UP
+            // and SIT_ON_GROUND off the raw word (2833, 2844), filters with
+            // `RemoveIgnoredControls` for the flags the movement half reads
+            // (2847-2848), and sends the raw word to the scripts at both its
+            // exits (2859, 3027). So the raw update goes to `apply`, the
+            // ignore word rides beside it for the movement half's reads, and
+            // the send is gated on the movement half having run. Gating the
+            // send while the filter sat in front of the significance gate
+            // would drop the events of a script that took the only held
+            // direction bit: the filtered word stops changing, the raw
+            // held-key rule keeps the half running, and the pin posts on
+            // every such call (6722-6733).
             let ignored = scene
                 .presences
                 .get(&agent)
                 .map(|avatar| avatar.controls.ignored_controls)
                 .unwrap_or(0);
-            let movement = crate::motion::MotionUpdate {
-                control_flags: remove_ignored_controls(update.control_flags, ignored),
-                ..update
-            };
             let applied = scene
                 .presences
                 .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&movement, &mut avatar.pose));
+                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -8366,10 +8375,15 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             if applied.is_some_and(|applied| applied.movement || applied.camera) {
                 scene.check_camera_collision(agent);
             }
-            // `SendControlsToScripts(allFlags)` at both exits (2859 and
-            // 3027): the raw words, after the movement half, for every
-            // update that reached a presence (Q475).
-            scene.send_controls_to_scripts(&agent, update.control_flags);
+            // `SendControlsToScripts((uint)allFlags)` at both exits (2859
+            // and 3027): the raw word, and only for an update whose movement
+            // half ran — `OnAgentUpdate` is invoked under `if (movement)`
+            // (8867), so a dropped child, in-transit or old-sequence packet,
+            // or a camera-only update, reaches neither exit and moves no
+            // `LastCommands`.
+            if applied.is_some_and(|applied| applied.movement) {
+                scene.send_controls_to_scripts(&agent, update.control_flags);
+            }
         }
         Inbound::Animations { agent, changes } => {
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -47186,7 +47200,7 @@ mod tests {
             flags: 0,
         };
         let avatar = scene.presences.get_mut(&agent).expect("the presence");
-        avatar.body.apply(&update, &mut avatar.pose);
+        avatar.body.apply(&update, 0, &mut avatar.pose);
     }
 
     /// A flat heightmap of `height` metres over `side * side` cells, for the
