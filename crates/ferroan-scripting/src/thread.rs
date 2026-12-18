@@ -645,8 +645,9 @@ pub struct RegionPump {
     /// The scheduler passes the drain ran.
     pub passes: u64,
     /// The drives the drain ran: one per runnable session per pass, each
-    /// worth up to [`REGION_START_SLICES`] × 2.5 ms. This is the work the
-    /// passes cost, and [`REGION_PUMP_DRIVES`] the bound on it.
+    /// worth up to [`REGION_START_SLICES`] slices of interpreter work
+    /// (`script.region-start-slices`, work-bounded since Q630a). This is
+    /// the work the passes cost, and [`REGION_PUMP_DRIVES`] the bound on it.
     pub drives: u64,
     /// The drain stopped at [`REGION_PUMP_PASSES`] or at
     /// [`REGION_PUMP_DRIVES`] with sessions still runnable; the readout of
@@ -1873,17 +1874,18 @@ pub const REGION_PUMP_PASSES: u64 = 256;
 
 /// The drives one frozen-clock drain runs before it stops and reports
 /// (`script.region-pump-drives`). One drive is one scheduler pass's work for
-/// one session, worth up to [`REGION_START_SLICES`] × 2.5 ms
-/// (`script.region-start-slices`), so this is the drain's wall-time bound:
-/// the pass count alone scales with the runnable sessions, and at
-/// [`REGION_HELD`] busy ones 256 passes are 16,384 drives — about five
-/// minutes of the script thread inside a single `set_region_clock` command,
-/// with `region_start`, `post_listen`, `derez` and `stop` queued behind it.
+/// one session, worth up to [`REGION_START_SLICES`] slices of interpreter
+/// work (`script.region-start-slices`, work-bounded since Q630a), so this
+/// is the drain's work bound — its wall time is the host's: the pass count
+/// alone scales with the runnable sessions, and at [`REGION_HELD`] busy ones
+/// 256 passes are 16,384 drives, each able to spend its slice budget inside
+/// a single `set_region_clock` command, with `region_start`, `post_listen`,
+/// `derez` and `stop` queued behind it.
 ///
 /// The value keeps the pass bound reachable for the drain the boundary test
 /// builds: one session runs one drive per pass, so the 256-pass stop spends
 /// 256 drives, and twice that leaves the pass cap firing first there while
-/// capping a many-session drain at about ten seconds of script time. The
+/// capping a many-session drain at 4,096 slice-windows of interpreter work. The
 /// pin has no counterpart to either bound — its master loop goes round again
 /// at once (`PhloxMasterScheduler.cs` `WorkLoop`) — and its own harness
 /// pumps one `DoWork` per iteration from outside, under a wall-time cap
@@ -11919,12 +11921,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// The script's start never finishes: every state's `state_entry` asks for
     /// another state, so a state change is still pending when each drive's
     /// slices run out and the session goes back on the run queue. An endless
-    /// loop holds the session the same way, but it burns the whole 8 × 2.5 ms
-    /// slice budget on each of the 256 passes — about five seconds of the
-    /// script thread per run — and a window that overruns three times its
-    /// quanta earns the engine's punishment sleep (slua `Script.cpp`
-    /// `tryYield`), which parks the session and ends the drain short of the
-    /// bound.
+    /// loop holds the session the same way, but since Q630a it costs the host
+    /// only the interpreter work of the slice budget: the work clock advances
+    /// on safepoint reads, so a window overrun breaks the handler at the
+    /// first safepoint past the window — the engine's own yield — and the
+    /// slowness punishment's three-times charge (slua `Script.cpp` `tryYield`)
+    /// is one no ordinary script draws under a read-stepped clock. The state
+    /// ping-pong's handlers are tiny, so every pass stays cheap on any host.
     #[test]
     fn a_frozen_drain_stops_at_the_pass_cap() {
         let mut thread = ScriptThread::start().unwrap();

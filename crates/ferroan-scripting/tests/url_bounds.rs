@@ -631,7 +631,8 @@ fn a_sleeping_url_handler_finishes_after_its_post_was_popped() {
 }
 
 /// A posted URL event whose handler exhausts the drive's slice cap: eight
-/// slices of 2.5 ms end the drive with the handler still in flight and the
+/// slices of interpreter work — the engine's work clock, not charged wall
+/// time since Q630a — end the drive with the handler still in flight and the
 /// post already popped, and a later drive resumes it. The pin records the same
 /// cap continuation for `state_entry` at `fixtures/region-trace/trace.txt`
 /// 38-42: a 200,000-iteration loop traced as `done` with `finished yes`.
