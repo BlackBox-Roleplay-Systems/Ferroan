@@ -300,13 +300,14 @@ pub fn attached_sound(
 pub fn preload_sound(
     sound: &ferroan_scene::avatars::PreloadSound,
 ) -> ferroan_protocol::msgs::PreloadSound {
-    let mut packet = ferroan_protocol::msgs::PreloadSound::default();
-    packet.data_block = vec![ferroan_protocol::msgs::preload_sound::DataBlock {
-        object_id: sound.object_id,
-        owner_id: sound.owner_id,
-        sound_id: sound.sound_id,
-    }];
-    packet
+    ferroan_protocol::msgs::PreloadSound {
+        data_block: vec![ferroan_protocol::msgs::preload_sound::DataBlock {
+            object_id: sound.object_id,
+            owner_id: sound.owner_id,
+            sound_id: sound.sound_id,
+        }],
+        ..Default::default()
+    }
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
