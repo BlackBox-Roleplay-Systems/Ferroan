@@ -166,7 +166,7 @@ async fn the_page_charge_refuses_at_the_bound_and_reports_the_body_it_refused() 
     // The control: a page five rows wide is inside the bound whatever the reply
     // holds, and is answered as built reporting nothing.
     let before = refuse_hits("region.experience-llsd");
-    let control = service(exchange(format!("page_size=5"))).await;
+    let control = service(exchange("page_size=5".to_string())).await;
     assert_eq!(
         control.status,
         StatusCode::OK,
