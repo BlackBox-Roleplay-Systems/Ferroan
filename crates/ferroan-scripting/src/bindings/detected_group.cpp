@@ -31,7 +31,9 @@
 // and the body returns at 5234. The one state that reaches the fallbacks is
 // an invalid record, whose `Group` is null and whose `Key` is null with it,
 // and that state answers 0 at the body's first branch (5225). docs/found/
-// Q493.md carries the measurement.
+// Q493.md carries the measurement. The drop and the no-host answer are
+// recorded as D-Q493-detected-group-drops-the-unreachable-fallbacks in
+// docs/decisions/.
 //
 // The record is the detect array the running event carries, published by the
 // script thread through `SharedRuntime` where a drive hands an object

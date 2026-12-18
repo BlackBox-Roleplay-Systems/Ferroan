@@ -20,6 +20,8 @@
 // never carry one. docs/found/Q493.md carries the gap and what closing it
 // needs: the two event kinds in the post vocabulary, the damage batch's three
 // values on the record, and the gate's reading of the running event's kind.
+// The gap is recorded as D-Q493-detected-damage-awaits-the-damage-events in
+// docs/decisions/.
 //
 // The record is the detect array the running event carries, published by the
 // script thread through `SharedRuntime` where a drive hands an object

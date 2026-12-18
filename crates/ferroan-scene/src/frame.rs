@@ -23154,7 +23154,10 @@ impl Scene {
     /// `Key` is null with it, and that state answers 0 at 5226. A session with
     /// no host part answers 0 too, where the pin's `m_host.GroupID` on a null
     /// host is a `NullReferenceException` inside the syscall; no event Ferroan
-    /// posts runs without a part, and docs/found/Q493.md carries both.
+    /// posts runs without a part, and docs/found/Q493.md carries both. The
+    /// dropped fallbacks and the no-host answer are recorded as
+    /// D-Q493-detected-group-drops-the-unreachable-fallbacks in
+    /// docs/decisions/.
     fn scene_detected_group(&self, call: &SceneCall) -> SceneAnswer {
         let (detect, n) = self.running_detect(call);
         SceneAnswer::Value(SceneValue::Int(self.detected_group(&detect, n, call)))
@@ -23246,7 +23249,8 @@ impl Scene {
     /// names, and the reason the record carries no damage field: the three
     /// values come from `DamageDetectParams` (`PhloxEngine.cs` 1914-1936,
     /// the three fields at 1929-1931), which only the damage post builds. docs/found/Q493.md carries the gap
-    /// and what closing it needs.
+    /// and what closing it needs. The gap is recorded as
+    /// D-Q493-detected-damage-awaits-the-damage-events in docs/decisions/.
     ///
     /// The running event's kind is not in the publication Q494's
     /// [`Self::running_detect`] answers, and the index is therefore not read
