@@ -10,9 +10,9 @@
 //! while this frame thread answers its own request loop).
 //!
 //! Every case is self-contained: each opens by nulling the part's store with
-//! `llSetVehicleType(0)` and then makes a car, so the order the section runs
-//! them in carries nothing and the replay may run each on a part of its own
-//! the way the keyframed replay does. The recording's `script` line is the
+//! `llSetVehicleType(0)`, and all but eleven then make a car - the seven type
+//! cases whose own type is not a car, and the four a non-vehicle part refuses
+//! - so each runs on a part of its own. The recording's `script` line is the
 //! SHA-256 of the case's source and `vehicle-scripts.lsl` holds every source
 //! behind a `// == <name> ==` marker, so the replay runs the source the
 //! recording hashed and not a copy of the tool's builder, and asserts the hash.
