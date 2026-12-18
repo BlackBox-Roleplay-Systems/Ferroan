@@ -382,8 +382,16 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The harness every section runs on: the chat throttle's config the said
-    /// runs use and the ChatModule that records every llSay.
+    /// The harness every section runs on: the empty <c>[Chat]</c> section every
+    /// said-case harness in the tool adds beside the <c>ChatModule</c> that
+    /// records each llSay (<c>Program.cs</c> 333), and the engine check the run
+    /// requires. No <c>[InWorldz.Phlox]</c> section is added, so the chat
+    /// throttle is left to the engine's own default and this set does not
+    /// depend on which way it falls: the pin's own
+    /// <c>ThePauseChangesNoTextChannelOrResult</c> (<c>ErrorPauseTests.cs</c>
+    /// 263-274) proves the said text and the rendered result are the same with
+    /// the 15 ms pause and without it, for all four of the refusals this set
+    /// raises (180-181 and 209-210 in the paused table).
     /// </summary>
     private static SchedulerHarness IwHarness(bool yengine)
     {

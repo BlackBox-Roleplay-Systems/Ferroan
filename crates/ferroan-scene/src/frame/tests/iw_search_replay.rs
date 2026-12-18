@@ -494,6 +494,7 @@ fn assert_said(what: &str, recorded: &[(i32, Vec<u8>)], got: &[HostSay]) {
         );
     }
 }
+
 /// The search section's item ids, the oracle's own. They are invisible in the
 /// recording — every case matches items by name and filters by asset type — but
 /// the replay stores the same rows at the same ids, so a handler that read an
