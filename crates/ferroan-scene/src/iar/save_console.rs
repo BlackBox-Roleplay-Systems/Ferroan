@@ -39,11 +39,12 @@
 //!
 //! The table is the handler's whole table, as the OAR save's is
 //! (`crate::oar::save_console`): every registration at 439–458 is read into
-//! [`IarSaveOptions`], and this row's writer reads `home`, `no_assets`,
-//! `skip_bad_assets` and `verbose`. `skip_bad_assets` combines into `SaveAssets`
+//! [`IarSaveOptions`], and the save reads all of them — `home`, `no_assets`,
+//! `skip_bad_assets` and `verbose` from Q684, and `creators`, `exclude`,
+//! `exclude_folders` and `check_permissions` from Q685 (row P5.68a).
+//! `skip_bad_assets` combines into `SaveAssets`
 //! at `InventoryArchiveWriteRequest` 352–359, for `assets_included` and the
-//! "Not saving" branch; `creators`, `exclude`, `exclude_folders` and
-//! `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them.
+//! "Not saving" branch.
 //!
 //! The two boolean options are not flags in the dictionary's eyes: the delegates
 //! store `v != null`, so the recorded value is a bool and a form that hands the
@@ -71,7 +72,7 @@ pub const DEFAULT_SAVE_PATH: &str = "user-inventory.iar";
 /// The usage line the handler logs when the line is too short (466–467).
 pub const SAVE_IAR_USAGE: &str = "[INVENTORY ARCHIVER]: save iar [-h|--home=<url>] [--noassets | --skipbadassets] <first> <last> <inventory path> <password> [<IAR path>] [-c|--creators] [-e|--exclude=<name/uuid>] [-f|--excludefolder=<foldername/uuid>] [-v|--verbose]";
 
-/// The `--home` warning the handler logs before the save starts (472–473).
+/// The `--home` warning the handler logs before the save starts (471–472).
 pub const HOME_WARNING: &str = "[INVENTORY ARCHIVER]: Please be aware that inventory archives with creator information are not compatible with OpenSim 0.7.0.2 and earlier.  Do not use the -home option if you want to produce a compatible IAR";
 
 #[derive(Clone, Copy)]
@@ -104,15 +105,17 @@ struct Pending {
 /// answering the second, so [`IarSaveOptions::home`] carries both. The two
 /// `v != null` delegates store a bool, so `no_assets` and `skip_bad_assets` are
 /// false both when the option was not given and when a form hands their delegate
-/// null. `check_permissions` stays a single `Option`: P5.68a owns it, and no
-/// reader this row has asks the key's question, though the same suffix does
-/// leave its key present with a null value. The two list fields carry the
-/// suffix's other shape at their own docs: their delegates append the null, so
-/// a bare `-` suffix leaves the pin's list one null entry, which `Vec<String>`
-/// cannot hold. Those three bare-suffix forms are one divergence and one row,
-/// [TB385](../../../../docs/TRANQUILLITY_BUGS.md): the pin keeps a null where
-/// this parse keeps nothing, `--perm-` is the form whose reader dereferences it,
-/// and P5.68a (Q685) owns all three readers.
+/// null. `check_permissions` carries both for the same reason and since Q685:
+/// `Execute` 362–367 asks `ContainsKey` first and dereferences the value second,
+/// so a bare `--perm-` leaves the key present with a null value and the pin's
+/// `temp.ToString()` throws the `NullReferenceException` [TB385](../../../../docs/TRANQUILLITY_BUGS.md)
+/// records; the save reproduces that failure from [`IarSaveOptions::check_permissions`]'s
+/// `Some(None)` shape. The two list fields carry the suffix's other shape at
+/// their own docs: their delegates append the null, so a bare `-` suffix leaves
+/// the pin's list one null entry, which `Vec<String>` cannot hold; a null entry
+/// matches no name and no id at `SaveInvItem` 172–173 or `SaveInvFolder`
+/// 280–281, so the parse's drop of it changes no member and TB385's other two
+/// forms stay recorded rather than modelled.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IarSaveOptions {
     /// `options["home"]`, from `-h` or `--home`. The outer `Some` is the pin's
@@ -124,40 +127,46 @@ pub struct IarSaveOptions {
     /// `options["verbose"]`'s presence, from `-v` or `--verbose`. This row reads
     /// it for the walk's two lines.
     pub verbose: bool,
-    /// `options["creators"]`'s presence, from `-c` or `--creators`. P5.68a reads
-    /// it, for the `CreatorData` element `Serialize` 280–281 writes.
+    /// `options["creators"]`'s presence, from `-c` or `--creators`. The save
+    /// reads it (Q685), for the `CreatorData` element `Serialize` 280–281
+    /// writes from the item's own field when the key is there and the field is
+    /// not empty.
     pub creators: bool,
-    /// `options["noassets"]`, the delegate's `v != null`. This row reads it,
+    /// `options["noassets"]`, the delegate's `v != null`. The save reads it,
     /// combined with `skip_bad_assets`, for `SaveAssets` at 352–359 and so for
-    /// `assets_included` and the "Not saving" branch; the `assets/` members are
-    /// P5.68a's.
+    /// `assets_included`, the "Not saving" branch and the gatherer (Q685).
     pub no_assets: bool,
-    /// `options["skipbadassets"]`, the delegate's `v != null`. This row reads it
-    /// only to combine into `SaveAssets` — 352–359 sets it back after `noassets`
-    /// cleared it — for `assets_included` and the "Not saving" branch; the
-    /// gatherer's `SkipBadAssets` half is P5.68a's.
+    /// `options["skipbadassets"]`, the delegate's `v != null`. The save reads
+    /// it to combine into `SaveAssets` — 352–359 sets it back after `noassets`
+    /// cleared it — for `assets_included` and the "Not saving" branch, and for
+    /// the `SkipBadAssets` half that drops an item whose main asset is missing
+    /// or empty (Q685, `SaveInvItem` 209–224).
     pub skip_bad_assets: bool,
-    /// `options["exclude"]`, one entry per `-e` or `--exclude`. P5.68a reads it.
-    /// The pin's delegate at `InventoryArchiverModule.cs` 446–451 appends
+    /// `options["exclude"]`, one entry per `-e` or `--exclude`; the save's
+    /// item filter reads it at `SaveInvItem` 170–186 (Q685). The pin's delegate
+    /// at `InventoryArchiverModule.cs` 446–451 appends
     /// whatever NDesk hands it, so `--exclude-` leaves the pin's list one null
-    /// entry; `Vec<String>` cannot carry a null and this row's parse keeps
-    /// nothing for that form. The divergence is [TB385](../../../../docs/TRANQUILLITY_BUGS.md),
-    /// recorded for P5.68a (Q685), which reads the list; no reader this row has
-    /// asks it. A null in the pin's list filters nothing — `SaveInvItem` 172–173
+    /// entry; `Vec<String>` cannot carry a null and this parse keeps
+    /// nothing for that form. The divergence is [TB385](../../../../docs/TRANQUILLITY_BUGS.md).
+    /// A null in the pin's list filters nothing — `SaveInvItem` 172–173
     /// compares it against a name and an id — so the drop changes no member.
     pub exclude: Vec<String>,
-    /// `options["excludefolders"]`, one entry per `-f` or `--excludefolder`.
-    /// P5.68a reads it. The delegate at `InventoryArchiverModule.cs` 452–457
+    /// `options["excludefolders"]`, one entry per `-f` or `--excludefolder`;
+    /// the save's folder filter reads it at `SaveInvFolder` 278–291 (Q685).
+    /// The delegate at `InventoryArchiverModule.cs` 452–457
     /// appends the null too, so `--excludefolder-` leaves the pin's list one
-    /// null entry that `Vec<String>` cannot carry; [TB385](../../../../docs/TRANQUILLITY_BUGS.md),
-    /// for the same row. `SaveInvFolder` 280–281 reads it the same way, so the
+    /// null entry that `Vec<String>` cannot carry; [TB385](../../../../docs/TRANQUILLITY_BUGS.md).
+    /// `SaveInvFolder` 280–281 reads it the same way, so the
     /// null filters nothing there either.
     pub exclude_folders: Vec<String>,
-    /// `options["checkPermissions"]`, from `--perm`. P5.68a reads it. A bare
-    /// `--perm-` leaves the pin's key present with a null value, which this
-    /// single `Option` cannot tell from the key's absence; [TB385](../../../../docs/TRANQUILLITY_BUGS.md)
-    /// records that, and the dereference it leads to at `Execute` 365–366.
-    pub check_permissions: Option<String>,
+    /// `options["checkPermissions"]`, from `--perm`, in the same two-`Option`
+    /// shape as `home`: the outer one is the pin's `ContainsKey` at
+    /// `Execute` 362, the inner one the value its delegate stored. A bare
+    /// `--perm-` leaves the key present with a null value, which 365–366
+    /// dereferences — `temp.ToString()` on null is the pin's
+    /// `NullReferenceException`, [TB385](../../../../docs/TRANQUILLITY_BUGS.md) —
+    /// and the save reproduces from `Some(None)`. Q685 reads it.
+    pub check_permissions: Option<Option<String>>,
 }
 
 /// The command the handler runs once the line parses.
@@ -338,7 +347,13 @@ fn apply(options: &mut IarSaveOptions, value: SaveValue, raw: Option<&str>) {
                 options.exclude_folders.push(raw.to_owned());
             }
         }
-        SaveValue::Permission => options.check_permissions = raw.map(str::to_owned),
+        // The key goes in whatever the delegate was handed, null included —
+        // the same rule `home` follows above, and the reader at `Execute`
+        // 362–366 asks the two questions the same way: `ContainsKey` first,
+        // then `temp.ToString()` on the value, which a bare `--perm-` leaves
+        // null and the pin dereferences into its `NullReferenceException`
+        // (TB385).
+        SaveValue::Permission => options.check_permissions = Some(raw.map(str::to_owned)),
     }
 }
 
