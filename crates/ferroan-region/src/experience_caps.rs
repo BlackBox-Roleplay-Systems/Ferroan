@@ -191,6 +191,10 @@ const EXPERIENCE_CREATOR: u64 = 1 << 50;
 /// theirs, and refused past it under this id. The service reply the body is
 /// built from is already inside the connector's 1 MiB
 /// (`http.response-bytes`); the markup each experience adds is what this covers.
+/// The three loops whose body grows with what a request or the service names
+/// charge this bound as the body grows ([`charge_body`]), so none builds a body
+/// past it before [`llsd_reply`] looks at its length; the final check stays as
+/// the backstop for everything the loops do not grow.
 const MAX_LLSD: usize = 2 * 1024 * 1024;
 /// The raw query string, as `ferroan_http` bounds a service query. The pin's
 /// `HttpUtility.ParseQueryString` caps nothing, so a longer query is refused
@@ -416,12 +420,19 @@ impl ExperienceCaps {
             Err(error) => return service_error(&error),
         };
         // `GetExperienceInfo(id, false)` answers the one info the service
-        // returns for that id, or null; a map is written per non-null.
+        // returns for that id, or null; a map is written per non-null. The
+        // charge runs per map: `parse_query` keeps every repeated key, so
+        // 4096 terms naming one resolved id write the same map 4096 times and
+        // the body must not be allowed to grow past the bound before it is
+        // read ([`charge_body`]).
         let mut body =
             String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
         for id in &ids {
             if let Some(info) = infos.iter().find(|info| &info.public_id == id) {
                 body.push_str(&experience_map(info));
+                if let Some(answer) = charge_body(&body, GET_EXPERIENCE_INFO) {
+                    return answer;
+                }
             }
         }
         body.push_str("</array></map></llsd>");
@@ -604,8 +615,16 @@ impl ExperienceCaps {
         let to = end.clamp(from, total);
         let mut body =
             String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
+        // The window is the service's rows clamped into the result, and a
+        // crafted `page_size` widens it to every match, so the loop writes one
+        // map per row with the body's growth charged per map
+        // ([`charge_body`]); the two page urls below are bounded by the query
+        // bound and the final check reads them with the rest.
         for info in &results[from as usize..to as usize] {
             body.push_str(&experience_map(info));
+            if let Some(answer) = charge_body(&body, FIND_EXPERIENCE_BY_NAME) {
+                return answer;
+            }
         }
         body.push_str("</array>");
         if has_next {
@@ -651,6 +670,12 @@ impl ExperienceCaps {
                     body.push_str("<key>");
                     body.push_str(&id.to_string());
                     body.push_str("</key><boolean>true</boolean>");
+                    // The CSV is bounded only by the query bound, so a long one
+                    // writes one key per parsed id and the body is charged as it
+                    // grows, as the two row loops are ([`charge_body`]).
+                    if let Some(answer) = charge_body(&body, EXPERIENCE_QUERY) {
+                        return answer;
+                    }
                 }
             }
         }
@@ -777,20 +802,50 @@ fn status_answer(name: &str, status: bool) -> CapAnswer {
     llsd_reply(name, body)
 }
 
+/// The refusal the reply bound answers: this limit reported and the bad request
+/// with an empty body. Both the charge inside a growing loop ([`charge_body`])
+/// and the final check in [`llsd_reply`] answer it, so the two report the same
+/// id with the same count and the same status.
+fn reply_bound_refusal(name: &str, observed: usize) -> CapAnswer {
+    ferroan_diag::refuse(
+        EXPERIENCE_LLSD,
+        Kind::Hard,
+        MAX_LLSD as u64,
+        observed as u64,
+        name,
+    );
+    bad_request()
+}
+
+/// Charges the reply bound as a growing body crosses it, and answers the
+/// refusal when it has. The three loops whose body grows with what a request or
+/// the service names call this per piece they write. `GetExperienceInfo` writes
+/// one map per requested `public_id` and repeats are kept, so a query at
+/// [`MAX_QUERY_FIELDS`] terms naming one resolved id multiplied the service's
+/// row — already inside the connector's 1 MiB — by up to 4096 before
+/// [`llsd_reply`] ever looked at the body's length; `FindExperienceByName`
+/// pages over every match in the window a crafted `page_size` widens; and
+/// `ExperienceQuery` writes one key per id that parses out of an `experiences`
+/// value bounded only by the query bound. A body inside the bound is built
+/// exactly as before and the refusal a body past it gets is exactly the one the
+/// final check answers; only the point at which the bound is read moves,
+/// earlier. [`String::len`] is O(1), so the charge costs nothing per piece.
+fn charge_body(body: &str, name: &str) -> Option<CapAnswer> {
+    if body.len() > MAX_LLSD {
+        Some(reply_bound_refusal(name, body.len()))
+    } else {
+        None
+    }
+}
+
 /// The answer one read cap gives: the body under the reply bound, else the
 /// refusal. The bound is checked on the serialised reply, as the media get's
-/// backstop is.
+/// backstop is; the three growing loops charge it as they build
+/// ([`charge_body`]) and this stays as the backstop for every other body.
 fn llsd_reply(name: &str, body: String) -> CapAnswer {
     let bytes = body.into_bytes();
     if bytes.len() > MAX_LLSD {
-        ferroan_diag::refuse(
-            EXPERIENCE_LLSD,
-            Kind::Hard,
-            MAX_LLSD as u64,
-            bytes.len() as u64,
-            name,
-        );
-        return bad_request();
+        return reply_bound_refusal(name, bytes.len());
     }
     CapAnswer {
         handled: true,
@@ -1331,6 +1386,25 @@ mod tests {
         let at = llsd_reply(GET_EXPERIENCES, "x".repeat(MAX_LLSD));
         assert_eq!(at.status, StatusCode::OK);
         assert_eq!(at.body.len(), MAX_LLSD);
+    }
+
+    /// The charge the growing loops make, at its boundary: a body at the bound
+    /// keeps going and one byte past it answers the refusal the final check
+    /// answers — the same bad request, the same empty body, and the same id
+    /// reported (`reply_bound_refusal` is the one path both take, so a
+    /// comparison moved in either moves this test and the two refusals cannot
+    /// drift apart).
+    #[test]
+    fn the_charge_refuses_one_byte_past_the_bound_and_no_earlier() {
+        assert!(
+            charge_body(&"x".repeat(MAX_LLSD), GET_EXPERIENCE_INFO).is_none(),
+            "a body at the bound is the body the final check answers as built"
+        );
+        let answer = charge_body(&"x".repeat(MAX_LLSD + 1), GET_EXPERIENCE_INFO)
+            .expect("a body one byte past the bound refuses");
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.is_empty());
     }
 
     /// The real path, end to end: `ExperienceCaps::new` over the off connector
