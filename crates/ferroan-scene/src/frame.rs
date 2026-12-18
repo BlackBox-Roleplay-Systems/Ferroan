@@ -1011,11 +1011,16 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
 /// `ChatModule.DeliverChatToAvatars` hands `LLClientView.SendChatMessage`
 /// (`ChatModule.cs` 197-301 at Pin10). The chat type is the spoken one, or
 /// `DebugChannel` (6) on `DEBUG_CHANNEL` as the chat module rewrites it
-/// (212); the source is the object, the owner the part's `OwnerID`, and the
-/// name and message the `osUTF8Getbytes`/`StringToBytes1024` fields the say
-/// path builds. The message is already the API cut (`build_chat`), so the
-/// field's own cut only trims for the terminator. The delivery's range and
-/// owner-only rules read this packet's `chat_type` and `owner_id`.
+/// (212); the source is the object, and the name and message the
+/// `osUTF8Getbytes`/`StringToBytes1024` fields the say path builds. The owner
+/// is the line's own `owner` field: the part's `OwnerID` for Q364's three and
+/// for `llRegionSay`, and the speaking prim for Q365's two direct sends, which
+/// is what the pin's `SendChatMessage` passes there (`LSLSystemAPI.cs`
+/// 1600-1602, 1657-1659) and what TB174 records. The message is cut for every
+/// line but `llOwnerSay`, which the pin cuts on no API bound (1594-1605), so
+/// for that one the field's own cut is the bound and its `script.chat-bytes`
+/// readout the report. The delivery's range and owner-only rules read this
+/// packet's `chat_type` and `owner_id`.
 pub fn object_chat_packet(chat: &ScriptChat) -> ChatFromSimulator {
     let chat_type = if chat.channel == DEBUG_CHANNEL {
         DEBUG_CHAT_TYPE
@@ -28850,8 +28855,8 @@ mod tests {
     /// one computed chat line. Object chat on `DEBUG_CHANNEL` is rewritten to
     /// `ChatTypeEnum.DebugChannel` (6) before the owner test reads it
     /// (`ChatModule.cs` 212), and every other channel carries the spoken kind.
-    /// The source is the object, the owner the part's `OwnerID`, and the name
-    /// and message the same fields the say path builds.
+    /// The source is the object, the owner the line carries, and the name and
+    /// message the same fields the say path builds.
     #[test]
     fn object_chat_packet_rewrites_debug_and_carries_the_spoken_type() {
         let speaker = Uuid::from_u128(0x4443);
@@ -29315,6 +29320,21 @@ mod tests {
             chat.viewers,
             ChatViewers::Agent(child),
             "a child owner is served: GetScenePresence reads m_scenePresenceMap"
+        );
+
+        // The pin cuts no text on this path, so the packet's own field is the
+        // bound: `Util.StringToBytes1024` (`LLClientView.cs` 1135-1148), and
+        // on Ferroan `message_field`'s cut, which reports on
+        // `script.chat-bytes`.
+        let packet = object_chat_packet(chat);
+        let mut expected = long.as_bytes()[..OBJECT_SAY_FIELD - 1].to_vec();
+        expected.push(0);
+        assert_eq!(
+            packet.chat_data.message,
+            expected,
+            "the field is exactly at its bound: the first {} bytes are the \
+             text and the last the terminator",
+            OBJECT_SAY_FIELD - 1
         );
     }
 
