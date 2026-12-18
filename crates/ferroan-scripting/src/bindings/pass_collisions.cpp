@@ -8,9 +8,15 @@
 // 380, and the setter marks the group changed on a real change). What it
 // answers is the collision door's: `SendCollisionEvent` (2937-2961) notifies
 // the target prim and returns unless the target passes its collisions on, and
-// only then notifies the root through the root's own filter with the root's
-// link number. The frame thread answers and applies this call (D39): the
-// handler in crates/ferroan-scene/src/frame.rs stores the flag on the part.
+// only then notifies the root through the root's own filter. The records that
+// event carries are stamped with the notifying part's link number and not the
+// root's: `SendCollisionEvent` calls `CreateColliderArgs(root, colliders)` on
+// itself, and `CreateDetObject`'s `linkNumber = LinkNum` (2860) reads that
+// receiver's, so a child's door posts a root event whose records say 2 as well
+// as the child's own (2903-2931). `docs/found/Q469.md`'s finding (2) is that
+// finding and the recording's thirteen `record` lines all carry 2. The frame
+// thread answers and applies this call (D39): the handler in
+// crates/ferroan-scene/src/frame.rs stores the flag on the part.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
