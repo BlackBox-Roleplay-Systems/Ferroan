@@ -226,11 +226,20 @@ fn render_label(element: &ListValue) -> String {
     }
 }
 
-/// .NET's `float.ToString()` for the values it and Rust spell alike: the
-/// shortest round trip, `NaN`, `Infinity` and `-Infinity` included, and
-/// `-0` for the negative zero both answer. The exponent edges — .NET's
-/// `1E+20` against Rust's `100000000000000000000` — are the recorded
-/// divergence (docs/found/Q367.md); no label the row's recording sends reaches
+/// The label walk's float spelling: Rust's shortest round trip in the fixed
+/// region, `NaN` and `-0` for the values every culture spells alike, and
+/// `Infinity`/`-Infinity` — Ferroan's invariant spelling against the en-US
+/// `∞`/`-∞` the pin's runtime answers under the harness culture. The pin
+/// switches to scientific below an exponent of -4 and at or above 9 for the
+/// `Single` it boxes an LSL float as (`1E-05`, `9.999999E-05`, `1E+09`,
+/// `1E+20`, `3.4E+38`); this answers Rust's positional spelling at those
+/// edges (`0.00001`, `0.00009999999`, `1000000000`,
+/// `100000000000000000000`, `340000000000000000000000000000000000000`), and
+/// at the boundaries the two spell alike — `0.0001`, `12345678`, `123456790`
+/// for `123456789`, `100000000` for `1e8` — it matches the pin. Every edge
+/// and boundary is measured at the runtime the oracle builds with (10.0.15)
+/// and pinned by `the_label_walk_is_the_pins`; the divergences are recorded
+/// in docs/found/Q367.md (F7). No label the row's recording sends reaches
 /// one.
 fn dotnet_float_text(value: f32) -> String {
     if value.is_nan() {
@@ -604,12 +613,43 @@ mod tests {
             Ok(vec!["[a,,7]".to_owned()])
         );
 
-        // The float's special spellings are .NET's (the exponent edges are
-        // the recorded divergence, and no recorded label reaches one).
+        // The float's special spellings: NaN and -0 are .NET's under every
+        // culture, and the infinities are Ferroan's invariant spelling
+        // against the en-US ∞ and -∞ the pin's runtime answers under the
+        // harness culture (docs/found/Q367.md, F7, measured at runtime
+        // 10.0.15).
         assert_eq!(dotnet_float_text(f32::INFINITY), "Infinity");
         assert_eq!(dotnet_float_text(f32::NEG_INFINITY), "-Infinity");
         assert_eq!(dotnet_float_text(f32::NAN), "NaN");
         assert_eq!(dotnet_float_text(-0.0), "-0");
+
+        // The exponent edges, both sides' spellings pinned. The pin's runtime
+        // answers scientific below an exponent of -4 and at or above 9 for
+        // the Single it boxes an LSL float as — 1E-05, 9.999999E-05, 1E+09,
+        // 1E+20 and 3.4E+38 where these answer Rust's positional spelling —
+        // and the switch is not the type's default precision of 7: 12345678
+        // (exponent 7) is fixed at the pin. The boundaries the two spell
+        // alike stay fixed on both sides: 0.0001, 12345678, 123456790 for
+        // 123456789 and 100000000 for 1e8. No recorded label reaches an
+        // edge; the divergences are F7's, measured, and a change to either
+        // side reddens one of these.
+        assert_eq!(dotnet_float_text(1e-5), "0.00001");
+        assert_eq!(dotnet_float_text(9.999999e-5), "0.00009999999");
+        assert_eq!(dotnet_float_text(1e-4), "0.0001");
+        assert_eq!(dotnet_float_text(12345678.0), "12345678");
+        assert_eq!(dotnet_float_text(123456789.0), "123456790");
+        assert_eq!(dotnet_float_text(1e8), "100000000");
+        assert_eq!(dotnet_float_text(1e9), "1000000000");
+        assert_eq!(
+            dotnet_float_text(1e20),
+            "100000000000000000000",
+            "the large edge F7 names: the pin answers 1E+20 here"
+        );
+        assert_eq!(
+            dotnet_float_text(3.4e38),
+            "340000000000000000000000000000000000000",
+            "the largest edge F7 names: the pin answers 3.4E+38 here"
+        );
 
         // The three refusal messages are the pin's (1731, 1739, 1740).
         assert_eq!(
