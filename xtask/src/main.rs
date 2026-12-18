@@ -258,7 +258,10 @@
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
 //! bounds' refusal test. `profiles cross postgres` runs the same pair against
-//! the pinned PGSQL plugin on the local schema-server container. `groups
+//! the pinned PGSQL plugin on the local schema-server container. `profiles
+//! service-verify` re-records the 61-step `POST /` capture from the pin,
+//! replays it through the Rust service, and compares it with the committed
+//! fixture with the wall-clock stamps normalised. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own — loaded from
@@ -438,6 +441,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
+       cargo xtask profiles service-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
@@ -1038,6 +1042,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),

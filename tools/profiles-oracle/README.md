@@ -291,7 +291,13 @@ dotnet .../ProfilesOracle.dll service verify   <pin> <port> fixtures/profiles/se
 `BaseHttpServer` on loopback, builds a `UserProfilesConnector` from an INI
 section, and POSTs each case to `/` with `Content-Type: application/json-rpc`
 sent the way `WebUtil.MakeGridRequest` sends it. `generate` writes the fixture;
-`verify` fails when a fresh capture differs from the committed file. The
+`verify` fails when a fresh capture differs from the committed file — which is
+expected against the committed `service.json`, because the classifieds writes
+stamp `DateTime.Now` into six steps' replies and the wall clock of a later run
+differs. `cargo xtask profiles service-verify` (Q34e) is the task that compares
+against that file: it records a fresh capture, replays it through the Rust
+service, and compares the two with the stamp numbers masked and the expiration
+arithmetic compared. The
 MySQL and PostgreSQL modes need the containers `cargo xtask schema servers`
 resets and the `FERROAN_PROFILES_ADO_MYSQL` / `FERROAN_PROFILES_ADO_POSTGRES`
 connection strings; they clear the six tables first.
@@ -351,11 +357,23 @@ reads run in. Both tests hold the profiles module's bounds mutex the SQLite
 bounds tests share, because the `ferroan-diag` refuse counters are
 process-global. `docs/found/Q34b.md` records what the phases compare.
 
-`cargo xtask profiles cross postgres` is refused by name: that store is P1.11c.
+`cargo xtask profiles cross postgres` does the same two-direction comparison
+against the pinned `PGSQLUserProfilesData` on the PostgreSQL 16 schema-server
+container; [docs/found/Q34c.md](../../docs/found/Q34c.md) records what the
+phases compare.
 
 ## Pending
 
-The `cargo xtask profiles service` command that builds this and compares the
-Rust service with a fresh capture is not written yet, and the Rust service it
-would compare against is P1.11e. See [docs/found/Q34.md](../../docs/found/Q34.md)
-and [docs/found/Q34a.md](../../docs/found/Q34a.md).
+`cargo xtask profiles service-verify` (Q34e) builds this and compares the Rust
+service with a fresh capture: it records `service generate` under `.scratch/`,
+replays the fresh recording through
+`crates/ferroan-services/tests/profiles_service.rs`, and compares it with the
+committed fixture with the wall-clock stamps normalised — the oracle's own
+`verify` mode cannot pass the committed file, because the classifieds writes
+stamp the day each step was recorded. See
+[docs/found/Q34e.md](../../docs/found/Q34e.md).
+
+The `service-mysql` and `service-postgres` modes still have no xtask caller
+and no fixture beside them: this row's service evidence is the SQLite leg
+(`fixtures/profiles/service.json`), and a capture of the other two backends
+belongs to a later row.

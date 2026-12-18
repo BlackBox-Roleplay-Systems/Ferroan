@@ -258,7 +258,11 @@ refuses, which is the rule `wire/members.rs` reads a UUID field through.
 
 `service.json`'s nine envelope steps are read by
 `crates/ferroan-services/src/profiles/wire/tests.rs` through `include_str!`; the
-steps that reach a handler and the eighteen handlers themselves are P1.11e.
+other fifty-two steps and the eighteen handlers themselves are replayed by
+`crates/ferroan-services/tests/profiles_service.rs` (P1.11e), and
+`cargo xtask profiles service-verify` re-records this file from the pin and
+compares the two with the wall-clock stamps normalised — the six stamped steps'
+`clock` and `expiration` fields are what make that byte compare possible.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through
 `include_str!`, so a missing file fails the build rather than skipping the
