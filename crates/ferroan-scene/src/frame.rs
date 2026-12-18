@@ -30554,18 +30554,27 @@ mod tests {
         );
 
         // The pin cuts no text on this path, so the packet's own field is the
-        // bound: `Util.StringToBytes1024` (`LLClientView.cs` 1135-1148), and
-        // on Ferroan `message_field`'s cut, which reports on
-        // `script.chat-bytes`.
+        // bound: `Util.StringToBytes1024` (`LLClientView.cs` 1137), which is
+        // `Utils.StringToBytes(str, 1024)` (`Util.cs` 2913-2916 at Pin10
+        // `7dbaf74dd6`), and on Ferroan `message_field`'s cut, which reports on
+        // `script.chat-bytes`. That 1024 counts the terminator: the oracle's
+        // compiled conversion of an over-length text returns 1023 bytes of text
+        // and the NUL (`fixtures/object-say/wire-over.bin`, whose length
+        // `wire.txt` records as 1024).
+        //
+        // The expectation below is built from that literal and **not** from
+        // `OBJECT_SAY_FIELD`, the crate's copy of it. The cut in
+        // `message_field` and this assertion would otherwise read one value, so
+        // a drifted `OBJECT_SAY_FIELD` would move both together and leave this
+        // green — the coupling the debug-channel refusal's trigger breaks by
+        // carrying the pin's `2147483647` of its own (`SlConst.cs` 77).
         let packet = object_chat_packet(chat);
-        let mut expected = long.as_bytes()[..OBJECT_SAY_FIELD - 1].to_vec();
+        let mut expected = long.as_bytes()[..1023].to_vec();
         expected.push(0);
         assert_eq!(
-            packet.chat_data.message,
-            expected,
-            "the field is exactly at its bound: the first {} bytes are the \
-             text and the last the terminator",
-            OBJECT_SAY_FIELD - 1
+            packet.chat_data.message, expected,
+            "the field is exactly at its bound: the first 1023 bytes are the \
+             text and the last the terminator"
         );
     }
 
