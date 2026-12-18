@@ -1909,6 +1909,47 @@ impl crate::MapBlockSource for CellsInRectangle {
     }
 }
 
+/// The grid service's answer to a name search: the rows it answers with, and
+/// a record of the search it was asked. `MapSearchModule` asks
+/// `GetRegionsByName(m_stupidScope, mapName, 20)` (MapSearchModule.cs 122),
+/// and the recording's rows are the pin's own `GridRegion` constructor's
+/// answer to the `get_regions_by_name` envelope.
+#[derive(Default)]
+struct NamedRows {
+    rows: std::sync::Mutex<Vec<crate::MapBlockRow>>,
+    last: std::sync::Mutex<Option<(Uuid, String, usize)>>,
+}
+
+impl NamedRows {
+    fn with(rows: Vec<crate::MapBlockRow>) -> Arc<Self> {
+        Arc::new(Self {
+            rows: std::sync::Mutex::new(rows),
+            last: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+impl crate::MapNameSource for NamedRows {
+    fn names(
+        &self,
+        scope: Uuid,
+        name: &str,
+        max: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((scope, name.to_owned(), max));
+        let rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
 /// A real `MapBlockRequest` off the wire becomes real `MapBlockReply`
 /// datagrams. The circuit queues the request and sends nothing for it; the
 /// region's worker answers on its own pass and the replies join `pending_land`
@@ -1921,7 +1962,9 @@ async fn a_map_block_request_is_answered_by_the_region_worker() {
     let source = Arc::new(CellsInRectangle::default());
     let world = WorldMap::start(
         Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
         Uuid::from_u128(3),
+        "Region".to_owned(),
     );
     state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
 
@@ -2009,6 +2052,301 @@ async fn a_map_block_request_is_answered_by_the_region_worker() {
     assert!(
         decoded[0].size.is_empty(),
         "every size is within 256, so no Size block"
+    );
+}
+
+/// The search recording, parsed. `fixtures/world-map/search.json` is the
+/// pin's `MapSearchModule` handler over a grid double, with its datagrams
+/// captured off a real client as `blocks.json`'s are.
+fn search_fixture() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/world-map/search.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn search_case(recorded: &serde_json::Value, id: &str) -> serde_json::Value {
+    recorded["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("the recording carries no {id} case"))
+        .clone()
+}
+
+/// One recorded grid row, in the shape the worker takes it.
+fn recorded_row(value: &serde_json::Value) -> crate::MapBlockRow {
+    crate::MapBlockRow {
+        region_name: value["region_name"].as_str().expect("a name").to_owned(),
+        loc_x: value["loc_x"].as_i64().expect("loc_x") as i32,
+        loc_y: value["loc_y"].as_i64().expect("loc_y") as i32,
+        size_x: value["size_x"].as_i64().expect("size_x") as i32,
+        size_y: value["size_y"].as_i64().expect("size_y") as i32,
+        access: value["access"].as_u64().expect("access") as u8,
+        terrain_image: Uuid::parse_str(value["terrain_image"].as_str().expect("terrain"))
+            .expect("a terrain id"),
+        parcel_image: Uuid::parse_str(value["parcel_image"].as_str().expect("parcel"))
+            .expect("a parcel id"),
+    }
+}
+
+/// The recorded datagrams of one category, past the wire header: the payload
+/// the circuit's queue must hold for the recording's datagram to be the one
+/// this path sends.
+fn recorded_payloads(
+    case: &serde_json::Value,
+    recorded: &serde_json::Value,
+    category: &str,
+) -> Vec<Vec<u8>> {
+    let wanted = recorded[category].as_u64().expect("a category");
+    case["datagrams"]
+        .as_array()
+        .expect("datagrams")
+        .iter()
+        .filter(|datagram| datagram["category"].as_u64().expect("category") == wanted)
+        .map(|datagram| {
+            let text = datagram["hex"].as_str().expect("hex");
+            let full: Vec<u8> = (0..text.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+                .collect();
+            full[ferroan_protocol::packet::HEADER_SIZE..].to_vec()
+        })
+        .collect()
+}
+
+/// A real `MapNameRequest` off the wire becomes the pin's own answer, byte for
+/// byte: the search recording's `dot-flags2` case — the name carries the `.`
+/// the original-name test looks for (MapSearchModule.cs 118), the flags are
+/// the 2 that switch the override on, and one region came back — so the one
+/// match's block carries the searched text rather than the region's name,
+/// beside the closing block that carries it too. The reply joins
+/// `pending_land`, and its payload is the recording's Land-category datagram
+/// past the header: the whole path from the packet's bytes to the wire's, the
+/// circuit's own framing excepted.
+#[tokio::test]
+async fn a_map_name_request_is_answered_by_the_region_worker() {
+    use ferroan_protocol::msgs::{MapBlockReply, MapNameRequest};
+
+    let recorded = search_fixture();
+    let case = search_case(&recorded, "dot-flags2");
+    let rows: Vec<crate::MapBlockRow> = case["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(recorded_row)
+        .collect();
+    assert_eq!(rows.len(), 1, "the case answers one region");
+
+    let expect =
+        identity(Uuid::parse_str(recorded["agent"].as_str().expect("an agent")).expect("an agent"));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let world = WorldMap::start(
+        Arc::new(CellsInRectangle::default()) as Arc<dyn crate::MapBlockSource>,
+        NamedRows::with(rows) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    // The field the viewer writes: the terminator goes, and the search is the
+    // case's name (LLClientView.cs 10704).
+    let mut request = MapNameRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 2;
+    request.name_data.name = b"Ho.me\0".to_vec();
+    let bytes = wire(&request, 1, &[]);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    // The request itself sends nothing — the handler answers on the worker's
+    // own pass — and the reply joins the Land queue.
+    assert!(io.sent.lock().unwrap().is_empty());
+    let mut queued: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        queued = state
+            .pending_land
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        if !queued.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        queued.len(),
+        1,
+        "one reply for the match and the closing block"
+    );
+
+    let pinned = recorded_payloads(&case, &recorded, "land_category");
+    assert_eq!(pinned.len(), 1, "the case sent one Land datagram");
+    assert_eq!(
+        queued, pinned,
+        "the reply is the recording's Land datagram past its header"
+    );
+
+    // What the byte compare does not give a reading: the flags ride unmasked,
+    // both blocks carry the searched text — the override put it on the match
+    // (MapSearchModule.cs 140-141) and the closing block was built from it
+    // (146-147) — and the two blocks' access, cell and image are the row's
+    // and the NonExistent closing block's.
+    let mut head = Vec::new();
+    MapBlockReply::ID.encode(&mut head);
+    let decoded = MapBlockReply::decode(&queued[0][head.len()..]).unwrap();
+    assert_eq!(decoded.agent_data.agent_id, expect.agent_id);
+    assert_eq!(
+        decoded.agent_data.flags, 2,
+        "the reply carries the flags the viewer sent, unmasked"
+    );
+    assert_eq!(decoded.data.len(), 2, "the match and the closing block");
+    let names: Vec<String> = decoded
+        .data
+        .iter()
+        .map(|block| {
+            // The field carries its terminator (LLClientView.cs 2167-2170).
+            assert!(
+                block.name.last() == Some(&0),
+                "the name field ends with a NUL"
+            );
+            String::from_utf8_lossy(&block.name[..block.name.len() - 1]).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Ho.me", "Ho.me"],
+        "the override put the searched text on the match, and the closing block carries it"
+    );
+    assert_eq!(
+        decoded.data[0].access, 13,
+        "the match carries the row's access"
+    );
+    assert_eq!(
+        decoded.data[1].access, 255,
+        "the closing block is NonExistent"
+    );
+    assert_eq!(
+        (decoded.data[0].x, decoded.data[0].y),
+        (16, 32),
+        "the match's cell, as the row's position divides"
+    );
+    assert_eq!(
+        (decoded.data[1].x, decoded.data[1].y),
+        (0, 0),
+        "the closing block's zero cell"
+    );
+}
+
+/// The two alerts the handler sends beside its blocks, off the wire and onto
+/// `pending_task`: a `flags == 2` search with no match answers the modal agent
+/// alert (MapSearchModule.cs 159), and a short name answers
+/// `SendAlertMessage` (112). Each queued payload is the recorded case's
+/// Task-category datagram past the header, and each Land payload the case's
+/// closing-block reply — the alert paths end to end, through the same drain
+/// that carries the blocks.
+#[tokio::test]
+async fn the_search_alerts_ride_the_task_queue_as_the_pin_wrote_them() {
+    use ferroan_protocol::msgs::{AgentAlertMessage, AlertMessage, MapNameRequest};
+
+    let recorded = search_fixture();
+    let empty = search_case(&recorded, "empty-flags2");
+    let short = search_case(&recorded, "short-a");
+
+    let expect =
+        identity(Uuid::parse_str(recorded["agent"].as_str().expect("an agent")).expect("an agent"));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    // The grid answers nothing: the empty search's zero matches. The short
+    // name never reaches it (MapSearchModule.cs 104-113).
+    let world = WorldMap::start(
+        Arc::new(CellsInRectangle::default()) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    let io = FakeIo::default();
+    // The empty search first, the short name second: the queue is FIFO and
+    // the worker answers one search at a time, in order.
+    let mut first = MapNameRequest::default();
+    first.agent_data.agent_id = expect.agent_id;
+    first.agent_data.session_id = expect.session_id;
+    first.agent_data.flags = 2;
+    first.name_data.name = b"abc\0".to_vec();
+    handle_packet(&mut state, &io, &expect, &wire(&first, 1, &[])).await;
+    let mut second = MapNameRequest::default();
+    second.agent_data.agent_id = expect.agent_id;
+    second.agent_data.session_id = expect.session_id;
+    second.agent_data.flags = 0;
+    second.name_data.name = b"a\0".to_vec();
+    // The second reliable packet carries the next sequence: a replayed one is
+    // dropped as a duplicate before dispatch.
+    handle_packet(&mut state, &io, &expect, &wire(&second, 2, &[])).await;
+
+    assert!(io.sent.lock().unwrap().is_empty());
+    let mut land: Vec<Vec<u8>> = Vec::new();
+    let mut task: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        land = state
+            .pending_land
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        task = state
+            .pending_task
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        if land.len() == 2 && task.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(land.len(), 2, "one closing-block reply per search");
+    assert_eq!(task.len(), 2, "one alert per search");
+
+    let empty_land = recorded_payloads(&empty, &recorded, "land_category");
+    let empty_task = recorded_payloads(&empty, &recorded, "task_category");
+    let short_land = recorded_payloads(&short, &recorded, "land_category");
+    let short_task = recorded_payloads(&short, &recorded, "task_category");
+    assert_eq!(
+        vec![land[0].clone(), land[1].clone()],
+        [empty_land[0].clone(), short_land[0].clone()],
+        "each reply is its case's Land datagram past the header"
+    );
+    assert_eq!(
+        vec![task[0].clone(), task[1].clone()],
+        [empty_task[0].clone(), short_task[0].clone()],
+        "each alert is its case's Task datagram past the header"
+    );
+
+    // What the byte compare does not give a reading: the agent alert is the
+    // viewer's own, modal, with the pin's text; the short-name alert is the
+    // plain viewer alert with its text.
+    let mut alert_head = Vec::new();
+    AgentAlertMessage::ID.encode(&mut alert_head);
+    let agent_alert = AgentAlertMessage::decode(&task[0][alert_head.len()..]).unwrap();
+    assert_eq!(agent_alert.agent_data.agent_id, expect.agent_id);
+    assert!(
+        agent_alert.alert_data.modal,
+        "the empty search's alert is modal"
+    );
+    assert_eq!(
+        ferroan_protocol::field_str(&agent_alert.alert_data.message),
+        "No regions found with that name."
+    );
+    let mut plain_head = Vec::new();
+    AlertMessage::ID.encode(&mut plain_head);
+    let plain = AlertMessage::decode(&task[1][plain_head.len()..]).unwrap();
+    assert_eq!(
+        ferroan_protocol::field_str(&plain.alert_data.message),
+        "Use a search string with at least 3 characters"
     );
 }
 
