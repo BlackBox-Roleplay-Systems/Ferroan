@@ -43,9 +43,19 @@
 //      `StopAllMovement`'s clears 329–343, `SetBotNavigationPoints`
 //      620–647, `TeleportBot` 650–659, `HoldBot` 662–667,
 //      `MoveToNextNavPoint` 672–741, the nav poll's arrival and wait passes
-//      749–786 and the follow pass 810–818, `StartFollowingAvatar`
+//      749–786 and the follow pass 811–821, `StartFollowingAvatar`
 //      1082–1105, the follow distance constants 1107–1110,
 //      `ReadFollowOptions` 1116–1142 and the arrival test 778–780)
+//     (Q635 adds the wander, pause, speed and teleport-fallback state the same
+//      record carries: `SpeedMultiplier` 68, `MovementPaused` 75, the wander
+//      fields 92–99, the elapsed stamps `NavElapsedMs`/`NavLastPoll`
+//      111–114, `StopAllMovement`'s `IsWandering` clear 339, the wander branch
+//      of `MoveToNextNavPoint` 677–684 and the walk node's stamps 737–738, the
+//      poll's pause skip 761, its elapsed stamps and teleport fallback
+//      781–802 and its follow pass's pause filter 813, `PauseBotMovement`
+//      1270–1278, `ResumeBotMovement` 1280–1298, `SetBotSpeed` 1300–1309,
+//      `WanderWithin`'s option read 1324–1333 and `NewWanderPath`'s point pick
+//      1341–1373; the doors themselves are the frame's, cited there)
 //     (Q633 adds the two console commands `RegionLoaded` registers:
 //      `RegisterConsoleCommands` 1821–1834, `HandleListPersistentBots`
 //      1836–1867 and `HandleClearPersistentBots` 1869–1887, ported as the
@@ -105,10 +115,17 @@
 //! (749–837) reads, the follow state `StartFollowingAvatar` (1082–1105) and
 //! `ReadFollowOptions` (1116–1142) store, and the two enums the doors answer
 //! with (`TravelMode`, `BotMovementResult`). The movement itself runs on the
-//! frame's scene methods, which cite their pin lines there; the wander, pause,
-//! speed and teleport-fallback fields (75, 94–99, 113–114) are P5.46a's and
-//! the collision and path-event fields (101–103, 123–134) are P5.47b's, and
-//! none of those is here.
+//! frame's scene methods, which cite their pin lines there.
+//!
+//! Q635 (P5.46a) adds the wander, pause, speed and teleport-fallback fields of
+//! the same record — [`BotRecord::speed_multiplier`],
+//! [`BotRecord::movement_paused`], the five wander fields (94–99) and the
+//! elapsed stamps (113–114) — and [`wander_settings`], the option read
+//! `WanderWithin` (1324–1333) runs at its door. The doors themselves, the
+//! wander point pick (`NewWanderPath` 1341–1373) and the poll's pause skip,
+//! elapsed stamps and teleport fallback (761, 781–802) are the frame's scene
+//! methods, which cite their pin lines there. The collision and path-event
+//! fields (101–103, 123–134) are P5.47b's and are not here.
 
 use std::collections::HashMap;
 
@@ -228,10 +245,11 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 }
 
 /// The bot record: `BotData`'s session fields (`BotManager.cs` 63–66) as the
-/// create stores them (541–547), plus the navigation and follow state Q634
-/// adds (76–91, 108–121). The collision, profile, tag, wander, pause and
-/// speed fields the same class carries (68–75, 94–103, 113–114, 123–134)
-/// belong to P5.46a, P5.47 and P5.47b and are not here.
+/// create stores them (541–547), the navigation and follow state Q634 adds
+/// (76–91, 108–121), and the wander, pause, speed and teleport-fallback state
+/// Q635 adds (68, 75, 92–99, 111–114). The tag, profile and collision-host
+/// fields the same class carries (67, 69–72, 103, 123–134) belong to P5.47
+/// and P5.47b and are not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -269,8 +287,8 @@ pub struct BotRecord {
     pub nav_follow_indefinitely: bool,
     /// `BotData.NavTeleportAfterMs` (81): `BOT_MOVEMENT_TELEPORT_AFTER`
     /// option 1 in seconds times 1000 (636, 641–642), the 60 s default (166)
-    /// when the option is absent or not a number. Nothing reads it until
-    /// P5.46a's teleport fallback; the pin stores it here the same way.
+    /// when the option is absent or not a number. Q635's teleport fallback
+    /// reads it (784); the pin stores it here the same way.
     pub nav_teleport_after_ms: i64,
     /// `BotData.CurrentNavTarget` (108): the node the bot was last sent to,
     /// which the arrival test (778–780) measures against.
@@ -279,9 +297,8 @@ pub struct BotRecord {
     /// and the poll's arrival pass owns it (756, 775–790).
     pub nav_in_flight: bool,
     /// `BotData.NavNoFly` and `NavRunning` (110): how the bot was sent to
-    /// `CurrentNavTarget`, which the pause's resume (1288–1295, P5.46a) sends
-    /// again. The pin stores them with the move (734–735); nothing in this row
-    /// reads them.
+    /// `CurrentNavTarget`, which Q635's resume (1288–1295) sends again. The
+    /// pin stores them with the move (734–735).
     pub nav_no_fly: bool,
     pub nav_running: bool,
     /// `BotData.NavWaiting` (119): a `Wait` node or the follow-indefinitely
@@ -326,15 +343,59 @@ pub struct BotRecord {
     /// `BotData.FollowJumpAttempts` (91): Halcyon `NumberOfTimesJumpAttempted`,
     /// the counter the follow step's climb logic reads and writes (1196–1231).
     pub follow_jump_attempts: i32,
+    // ── Q635 (P5.46a): wander, pause, speed and the teleport fallback ───────
+    /// `BotData.SpeedMultiplier` (68): the speed `SetBotSpeed` (1304) stores
+    /// beside the presence's `SpeedModifier` (1306). The field initial is the
+    /// pin's 1.0. The record's copy is the pin's own: the move's speed reads
+    /// the presence's field (`ScenePresence.cs` 3296), and nothing in the bot
+    /// module reads the record's back.
+    pub speed_multiplier: f32,
+    /// `BotData.MovementPaused` (75): the pause flag `PauseBotMovement` (1274)
+    /// sets and `ResumeBotMovement` (1284) clears, which the poll's skip (761)
+    /// and the follow pass's filter (813) read. `StopAllMovement` (329–343)
+    /// does not clear it: a pause survives a new navigation set, as the pin's
+    /// does.
+    pub movement_paused: bool,
+    /// `BotData.IsWandering` (94): the wander door's flag (1319), which the
+    /// waypoint list's end reads to pick a new point instead of reporting the
+    /// path complete (677–684) and `StopAllMovement` clears (339).
+    pub is_wandering: bool,
+    /// `BotData.WanderOrigin` (95) and `BotData.WanderDistances` (96): the box
+    /// `NewWanderPath` (1345–1347) picks each point from — the origin plus a
+    /// uniform offset within the distances on X and Y.
+    pub wander_origin: [f32; 3],
+    pub wander_distances: [f32; 3],
+    /// `BotData.WanderMode` (98): the travel mode to each wander point. The
+    /// field initial is the pin's `Walk`, and the door's option read (1329–
+    /// 1331) is its only other writer.
+    pub wander_mode: TravelMode,
+    /// `BotData.WanderWait` (99): the seconds to wait at each point, 0 by
+    /// default (1328) and the door's option read (1332–1333) its only other
+    /// writer. A non-zero wait appends the `Wait` node `NewWanderPath` (1363–
+    /// 1366) stores after the point.
+    pub wander_wait: f32,
+    /// `BotData.NavElapsedMs` (113): the time spent moving toward
+    /// `CurrentNavTarget` while not paused. A node start resets it to zero
+    /// (737), each poll adds the time since the last one (782), and reaching
+    /// `NavTeleportAfterMs` teleports the bot to the node it has not reached
+    /// (784, 793–802).
+    pub nav_elapsed_ms: i64,
+    /// `BotData.NavLastPoll` (114): the clock reading the elapsed sum measures
+    /// from (783). A node start stamps it (738) and a resume restarts the step
+    /// clock with it (1291), which is what keeps the paused time out of the
+    /// teleport count.
+    pub nav_last_poll: i64,
 }
 
 impl BotRecord {
     /// A record the create stores (541–550): the three session fields the door
-    /// gives and the empty path-event list, with the navigation and follow
-    /// fields at the pin's field initials (76–91, 108–121) — the waypoint list
-    /// at the pin's null, the mode list empty, the follow distances at the
-    /// pin's zeroes, which only `StartFollowingAvatar`'s option read (1121)
-    /// gives meaning to, and the teleport-after at the 60 s default (81).
+    /// gives and the empty path-event list, with the navigation, follow, wander,
+    /// pause, speed and teleport-fallback fields at the pin's field initials
+    /// (68, 75–91, 94–99, 108–121, 113–114) — the waypoint list at the pin's
+    /// null, the mode list empty, the follow distances at the pin's zeroes,
+    /// which only `StartFollowingAvatar`'s option read (1121) gives meaning to,
+    /// the teleport-after at the 60 s default (81), the speed at the pin's 1.0
+    /// (68) and the wander mode at the pin's `Walk` (98).
     pub(crate) fn new(bot_id: Uuid, owner: Uuid, script_item: Uuid) -> Self {
         Self {
             bot_id,
@@ -365,6 +426,15 @@ impl BotRecord {
             follow_lost_distance: 0.0,
             follow_at_avatar: false,
             follow_jump_attempts: 0,
+            speed_multiplier: 1.0,
+            movement_paused: false,
+            is_wandering: false,
+            wander_origin: [0.0; 3],
+            wander_distances: [0.0; 3],
+            wander_mode: TravelMode::Walk,
+            wander_wait: 0.0,
+            nav_elapsed_ms: 0,
+            nav_last_poll: 0,
         }
     }
 }
@@ -617,6 +687,54 @@ pub(crate) fn follow_settings(options: &BotOptions) -> FollowSettings {
         }
     }
     settings
+}
+
+/// The wander options `WanderWithin` resolves (`BotManager.cs` 1324–1333):
+/// `BOT_WANDER_MOVEMENT_TYPE` (1) at an integer from `TravelMode.Walk` (1)
+/// through `TravelMode.Teleport` (4) is the travel mode to each point — the
+/// range test (1330) excludes the `Wait` mode (5), which is not a mode a point
+/// can be travelled in — and `BOT_WANDER_TIME_BETWEEN_NODES` (2) at an integer
+/// or float is the seconds to wait at each point, through `Convert.ToSingle`
+/// (1333), the same widening the follow distances read (1136–1139). Both start
+/// at the pin's defaults (1327–1328), `Walk` and 0, and a key the pin's type
+/// tests skip — a float mode, a string wait, a key the map does not hold —
+/// leaves the default, as the navigation and follow reads do.
+///
+/// The pin keeps the dictionary on the record (1322) and nothing reads it
+/// back, as with the navigation and follow options; Ferroan resolves the two
+/// fields at the door and drops the map (docs/found/Q634.md's retention
+/// finding carries this one). One divergence the typed map cannot carry: the
+/// pin dereferences a null dictionary here (1329's `TryGetValue` has no null
+/// guard, unlike `SetBotNavigationPoints`'s at 637), so a null options
+/// argument throws; Ferroan's door carries a map that cannot be null and the
+/// throw has no counterpart (docs/found/Q635.md).
+pub(crate) fn wander_settings(options: &BotOptions) -> (TravelMode, f32) {
+    let mut mode = TravelMode::Walk;
+    let mut wait = 0.0_f32;
+    // 1329–1331: the mode, an integer in the enum's Walk-through-Teleport
+    // range only. The range is the enum's own discriminants (1330's casts of
+    // `TravelMode.Walk` and `TravelMode.Teleport`), so the comparison is
+    // against the values, not the names.
+    if let Some(BotOptionValue::Int(value)) = options.get(&1)
+        && (1..=4).contains(value)
+    {
+        mode = match *value {
+            2 => TravelMode::Run,
+            3 => TravelMode::Fly,
+            4 => TravelMode::Teleport,
+            _ => TravelMode::Walk,
+        };
+    }
+    // 1332–1333: the wait, an integer or float through `Convert.ToSingle`. An
+    // integer widens with the runtime's round-to-nearest, which Rust's `as f32`
+    // answers the same; a float is itself. A `Vector3` value fails the pin's
+    // type test and leaves the default, so it is not read here either.
+    if let Some(BotOptionValue::Int(seconds)) = options.get(&2) {
+        wait = *seconds as f32;
+    } else if let Some(BotOptionValue::Float(seconds)) = options.get(&2) {
+        wait = *seconds;
+    }
+    (mode, wait)
 }
 
 /// The door input of the frame's bot create: one `BotManager.CreateBot` call,

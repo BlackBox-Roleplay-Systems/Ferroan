@@ -1,0 +1,2 @@
+on	TA(LINK_ROOT, ANIM_ON | SMOOTH | LOOP | PING_PONG, ALL_SIDES, 8, 8, 0.5, 2.0, 1.0)
+off	TA(LINK_ROOT, 0, 0, 0, 0, 0.0, 0.0, 0.0)
