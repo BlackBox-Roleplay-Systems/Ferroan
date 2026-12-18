@@ -2112,116 +2112,18 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                     }
                 }
             }
-            if let Err(error) = std::fs::write(&frame, &plan.frame_out) {
-                return fail_restored(
-                    &root,
-                    &frame,
-                    &original_frame,
-                    &original_children,
-                    &format!("cannot write {}: {error}", frame.display()),
-                );
-            }
-            for (path, text) in &plan.children {
-                if let Err(error) = std::fs::write(root.join(path), text) {
-                    return fail_restored(
-                        &root,
-                        &frame,
-                        &original_frame,
-                        &original_children,
-                        &format!("cannot write {path}: {error}"),
-                    );
-                }
-            }
-            println!(
-                "wrote {} and {}",
-                frame.display(),
-                plan.children
-                    .iter()
-                    .map(|(p, _)| *p)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            // Then the formatter, over the files this command wrote and no
-            // others, so the report below is complete by construction:
-            // `rustfmt` on the written paths with `skip_children`, which stops
-            // it following a `mod` declaration into `scene_open.rs`, the test
-            // files or anything else the command did not write, and the
-            // workspace edition read from the root manifest, since rustfmt's
-            // 2015 default does not parse this crate's `async`. rustfmt
-            // formats each file on its own text, the edition and the config it
-            // is given, and the repository holds no rustfmt.toml, so the wrap
-            // is the one `cargo fmt -p ferroan-scene` would leave on these
-            // files and the result is what `cargo xtask check`'s `fmt --check`
-            // accepts. A widened field line can cross the width limit, and the
-            // wrap of it is rustfmt's and not this command's: the command
-            // reports the lines it changed rather than guessing them.
-            let mut written: Vec<(String, String)> = Vec::new();
-            written.push((
-                FRAME.to_string(),
-                std::fs::read_to_string(&frame).unwrap_or_default(),
-            ));
-            for (path, _) in &plan.children {
-                written.push((
-                    (*path).to_string(),
-                    std::fs::read_to_string(root.join(path)).unwrap_or_default(),
-                ));
-            }
             let rustfmt = env::var_os("RUSTFMT")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("rustfmt"));
-            let status = Command::new(&rustfmt)
-                .arg("--edition")
-                .arg(&edition)
-                .arg("--config")
-                .arg("skip_children=true")
-                .args(written.iter().map(|(path, _)| path.as_str()))
-                .current_dir(&root)
-                .status();
-            match status {
-                Ok(status) if status.success() => {}
-                Ok(status) => {
-                    return fail_restored(
-                        &root,
-                        &frame,
-                        &original_frame,
-                        &original_children,
-                        &format!("rustfmt exited with {status}"),
-                    );
-                }
-                Err(error) => {
-                    return fail_restored(
-                        &root,
-                        &frame,
-                        &original_frame,
-                        &original_children,
-                        &format!("could not run rustfmt: {error}"),
-                    );
-                }
-            }
-            let mut changed = 0usize;
-            for (path, before) in &written {
-                let after = std::fs::read_to_string(root.join(path)).unwrap_or_default();
-                // A multiset difference, not a positional one: the formatter
-                // splits a line into two, which moves every line below it and
-                // would read as a change to all of them.
-                let mut want: BTreeMap<&str, usize> = BTreeMap::new();
-                for line in after.lines() {
-                    *want.entry(line).or_default() += 1;
-                }
-                let mut diffs = 0usize;
-                for line in before.lines() {
-                    match want.get_mut(line) {
-                        Some(0) | None => diffs += 1,
-                        Some(n) => *n -= 1,
-                    }
-                }
-                if diffs > 0 {
-                    println!("  rustfmt re-wrote {diffs} line(s) of {path}");
-                    changed += diffs;
-                }
-            }
-            println!("rustfmt changed {changed} line(s) in total");
-            ExitCode::SUCCESS
+            write_and_format(
+                &root,
+                &frame,
+                &plan,
+                &original_frame,
+                &original_children,
+                &edition,
+                &rustfmt,
+            )
         }
         Err(text) => {
             eprintln!("frame-split split: {text}");
@@ -2345,6 +2247,114 @@ fn fail_restored(
         }
     }
     ExitCode::FAILURE
+}
+
+/// Write the plan's files, format what was written and nothing else, and
+/// report what the formatter re-wrote. Every failure after the pre-run
+/// images are captured -- a write that failed half way or outright, a
+/// formatter that exited badly or could not run -- folds into the one
+/// `problem` and restores the tree through the one `fail_restored` call
+/// below, so the restore wiring is a single path and the committed
+/// formatter-failure test reddens if that call is dropped. The returned
+/// exit code is the command's own: FAILURE on the shared path, SUCCESS
+/// otherwise.
+fn write_and_format(
+    root: &Path,
+    frame: &Path,
+    plan: &Plan,
+    original_frame: &str,
+    original_children: &[(&'static str, Option<String>)],
+    edition: &str,
+    rustfmt: &Path,
+) -> ExitCode {
+    let mut problem: Option<String> = None;
+    if let Err(error) = std::fs::write(frame, &plan.frame_out) {
+        problem = Some(format!("cannot write {}: {error}", frame.display()));
+    }
+    if problem.is_none() {
+        for (path, text) in &plan.children {
+            if let Err(error) = std::fs::write(root.join(path), text) {
+                problem = Some(format!("cannot write {path}: {error}"));
+                break;
+            }
+        }
+    }
+    let mut written: Vec<(String, String)> = Vec::new();
+    if problem.is_none() {
+        println!(
+            "wrote {} and {}",
+            frame.display(),
+            plan.children
+                .iter()
+                .map(|(p, _)| *p)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        // Then the formatter, over the files this command wrote and no
+        // others, so the report below is complete by construction:
+        // `rustfmt` on the written paths with `skip_children`, which stops
+        // it following a `mod` declaration into `scene_open.rs`, the test
+        // files or anything else the command did not write, and the
+        // workspace edition read from the root manifest, since rustfmt's
+        // 2015 default does not parse this crate's `async`. rustfmt
+        // formats each file on its own text, the edition and the config it
+        // is given, and the repository holds no rustfmt.toml, so the wrap
+        // is the one `cargo fmt -p ferroan-scene` would leave on these
+        // files and the result is what `cargo xtask check`'s `fmt --check`
+        // accepts. A widened field line can cross the width limit, and the
+        // wrap of it is rustfmt's and not this command's: the command
+        // reports the lines it changed rather than guessing them.
+        written.push((
+            FRAME.to_string(),
+            std::fs::read_to_string(frame).unwrap_or_default(),
+        ));
+        for (path, _) in &plan.children {
+            written.push((
+                (*path).to_string(),
+                std::fs::read_to_string(root.join(path)).unwrap_or_default(),
+            ));
+        }
+        let status = Command::new(rustfmt)
+            .arg("--edition")
+            .arg(edition)
+            .arg("--config")
+            .arg("skip_children=true")
+            .args(written.iter().map(|(path, _)| path.as_str()))
+            .current_dir(root)
+            .status();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => problem = Some(format!("rustfmt exited with {status}")),
+            Err(error) => problem = Some(format!("could not run rustfmt: {error}")),
+        }
+    }
+    if let Some(problem) = problem {
+        return fail_restored(root, frame, original_frame, original_children, &problem);
+    }
+    let mut changed = 0usize;
+    for (path, before) in &written {
+        let after = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        // A multiset difference, not a positional one: the formatter
+        // splits a line into two, which moves every line below it and
+        // would read as a change to all of them.
+        let mut want: BTreeMap<&str, usize> = BTreeMap::new();
+        for line in after.lines() {
+            *want.entry(line).or_default() += 1;
+        }
+        let mut diffs = 0usize;
+        for line in before.lines() {
+            match want.get_mut(line) {
+                Some(0) | None => diffs += 1,
+                Some(n) => *n -= 1,
+            }
+        }
+        if diffs > 0 {
+            println!("  rustfmt re-wrote {diffs} line(s) of {path}");
+            changed += diffs;
+        }
+    }
+    println!("rustfmt changed {changed} line(s) in total");
+    ExitCode::SUCCESS
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
@@ -3983,6 +3993,83 @@ fn one() -> u32 {
             "the child the run never created is untouched"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_failed_formatter_puts_the_tree_back_through_the_write_path() {
+        // The restore's wiring is one shared path: every failure after the
+        // pre-run images -- a write that failed, a formatter that exited
+        // badly or could not run -- folds into the one `fail_restored` call
+        // inside `write_and_format`. This drives that path end to end, which
+        // the helper-level restore test cannot: the plan is written over a
+        // stale child and an absent one, the formatter cannot run, and every
+        // file the run wrote is back exactly as the run found it. A
+        // formatter that is missing is the failure every platform can force
+        // without a script, so the test runs the same everywhere.
+        let fx = Fixture::new("fmt-fail");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        // A stale child for one of the plan's children, so the restore's
+        // overwrite-back branch is exercised beside the remove branch; the
+        // other child the tree does not hold comes back as absent.
+        let stale_path = fx.root().join(plan.children[0].0);
+        std::fs::write(&stale_path, "the stale child\n").expect("the stale child");
+        let frame = fx.root().join(FRAME);
+        let original_frame = std::fs::read_to_string(&frame).expect("the fixture frame");
+        let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
+        for &(path, _) in &plan.children {
+            let target = fx.root().join(path);
+            match std::fs::read_to_string(&target) {
+                Ok(text) => original_children.push((path, Some(text))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    original_children.push((path, None))
+                }
+                Err(error) => {
+                    panic!(
+                        "cannot read {} for the restore image: {error}",
+                        target.display()
+                    )
+                }
+            }
+        }
+        assert!(
+            original_children.iter().any(|(_, before)| before.is_some())
+                && original_children.iter().any(|(_, before)| before.is_none()),
+            "the fixture holds one stale child and one absent: {original_children:?}"
+        );
+        let missing = fx.root().join("no-such-formatter");
+        let code = write_and_format(
+            fx.root(),
+            &frame,
+            &plan,
+            &original_frame,
+            &original_children,
+            "2021",
+            &missing,
+        );
+        assert_eq!(
+            code,
+            ExitCode::FAILURE,
+            "the formatter failure fails the run"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&frame).expect("the frame"),
+            original_frame,
+            "the frame is back as the run found it"
+        );
+        for (path, before) in &original_children {
+            let target = fx.root().join(path);
+            match before {
+                Some(text) => assert_eq!(
+                    std::fs::read_to_string(&target).expect("the child"),
+                    *text,
+                    "{path} is back as the run found it"
+                ),
+                None => assert!(
+                    !target.exists(),
+                    "the child the run created is removed again: {path}"
+                ),
+            }
+        }
     }
 
     #[test]
