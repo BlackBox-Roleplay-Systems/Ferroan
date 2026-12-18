@@ -27,7 +27,7 @@
 
 use super::*;
 use crate::motion::{CONTROL_AT_POS, clock_ms};
-use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
+use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -45,6 +45,16 @@ const CTRL_OWNER: u128 = 0x2222;
 
 /// `SlConst.PERMISSION_TAKE_CONTROLS` (SlConst.cs 218, Q475).
 const PERM_TAKE: i32 = 4;
+
+/// The exact text the pin's `ShoutError` speaks for the take-controls
+/// refusal: the whole line on DEBUG_CHANNEL, `"Script error: "` prefixed and
+/// cut to the chat's 1024 bytes (`LSLSystemAPI.cs` 3427 through `ShoutError`
+/// 658-663 at Pin10 7dbaf74dd6). The body is 53 bytes, the prefixed line 67,
+/// so the 1024-byte cut (`CapChatBytes`, 1570-1582) leaves it whole; the
+/// assertion is on the full prefixed string, not on the body alone, so a
+/// dropped prefix or a reworded body goes red.
+const REFUSAL_SHOUT: &str =
+    "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
 
 /// `ScriptControlled.CONTROL_FWD` (49) — the direction word
 /// `AGENT_CONTROL_AT_POS` (1 << 0) maps onto unchanged.
@@ -210,9 +220,9 @@ fn a_take_without_the_grant_refuses_with_the_pins_shout() {
         SceneAnswer::ValueDelayed { value, shout, .. } => {
             assert!(matches!(value, SceneValue::Void));
             let shout = shout.expect("the refusal shouts");
-            assert!(
-                shout.contains("llTakeControls: PERMISSION_TAKE_CONTROLS not granted."),
-                "the refusal is the pin's text, got {shout:?}"
+            assert_eq!(
+                shout, REFUSAL_SHOUT,
+                "the refusal is the pin's whole ShoutError line, prefixed and cut as chat is, got {shout:?}"
             );
         }
         other => panic!("an empty mask refuses with the shout, got {other:?}"),
@@ -258,9 +268,9 @@ fn a_take_granted_only_another_permission_bit_refuses() {
         SceneAnswer::ValueDelayed { value, shout, .. } => {
             assert!(matches!(value, SceneValue::Void));
             let shout = shout.expect("the refusal shouts");
-            assert!(
-                shout.contains("llTakeControls: PERMISSION_TAKE_CONTROLS not granted."),
-                "the refusal is the pin's text, got {shout:?}"
+            assert_eq!(
+                shout, REFUSAL_SHOUT,
+                "the refusal is the pin's whole ShoutError line, prefixed and cut as chat is, got {shout:?}"
             );
         }
         other => {
@@ -648,4 +658,150 @@ fn the_control_event_reaches_the_taking_scripts_handler() {
         ],
         "the held and released edges each reach the handler with the granter's key and the pin's words"
     );
+}
+
+/// Start one region script over the test's item and part, pump it once and
+/// collect the says the engine handed over. The script's `state_entry` runs to
+/// completion inside the pump, so every say it made — its own `llSay` and any
+/// DEBUG_CHANNEL shout a scene call raised — is in the batch. This is the same
+/// start the control-event case above runs, factored out for the two cases
+/// whose script needs no agent update between its calls.
+fn run_region_script(frame: &TerrainFrame, source: &str) -> Vec<HostSay> {
+    let item = RegionScriptItem {
+        item_id: item_uuid(),
+        part_id: part_uuid(),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the script started");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle was read")
+        .expect("the frame's worker started no script thread");
+    let mut says = drain_ready_notes(&rx);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(!report.capped, "the pump hit a cap after the start");
+    says.extend(drain_ready_notes(&rx));
+    says
+}
+
+/// The refusal the pin's `ShoutError` raises for a take without
+/// `PERMISSION_TAKE_CONTROLS`, observed end to end on the frame's region-start
+/// path. The raw `Request::ScriptScene` answer above carries the refusal's
+/// text but not the channel it is spoken on, so this drives the same refusal
+/// through a real script: the frame answers `ValueDelayed` with the shout, the
+/// shim speaks it with `ll.Say` on DEBUG_CHANNEL (`executor.cpp`
+/// `scene_answer_pause`, 3115-3151), and the say reaches the sink on
+/// DEBUG_CHANNEL — `SlConst.cs` 77, 2147483647 — carrying the pin's whole
+/// prefixed line (`LSLSystemAPI.cs` 3427 through `ShoutError` 658-663), not
+/// the body alone and not on channel 0. A refusal routed to channel 0, or
+/// spoken without the `"Script error: "` prefix, goes red here.
+#[test]
+fn a_region_script_refusal_shouts_the_exact_line_on_the_debug_channel() {
+    // No grant: the part carries mask 0, so the take refuses (3425-3429).
+    let frame = ctrl_frame(0);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    let source = concat!(
+        "default\n",
+        "{\n",
+        "    state_entry()\n",
+        "    {\n",
+        "        llTakeControls(0x00000001, TRUE, FALSE);\n",
+        "        llSay(0, \"after\");\n",
+        "    }\n",
+        "}\n",
+    );
+    let says = run_region_script(&frame, source);
+
+    let shouts: Vec<String> = says
+        .iter()
+        .filter(|say| say.channel == DEBUG_CHANNEL)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert_eq!(
+        shouts,
+        vec![REFUSAL_SHOUT.to_string()],
+        "the one DEBUG_CHANNEL shout is the pin's exact prefixed line, got {says:?}"
+    );
+    assert!(
+        says.iter().any(|say| say.channel == 0 && say.message == b"after"),
+        "the script ran past the refusal on channel 0: {says:?}"
+    );
+    assert!(
+        ctrl_state(&frame, agent)
+            .and_then(|state| state.registrations.into_iter().next())
+            .is_none(),
+        "a refused take registers nothing"
+    );
+}
+
+/// `llGetPermissionsKey` and `llReleaseControls` driven end to end through a
+/// real region-start script — the binding's `result=key` marshalling and its
+/// `scene=write` registration the raw `Request::ScriptScene` channel cannot
+/// exercise, since that channel hand-builds the `SceneCall` and no script ever
+/// calls the two. The script reads the granter's key before it takes
+/// (`before <agent>`), takes the controls, releases them, and reads the key
+/// again: the release ends the grant (`LSLSystemAPI.cs` 3472-3501,
+/// `PermsChange` writing the mask without the bit and the granter zero with
+/// it), so the second read answers the zero key (`after 00000000-…`). The key
+/// answers come back through the engine as key results the script stringifies;
+/// the released registration and the ended grant are the frame's read-back
+/// after the script's release call ran through it.
+#[test]
+fn a_region_script_reads_the_key_and_releases_the_controls() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    let source = concat!(
+        "default\n",
+        "{\n",
+        "    state_entry()\n",
+        "    {\n",
+        "        llSay(0, \"before \" + (string)llGetPermissionsKey());\n",
+        "        llTakeControls(0x00000001, TRUE, FALSE);\n",
+        "        llReleaseControls();\n",
+        "        llSay(0, \"after \" + (string)llGetPermissionsKey());\n",
+        "    }\n",
+        "}\n",
+    );
+    let says = run_region_script(&frame, source);
+
+    let spoken: Vec<String> = says
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert!(
+        spoken.contains(&format!("before {}", agent)),
+        "the key answer reaches the script as the granter, got {spoken:?}"
+    );
+    assert!(
+        spoken.contains(&format!("after {}", Uuid::nil())),
+        "the release ended the grant, so the second key answer is the zero key, got {spoken:?}"
+    );
+
+    let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+    assert!(
+        state.registrations.is_empty(),
+        "the release unregistered the item through the engine (6660-6672)"
+    );
+    let (granter, mask) = ctrl_grant(&frame);
+    assert_eq!(mask, 0, "the release ended the take-controls bit");
+    assert_eq!(granter, Uuid::nil(), "the granter goes zero with the mask");
 }
