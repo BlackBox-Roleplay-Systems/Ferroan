@@ -368,8 +368,12 @@ mod tests {
         assert_eq!(&bytes[8..12], &12.5f32.to_le_bytes(), "the Time");
     }
 
-    /// Every one of the pin's thirteen enum names reaches the packet as its own
+    /// Every one of the thirteen enum names reaches the packet as its own
     /// value, so a caller that names [`command::DESC`] does not send `STOP`.
+    /// The literals below are this file's own: what ties each constant to the
+    /// pin's enum is the client's replay, which compares every constant with
+    /// the `commandName`/`command` pair `fixtures/parcel-media` records from
+    /// the pin's compiled `ParcelMediaCommandEnum`.
     #[test]
     fn every_command_name_is_its_own_value() {
         let names = [

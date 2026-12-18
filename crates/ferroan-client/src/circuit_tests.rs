@@ -6097,7 +6097,12 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
 /// each field against the pin's own decode of it. The field half is what names
 /// the row's eight and three — a builder that swapped the width and the height,
 /// dropped the description, wrote the loop as a bit or cut the text at the
-/// wrong bound would still have to differ in one of them.
+/// wrong bound would still have to differ in one of them. The command half
+/// also ties every `ferroan_scene::parcel_media::command` constant to the
+/// pin's own recorded enum name and value: the recording carries the pin's
+/// `commandName` beside `command`, so this is the one place the constants'
+/// name→value mapping meets the pin rather than the literals written beside
+/// them in the scene's own test.
 #[test]
 fn the_parcel_media_packets_match_the_pinned_sender() {
     let text = std::fs::read_to_string(
@@ -6219,6 +6224,41 @@ fn the_parcel_media_packets_match_the_pinned_sender() {
                     input["time"].as_f64().expect("the time") as f32,
                 );
                 let recorded = &case["decoded"];
+                // The recording carries the pin's own enum member name beside
+                // its value — `Program.cs` 419-420 write `command` as the
+                // compiled `ParcelMediaCommandEnum` cast to `int` and
+                // `commandName` as `spec.Command.ToString()` — so the
+                // constant is tied to the pin's value here, and a
+                // mis-transcribed constant (`SIZE` carrying `TYPE`'s 10)
+                // reddens the named cases below instead of waiting for Q491
+                // to send the wrong command.
+                let name = input["commandName"].as_str().expect("the command name");
+                let constant = match name {
+                    "Stop" => ferroan_scene::parcel_media::command::STOP,
+                    "Pause" => ferroan_scene::parcel_media::command::PAUSE,
+                    "Play" => ferroan_scene::parcel_media::command::PLAY,
+                    "Loop" => ferroan_scene::parcel_media::command::LOOP,
+                    "Texture" => ferroan_scene::parcel_media::command::TEXTURE,
+                    "Url" => ferroan_scene::parcel_media::command::URL,
+                    "Time" => ferroan_scene::parcel_media::command::TIME,
+                    "Agent" => ferroan_scene::parcel_media::command::AGENT,
+                    "Unload" => ferroan_scene::parcel_media::command::UNLOAD,
+                    "AutoAlign" => ferroan_scene::parcel_media::command::AUTO_ALIGN,
+                    "Type" => ferroan_scene::parcel_media::command::TYPE,
+                    "Size" => ferroan_scene::parcel_media::command::SIZE,
+                    "Desc" => ferroan_scene::parcel_media::command::DESC,
+                    other => panic!("unknown command name: {other}"),
+                };
+                assert_eq!(
+                    constant,
+                    input["command"].as_u64().expect("the command") as u32,
+                    "{id}: command::{name} is not the value the recording carries"
+                );
+                assert_eq!(
+                    constant,
+                    recorded["command"].as_u64().expect("the recorded command") as u32,
+                    "{id}: the pin's decoder read {name} back as the constant's value"
+                );
                 assert_eq!(
                     packet.command_block.flags,
                     recorded["flags"].as_u64().expect("the recorded flags") as u32,
