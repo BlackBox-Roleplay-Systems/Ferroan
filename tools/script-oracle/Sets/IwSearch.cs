@@ -56,8 +56,8 @@
 //   removal taking the last one — the rule is per call and not per name ever.
 //   The duplicate is reached by a rename, not by a second add: the add runs the
 //   name through `FindAvailableInventoryName` (SceneObjectPartInventory.cs
-//   1011-1028), which suffixes a name the part already holds ("card 1"), while
-//   `UpdateInventoryItem` (1400-1466) sets the name it is given with no such
+//   1011-1025), which suffixes a name the part already holds ("card 1"), while
+//   `UpdateInventoryItem` (1400-1464) sets the name it is given with no such
 //   check — so the second "card" is added under a temporary name and renamed,
 //   which is the write that puts two items of one name on one part, the shape
 //   the `break` guards. Every removal is a notecard on a child, which holds no
@@ -477,9 +477,9 @@ internal static partial class Program
         // them no prim in the section holds two items of one name, and a handler
         // that removed every matching item from each selected prim would record
         // every line the pin records. The add cannot name one "card" — it
-        // suffixes a duplicate (FindAvailableInventoryName 1011-1028) — so each
+        // suffixes a duplicate (FindAvailableInventoryName 1011-1025) — so each
         // is added under a temporary name and renamed, the write that puts two
-        // items of one name on one part (UpdateInventoryItem 1400-1466).
+        // items of one name on one part (UpdateInventoryItem 1400-1464).
         IwAddItem(set.A, "card-tmp-a", IwSCardA2, IwSCardA2Asset, OpenMetaverse.AssetType.Notecard);
         IwRenameItem(set.A, IwSCardA2, "card");
         IwAddItem(set.A, "keep-a", IwSKeepA, IwSKeepAAsset, OpenMetaverse.AssetType.Notecard);
@@ -605,8 +605,8 @@ internal static partial class Program
     /// Renames an item the part already holds, the remove section's route to a
     /// part holding two items of one name. The add path will not give one: it
     /// runs the name through `FindAvailableInventoryName`
-    /// (SceneObjectPartInventory.cs 1011-1028), which suffixes a name the part
-    /// holds ("card 1"), while `UpdateInventoryItem` (1400-1466) stores the
+    /// (SceneObjectPartInventory.cs 1011-1025), which suffixes a name the part
+    /// holds ("card 1"), while `UpdateInventoryItem` (1400-1464) stores the
     /// name it is given with no collision check — the write a viewer's rename
     /// takes, and the one that leaves the dictionary holding two entries of a
     /// name, which is the shape `iwRemoveLinkInventory`'s `break` after the
