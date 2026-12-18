@@ -1940,6 +1940,36 @@ mod tests {
     const SENDS_DIGEST: &str = include_str!("../../../fixtures/script-oracle/email-sends.sha256");
     const SENDS_LSL: &str = include_str!("../../../fixtures/script-oracle/email-sends.lsl");
 
+    /// The lines a section of [`SENDS_RECORDING`] carries that the replay below
+    /// does **not** observe, and what pins the same fact on this side.
+    ///
+    /// `said`, `debug` and `state` are the pin's readout of its own run: the
+    /// lines its script said, its debug-channel count, and the run state it
+    /// ended in. Reproducing any of the three needs the script driven through
+    /// the engine on a region start that holds the door and the part-facts
+    /// seat; what this test drives is the production body directly, so those
+    /// three are asserted as the recording's own lines — a guard on the fixture
+    /// the test is named for, and not an observation of Ferroan. The facts they
+    /// stand for are held on this side by the wake, the recipient the rule
+    /// asked for, the send count, the owner each send was charged to and the
+    /// two `is_none()` checks. The same accounting
+    /// `crates/ferroan-region/tests/service_email.rs` makes in its
+    /// `NOT_REPLAYED` table for the lines its harness cannot reach.
+    const SENDS_NOT_REPLAYED: &[(&str, &str)] = &[
+        (
+            "said",
+            "the body is driven directly and posts no event, so nothing is said on              either side of the call",
+        ),
+        (
+            "debug",
+            "the pin's `Stub` logs and shouts nothing (`LSLSystemAPI.cs` 238-239),              and this side answers no event: `outcome.event.is_none()`",
+        ),
+        (
+            "state",
+            "a deferred call parks its handler and the frozen clock never reaches              the wake, which is `outcome.delay_ms`",
+        ),
+    ];
+
     fn send_sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         Sha256::digest(bytes)
@@ -2064,6 +2094,17 @@ mod tests {
                 "script {script_name} is not the source behind its marker"
             );
         }
+
+        // The accounting names exactly the lines this replay does not observe,
+        // so a fourth appearing or one being dropped fails here rather than
+        // leaving the test claiming coverage it does not have.
+        let mut accounted: Vec<&str> = SENDS_NOT_REPLAYED.iter().map(|(key, _)| *key).collect();
+        accounted.sort_unstable();
+        assert_eq!(
+            accounted,
+            ["debug", "said", "state"],
+            "the not-replayed accounting and the three lines it accounts for have              diverged"
+        );
 
         let sections = send_sections(SENDS_RECORDING);
         let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
@@ -2209,10 +2250,14 @@ mod tests {
                     "section {name}: send {index} had no address"
                 );
             }
-            // The script said the line before the call and not the one after it:
-            // a deferred call parks its handler, and the frozen clock never
-            // reaches the wake. `Stub` logs and shouts nothing, so the debug
-            // channel carries nothing either.
+            // The three lines below are the recording's own and not
+            // observations of Ferroan, and they are held so that a recording
+            // which gained a second `said` line, a debug channel that was not
+            // zero, or a state other than `Sleeping` fails here. What this side
+            // reproduces of the same three facts is above: the wake, the
+            // recipient the rule asked for, the send count, the owner each send
+            // was charged to, and the two `is_none()` checks.
+            // [`SENDS_NOT_REPLAYED`] is the accounting.
             let said: Vec<&str> = lines
                 .iter()
                 .filter_map(|line| line.strip_prefix("said "))
@@ -2220,10 +2265,18 @@ mod tests {
             assert_eq!(
                 said,
                 ["before"],
-                "section {name}: the lines the script said"
+                "section {name}: the recording's own `said` lines, which this replay                  does not reproduce"
             );
-            assert_eq!(field("debug "), "0", "section {name}: the debug channel");
-            assert_eq!(field("state "), "Sleeping", "section {name}: the run state");
+            assert_eq!(
+                field("debug "),
+                "0",
+                "section {name}: the recording's own debug-channel count, which this                  replay does not reproduce"
+            );
+            assert_eq!(
+                field("state "),
+                "Sleeping",
+                "section {name}: the recording's own end state, which this replay does                  not reproduce"
+            );
         }
     }
 }
