@@ -64704,8 +64704,11 @@ mod tests {
     /// forward on the giver's (387-399), the task decline's queued job with no
     /// forward (387's test is false for 11), the refusal alert alone (351,
     /// 358), the stopped walk's no packet and no forward (2738's throw skipping
-    /// 384-399), the absent giver's log line with the move's packets still
-    /// arriving, and the task accept's bulk packet with no message (294-342).
+    /// 384-399), the absent giver's forward dropped at the gate on the
+    /// decline's delivery and on the accept's own (392-400), over a feed
+    /// attached but never logged in — the place an ungated send would land —
+    /// with the move's packets still arriving, and the task accept's bulk
+    /// packet with no message (294-342).
     #[test]
     fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
         use crate::create_update::CreateUpdateItem;
@@ -65027,7 +65030,16 @@ mod tests {
         );
 
         // The giver outside the region: the move's packets still arrive and
-        // the forward logs and drops (392-400's presence gate).
+        // the forward's presence gate (392-400) drops it. The absent giver
+        // attaches a feed and never logs in: the gate reads presences and a
+        // send reads viewers, so this feed is where a send without the gate
+        // would land, and an empty feed after the frame has had its turn is
+        // the gate's drop observed from outside. The line's words are pinned
+        // by the synchronous test below, where a scoped subscriber can hear
+        // them; the frame thread's own emission is beyond a test thread's
+        // default, the same wall `response_drive`'s capture gives its reason.
+        let (_absent_id, absent_feed, _) = attach(&frame, absent);
+        absent_feed.take_avatar_packets(64);
         frame
             .response_item(
                 acceptor,
@@ -65062,6 +65074,31 @@ mod tests {
                 })
         });
         assert_eq!(arrived, walk, "the move's packet reaches the acceptor");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            absent_feed.take_avatar_packets(64).is_empty(),
+            "the gate drops the decline's forward to a giver who is not a presence (392): the attached feed is where an ungated send would land"
+        );
+
+        // 274-291's accept to a giver outside the region: the forward rides
+        // the request channel to the same gate, which answers it with the
+        // line and the drop — nothing lands on any feed.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            absent_feed.take_avatar_packets(64).is_empty(),
+            "the accept's forward to a giver who is not a presence is dropped at the same gate"
+        );
 
         // 294-342: the task accept queues without a forward, and its bulk
         // packet arrives with no message anywhere.
@@ -65318,6 +65355,85 @@ mod tests {
             crate::parcels::limit_hits("region.give-jobs", "refuse"),
             hits,
             "the drop is not this bound, and a log line is not a refusal"
+        );
+    }
+
+    /// Q665: the absent giver's gate, pinned where its line can be heard. The
+    /// real path delivers the forward on the frame thread, whose emission no
+    /// test-thread subscriber reaches — the wall `response_drive`'s `capture`
+    /// gives its reason for — so this builds the gate's own object by hand and
+    /// drives it on the test thread under the scoped capturing subscriber
+    /// `the_closed_give_queue_logs_the_drop_it_performs` uses. The giver opens
+    /// a stored viewer through the same attach the frame applies — a viewer
+    /// entry and no presence, the absent-giver state exactly — so a gate that
+    /// stopped checking would send onto that feed and the empty-feed assertion
+    /// below would fail; the real-path test above asserts the same drop from
+    /// outside on both of the forward's roads. The line's words are pinned
+    /// here and only here: the acceptor, the giver, "is not in the region".
+    #[test]
+    fn the_absent_giver_forward_logs_the_off_region_deferral_and_sends_nothing() {
+        use crate::inventory_transfer::{DIALOG_INVENTORY_ACCEPTED, ForwardMessage, ResponseJob};
+        let mut scene = object_scene(
+            vec![],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let giver = Uuid::from_u128(0x625_0102);
+        // A viewer entry and no presence: the gate reads presences and a send
+        // reads viewers, so a forward that reached a send without the gate
+        // would land on this feed.
+        let feed = open_stored_viewer(&mut scene, giver);
+        let job = ResponseJob {
+            actor: Uuid::from_u128(0x625_0101),
+            giver,
+            dialog: DIALOG_INVENTORY_ACCEPTED,
+            session: Uuid::from_u128(0x625_0103),
+            destination: None,
+            forward: Some(ForwardMessage {
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                bucket: vec![0x06, 0xAA, 0xBB],
+                timestamp: 1_700_000_000,
+            }),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            scene.deliver_response_forward(&job);
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("answered an offer but"),
+            "the gate logs the deferral; what it emitted was: {out}"
+        );
+        assert!(
+            out.contains(&job.actor.to_string()) && out.contains(&giver.to_string()),
+            "the line names the acceptor and the giver: {out}"
+        );
+        assert!(
+            out.contains("is not in the region"),
+            "the line names the road the send is not: {out}"
+        );
+        assert!(
+            feed.take_avatar_packets(64).is_empty(),
+            "the gate returns before any send"
         );
     }
 
