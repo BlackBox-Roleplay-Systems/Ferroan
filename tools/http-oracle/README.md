@@ -11,9 +11,13 @@ cargo xtask http status-generate
 cargo xtask http status-verify
 cargo xtask http auth-generate
 cargo xtask http auth-verify
+cargo xtask http estate-generate
+cargo xtask http estate-verify
 ```
 
 The auth commands call Pin8's authorization and authentication handlers and its web-key service with an isolated data plugin. See the [authentication edge fixtures](../../fixtures/auth-edges/README.md).
+
+The estate commands construct the pin's real `EstateSimpleRequestHandler` over an `EstateModule` with an empty scene list — the construction `EstateModule.Initialise` ends with — and record the status, the closed connection and the exact reply bytes each body answers under each configured token. See the [estate handler fixtures](../../fixtures/estate-handler/README.md).
 
 The status commands also capture Pin8 simulation transfer fields and neighbour refusal reasons in `simulation-transfer.json`.
 
