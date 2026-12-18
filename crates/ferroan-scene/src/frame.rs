@@ -1702,6 +1702,57 @@ pub(crate) enum Request {
         invoice: Uuid,
         reply: oneshot::Sender<usize>,
     },
+    /// The estate handler's teleport targets (Q663): the agents a matched
+    /// `/estate` `teleport_home_one_user` or `teleport_home_all_users` may
+    /// start a home teleport for. `Some(agent)` is the handler's presence leg
+    /// (`EstateRequestHandler.cs` 193-194: `GetScenePresence` gated on
+    /// `p != null && !p.IsChildAgent`), answered with that one agent when the
+    /// gate passes and empty when it does not; `None` is the all-users walk
+    /// (159-165: `ForEachScenePresence` behind the same gate), answered with
+    /// every root. The reply is the target list, in walk order.
+    EstateHomeTargets {
+        prey: Option<Uuid>,
+        reply: oneshot::Sender<Vec<Uuid>>,
+    },
+    /// `Scene.ReloadEstateData`'s one assignment (Q663):
+    /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
+    /// `7dbaf74dd6`), the estate half of the live model replaced in place.
+    /// The `RegionSettings` half keeps whatever a later write moved, as the
+    /// pin's separate objects do; the caller reads the store between the
+    /// estate filter and this request, and the pin's filter and assignment
+    /// carry the same window.
+    SwapEstate {
+        estate: crate::region_info::EstateInfo,
+        reply: oneshot::Sender<()>,
+    },
+    /// `EstateModule.SetLocalCovenant` (Q663): the filter at
+    /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
+    /// estateID` continues) and the one assignment at 199
+    /// (`RegionSettings.Covenant = covenant`), in the source's order, on the
+    /// frame thread. The estate id arrives already cast — the handler's
+    /// `(uint)EstateID` at `EstateRequestHandler.cs` 260 — and the reply
+    /// says whether this region's estate matched and the write ran. There is
+    /// no `Save()`, no `CovenantChangedDateTime` stamp, no trigger and no
+    /// fan-out: the pin's update is memory-only (190-204), and the
+    /// `m_knownCovenants` record beside it (200-201) is connector bookkeeping
+    /// that belongs to the row the connector is (P5.17c).
+    SetLocalCovenant {
+        estate_id: u32,
+        covenant: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
+    /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
+    /// message, false))` (`DialogModule.cs` 189-195 at Pin10
+    /// `7dbaf74dd6`) — the estate message text as a non-modal alert to every
+    /// root client. The two from-fields are never read (finding recorded in
+    /// [docs/found/Q663.md](../../../docs/found/Q663.md)), so the text alone
+    /// crosses. The reply counts the roots offered, as
+    /// [`Request::SendRegionInfo`] counts.
+    EstateAlert {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
     /// flag nowhere (P3.88, Q575), so this record is the observation that the
@@ -4938,6 +4989,63 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The estate handler's teleport targets (Q663), the request-shaped form
+    /// of [`Scene::estate_home_targets`]: `Some(prey)` is the
+    /// `teleport_home_one_user` presence leg, `None` the all-users root walk.
+    /// A stopped frame refuses the question.
+    pub fn estate_home_targets(
+        &self,
+        prey: Option<Uuid>,
+    ) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateHomeTargets { prey, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.ReloadEstateData`'s one assignment (Q663): the estate half of
+    /// the live model replaced in place, [`Scene::estate_home_targets`]
+    /// beside it. The caller reads the store first; the `RegionSettings` half
+    /// keeps its live values, as the pin's separate objects do. A stopped
+    /// frame refuses the swap.
+    pub fn swap_estate(
+        &self,
+        estate: crate::region_info::EstateInfo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SwapEstate { estate, reply })?;
+        Ok(answer)
+    }
+
+    /// `EstateModule.SetLocalCovenant` (Q663): the filter and the one
+    /// memory-only covenant assignment, in the pin's order, on the frame
+    /// thread. The estate id is the handler's `(uint)EstateID` cast value
+    /// (`EstateRequestHandler.cs` 260); the answer says whether this region's
+    /// estate matched and the write ran. A stopped frame refuses the question.
+    pub fn set_local_covenant(
+        &self,
+        estate_id: u32,
+        covenant: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetLocalCovenant {
+            estate_id,
+            covenant,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663): the estate
+    /// message text as a non-modal alert to every root client, the
+    /// `ForEachRootClient` walk `DialogModule.cs` 189-195 reaches. The answer
+    /// counts the roots offered, as [`Self::send_region_info_to_all`] counts;
+    /// it is not a delivery count. A stopped frame refuses the fan-out.
+    pub fn estate_alert(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAlert { message, reply })?;
+        Ok(answer)
+    }
+
     /// One viewer write to the live model (Q616). The C# writes mutate
     /// `Scene.RegionInfo.RegionSettings` in place
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
@@ -5146,16 +5254,18 @@ impl TerrainFrame {
     /// because that is where the model lives and where the `RegionInfo`
     /// packet's flags word is built.
     ///
-    /// **No production code reads this pair, and nothing logs it.** The
-    /// estate debug request's own path does not need it:
-    /// [`Self::write_region_debug`] already answers with the four values after
-    /// both halves ran, so the region's `set_region_debug`
+    /// The estate handler's transport is a production reader (Q663): the
+    /// `/estate` route reads the live model to filter the five methods on
+    /// `RegionInfo.EstateSettings.EstateID`, the read the pin makes per scene
+    /// inside its handler loops (`EstateRequestHandler.cs` 157, 191, 231, 276
+    /// at Pin10 `7dbaf74dd6`). Nothing logs the pair, as the pin's handler
+    /// logs nothing; the estate debug request's own path does not need this
+    /// read either — [`Self::write_region_debug`] already answers with the four
+    /// values after both halves ran, so the region's `set_region_debug`
     /// (`crates/ferroan-region/src/main.rs`) holds them and takes no second
-    /// round trip. The only readers are the two crates' tests — this crate's
-    /// estate-debug tests and the region's two (260) packet tests — which read
-    /// the model back to show the three flags landing on it and
-    /// `Scene.ScriptsEnabled` moving with them. The pin's handler logs nothing
-    /// either, and this row adds no log of its own.
+    /// round trip. This crate's estate-debug tests and the region's two (260)
+    /// packet tests read the model back to show the three flags landing on it
+    /// and `Scene.ScriptsEnabled` moving with them.
     pub fn region_info_state(
         &self,
     ) -> Result<Pending<(crate::region_info::RegionInfoModel, bool)>, TerrainError> {
@@ -8295,6 +8405,33 @@ fn answer(
             reply,
         } => {
             let _ = reply.send(scene.send_estate_floater(agent, invoice));
+        }
+        Request::EstateHomeTargets { prey, reply } => {
+            let _ = reply.send(scene.estate_home_targets(prey));
+        }
+        Request::SwapEstate { estate, reply } => {
+            // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
+            // estate half alone; the settings half keeps its live values.
+            scene.region_info.estate = estate;
+            let _ = reply.send(());
+        }
+        Request::SetLocalCovenant {
+            estate_id,
+            covenant,
+            reply,
+        } => {
+            // `EstateModule.SetLocalCovenant` (`EstateModule.cs` 190-204,
+            // Q663): the filter at 196, then the one assignment at 199. No
+            // Save, no stamp, no trigger, no fan-out — memory-only, as the
+            // pin's is.
+            let wrote = scene.region_info.estate.estate_id == estate_id;
+            if wrote {
+                scene.region_info.settings.covenant = covenant;
+            }
+            let _ = reply.send(wrote);
+        }
+        Request::EstateAlert { message, reply } => {
+            let _ = reply.send(scene.estate_alert(&message));
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -14336,6 +14473,60 @@ impl Scene {
         let mut sent = 0_usize;
         for packet in packets {
             self.send(&agent, AvatarPacket::EstateOwnerMessage(Box::new(packet)));
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
+    /// The estate handler's teleport targets (Q663), behind the pin's one
+    /// gate. `Some(prey)` is `EstateRequestHandler.TeleportHomeOneUser`'s leg
+    /// (`EstateRequestHandler.cs` 193-194 at Pin10 `7dbaf74dd6`:
+    /// `s.GetScenePresence(PreyID)` gated on `p != null && !p.IsChildAgent`),
+    /// answered with the one agent when the gate passes and empty when it does
+    /// not. `None` is `TeleportHomeAllUsers`' walk (159-165:
+    /// `ForEachScenePresence` behind the same gate): every root, in the
+    /// frame's viewer order, the shape [`Self::root_recipients`] already gives
+    /// the root-only fan-outs.
+    ///
+    /// The pin's `IsDeleted` leg is Ferroan's map membership, as it is in
+    /// [`Self::server_teleport`]: a departure removes the presence (Q615), so
+    /// a presence the pin would answer `IsDeleted` for is not in the map. An
+    /// NPC is a presence with no viewer circuit (Q628's seat), so the
+    /// viewer-based walk leaves it out; the pin's walk would reach it and
+    /// `SendTeleportStart` on its null controlling client throws inside
+    /// `SceneGraph.ForEachScenePresence`'s per-presence `try`
+    /// (`SceneGraph.cs` 960-975), which logs and skips — no packet on either
+    /// side.
+    fn estate_home_targets(&self, prey: Option<Uuid>) -> Vec<Uuid> {
+        let gate = |agent: &Uuid| {
+            self.presences
+                .get(agent)
+                .is_some_and(|avatar| !avatar.body.is_child())
+        };
+        match prey {
+            Some(agent) if gate(&agent) => vec![agent],
+            Some(_) => Vec::new(),
+            // `root_recipients` already walks the viewers behind `is_root`,
+            // the same presence-and-not-a-child test the gate above applies.
+            None => self.root_recipients(),
+        }
+    }
+
+    /// `IDialogModule.SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189-195 at Pin10 `7dbaf74dd6`, Q663): the estate
+    /// message text as `SendAgentAlertMessage(message, false)` — the
+    /// non-modal alert — to every root client, the walk
+    /// `ForEachRootClient` reaches. The builder stamps the receiving viewer's
+    /// own agent id and prepends the `/`, as it does for every alert
+    /// ([`AvatarPacket::AgentAlert`]), and the two from-fields never cross:
+    /// the pin's method drops them (189-195).
+    ///
+    /// The answer counts the roots offered, as [`Self::send_region_info_to_all`]
+    /// counts; it is not a delivery count, and the pin counts nothing.
+    fn estate_alert(&self, message: &str) -> usize {
+        let mut sent = 0_usize;
+        for agent in self.root_recipients() {
+            self.send(&agent, AvatarPacket::AgentAlert(message.to_owned()));
             sent = sent.saturating_add(1);
         }
         sent
