@@ -1790,6 +1790,18 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// A delta reading of the refusal counters is only sound while no
+    /// competing test raises the same limit id: the counters are
+    /// process-global and libtest runs the tests of one binary in parallel
+    /// threads, so a raise landing inside another test's `before`/`after`
+    /// window moves both readings at once. Every test that fires or deltas
+    /// `SCRIPT_DOCUMENT_BYTES` holds this lock for its whole body (the shape
+    /// of `ferroan_physics`' terrain `test_refusal_lock`).
+    fn document_bound_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
     #[test]
     fn plain_int_answers_the_minimum_and_refuses_past_the_range() {
         // The pin's `int.Parse` answers `int.MinValue` for the magnitude an
@@ -1901,6 +1913,7 @@ mod tests {
 
     #[test]
     fn plan_document_refuses_past_its_byte_bound_with_a_readout() {
+        let _guard = document_bound_lock();
         let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
         let oversize = vec![b'x'; usize::try_from(DOCUMENT_BYTES + 1).expect("the size fits")];
         let error = plan_document(&oversize, &[], &[]).expect_err("the bound refuses");
@@ -2052,6 +2065,7 @@ mod tests {
         // of it.
         const DOCUMENT_BOUND: usize = 8 * 1024 * 1024;
         const PIN_CAP: usize = 11_360_600;
+        let _guard = document_bound_lock();
 
         // In the window: the envelope refuses as itself, with no byte-bound
         // readout behind it.
