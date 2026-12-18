@@ -985,9 +985,12 @@ fn a_timed_out_name_is_dropped_and_rides_one_shout() {
     // answers the link search.
     let root_uuid = Uuid::from_u128(IWS_ROOT_UUID);
     let mut root = iws_part(root_uuid, IWS_LINK_ROOT, &evil, IWS_ROOT_DESC);
-    root.items.push(iws_row(IWS_TIMEOUT_KEEP, IWS_NOTECARD, "ab"));
-    root.items.push(iws_row(IWS_TIMEOUT_EVIL_A, IWS_NOTECARD, &evil));
-    root.items.push(iws_row(IWS_TIMEOUT_EVIL_B, IWS_NOTECARD, &evil));
+    root.items
+        .push(iws_row(IWS_TIMEOUT_KEEP, IWS_NOTECARD, "ab"));
+    root.items
+        .push(iws_row(IWS_TIMEOUT_EVIL_A, IWS_NOTECARD, &evil));
+    root.items
+        .push(iws_row(IWS_TIMEOUT_EVIL_B, IWS_NOTECARD, &evil));
     let child_a = iws_part(
         Uuid::from_u128(IWS_CHILD_A_UUID),
         IWS_LINK_A,
