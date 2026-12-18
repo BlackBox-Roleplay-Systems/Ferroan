@@ -385,18 +385,14 @@ impl MatchClock {
         // `\G` is the end of the previous match, as in the `captures` walk.
         let mut anchor = 0usize;
         let record_cap = u64::from(crate::CAPTURE_RECORD_LIMIT);
-        loop {
-            let Some(hit) = next_span(
-                &prepared.parsed,
-                &units,
-                prepared.slots,
-                pos,
-                anchor,
-                &mut self.inner,
-            )?
-            else {
-                break;
-            };
+        while let Some(hit) = next_span(
+            &prepared.parsed,
+            &units,
+            prepared.slots,
+            pos,
+            anchor,
+            &mut self.inner,
+        )? {
             let held = u64::try_from(spans.len()).unwrap_or(u64::MAX);
             if held >= record_cap {
                 return Err(char_limit(
@@ -446,18 +442,14 @@ impl MatchClock {
         let mut pos = 0usize;
         // `\G` is the end of the previous match, as in the `captures` walk.
         let mut anchor = 0usize;
-        loop {
-            let Some(hit) = next_span(
-                &prepared.parsed,
-                &units,
-                prepared.slots,
-                pos,
-                anchor,
-                &mut self.inner,
-            )?
-            else {
-                break;
-            };
+        while let Some(hit) = next_span(
+            &prepared.parsed,
+            &units,
+            prepared.slots,
+            pos,
+            anchor,
+            &mut self.inner,
+        )? {
             count += 1;
             anchor = hit.end;
             if hit.end == hit.start {
