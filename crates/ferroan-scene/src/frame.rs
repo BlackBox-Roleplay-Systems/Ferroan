@@ -28062,6 +28062,7 @@ mod tests {
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
+    mod iw_search_replay;
     mod keyframed_replay;
     mod link_replay;
     mod lookat_replay;

@@ -1,0 +1,607 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q558's five P4.G27.2 calls against the pin:
+//! `fixtures/script-oracle/iw-search.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin, replayed here on the
+//! Ferroan frame through the region-start path (D39: the frame owns the scene
+//! state, and the script thread blocks for the answer while this frame thread
+//! answers its own request loop).
+//!
+//! The recording holds three sections, each on its own linkset of a root and two
+//! children:
+//!
+//! - search: `iwSearchLinkInventory` over the whole selection and over one
+//!   link, `iwSearchInventory` as the forward it is, the five match types the
+//!   two accept, a pattern that matches nothing, the asset-type filter, a link
+//!   past the prim count, and the three refused match types — two of them
+//!   shouting and one silent.
+//! - links: `iwSearchLinksByName` and `iwSearchLinksByDesc` over the same
+//!   three prims — the interleaved link-number-and-text answer, `linksOnly` 0
+//!   against 1, a pattern that matches nothing, and a refused type from each
+//!   with its own wording.
+//! - remove: `iwRemoveLinkInventory` from one link and then from `LINK_SET`,
+//!   the list after each, a name no prim holds and an absent link.
+//!
+//! The says are the whole compare: each case says its answer beside its name,
+//! and the debug-channel shouts sit in the sequence where the pin spoke them —
+//! a refused match type shouts while its expression evaluates, before the say.
+//! The queue is 0 everywhere: a notecard removal from a child that holds no
+//! script posts nothing (`SceneObjectPartInventory.cs` 1498-1499), and the four
+//! searches post nothing either.
+//!
+//! Each section carries its own script and case list — the three `-cases.txt`
+//! files name and express every case — and the recording's own `script` line
+//! ties each section to its script's hash; `iw-search.sha256` covers the
+//! recording.
+
+use super::*;
+use ferroan_scripting::RegionNote;
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const IWS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's say note.
+const IWS_WAIT: Duration = Duration::from_secs(30);
+
+/// The recorded prims of the replay (the oracle's IwSRoot/IwSChildA/IwSChildB).
+/// The link numbers are the ones linking leaves: the root 1 and the two
+/// children 2 and 3 in the order they were added
+/// (`SceneObjectGroup.cs` 4394-4398, 4416, 4434). `iwSearchInventory` forwards
+/// `m_host.LinkNum`, the root's 1, and `GetLinkParts`' `case LINK_ROOT` takes
+/// it to the root alone (`LSLSystemAPI.cs` 7068-7070).
+const IWS_ROOT_UUID: u128 = 0x5580_0001;
+const IWS_CHILD_A_UUID: u128 = 0x5580_0002;
+const IWS_CHILD_B_UUID: u128 = 0x5580_0003;
+const IWS_LINK_ROOT: i32 = 1;
+const IWS_LINK_A: i32 = 2;
+const IWS_LINK_B: i32 = 3;
+
+/// The three prims' own names and descriptions, which the two link searches
+/// read and the recording's `links` section answers from.
+const IWS_ROOT_NAME: &str = "aa-root";
+const IWS_ROOT_DESC: &str = "alpha root";
+const IWS_CHILD_A_NAME: &str = "ab-child";
+const IWS_CHILD_A_DESC: &str = "beta child";
+const IWS_CHILD_B_NAME: &str = "ba-leaf";
+const IWS_CHILD_B_DESC: &str = "gamma leaf";
+
+/// The rezzed script's item id per section, distinct per run so no two sections
+/// share a session. The oracle's `RezScriptInto` numbers the item from the
+/// harness's own counter, which no case reads; the replay stores one row per
+/// section so the part's inventory carries the script the pin's does.
+const IWS_ITEM_SEARCH: u128 = 0x5580_0011;
+const IWS_ITEM_LINKS: u128 = 0x5580_0012;
+const IWS_ITEM_REMOVE: u128 = 0x5580_0013;
+
+/// AssetType.LSLText, the type the script's own row carries. Spelled here
+/// rather than borrowed from the frame's constant, the way Q432d's replay does,
+/// so a wrong constant in the frame reddens a case instead of being copied into
+/// the fixture beside the check that should fail it.
+const IWS_LSL_TEXT: i32 = 10;
+
+/// AssetType.Notecard and AssetType.Texture (`DefaultConstants.cs` 191-202's
+/// INVENTORY_NOTECARD 7 and INVENTORY_TEXTURE 0), the two types the searches'
+/// `type` argument carries in the recording.
+const IWS_NOTECARD: i32 = 7;
+const IWS_TEXTURE: i32 = 0;
+
+/// The debug channel `ShoutError` speaks on (SlConst.cs 77).
+const IWS_DEBUG_CHANNEL: i32 = 2147483647;
+
+/// One stored inventory row: a blank row with the fields the searches read — the
+/// name and the asset type. No case reads an item's key, creator, permissions or
+/// description, so the row carries the blank default for those.
+fn iws_row(item_id: u128, asset_type: i32, name: &str) -> crate::objects::InventoryItem {
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item_id);
+    row.asset_type = asset_type;
+    row.name = name.to_owned();
+    row
+}
+
+/// The section's script row: the item the region start runs, carrying the
+/// inventory type the frame's script paths read.
+fn iws_script_row(item_id: u128, name: &str) -> crate::objects::InventoryItem {
+    let mut row = iws_row(item_id, IWS_LSL_TEXT, name);
+    row.inv_type = INV_TYPE_LSL;
+    row
+}
+
+/// One stored part for the replay: a blank part with the given uuid, link
+/// number, name and description.
+fn iws_part(uuid: Uuid, link_num: i32, name: &str, description: &str) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.link_num = link_num;
+    part.name = name.to_owned();
+    part.description = description.to_owned();
+    part
+}
+
+/// A frame holding one group with the given parts. The group's first part is
+/// the root the frame's own selections take (stored_scene.rs's `root_local`).
+fn iws_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
+/// The region start of one stored item through the frame: the answer's says and
+/// the sink's notes, the production path's (D39).
+fn start_iws_script(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &str,
+) -> (Vec<HostSay>, Vec<HostSay>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let (first_says, ran_state_entry, finished) = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => (says, ran_state_entry, finished),
+        other => panic!("the section did not start: {other:?}"),
+    };
+    // Every drive hands its says to the sink, so this is the run's whole say
+    // sequence whether the first drive ran `state_entry` to the end or a resume
+    // drive did after the engine parked the first one: a refused match type's
+    // shout and the chat throttle's pause leave the first drive's own readout
+    // `ran_state_entry`/`finished` false for a run that did happen.
+    let notes = match rx.recv_timeout(IWS_WAIT) {
+        Ok(RegionNote::Says(says)) => says,
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    };
+    assert!(
+        ran_state_entry || !notes.is_empty(),
+        "state_entry did not run: the first drive left it unrun and the sink got no say"
+    );
+    if ran_state_entry {
+        assert!(finished, "the region start did not finish");
+    }
+    let says = if ran_state_entry {
+        first_says
+    } else {
+        notes.clone()
+    };
+    (says, notes)
+}
+
+/// One recorded section: its name, engine, script hash, the said (channel,
+/// bytes) pairs in the order the pin spoke them, and the queue the run left.
+struct IwsSection {
+    name: String,
+    engine: String,
+    script: String,
+    says: Vec<(i32, Vec<u8>)>,
+    queue: Option<usize>,
+}
+
+/// One section's script source and case list, keyed by the section name.
+struct IwsScript {
+    name: &'static str,
+    source: &'static str,
+    cases: Vec<(String, String)>,
+    hash: String,
+}
+
+/// The recording and its six input files, every tie checked: the digest over the
+/// recording, the pin, the engine, each section's script hash, the per-section
+/// case and shout counts, and the queues empty everywhere.
+struct IwsRecording {
+    sections: Vec<IwsSection>,
+    scripts: Vec<IwsScript>,
+}
+
+impl IwsRecording {
+    fn section(&self, name: &str) -> &IwsSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+
+    fn script(&self, name: &str) -> &IwsScript {
+        self.scripts
+            .iter()
+            .find(|script| script.name == name)
+            .unwrap_or_else(|| panic!("the replay holds no {name} script"))
+    }
+}
+
+/// One word of a line, panicking with the line's kind when it is missing.
+fn iws_word(words: &mut std::str::Split<'_, char>, what: &str, line: &str) -> String {
+    words
+        .next()
+        .unwrap_or_else(|| panic!("a {what} is missing from: {line}"))
+        .to_owned()
+}
+
+/// Hex bytes, the recording's own encoding.
+fn iws_hex(text: &str, line: &str) -> Vec<u8> {
+    assert_eq!(text.len() % 2, 0, "an odd-length hex in: {line}");
+    (0..text.len() / 2)
+        .map(|i| {
+            u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+                .unwrap_or_else(|error| panic!("a hex byte is invalid ({error}): {line}"))
+        })
+        .collect()
+}
+
+fn iws_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn iws_recording() -> IwsRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/iw-search.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/iw-search.sha256");
+    assert_eq!(
+        iws_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+
+    // The three scripts and case lists, each hashed against its section's
+    // `script` line below.
+    let mut scripts: Vec<IwsScript> = Vec::new();
+    for (name, source, cases_text) in [
+        (
+            "search",
+            include_str!("../../../../../fixtures/script-oracle/iw-search-search.lsl"),
+            include_str!("../../../../../fixtures/script-oracle/iw-search-search-cases.txt"),
+        ),
+        (
+            "links",
+            include_str!("../../../../../fixtures/script-oracle/iw-search-links.lsl"),
+            include_str!("../../../../../fixtures/script-oracle/iw-search-links-cases.txt"),
+        ),
+        (
+            "remove",
+            include_str!("../../../../../fixtures/script-oracle/iw-search-remove.lsl"),
+            include_str!("../../../../../fixtures/script-oracle/iw-search-remove-cases.txt"),
+        ),
+    ] {
+        let cases: Vec<(String, String)> = cases_text
+            .lines()
+            .map(|line| {
+                let (case, expr) = line
+                    .split_once('\t')
+                    .unwrap_or_else(|| panic!("a case line has no tab: {line}"));
+                (case.to_owned(), expr.to_owned())
+            })
+            .collect();
+        assert!(!cases.is_empty(), "the {name} case list is empty");
+        scripts.push(IwsScript {
+            name,
+            source,
+            cases,
+            hash: iws_sha256(source.as_bytes()),
+        });
+    }
+
+    let mut sections: Vec<IwsSection> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let kind = words
+            .next()
+            .unwrap_or_else(|| panic!("an empty line in iw-search.txt"));
+        match kind {
+            "pin" => {
+                assert_eq!(
+                    words.next(),
+                    Some(IWS_PIN),
+                    "iw-search.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            "section" => {
+                let name = iws_word(&mut words, "section name", line);
+                assert!(words.next().is_none(), "a section line has extra words");
+                sections.push(IwsSection {
+                    name,
+                    engine: String::new(),
+                    script: String::new(),
+                    says: Vec::new(),
+                    queue: None,
+                });
+            }
+            "engine" => {
+                let engine = iws_word(&mut words, "engine name", line);
+                assert!(words.next().is_none(), "an engine line has extra words");
+                current_iws_section(&mut sections).engine = engine;
+            }
+            "script" => {
+                let hash = iws_word(&mut words, "script hash", line);
+                assert!(words.next().is_none(), "a script line has extra words");
+                current_iws_section(&mut sections).script = hash;
+            }
+            "said" => {
+                let channel: i32 = iws_word(&mut words, "said channel", line)
+                    .parse()
+                    .unwrap_or_else(|error| {
+                        panic!("the said channel is not a number ({error}): {line}")
+                    });
+                let bytes = iws_hex(&iws_word(&mut words, "said hex", line), line);
+                assert!(words.next().is_none(), "a said line has extra words");
+                assert!(
+                    channel == 0 || channel == IWS_DEBUG_CHANNEL,
+                    "the recording holds a say on channel {channel}"
+                );
+                current_iws_section(&mut sections)
+                    .says
+                    .push((channel, bytes));
+            }
+            "queue" => {
+                let count: usize = iws_word(&mut words, "queue count", line)
+                    .parse()
+                    .unwrap_or_else(|error| {
+                        panic!("the queue count is not a number ({error}): {line}")
+                    });
+                assert!(words.next().is_none(), "a queue line has extra words");
+                current_iws_section(&mut sections).queue = Some(count);
+            }
+            other => panic!("unknown line in iw-search.txt: {other}"),
+        }
+    }
+
+    let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["search", "links", "remove"],
+        "the recording's sections are not the three iw-search facts"
+    );
+    for section in &sections {
+        assert_eq!(
+            section.engine, "InWorldz.Phlox",
+            "the {} section was not recorded on the pinned Phlox engine",
+            section.name
+        );
+        let script = scripts
+            .iter()
+            .find(|script| script.name == section.name)
+            .unwrap_or_else(|| panic!("the {} section has no script of its own", section.name));
+        assert_eq!(
+            section.script, script.hash,
+            "the {} section is not the recording of its own script",
+            section.name
+        );
+        // The section's shout count: the search section's two LSLError refusals
+        // (3 and 4; 5 is silent), the link section's three (3 and 5 from the
+        // name search, 4 from the description search), and the remove's none.
+        let expected_debug = match section.name.as_str() {
+            "search" => 2,
+            "links" => 3,
+            "remove" => 0,
+            other => panic!("the recording holds an unexpected {other} section"),
+        };
+        let debug = section
+            .says
+            .iter()
+            .filter(|(channel, _)| *channel == IWS_DEBUG_CHANNEL)
+            .count();
+        assert_eq!(
+            debug, expected_debug,
+            "the {} section recorded {debug} debug-channel says, the run's refusals shout {expected_debug}",
+            section.name
+        );
+        let said = section.says.len() - debug;
+        assert_eq!(
+            said,
+            script.cases.len(),
+            "the {} section recorded {said} channel-0 says for {} cases",
+            section.name,
+            script.cases.len()
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {} section left events in the queue",
+            section.name
+        );
+    }
+
+    IwsRecording { sections, scripts }
+}
+
+/// The section the parse is filling: every line but `pin` belongs to the
+/// section above it, and a line before any section fails the test.
+fn current_iws_section(sections: &mut [IwsSection]) -> &mut IwsSection {
+    sections
+        .last_mut()
+        .expect("an iw-search.txt line before any section")
+}
+
+/// Every said line against the recording in the order the pin spoke them: the
+/// channel and the bytes both, the debug-channel shouts sitting beside the case
+/// says they preceded. A say on the wrong channel, an answer of the wrong bytes,
+/// or a shout spoken after the say that follows it fails the compare.
+fn assert_said(what: &str, recorded: &[(i32, Vec<u8>)], got: &[HostSay]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "the {what} said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    for (index, (say, (channel, want))) in got.iter().zip(recorded).enumerate() {
+        assert_eq!(
+            say.channel, *channel,
+            "the {what} say {index} rode channel {}, the pin recorded {}",
+            say.channel, channel
+        );
+        assert_eq!(
+            &say.message,
+            want,
+            "the {what} say {index}: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+/// The search section's item ids, the oracle's own. They are invisible in the
+/// recording — every case matches items by name and filters by asset type — but
+/// the replay stores the same rows at the same ids, so a handler that read an
+/// item's id could not pass on one scene and fail on the other.
+const IWS_ITEM_1: u128 = 0x5580_0101;
+const IWS_ITEM_2: u128 = 0x5580_0102;
+const IWS_ITEM_3: u128 = 0x5580_0103;
+const IWS_ITEM_4: u128 = 0x5580_0104;
+const IWS_ITEM_5: u128 = 0x5580_0105;
+const IWS_ITEM_6: u128 = 0x5580_0106;
+const IWS_ITEM_TEX: u128 = 0x5580_0107;
+
+/// The remove section's item ids, the oracle's own.
+const IWS_CARD_A: u128 = 0x5580_0111;
+const IWS_CARD_B: u128 = 0x5580_0112;
+const IWS_KEEP_A: u128 = 0x5580_0113;
+const IWS_KEEP_B: u128 = 0x5580_0114;
+const IWS_KEEP_ROOT: u128 = 0x5580_0115;
+
+/// The search section: the LSL order across three prims, the two selections, the
+/// forward `iwSearchInventory` is, the type filter, a link past the count, the
+/// five match types, a pattern that matches nothing and the three refused types.
+/// A selection that took the wrong prim, an order that was the selection's own
+/// or an ordinal one, a type filter read off the inventory type instead of the
+/// asset type, a refused type answered silently or with the wrong wording, or a
+/// miss treated as the empty pattern fails the compare.
+#[test]
+fn the_search_section_matches_the_phlox_recording() {
+    let recording = iws_recording();
+    let section = recording.section("search");
+    let script = recording.script("search");
+    let root_uuid = Uuid::from_u128(IWS_ROOT_UUID);
+    let mut root = iws_part(root_uuid, IWS_LINK_ROOT, IWS_ROOT_NAME, IWS_ROOT_DESC);
+    root.items.push(iws_row(IWS_ITEM_1, IWS_NOTECARD, "1"));
+    root.items.push(iws_row(IWS_ITEM_2, IWS_NOTECARD, "ab"));
+    root.items
+        .push(iws_script_row(IWS_ITEM_SEARCH, "q558script"));
+    let mut child_a = iws_part(
+        Uuid::from_u128(IWS_CHILD_A_UUID),
+        IWS_LINK_A,
+        IWS_CHILD_A_NAME,
+        IWS_CHILD_A_DESC,
+    );
+    child_a.items.push(iws_row(IWS_ITEM_3, IWS_NOTECARD, "_x"));
+    child_a.items.push(iws_row(IWS_ITEM_4, IWS_NOTECARD, "b"));
+    let mut child_b = iws_part(
+        Uuid::from_u128(IWS_CHILD_B_UUID),
+        IWS_LINK_B,
+        IWS_CHILD_B_NAME,
+        IWS_CHILD_B_DESC,
+    );
+    child_b.items.push(iws_row(IWS_ITEM_5, IWS_NOTECARD, "A"));
+    child_b.items.push(iws_row(IWS_ITEM_6, IWS_NOTECARD, "ba"));
+    child_b
+        .items
+        .push(iws_row(IWS_ITEM_TEX, IWS_TEXTURE, "tex"));
+    let frame = iws_frame(vec![root, child_a, child_b]);
+    let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_SEARCH, script.source);
+    assert_said("search section", &section.says, &says);
+    assert_said("search sink", &section.says, &notes);
+}
+
+/// The link section: the two functions over the same three prims, the
+/// interleaved answer, `linksOnly` 0 against 1, the two texts each searches and
+/// the two refusals' own wordings. A handler that searched the name for both,
+/// carried one function's refusal text into the other, read the description as
+/// the name, dropped the link number or the text from the answer, or took
+/// `linksOnly` as a truthiness instead of `== 0` fails the compare.
+#[test]
+fn the_links_section_matches_the_phlox_recording() {
+    let recording = iws_recording();
+    let section = recording.section("links");
+    let script = recording.script("links");
+    let root_uuid = Uuid::from_u128(IWS_ROOT_UUID);
+    let mut root = iws_part(root_uuid, IWS_LINK_ROOT, IWS_ROOT_NAME, IWS_ROOT_DESC);
+    root.items
+        .push(iws_script_row(IWS_ITEM_LINKS, "q558script"));
+    let child_a = iws_part(
+        Uuid::from_u128(IWS_CHILD_A_UUID),
+        IWS_LINK_A,
+        IWS_CHILD_A_NAME,
+        IWS_CHILD_A_DESC,
+    );
+    let child_b = iws_part(
+        Uuid::from_u128(IWS_CHILD_B_UUID),
+        IWS_LINK_B,
+        IWS_CHILD_B_NAME,
+        IWS_CHILD_B_DESC,
+    );
+    let frame = iws_frame(vec![root, child_a, child_b]);
+    let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_LINKS, script.source);
+    assert_said("links section", &section.says, &says);
+    assert_said("links sink", &section.says, &notes);
+}
+
+/// The remove section: one link and then `LINK_SET`, the list after each, a name
+/// no prim holds and an absent link. A remove that took the root only, that took
+/// every prim whatever the link number named, that took more than one item per
+/// prim, or that answered the absent link as the whole selection fails the
+/// compare; so does a remove that touched a prim the selection did not name.
+#[test]
+fn the_remove_section_matches_the_phlox_recording() {
+    let recording = iws_recording();
+    let section = recording.section("remove");
+    let script = recording.script("remove");
+    let root_uuid = Uuid::from_u128(IWS_ROOT_UUID);
+    let mut root = iws_part(root_uuid, IWS_LINK_ROOT, IWS_ROOT_NAME, IWS_ROOT_DESC);
+    root.items
+        .push(iws_row(IWS_KEEP_ROOT, IWS_NOTECARD, "keep-root"));
+    root.items
+        .push(iws_script_row(IWS_ITEM_REMOVE, "q558script"));
+    let mut child_a = iws_part(
+        Uuid::from_u128(IWS_CHILD_A_UUID),
+        IWS_LINK_A,
+        IWS_CHILD_A_NAME,
+        IWS_CHILD_A_DESC,
+    );
+    child_a
+        .items
+        .push(iws_row(IWS_CARD_A, IWS_NOTECARD, "card"));
+    child_a
+        .items
+        .push(iws_row(IWS_KEEP_A, IWS_NOTECARD, "keep-a"));
+    let mut child_b = iws_part(
+        Uuid::from_u128(IWS_CHILD_B_UUID),
+        IWS_LINK_B,
+        IWS_CHILD_B_NAME,
+        IWS_CHILD_B_DESC,
+    );
+    child_b
+        .items
+        .push(iws_row(IWS_CARD_B, IWS_NOTECARD, "card"));
+    child_b
+        .items
+        .push(iws_row(IWS_KEEP_B, IWS_NOTECARD, "keep-b"));
+    let frame = iws_frame(vec![root, child_a, child_b]);
+    let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_REMOVE, script.source);
+    assert_said("remove section", &section.says, &says);
+    assert_said("remove sink", &section.says, &notes);
+}
