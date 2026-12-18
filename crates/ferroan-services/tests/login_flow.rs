@@ -37,10 +37,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
+use ferroan_services::inventory::FolderBase;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
     GodKillSender, GridUserInfoRow, LLLoginService, LoginFuture, LoginRequest, LoginStores,
-    RegionRow, Session, god_kill, god_kill_body, god_kill_fields, startup,
+    RegionRow, Session, TELEPORT_GODLIKE, TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill,
+    god_kill_body, god_kill_fields, startup,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -151,12 +153,27 @@ struct Store {
     refuses: bool,
     token: AuthToken,
     grid_user: Option<GridUserInfoRow>,
-    region: Option<RegionRow>,
+    regions: RegionAnswers,
     sessions: Vec<Session>,
+    login_agent: bool,
+    inventory_configured: bool,
+    skeleton: Option<Vec<FolderBase>>,
+}
+
+/// The grid stub's answers, as the recording carries them: the regions the
+/// two lookups answer keyed by what the pin asked for, and the three lists the
+/// destination decision walks. A list the recording carries as `null` is the
+/// stub's "never configured", which answers null beside an empty list.
+struct RegionAnswers {
+    by_uuid: BTreeMap<Uuid, RegionRow>,
+    by_name: BTreeMap<String, RegionRow>,
+    defaults: Option<Vec<RegionRow>>,
+    fallback: Option<Vec<RegionRow>>,
+    online: Option<Vec<RegionRow>>,
 }
 
 impl Store {
-    fn from_case(case: &serde_json::Value, server_uri: String) -> Self {
+    fn from_case(case: &serde_json::Value) -> Self {
         let stubs = &case["stubs"];
         let account = &stubs["account"];
         let refuses = account["refuses"].as_bool().unwrap_or(false);
@@ -164,12 +181,21 @@ impl Store {
         let auth = &stubs["auth"];
         let grid_user = &stubs["grid_user"];
         let region = &stubs["region"];
+        let inventory = &stubs["inventory"];
+        // The account's name is the request's: the stub echoes the first and
+        // last the admission passed at 442-448, and the pin's `account.Name`
+        // (the two missing-home warnings at 570-589 and the destination
+        // decision's 742-743) reads it back.
+        let first = text_of(&case["request"], "first_name");
+        let last = text_of(&case["request"], "last_name");
         Self {
             calls: Mutex::new(Vec::new()),
             account: found.then(|| AccountRow {
                 principal_id: uuid_of(account, "principal"),
                 scope_id: uuid_of(account, "scope"),
                 user_level: account["level"].as_i64().unwrap_or_default() as i32,
+                first_name: first,
+                last_name: last,
             }),
             refuses,
             token: AuthToken {
@@ -178,10 +204,7 @@ impl Store {
             },
             // The recording carries `null: true` and nothing else for the one case
             // whose record is null, which is the pin's `guinfo is not null` at 502
-            // and 511, and `null` is the word the region stub's block already uses
-            // for a null answer; every other case answers a row and carries no such
-            // field, so the default is the row and the thirty-six beside it are read
-            // exactly as before.
+            // and 511; every other case answers a row and carries no such field.
             grid_user: if grid_user["null"].as_bool().unwrap_or(false) {
                 None
             } else {
@@ -190,18 +213,51 @@ impl Store {
                     last_region: uuid_of(grid_user, "last_region"),
                     last_position: text_of(grid_user, "last_position"),
                     last_look: text_of(grid_user, "last_look_at"),
+                    home_region: uuid_of(grid_user, "home_region"),
+                    home_position: text_of(grid_user, "home_position"),
+                    home_look: text_of(grid_user, "home_look_at"),
                 })
             },
-            region: match region["answered"].as_bool().unwrap_or(false) {
-                false => None,
-                true if region["null"].as_bool().unwrap_or(false) => None,
-                true => Some(RegionRow { server_uri }),
+            regions: RegionAnswers {
+                by_uuid: region["by_uuid"]
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(region_row)
+                            .map(|row| (row.region_id, row))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                by_name: region["by_name"]
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(region_row)
+                            .map(|row| (row.region_name.clone(), row))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                defaults: region_list(region, "defaults"),
+                fallback: region_list(region, "fallback"),
+                online: region_list(region, "online"),
             },
             sessions: (0..stubs["presence"]["sessions"].as_u64().unwrap_or_default())
                 .map(|_| Session {
                     user_id: "00000000-0000-4000-8000-0000000000aa".to_string(),
                 })
                 .collect(),
+            login_agent: stubs["presence"]["login_agent"].as_bool().unwrap_or(true),
+            inventory_configured: inventory["installed"].as_bool().unwrap_or(true),
+            skeleton: match inventory["skeleton"].as_str().unwrap_or("empty") {
+                "null" => None,
+                "populated" => Some(
+                    inventory["folders"]
+                        .as_array()
+                        .map(|folders| folders.iter().map(folder_row).collect())
+                        .unwrap_or_default(),
+                ),
+                _ => Some(Vec::new()),
+            },
         }
     }
 
@@ -215,6 +271,48 @@ impl Store {
             .unwrap_or_else(|e| e.into_inner())
             .push(line);
     }
+}
+
+/// One region row, as the recording's `RegionRow` renders it: the identity the
+/// lookups key on, the URI the god-kill posts to, and the sizes and location
+/// the clamp (786-787) reads.
+fn region_row(value: &serde_json::Value) -> RegionRow {
+    RegionRow {
+        server_uri: text_of(value, "server_uri"),
+        region_id: uuid_of(value, "region_id"),
+        region_name: text_of(value, "region_name"),
+        region_size_x: number_of(value, "size_x") as i32,
+        region_size_y: number_of(value, "size_y") as i32,
+        region_loc_x: number_of(value, "loc_x") as i32,
+        region_loc_y: number_of(value, "loc_y") as i32,
+    }
+}
+
+/// One of the three lists, `null` for the stub's "never configured".
+fn region_list(region: &serde_json::Value, key: &str) -> Option<Vec<RegionRow>> {
+    region[key]
+        .as_array()
+        .map(|rows| rows.iter().map(region_row).collect())
+}
+
+/// One folder of the populated skeleton, as the recording carries it.
+fn folder_row(value: &serde_json::Value) -> FolderBase {
+    FolderBase {
+        parent_id: uuid_of(value, "parent"),
+        kind: number_of(value, "kind") as i16,
+        version: number_of(value, "version") as u16,
+        name: text_of(value, "name"),
+        owner: uuid_of(value, "owner"),
+        id: uuid_of(value, "id"),
+    }
+}
+
+/// One recorded field the oracle rendered as a number — the sizes, the
+/// locations, the level — which `text_of` would refuse.
+fn number_of(value: &serde_json::Value, key: &str) -> i64 {
+    value[key]
+        .as_i64()
+        .unwrap_or_else(|| panic!("no {key} number in the recording"))
 }
 
 impl LoginStores for Store {
@@ -275,7 +373,11 @@ impl LoginStores for Store {
         region: Uuid,
     ) -> LoginFuture<'_, Result<Option<RegionRow>, Failure>> {
         self.note(format!("IGridService.GetRegionByUUID({scope}, {region})"));
-        Box::pin(std::future::ready(Ok(self.region.clone())))
+        Box::pin(std::future::ready(Ok(self
+            .regions
+            .by_uuid
+            .get(&region)
+            .cloned())))
     }
 
     fn presence_agents(
@@ -293,13 +395,97 @@ impl LoginStores for Store {
     fn presence_logout(&self, session: Uuid) -> LoginFuture<'_, Result<bool, Failure>> {
         // The recording normalises `UUID.Random()`'s session at 367 the same
         // way, because a random id cannot be compared.
-        let spelling = if session.get_version_num() == 4 {
-            "session=<uuid-v4>".to_string()
-        } else {
-            format!("session=<not-v4>{session}")
-        };
-        self.note(format!("IPresenceService.LogoutAgent({spelling})"));
+        self.note(format!(
+            "IPresenceService.LogoutAgent({})",
+            session_spelling(session)
+        ));
         Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn inventory_configured(&self) -> bool {
+        self.inventory_configured
+    }
+
+    fn inventory_skeleton(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<FolderBase>>, Failure>> {
+        self.note(format!(
+            "IInventoryService.GetInventorySkeleton({principal})"
+        ));
+        Box::pin(std::future::ready(Ok(self.skeleton.clone())))
+    }
+
+    fn presence_login_agent(
+        &self,
+        principal: &str,
+        session: Uuid,
+        secure_session: Uuid,
+    ) -> LoginFuture<'_, Result<bool, Failure>> {
+        // 553's call: the principal the account answered, the session 367 made
+        // (normalised, as LogoutAgent's is), and the secure session 489 parsed
+        // from the token, which is reproducible and recorded as it is.
+        self.note(format!(
+            "IPresenceService.LoginAgent(\"{principal}\", {}, {secure_session})",
+            session_spelling(session)
+        ));
+        Box::pin(std::future::ready(Ok(self.login_agent)))
+    }
+
+    fn region_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+    ) -> LoginFuture<'_, Result<Option<RegionRow>, Failure>> {
+        self.note(format!("IGridService.GetRegionByName({scope}, \"{name}\")"));
+        Box::pin(std::future::ready(Ok(self
+            .regions
+            .by_name
+            .get(name)
+            .cloned())))
+    }
+
+    fn default_regions(
+        &self,
+        scope: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>> {
+        self.note(format!("IGridService.GetDefaultRegions({scope})"));
+        Box::pin(std::future::ready(Ok(self.regions.defaults.clone())))
+    }
+
+    fn fallback_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+    ) -> LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>> {
+        self.note(format!(
+            "IGridService.GetFallbackRegions({scope}, {x}, {y})"
+        ));
+        Box::pin(std::future::ready(Ok(self.regions.fallback.clone())))
+    }
+
+    fn online_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+        max_count: i32,
+    ) -> LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>> {
+        self.note(format!(
+            "IGridService.GetOnlineRegions({scope}, {x}, {y}, {max_count})"
+        ));
+        Box::pin(std::future::ready(Ok(self.regions.online.clone())))
+    }
+}
+
+/// The spelling the recording gives a session `UUID.Random()` made (367): a
+/// random id cannot be compared, so its shape is what the rule turns on.
+fn session_spelling(session: Uuid) -> String {
+    if session.get_version_num() == 4 {
+        "session=<uuid-v4>".to_string()
+    } else {
+        format!("session=<not-v4>{session}")
     }
 }
 
@@ -993,7 +1179,6 @@ fn recorded_posts(case: &serde_json::Value) -> usize {
 #[tokio::test]
 async fn the_admission_matches_the_recording() {
     let mut compared = 0;
-    let mut passed = 0;
     for case in cases("admission.json") {
         let id = text_of(&case, "id");
         // SetLevel answers a Hashtable and the console case answers no reply
@@ -1010,24 +1195,22 @@ async fn the_admission_matches_the_recording() {
             .iter()
             .map(|call| call.as_str().expect("a call is a string").to_string())
             .collect();
-        // The pin's own reply, and the call the row does not port.
-        let boundary = recorded
-            .iter()
-            .position(|call| call.starts_with("IInventoryService."));
 
-        // The region's URI is a loopback root the recording masks; Ferroan's
-        // sender is a seam, so the port it is handed is this test's own.
-        let server_uri = "http://127.0.0.1:9/".to_string();
-        let store = Arc::new(Store::from_case(&case, server_uri.clone()));
+        let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
         let service = service_for(&case, store.clone(), sender.clone()).await;
         let admission = service.admit(&request_of(&case)).await;
 
-        // The call sequence, against the recording's prefix.
-        let expected: Vec<String> = match boundary {
-            Some(at) => recorded[..at].iter().map(|call| comparable(call)).collect(),
-            None => recorded.iter().map(|call| comparable(call)).collect(),
-        };
+        // The call sequence, against the whole recording. Q36c moved the
+        // boundary from 522 to the launch at 629, so every case the admission
+        // answers is compared whole: the inventory gate, the skeleton fetch,
+        // the presence login, the home region and the destination call are all
+        // in the recording and all in Ferroan's sequence now. The one case the
+        // admission answers and the pin does not — `godlike-flag`, whose launch
+        // the pin runs and Ferroan's boundary stops before — answers a reply
+        // with no `LLFailedLoginResponse.` prefix and is skipped above; its
+        // flags are compared in `the_godlike_join_reaches_the_launch`.
+        let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
         assert_eq!(
             store.log(),
             expected,
@@ -1047,42 +1230,28 @@ async fn the_admission_matches_the_recording() {
             }
         }
 
-        // The reply.
+        // The reply. The catch at 691–696 is its own variant, not a `Refused`
+        // carrying the same reply: the caller answers `InternalError` through
+        // [`Admission::refusal`] either way, but the two are not the same state
+        // and the recording names which one the pin reached.
         let constructor =
             named_reply(&name).unwrap_or_else(|| panic!("{id}: the recording names no reply"));
-        match boundary {
-            // The pin answered past 522, so the row's admission passed.
-            Some(_) => {
-                assert!(
-                    matches!(admission, Admission::Admitted(_)),
-                    "{id}: the pin answered {name} past 522 and Ferroan refused it inside"
-                );
-                passed += 1;
-            }
-            None => {
-                // The catch at 691–696 is its own variant, not a
-                // `Refused` carrying the same reply: the caller answers
-                // `InternalError` through [`Admission::refusal`] either way,
-                // but the two are not the same state and the recording names
-                // which one the pin reached.
-                if name == "LLFailedLoginResponse.InternalError" {
-                    assert!(
-                        matches!(admission, Admission::InternalError),
-                        "{id}: the pin reached the catch at 691–696 and Ferroan did not"
-                    );
-                } else {
-                    let Admission::Refused(reply) = &admission else {
-                        panic!("{id}: the pin answered {name} and Ferroan did not refuse");
-                    };
-                    assert_eq!(
-                        *reply,
-                        constructor(),
-                        "{id}: the reply is not the one the pin answered"
-                    );
-                }
-                compared += 1;
-            }
+        if name == "LLFailedLoginResponse.InternalError" {
+            assert!(
+                matches!(admission, Admission::InternalError),
+                "{id}: the pin reached the catch at 691–696 and Ferroan did not"
+            );
+        } else {
+            let Admission::Refused(reply) = &admission else {
+                panic!("{id}: the pin answered {name} and Ferroan did not refuse");
+            };
+            assert_eq!(
+                *reply,
+                constructor(),
+                "{id}: the reply is not the one the pin answered"
+            );
         }
+        compared += 1;
 
         // The god-kill's POST. The recording captures what arrived at its
         // loopback listener, so a send the pin could not complete leaves the
@@ -1107,9 +1276,16 @@ async fn the_admission_matches_the_recording() {
         );
         if let Some((url, body)) = posts.first().filter(|_| recorded_posts(&case) > 0) {
             let captured = posted(&case, 0);
+            // Ferroan posts the god-kill to the region's `server_uri` verbatim
+            // (`native.rs` 1250), and the store hands it the URI the recording
+            // carries — the pin's own `ServerURI` with the loopback port already
+            // masked — so the two are the same string and no further masking is
+            // applied. Q36b masked here because its store fed Ferroan a fixed
+            // raw stand-in port instead of the recorded URI; reading the row's
+            // own URI makes the stand-in and its mask unnecessary.
             assert_eq!(
-                mask_port(url),
-                text_of(&captured, "target"),
+                url.as_str(),
+                text_of(&captured, "target").as_str(),
                 "{id}: the god-kill went somewhere else"
             );
             // The recording fixes the body's timestamp, which is the wall
@@ -1139,29 +1315,240 @@ async fn the_admission_matches_the_recording() {
             );
         }
     }
-    // Thirty-seven cases: twenty-nine the admission answers, seven SetLevel and
-    // one console (both in their own tests below), and of the twenty-nine eleven
-    // reach the inventory service the row does not port, leaving eighteen
-    // compared whole. The two of those beyond the fifteen the recording had
-    // before are `braced-token` and `urn-token`, which the pin refuses at 489
-    // because OpenMetaverse's `UUID.TryParse` takes the dashed and the plain
-    // 32-hex forms and not the braced or the `urn:uuid:` ones. The third beyond
-    // them is `live-session-message-key-controls`, whose POST is compared here
-    // and byte for byte in `every_posted_god_kill_body_is_the_pin_s`. The
-    // tenth is `live-session-nil-last-region`, which reaches the inventory
-    // service because 511's `!LastRegionID.IsZero()` fails on a record whose
-    // region is nil and the login goes on past the branch: the pin answered
-    // `InventoryProblem` and made no `LoggedOut` call, and Ferroan admitted.
-    // The eleventh is `live-session-null-grid-user`, which reaches it because
-    // 502's and 511's `guinfo is not null` fails on a record that is not there
-    // and both branches are skipped whole: the pin made four calls and no
-    // fifth — `GetUserAccount`, `Authenticate`, `GetGridUserInfo`, then the
-    // inventory skeleton, with no presence call because the branch's guard
-    // fails before `presence_agents` is reached — answered
-    // `InventoryProblem`, posted no god-kill and made no `LoggedOut` call, and
-    // Ferroan admitted.
-    assert_eq!(compared, 18, "the recording's refusal cases changed count");
-    assert_eq!(passed, 11, "the recording's past-522 cases changed count");
+    // Forty-five cases: thirty-six the admission answers and compares whole,
+    // seven SetLevel and one console (both in their own tests below), and
+    // `godlike-flag`, whose launch the pin runs past the row's boundary at 628
+    // and whose reply is therefore the launch-failure `LLFailedLoginResponse`
+    // with no static name — skipped above and compared in
+    // `the_godlike_join_reaches_the_launch`.
+    //
+    // Q36c moved the boundary from 522 to the launch, so every case the
+    // admission answers is compared whole: the eleven the Q36b recording left
+    // as "past 522" — the empty-skeleton refusals, `live-session-nil-last-region`
+    // and `live-session-null-grid-user`, which reach the gate because 511's and
+    // 502's guards fail on a nil region and a missing record, and
+    // `exception-null-skeleton`, whose null skeleton with `RequireInventory` off
+    // throws on the count at 540 — now answer the reply the pin answered, and
+    // the seven Q36c cases added here (the inventory gate with no service and
+    // with a null skeleton, the presence login's failure, the two start
+    // locations that match no form, the `uri:` `@` path's null destination and
+    // the fabricated grid user) join them.
+    assert_eq!(
+        compared, 36,
+        "the recording's admission cases changed count"
+    );
+}
+
+/// The destination decision, case by case, against `destination.json`.
+///
+/// The decision the launch consumes is not observable through a `Login` reply,
+/// so the oracle drives the pin's own `FindDestination` by reflection and
+/// records the destination, the `where`, the position, the lookAt and the flags
+/// per case. This test feeds Ferroan the same stubs through the same inputs —
+/// the account the admission would have answered, the record (fabricated when
+/// the fetch answered null, as 592-598 does), the home looked up through the
+/// grid stub — and compares [`LLLoginService::find_destination`]'s answer
+/// against the recording, the call sequence included.
+#[tokio::test]
+async fn the_destination_matches_the_recording() {
+    let mut compared = 0;
+    for case in cases("destination.json") {
+        let id = text_of(&case, "id");
+        let store = Arc::new(Store::from_case(&case));
+        let sender = Sender::new(Outcome::Delivered);
+        let service = service_for(&case, store.clone(), sender).await;
+
+        // The inputs the drive built, in the admission's order: the account
+        // (442-448), the record (497-498, fabricated at 592-598 when the fetch
+        // answered null), the scope 464-479 resolves, and the home 564-598
+        // looks up — a recorded call here exactly as the pin's 582 logs it.
+        let account = store
+            .account
+            .clone()
+            .unwrap_or_else(|| panic!("{id}: a destination case answers an account"));
+        let requested = uuid_of(&case["request"], "scope_id");
+        let scope = if requested.is_nil() {
+            account.scope_id
+        } else {
+            requested
+        };
+        let grid_user = store
+            .grid_user
+            .clone()
+            .unwrap_or_else(GridUserInfoRow::fabricated);
+        let mut home = None;
+        if !grid_user.home_region.is_nil() {
+            home = store
+                .region_by_uuid(scope, grid_user.home_region)
+                .await
+                .expect("the store answers the grid service");
+        }
+
+        let start = text_of(&case["request"], "start");
+        let decision = service
+            .find_destination(&account, scope, Some(&grid_user), &start, home.as_ref())
+            .await
+            .expect("the destination decision answers");
+
+        // The calls, against the whole recording.
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        assert_eq!(
+            store.log(),
+            recorded
+                .iter()
+                .map(|call| comparable(call))
+                .collect::<Vec<_>>(),
+            "{id}: the decision did not make the calls the pin made, in its order"
+        );
+
+        // The decision itself.
+        let decision_json = &case["decision"];
+        let expected_destination = match &decision_json["destination"] {
+            serde_json::Value::Null => None,
+            other => Some(region_row(other)),
+        };
+        assert_eq!(
+            decision.destination, expected_destination,
+            "{id}: the destination is not the one the pin chose"
+        );
+        assert!(
+            decision.gatekeeper.is_none(),
+            "{id}: the gatekeeper is null at this pin"
+        );
+        assert!(
+            decision_json["gatekeeper"].is_null(),
+            "{id}: the recording carries a gatekeeper"
+        );
+        assert_eq!(
+            decision.where_,
+            text_of(decision_json, "where"),
+            "{id}: the where is not the one the pin chose"
+        );
+        assert_eq!(
+            (
+                decision.position.x,
+                decision.position.y,
+                decision.position.z
+            ),
+            vector3_of(&text_of(decision_json, "position")),
+            "{id}: the position is not the one the pin chose"
+        );
+        assert_eq!(
+            (decision.look_at.x, decision.look_at.y, decision.look_at.z),
+            vector3_of(&text_of(decision_json, "look_at")),
+            "{id}: the lookAt is not the one the pin chose"
+        );
+        assert_eq!(
+            decision.flags,
+            number_of(decision_json, "flags") as u32,
+            "{id}: the flags are not the ones the pin chose"
+        );
+        compared += 1;
+    }
+    // Fifteen cases: the three the home branch answers, the six the last branch
+    // answers (the region found, the clamp edges, the nil short-circuit, the
+    // unfetchable region, the alternative and the nothing), the four the `uri:`
+    // branch answers, and the two the alternative's fallback-versus-online walk
+    // answers.
+    assert_eq!(
+        compared, 15,
+        "the recording's destination cases changed count"
+    );
+}
+
+/// The Godlike join (627-628), against the one place its product is observable:
+/// the `flags` argument the launch carries to `CreateAgent` (1161). The pin
+/// runs the launch and the recording's `CreateAgent` line carries the joined
+/// flags; Ferroan's boundary stops at the join, so its admission answers
+/// `Admitted` with the same flags in its decision.
+#[tokio::test]
+async fn the_godlike_join_reaches_the_launch() {
+    let case = cases("admission.json")
+        .into_iter()
+        .find(|case| text_of(case, "id") == "godlike-flag")
+        .expect("the admission recording lost its godlike-flag case");
+    let id = text_of(&case, "id");
+    let recorded: Vec<String> = case["calls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|call| call.as_str().expect("a call is a string").to_string())
+        .collect();
+
+    // The pin's own joined flags, off the CreateAgent line.
+    let create_agent = recorded
+        .iter()
+        .find(|call| call.starts_with("ISimulationService.CreateAgent("))
+        .unwrap_or_else(|| panic!("{id}: the godlike case did not reach CreateAgent"));
+    let pinned_flags: u32 = create_agent
+        .split_once("flags=")
+        .unwrap_or_else(|| panic!("{id}: the CreateAgent line carries no flags"))
+        .1
+        .split(',')
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .unwrap_or_else(|error| panic!("{id}: the CreateAgent flags do not parse: {error}"));
+
+    let store = Arc::new(Store::from_case(&case));
+    let sender = Sender::new(Outcome::Delivered);
+    let service = service_for(&case, store.clone(), sender).await;
+    let Admission::Admitted(admitted) = service.admit(&request_of(&case)).await else {
+        panic!("{id}: the godlike admission passes and carries the decision");
+    };
+
+    // The pre-launch calls, against the recording's prefix: Ferroan's boundary
+    // stops at the join, so it makes the account, authentication, record,
+    // skeleton, presence and home-region calls and no simulation call.
+    let boundary = recorded
+        .iter()
+        .position(|call| call.starts_with("ISimulationService."))
+        .unwrap_or_else(|| panic!("{id}: the godlike case made no simulation call"));
+    assert_eq!(
+        store.log(),
+        recorded[..boundary]
+            .iter()
+            .map(|call| comparable(call))
+            .collect::<Vec<_>>(),
+        "{id}: the godlike admission did not make the calls the pin made before the launch"
+    );
+
+    // The flags the join left, against the pin's and against the bits.
+    assert_eq!(
+        admitted.decision.flags, pinned_flags,
+        "{id}: Ferroan's flags are not the ones the pin's launch carried"
+    );
+    assert_eq!(
+        admitted.decision.flags,
+        TELEPORT_VIA_LOGIN | TELEPORT_VIA_HOME | TELEPORT_GODLIKE,
+        "{id}: the level-200 join is ViaLogin | ViaHome | Godlike"
+    );
+}
+
+/// The three components of a recorded vector, as the decision block carries
+/// them: the components and commas of the pin's rendering without its
+/// parentheses, which the stubs block and the decision both use.
+fn vector3_of(text: &str) -> (f32, f32, f32) {
+    let mut parts = text.split(", ");
+    let component = |part: Option<&str>| -> f32 {
+        part.unwrap_or_else(|| panic!("the recorded vector {text:?} has no component"))
+            .parse()
+            .unwrap_or_else(|error: std::num::ParseFloatError| {
+                panic!("the recorded vector {text:?} does not parse: {error}")
+            })
+    };
+    (
+        component(parts.next()),
+        component(parts.next()),
+        component(parts.next()),
+    )
 }
 
 #[test]
@@ -1460,7 +1847,7 @@ async fn set_level_matches_the_recording() {
             .iter()
             .map(|call| call.as_str().expect("a call is a string").to_string())
             .collect();
-        let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
+        let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
         let service = service_for(&case, store.clone(), sender).await;
         let request = request_of(&case);
@@ -1565,7 +1952,7 @@ async fn the_console_commands_match_the_recording() {
         );
     }
 
-    let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
+    let store = Arc::new(Store::from_case(&case));
     let sender = Sender::new(Outcome::Delivered);
     let service = service_for(&case, store, sender).await;
 
@@ -1809,27 +2196,6 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
 }
 
 // The wire helpers.
-
-/// A loopback port replaced by the token the recording uses, so the URI the
-/// sender was handed can be compared with the one the pin was.
-fn mask_port(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    let bytes = url.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index..].starts_with(b"127.0.0.1:") {
-            out.push_str("127.0.0.1:<port>");
-            index += "127.0.0.1:".len();
-            while index < bytes.len() && bytes[index].is_ascii_digit() {
-                index += 1;
-            }
-            continue;
-        }
-        out.push(bytes[index] as char);
-        index += 1;
-    }
-    out
-}
 
 /// The members of an XML-RPC call the pin posted, in the ordinal order the
 /// recording folds them into: `name=tag:value`.

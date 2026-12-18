@@ -234,7 +234,12 @@ impl TerrainWrite {
 }
 
 /// The pin's corner, 0 to 3, as an index; `None` is its `default:`.
-fn corner_index(corner: i32) -> Option<usize> {
+///
+/// The console setters (Q727) reach this too: `EstateManagementCommands.cs`
+/// 106-120 and 220-235 carry the same four cases, and 210-219 adds −1 for all
+/// four, which [`crate::estate_console::ALL_CORNERS`] tests before this is
+/// called.
+pub(crate) fn corner_index(corner: i32) -> Option<usize> {
     usize::try_from(corner).ok().filter(|index| *index < 4)
 }
 
@@ -253,7 +258,7 @@ fn corner_index(corner: i32) -> Option<usize> {
 /// range, so a field of `nan` or `1e400` reaches the property;
 /// `terrain260 heights low_nan` and `high_infinite` are the pin's own answers,
 /// 4000 for each.
-fn terrain_height(value: f64) -> f64 {
+pub(crate) fn terrain_height(value: f64) -> f64 {
     clamp_csharp(value, MIN_TERRAIN, MAX_TERRAIN)
 }
 
