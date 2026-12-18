@@ -81,8 +81,9 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
     REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -91,7 +92,7 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CHECK_ODE,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CAST_RAY, SCENE_CHECK_ODE,
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
@@ -143,9 +144,9 @@ use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
     ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
     POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
-    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
-    parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SessionId,
+    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
+    lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -157,6 +158,7 @@ use crate::animation::{
 use crate::avatars::{
     AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
 };
+use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -1758,6 +1760,18 @@ pub(crate) enum Request {
     EditPermissions {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
+    },
+    /// One estate access delta's frame half (Q617): the alert the pin sends
+    /// at once and the `setaccess` manager list reply, queued on the
+    /// requesting viewer's feed in that order, and the parcel map's estate
+    /// row mirror carrying the changed list. The region decides — the gates,
+    /// the owner drop and the manager list are `StaffGate`'s
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and this
+    /// carries the decision to the viewer and the mirror.
+    EstateAccessDelta {
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+        reply: oneshot::Sender<()>,
     },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
@@ -3997,6 +4011,41 @@ struct Scene {
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
+    /// The cast-refusal log's throttle state, by the session that made the
+    /// call (Q471): the pin's `CountRefusedCastRay` counters
+    /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
+    /// script casting in a loop can force to one line per script per
+    /// `CastRayRefusedLineIntervalMs`. Shared with [`TerrainFrame`] for the
+    /// tests' read side, as `wall_override` is, and bounded by
+    /// [`CAST_REFUSED_LOGS`] (`script.cast-refused-logs`): the pin's counters
+    /// die with their script's API object and the frame's map has no such
+    /// owner, so a past-the-bound session clears the state rather than let
+    /// retired sessions accumulate.
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+}
+
+/// The cast-refusal throttle's retained-entry bound
+/// (`script.cast-refused-logs`): twice the sum of the script thread's two
+/// session bounds (`script.region-held` and `script.rezzed`, 64 each), so
+/// the entries of live sessions always fit and retired ones are cleared
+/// past the bound instead of accumulating.
+const CAST_REFUSED_LOGS: usize = 256;
+
+/// One script's cast-refusal log throttle: the pin's
+/// `m_castRayRefusedLineWritten`, `m_castRayRefusedLineDueOn` and
+/// `m_castRayRefusedSinceLine` (`LSLSystemAPI.cs` 17749-17751 at Pin10),
+/// the pin holding them on its per-script API object and the frame on the
+/// map's session key.
+#[derive(Clone, Copy)]
+struct CastRefusedLog {
+    /// Whether a line has been written for this session yet: the pin's first
+    /// refused cast writes at once, and only a written line's window shuts
+    /// the later ones.
+    written: bool,
+    /// The earliest instant the next line may be written.
+    due_on: Instant,
+    /// The refusals since the line before, counted while the window is shut.
+    since_line: u64,
 }
 
 /// One agent's deferred appearance broadcast and row write
@@ -4431,6 +4480,13 @@ pub struct TerrainFrame {
     /// last published figures and the last frame's scene counts through it
     /// (Q700); the frame holds the lock only for one frame's sums.
     stats: Arc<Mutex<StatsShared>>,
+    /// The cast-refusal throttle's state shared with the frame's
+    /// [`Scene::cast_refused_logs`] (Q471): the handle side exists for the
+    /// tests alone, reading the map the frame thread's handler writes — the
+    /// wiring side of [`Scene::log_cast_refused`], which no recording can
+    /// show because the log is not a script-visible answer.
+    #[cfg(test)]
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
 }
 
 impl TerrainFrame {
@@ -5217,6 +5273,27 @@ impl TerrainFrame {
             invoice,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// One estate access delta's frame half (Q617): the alert and the
+    /// `setaccess` manager list reply queued on the requesting viewer's
+    /// feed, in the pin's order, and the parcel map's estate row mirror
+    /// carrying the changed list. The region has already decided — the
+    /// gates, the owner drop and the manager list are the pin's
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
+    /// reply answers once the frame thread has queued both. The pin's
+    /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
+    /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]
+    /// drops a packet for a viewer that has gone, as the pin's
+    /// `OutPacket` to a closed client does nothing observable.
+    pub fn estate_access_delta(
+        &self,
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAccessDelta { agent, send, reply })?;
         Ok(answer)
     }
 
@@ -8106,6 +8183,22 @@ impl TerrainFrame {
             .clone()
     }
 
+    /// The cast-refusal throttle's state for one session (Q471): the read
+    /// side of [`Scene::log_cast_refused`], as `(written, since_line)`, so
+    /// a test can prove the handler's wiring — a refused cast leaves its
+    /// entry behind and the second refusal is counted into the shut window
+    /// — which no recording shows, the log not being a script-visible
+    /// answer. Tests only.
+    #[cfg(test)]
+    pub(crate) fn cast_refused_state(&self, session: SessionId) -> Option<(bool, u64)> {
+        let logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        logs.get(&session)
+            .map(|entry| (entry.written, entry.since_line))
+    }
+
     /// One part's flag state, read the way the recording's flags lines carry
     /// it (Q531). Tests only: the osVolumeDetect replay drives the script
     /// through the real path and reads the part's flags back through the
@@ -8991,6 +9084,32 @@ fn answer(
                 scene.permission_mode = mode;
             }
             let _ = reply.send(scene.permission_mode);
+        }
+        Request::EstateAccessDelta { agent, send, reply } => {
+            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
+            // the list reply the pin's idle flush sends (886–889): the same
+            // order on the viewer's feed. The mirror takes the changed list,
+            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
+            // new manager; the pin's single live `EstateSettings` needs no
+            // mirror because every read goes through the one object.
+            if let Some(text) = send.alert {
+                scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(list) = send.managers {
+                if let Some(parcels) = &scene.parcels {
+                    parcels.set_managers(list.managers.clone());
+                }
+                for packet in crate::estate::estate_list_packets(
+                    agent,
+                    list.invoice,
+                    scene.region_info.estate.estate_id,
+                    crate::estate::ESTATE_CODE_MANAGERS,
+                    &list.managers,
+                ) {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
+                }
+            }
+            let _ = reply.send(());
         }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
@@ -18889,6 +19008,7 @@ impl Scene {
             SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
+            SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -19252,6 +19372,189 @@ impl Scene {
     /// and this one resolves the first (`docs/found/Q546.md`).
     fn scene_get_pst_wallclock(&self) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
+    }
+
+    /// `llCastRay` (Q471): the pin's body at `LSLSystemAPI.cs`
+    /// 17580-17741 at Pin10 `7dbaf74dd6`, with the refused-cast log at
+    /// 17743-17764. The body's own rules — the short ray, the option walk and
+    /// the count clamp, the filter the engine is asked with, the answer loop
+    /// over the sorted hits — are [`crate::cast_ray`]; this handler owns the
+    /// scene side: the owner, the host's group facts, and the cast on the
+    /// physics worker.
+    ///
+    /// Jolt answers `SupportsRaycastWorldFiltered` true (`JoltScene.cs` 2380
+    /// at Pin9 `41f18f983b`), so the body always takes the filtered five-argument
+    /// path here: the cast runs through
+    /// [`Physics::raycast_world_filtered`], charged to the simulator's budget
+    /// as `BudgetFor` charges it (`JoltScene.cs` 2356-2359), and a refused or
+    /// cut-short cast keeps no hits (`JoltScene.cs` 2283-2284) — the answer
+    /// loop then keeps the count it found, 0, exactly as the pin's does for an
+    /// engine that refused. The pin's `!engineFilters` fallback — the four-argument
+    /// cast and the post-loop type filtering — belongs to an engine that cannot
+    /// filter, and Ferroan casts through no other, so it has no counterpart here.
+    ///
+    /// The pin's null host answers -3: the body dereferences `m_host` for
+    /// `ownPrims` (17651) inside its `try`, the `NullReferenceException` is
+    /// caught, and `CountRefusedCastRay` answers
+    /// `RCERR_CAST_TIME_EXCEEDED` (17735-17740) — after the short-ray, the
+    /// count refusal and the nothing-to-hit filter, which run before any
+    /// dereference and answer [0] and the empty list alike. The worker's
+    /// refusal maps onto the same answer: the pin's catch takes any exception
+    /// the cast throws, and a worker that does not answer is Ferroan's
+    /// exception there. The pin's log line is throttled per script per 60 s
+    /// (17743-17764), and [`Scene::log_cast_refused`] carries the same bound
+    /// here, so a script casting in a loop cannot force one log record per
+    /// call; docs/found/Q471.md records what the bridge still carries no
+    /// counterpart for.
+    fn scene_cast_ray(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
+        let list = |values: Vec<ListValue>| SceneAnswer::Value(SceneValue::List(values));
+        let refused = |reason: String| {
+            self.log_cast_refused(call.session, reason);
+            list(vec![ListValue::Int(cast_ray::RCERR_CAST_TIME_EXCEEDED)])
+        };
+        let Some(start) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vectors is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llCastRay arrived without its start".into());
+        };
+        let Some(end) = call.args.vectors.get(1) else {
+            return SceneAnswer::Failed("llCastRay arrived without its end".into());
+        };
+        let Some(options) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llCastRay arrived without its options".into());
+        };
+        // 17584-17593: the ray's shape, and the short ray's [0] before the
+        // engine is asked.
+        let geo = cast_ray::geometry(*start, *end);
+        if geo.short {
+            return list(vec![ListValue::Int(0)]);
+        }
+        // 17600-17619: the option walk, the clamp and the count refusal. The
+        // refusal's DEBUG_CHANNEL shout and its 15 ms chat sleep have no
+        // counterpart in the bridge (D244, docs/found/Q471.md), and the empty
+        // list is the answer the pin gives after them.
+        let opts = cast_ray::parse_options(options);
+        if opts.invalid_count {
+            return list(Vec::new());
+        }
+        // 17627-17645: the filter, and the nothing-to-hit [0] that never asks
+        // the engine — before any dereference of the host, as the pin's is.
+        let Some(flags) = cast_ray::filter_flags(opts.reject_types, opts.detect_phantom) else {
+            return list(vec![ListValue::Int(0)]);
+        };
+        // The pin's null host: the body reads `m_host.ParentGroup` for
+        // `ownPrims` here (17651), the gone part throws, and the catch answers
+        // -3. A gone local id resolves to no root as a gone UUID resolves to no
+        // local id, and both are the null host.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            // A live part always belongs to a live group; a root that does not
+            // is the shape no pin state produces, and the call dies as the
+            // internal mismatch it is.
+            return SceneAnswer::Failed("llCastRay's host part has no live group".into());
+        };
+        let host = cast_ray::Host {
+            local_id,
+            root_local: root,
+            // `m_host.ParentGroup.PrimCount` (17651): the group's part count,
+            // which the asked count adds one place per own prim.
+            prim_count: parts.len() as i32,
+        };
+        // 17650-17654: the cast. `Math.Min(CastRayMaxHits, count + ownPrims)`
+        // is the asked count, and the direction is the body's
+        // `dir * (1.0f / dist)`, which the worker normalizes as the pin's
+        // `CastAll` normalizes it (JoltScene.cs 2424-2425).
+        let Some(physics) = physics else {
+            return refused("the region has no physics worker".to_string());
+        };
+        let cast = match physics.raycast_world_filtered(
+            *start,
+            geo.unit,
+            geo.dist,
+            cast_ray::engine_count(opts.count, host.prim_count),
+            flags,
+        ) {
+            Ok(cast) => cast,
+            Err(error) => {
+                return refused(format!("the physics worker did not answer: {error}"));
+            }
+        };
+        // 17657-17733: the answer loop over the engine's hits. The consumer id
+        // resolves against the stored scene: a live part answers its own facts,
+        // and an id that is no live part answers the zero key, as the pin's
+        // gone part and gone presence do (17706-17708). Ferroan casts no avatar
+        // body — the character plan has not landed (frame.rs's presence section,
+        // `ScenePresence.Update` 4088-4094's wait) — so the pin's presence leg
+        // has no id here to answer, and docs/found/Q471.md records it.
+        list(cast_ray::collect(&cast.hits, &host, &opts, |id| {
+            let part = self.objects.script_part(id)?;
+            let root = self.objects.root_local(id)?;
+            let root_part = self.objects.script_part(root)?;
+            Some(cast_ray::HitPart {
+                uuid: part.uuid,
+                root_uuid: root_part.uuid,
+                root_local: root,
+                link_num: part.link_num,
+            })
+        }))
+    }
+
+    /// The pin's `CountRefusedCastRay` (`LSLSystemAPI.cs` 17743-17764 at
+    /// Pin10), on the frame's side of the bridge: at most one refused-cast
+    /// log line per script per 60 s — the first refusal writes one at once,
+    /// and the first refusal once the interval has passed writes the next,
+    /// carrying the refusals since the line before — because a script
+    /// casting in a tight loop can be refused thousands of times a second.
+    /// The pin keys the counters on its per-script API object and reads the
+    /// engine clock; the frame keys them on the call's session and reads a
+    /// monotonic instant, the same bound on the same script-controlled
+    /// input. Returns the count the written line carries, and `None` while
+    /// the script's window is shut.
+    fn log_cast_refused(&self, session: SessionId, reason: String) -> Option<u64> {
+        const LINE_INTERVAL: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !logs.contains_key(&session) && logs.len() >= CAST_REFUSED_LOGS {
+            // The bound is on retained state, never on the answer: the clear
+            // lets each already-refusing script write at most one further
+            // line — the pin's own first-refusal line — every clear reports
+            // here, and the cast proceeds as the pin's does.
+            logs.clear();
+            refuse(
+                SCRIPT_CAST_REFUSED_LOGS,
+                Kind::Hard,
+                CAST_REFUSED_LOGS as u64,
+                (CAST_REFUSED_LOGS as u64).saturating_add(1),
+                "cast-refusal log state",
+            );
+        }
+        let entry = logs.entry(session).or_insert(CastRefusedLog {
+            written: false,
+            due_on: now,
+            since_line: 0,
+        });
+        entry.since_line = entry.since_line.saturating_add(1);
+        if entry.written && now < entry.due_on {
+            return None;
+        }
+        let refused = entry.since_line;
+        entry.since_line = 0;
+        entry.written = true;
+        entry.due_on = now + LINE_INTERVAL;
+        log::warn!(
+            "llCastRay refused for script {session:?}; \
+             refused casts since its last warning: {refused}; reason: {reason}"
+        );
+        Some(refused)
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -28823,6 +29126,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
 
@@ -29047,6 +29351,7 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -49174,6 +49479,10 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_)
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
+                // The estate list reply (Q617) falls on the manager's own
+                // delta request, never on an arrival, like the Q616a region
+                // info packet.
+                | AvatarPacket::EstateAccessList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
@@ -49656,6 +49965,150 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Q617's estate access delta through the frame thread: the alert goes
+    /// out at once, the `setaccess` list reply follows it on the same feed —
+    /// the pin's order, the alert at 1208/1219 and the reply the idle flush
+    /// sends at 886–889 — the packet carries the installed estate id and the
+    /// changed list, and the parcel map's mirror takes the list so a later
+    /// parcel edit's `IsEstateManagerOrOwner` read sees the new manager. The
+    /// refusal answers its alert and no list, and the silent drop answers
+    /// nothing at all.
+    #[test]
+    fn the_estate_access_delta_queues_the_alert_then_the_list_and_moves_the_mirror() {
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+        )
+        .unwrap();
+        let agent = Uuid::from_u128(7);
+        let (_, feed, _) = attach(&frame, agent);
+        feed.take_avatar_packets(usize::MAX);
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let invoice = Uuid::from_u128(77);
+        let manager = Uuid::from_u128(2);
+        let added = Uuid::from_u128(10);
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Estate Managers list is full".to_owned()),
+            managers: Some(crate::estate::EstateManagersReply {
+                invoice,
+                managers: vec![manager, added],
+            }),
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let alerts: Vec<&str> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts, vec!["Estate Managers list is full"]);
+        let lists: Vec<&ferroan_protocol::msgs::EstateOwnerMessage> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateAccessList(packet) => Some(&**packet),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists.len(), 1, "one setaccess packet for the changed list");
+        // The alert precedes the list, as the pin's two sends do.
+        let alert_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::Alert(_)))
+            .expect("the alert");
+        let list_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::EstateAccessList(_)))
+            .expect("the list");
+        assert!(alert_at < list_at);
+        let packet = &lists[0];
+        assert_eq!(packet.agent_data.agent_id, agent, "the requester's own id");
+        assert_eq!(
+            packet.agent_data.session_id,
+            Uuid::nil(),
+            "the circuit stamps it"
+        );
+        assert_eq!(packet.method_data.method.as_slice(), b"setaccess\0");
+        assert_eq!(packet.method_data.invoice, invoice);
+        let texts: Vec<&[u8]> = packet
+            .param_list
+            .iter()
+            .map(|block| block.parameter.as_slice())
+            .collect();
+        assert_eq!(texts[0], b"120\0", "the installed estate id");
+        assert_eq!(texts[1], b"8\0", "the managers code");
+        assert_eq!(texts[5], b"2\0", "the count block the code's bit selects");
+        assert_eq!(texts[6], &manager.as_bytes()[..]);
+        assert_eq!(texts[7], &added.as_bytes()[..]);
+        // The mirror took the committed list: the parcel edits' estate-staff
+        // read sees the new manager and not a stranger.
+        let map = frame.parcels().expect("the parcel map");
+        assert!(map.is_estate_staff(added));
+        assert!(map.is_estate_staff(manager));
+        assert!(!map.is_estate_staff(Uuid::from_u128(3)));
+
+        // The refusal: its alert and no list. The frame's own periodic sends
+        // (the stats report, the coarse minimap) share the feed, so the
+        // answer is read by variant, the way `packet_kinds` reads it.
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            managers: None,
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let answers: Vec<&AvatarPacket> = queued
+            .iter()
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+                )
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "the refusal answers its alert alone");
+        assert!(matches!(answers[0], AvatarPacket::Alert(text)
+            if text == "Method EstateAccess Failed, you don't have permissions"));
+        // The mirror is untouched by a refusal.
+        assert!(frame.parcels().expect("the map").is_estate_staff(added));
+
+        // The silent drop: nothing on the feed.
+        frame
+            .estate_access_delta(agent, crate::estate::EstateDeltaSend::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            queued.iter().all(|packet| !matches!(
+                packet,
+                AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+            )),
+            "the silent drop answers nothing"
+        );
     }
 
     /// Q616's write through the real feed: `WriteRegionInfo` moves the
@@ -50787,6 +51240,7 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
