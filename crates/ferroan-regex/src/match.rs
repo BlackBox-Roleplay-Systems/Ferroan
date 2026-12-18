@@ -299,11 +299,15 @@ pub fn prepare_match_with(
 ///
 /// [`is_match_bounded`] and [`is_match_timeout`] give each search its own
 /// 250 ms, which is right for one match. A call that matches one pattern
-/// against many subjects — a linkset key search — wants one deadline for the
-/// whole call, as [`crate::replace_timeout`] gives one to a replacement: a
-/// pattern that backtracks past it stops the call instead of restarting the
-/// clock on every subject. The clock is read before the first search and again
-/// every 1,024 steps inside one.
+/// against many subjects — a linkset key search, a notecard card's line walk —
+/// wants one deadline for the whole call, as [`crate::replace_timeout`] gives
+/// one to a replacement: a pattern that backtracks past it stops the call
+/// instead of restarting the clock on every subject. The enumeration methods
+/// [`MatchClock::match_spans`] and [`MatchClock::match_count`] walk one
+/// subject under the same clock the free [`match_spans`] and [`match_count`]
+/// walk with a deadline per match, and those free functions keep D178's
+/// per-match shape for the script regex calls. The clock is read before the
+/// first search and again every 1,024 steps inside one.
 ///
 /// # Errors
 ///
@@ -342,6 +346,130 @@ impl MatchClock {
             &mut self.inner,
         )?;
         Ok(span.is_some())
+    }
+
+    /// The spans [`match_spans`] enumerates for one subject, under this call's
+    /// one deadline instead of each match's own.
+    ///
+    /// The walk is the same — a search from the previous match's end, one unit
+    /// past an empty match, a stop at the subject's end, and the same
+    /// `CAPTURE_RECORD_LIMIT` record cap reported under the same id — and the
+    /// clock is the difference: every search reads the deadline the clock was
+    /// started with, so a caller walking many subjects on one thread (a
+    /// notecard card's lines, each a subject of one pattern) budgets one call's
+    /// time across them instead of one search's each. A subject that exhausts
+    /// the deadline leaves the next with no time, refused before its search
+    /// starts, as [`MatchClock::is_match`] is for a key list. The pin's own
+    /// per-match shape — the enumeration D178 keeps open for the script regex
+    /// calls — is what [`match_spans`] and [`match_count`] still give, for the
+    /// threads where one slow match is the caller's own.
+    ///
+    /// # Errors
+    ///
+    /// As [`MatchClock::is_match`]'s — [`MatchError::Limit`] when the subject
+    /// passes the bound's `subject_units`, reporting that bound's `subject_id`,
+    /// and [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message`
+    /// once the call's deadline passes — plus
+    /// [`MatchError::Unsupported`] for a balancing group the engine does not
+    /// execute and [`MatchError::Limit`] when the subject holds more matches
+    /// than `CAPTURE_RECORD_LIMIT`. An invalid pattern is the prepared pattern's
+    /// own refusal, raised by [`prepare_match`] before any of this runs.
+    pub fn match_spans(
+        &mut self,
+        prepared: &PreparedMatch,
+        subject: &str,
+    ) -> Result<Vec<(usize, usize)>, MatchError> {
+        let units = encode_subject_capped(subject, self.inner.bound)?;
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut pos = 0usize;
+        // `\G` is the end of the previous match, as in the `captures` walk.
+        let mut anchor = 0usize;
+        let record_cap = u64::from(crate::CAPTURE_RECORD_LIMIT);
+        loop {
+            let Some(hit) = next_span(
+                &prepared.parsed,
+                &units,
+                prepared.slots,
+                pos,
+                anchor,
+                &mut self.inner,
+            )?
+            else {
+                break;
+            };
+            let held = u64::try_from(spans.len()).unwrap_or(u64::MAX);
+            if held >= record_cap {
+                return Err(char_limit(
+                    ferroan_diag::REGEX_CAPTURE_RECORDS,
+                    record_cap,
+                    held.saturating_add(1),
+                    "regex.capture",
+                ));
+            }
+            spans.push((hit.start, hit.end));
+            anchor = hit.end;
+            if hit.end == hit.start {
+                if hit.end >= units.len() {
+                    break;
+                }
+                pos = hit.end.saturating_add(1);
+            } else {
+                pos = hit.end;
+            }
+        }
+        Ok(spans)
+    }
+
+    /// The count [`match_count`] gives for one subject, under this call's one
+    /// deadline instead of each match's own.
+    ///
+    /// The walk is the same — a search from the previous match's end, one unit
+    /// past an empty match, a stop at the subject's end — and carries no record
+    /// bound of its own, as [`match_count`] does not: the count is the answer,
+    /// and a caller that strides a list reads the bound from
+    /// [`MatchClock::match_spans`]' record cap. The clock is the difference,
+    /// for the reason [`MatchClock::match_spans`] gives.
+    ///
+    /// # Errors
+    ///
+    /// As [`MatchClock::is_match`]'s and [`MatchClock::match_spans`]'s, minus
+    /// the record cap: [`MatchError::Limit`] when the subject passes the bound's
+    /// `subject_units`, [`MatchError::Timeout`] once the call's deadline passes,
+    /// and [`MatchError::Unsupported`] for a balancing group.
+    pub fn match_count(
+        &mut self,
+        prepared: &PreparedMatch,
+        subject: &str,
+    ) -> Result<usize, MatchError> {
+        let units = encode_subject_capped(subject, self.inner.bound)?;
+        let mut count = 0usize;
+        let mut pos = 0usize;
+        // `\G` is the end of the previous match, as in the `captures` walk.
+        let mut anchor = 0usize;
+        loop {
+            let Some(hit) = next_span(
+                &prepared.parsed,
+                &units,
+                prepared.slots,
+                pos,
+                anchor,
+                &mut self.inner,
+            )?
+            else {
+                break;
+            };
+            count += 1;
+            anchor = hit.end;
+            if hit.end == hit.start {
+                if hit.end >= units.len() {
+                    break;
+                }
+                pos = hit.end.saturating_add(1);
+            } else {
+                pos = hit.end;
+            }
+        }
+        Ok(count)
     }
 }
 

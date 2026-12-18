@@ -31,7 +31,7 @@
 //! `Regex.Escape`: every metacharacter gains a backslash, and `\n`, `\r`, `\t`
 //! and `\f` their two-character forms. [`prepare_match`] parses a pattern once
 //! and [`MatchClock`] runs many subjects under one deadline, the shape a linkset
-//! key search uses, and [`prepare_match_with`] takes the [`CaseMapping`] the
+//! key search and a notecard card's line walk use, and [`prepare_match_with`] takes the [`CaseMapping`] the
 //! pin's two option sets call for: `RegexOptions.None` for the script regex calls
 //! and `RegexOptions.CultureInvariant` for the linkset pattern methods.
 //! [`replace`] and [`replace_timeout`] share one 250 ms across the whole

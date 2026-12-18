@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferroan_regex::{MatchError, match_count, match_spans};
+use ferroan_regex::{MatchBound, MatchClock, MatchError, match_count, match_spans, prepare_match};
 
 #[test]
 fn every_match_is_reported_with_its_own_span() {
@@ -117,5 +117,83 @@ fn a_subject_past_the_engine_cap_is_refused_with_its_id() {
         // same string.
         Err(MatchError::Limit { id }) => assert_eq!(id, "regex.subject-chars"),
         other => panic!("the subject cap was not reported: {other:?}"),
+    }
+}
+
+#[test]
+fn the_clock_walks_agree_with_the_free_walks() {
+    // `MatchClock::match_spans` and `MatchClock::match_count` run the same
+    // `Regex.Matches` walk under one call's deadline instead of one per match.
+    // Where neither reaches a deadline the two must answer alike — the notecard
+    // reads walk a card under the clock and the frame's replay oracle strides
+    // the free walk, and the two answers must never part company.
+    for (pattern, subject) in [
+        ("a", "aaa"),
+        ("(a|b)+", "abba"),
+        ("\\d+", "a1b22c333"),
+        ("^", "ab\n"),
+        ("", "abc"),
+        ("(x)?y", "yy y"),
+        ("o", "foo bar"),
+        ("(a)(b)", "abab"),
+    ] {
+        let prepared = prepare_match(pattern).unwrap();
+        let mut span_walk = MatchClock::new(MatchBound::DEFAULT);
+        assert_eq!(
+            span_walk.match_spans(&prepared, subject).unwrap(),
+            match_spans(pattern, subject).unwrap(),
+            "{pattern:?} against {subject:?}"
+        );
+        let mut count_walk = MatchClock::new(MatchBound::DEFAULT);
+        assert_eq!(
+            count_walk.match_count(&prepared, subject).unwrap(),
+            match_count(pattern, subject).unwrap(),
+            "{pattern:?} against {subject:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_with_no_time_left_refuses_both_walks() {
+    // A bound whose deadline is the moment it started: the first search is
+    // already late, so both walks refuse before running one step. This is the
+    // deterministic half of the shared deadline; the timing half is
+    // ferroan-scene's walk-timeout test, which needs a real 250 ms bound.
+    // The id is a test-only string no production code reports, so it has no
+    // `docs/LIMITS.md` row, as the other two test bounds in the crate's
+    // unit tests use.
+    const BOUND: MatchBound = MatchBound {
+        id: "test.clock-walk-no-time",
+        millis: 0,
+        route: "test.clock-walk-no-time",
+        subject_units: ferroan_regex::SUBJECT_CHAR_LIMIT,
+        subject_id: "regex.subject-chars",
+        subject_route: "regex.subject",
+    };
+    let prepared = prepare_match("a").unwrap();
+    let mut span_walk = MatchClock::new(BOUND);
+    assert!(matches!(
+        span_walk.match_spans(&prepared, "aaa"),
+        Err(MatchError::Timeout { .. })
+    ));
+    let mut count_walk = MatchClock::new(BOUND);
+    assert!(matches!(
+        count_walk.match_count(&prepared, "aaa"),
+        Err(MatchError::Timeout { .. })
+    ));
+}
+
+#[test]
+fn the_clock_walk_keeps_the_record_cap() {
+    // The span walk stops at `regex.capture-records` under the clock as the
+    // free walk stops: an empty pattern matches at every offset of a subject at
+    // the cap, one more span than the cap holds, and the refusal names the
+    // record id and not the subject's — the subject is at the cap, not past it.
+    let prepared = prepare_match("").unwrap();
+    let mut clock = MatchClock::new(MatchBound::DEFAULT);
+    let subject = "a".repeat(ferroan_regex::SUBJECT_CHAR_LIMIT as usize);
+    match clock.match_spans(&prepared, &subject) {
+        Err(MatchError::Limit { id }) => assert_eq!(id, "regex.capture-records"),
+        other => panic!("the record cap was not reported: {other:?}"),
     }
 }
