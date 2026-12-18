@@ -55,20 +55,28 @@
 // from the cache the way a region's does and not from a proxy. A section with no
 // account, or with no module, records no send for the reason its name gives.
 //
-// The arrangements the recipient rules read are set on the harness's own prim
-// before the rez, because the script's `state_entry` runs inside the rez:
-// `OwnerID` for target 2's recipient and for the send's owner, `GroupID` for the
-// group-owned refusal (`parent.OwnerID == parent.GroupID`, 21587), and
-// `CreatorID` for target 1's creator test (21593). The script item's own
-// `CreatorID` is the other half of that test and the harness does not set it —
-// `TaskInventoryHelpers.AddScript` leaves it at the zero UUID — so the two
-// target-1 sections rez through `RezScriptWithCreator`, which is the harness's
-// `RezScript` with `item.CreatorID = <creator>` between the `AddScript` and the
-// `OnRezScript` it calls, and the match section sets the root's creator to the
-// same non-zero UUID the item carries. Recording the item's creator as a line
-// beside the root's, and requiring it to be the creator the section asked for
-// rather than defaulting a missing lookup to zero, is what makes a change in
-// that default a failure instead of a match that silently stops matching.
+// Every section rezzes into a part of this set's own, built with the ids the
+// pin's rules read pinned on it — `UUID` `SendPrim`, `OwnerID` `SendOwner`,
+// `CreatorID` `SendCreator`, `GroupID` the zero UUID — and arranged by a lambda
+// stating only the difference from those defaults, before the rez, because the
+// script's `state_entry` runs inside it. The harness's own prim is not used: it
+// carries a random UUID and a random owner and creator, and the pin charges every
+// send to `m_host.UUID` and reads `parent.OwnerID`, `parent.GroupID` and
+// `parent.RootPart.CreatorID` off that same part, so a recording taken over it
+// differs between two runs of one set and the tool's own verify reads the
+// difference as a change in the engine. Q369's set builds its own part for the
+// same reason (InstantMessage.cs 292-301). What the arrangement decides is
+// `GroupID` for the group-owned refusal (`parent.OwnerID == parent.GroupID`,
+// 21587) and `CreatorID` for target 1's creator test (21593).
+//
+// The script item's own `CreatorID` is the other half of that test and the
+// harness does not set it — `TaskInventoryHelpers.AddScript` leaves it at the
+// zero UUID — so the two target-1 sections write it between the `AddScript` and
+// the `OnRezScript` `RezScriptOn` calls, and the match section's root carries the
+// same non-zero UUID the item does. Recording the item's creator as a line beside
+// the root's, and requiring it to be the creator the section asked for rather than
+// defaulting a missing lookup to zero, is what makes a change in that default a
+// failure instead of a match that silently stops matching.
 //
 // Each section rezzes on its own asset id from the `…00000000037x` block. The
 // loader's bytecode cache is a file keyed on the asset id under a folder every
@@ -199,6 +207,21 @@ internal static partial class Program
     /// </summary>
     private static readonly UUID SendCreator = new("00000000-0000-4000-8000-000000000384");
 
+    /// <summary>
+    /// The part every section rezzes into, with its name and its position. The
+    /// harness's own prim carries a random UUID and a random owner and creator,
+    /// and the pin charges every send to `m_host.UUID` and reads its recipient
+    /// rules off that same part, so a recording taken over it differs between two
+    /// runs of one set and the tool's own verify reads the difference as a change
+    /// in the engine. This set builds its own part the way Q369's does
+    /// (InstantMessage.cs 292-301) and pins every id the rules read on it.
+    /// </summary>
+    private static readonly UUID SendPrim = new("00000000-0000-4000-8000-000000000380");
+
+    private const string SendPrimName = "SendPrim";
+
+    private static readonly Vector3 SendAt = new(128, 128, 30);
+
     /// <summary>The account's email, which is what the targeted form mails.</summary>
     private const string AccountEmail = "target@example.invalid";
 
@@ -267,47 +290,35 @@ internal static partial class Program
         RunSendSection(yengine, "email-no-module", 0, Asset("372"), withModule: false, accounts: Array.Empty<UUID>(),
             itemCreator: null, arrange: null),
         RunSendSection(yengine, "targeted-2-owner", 1, Asset("373"), withModule: true, accounts: new[] { SendOwner },
-            itemCreator: null, arrange: part => part.OwnerID = SendOwner),
+            itemCreator: null, arrange: null),
+        // The item's creator is `SendCreator` in both, so the match section's root
+        // carries the same and the differs section's carries another.
         RunSendSection(yengine, "targeted-1-creator-match", 2, Asset("374"), withModule: true,
-            accounts: new[] { SendCreator }, itemCreator: SendCreator,
-            arrange: part =>
-            {
-                part.OwnerID = SendOwner;
-                part.CreatorID = SendCreator;
-            }),
+            accounts: new[] { SendCreator }, itemCreator: SendCreator, arrange: null),
         RunSendSection(yengine, "targeted-1-creator-differs", 2, Asset("375"), withModule: true,
             accounts: new[] { SendCreator }, itemCreator: SendCreator,
-            arrange: part =>
-            {
-                part.OwnerID = SendOwner;
-                part.CreatorID = SendOtherCreator;
-            }),
+            arrange: part => part.CreatorID = SendOtherCreator),
         // The pin refuses a group-owned target 2 on `parent.OwnerID ==
         // parent.GroupID` (LSLSystemAPI.cs 21587), so a group-owned part is one
         // whose group id *is* its owner id and not one whose group id differs:
-        // the other sections leave `GroupID` at the zero UUID, which is what a
-        // part no group owns carries, and this one sets it to the owner's.
+        // every other section leaves `GroupID` at the zero UUID the part is built
+        // with, which is what a part no group owns carries, and this one sets it
+        // to the owner's.
         RunSendSection(yengine, "targeted-2-group-owned", 1, Asset("376"), withModule: true,
             accounts: new[] { SendOwner }, itemCreator: null,
-            arrange: part =>
-            {
-                part.OwnerID = SendOwner;
-                part.GroupID = SendOwner;
-            }),
+            arrange: part => part.GroupID = SendOwner),
         RunSendSection(yengine, "targeted-text-over-cap", 3, Asset("377"), withModule: true,
-            accounts: new[] { SendOwner }, itemCreator: null,
-            arrange: part => part.OwnerID = SendOwner),
+            accounts: new[] { SendOwner }, itemCreator: null, arrange: null),
         RunSendSection(yengine, "targeted-no-module", 1, Asset("378"), withModule: false,
-            accounts: new[] { SendOwner }, itemCreator: null,
-            arrange: part => part.OwnerID = SendOwner),
+            accounts: new[] { SendOwner }, itemCreator: null, arrange: null),
         // The four-argument form's type 2 mails the address the caller gave and so
         // reads no recipient rule and no account; types 0 and 1 are the `Stub`'s.
         RunSendSection(yengine, "targeted4-type2", 6, Asset("379"), withModule: true, accounts: Array.Empty<UUID>(),
-            itemCreator: null, arrange: part => part.OwnerID = SendOwner),
+            itemCreator: null, arrange: null),
         RunSendSection(yengine, "targeted4-type0", 4, Asset("37A"), withModule: true, accounts: Array.Empty<UUID>(),
-            itemCreator: null, arrange: part => part.OwnerID = SendOwner),
+            itemCreator: null, arrange: null),
         RunSendSection(yengine, "targeted4-type1", 5, Asset("37B"), withModule: true, accounts: Array.Empty<UUID>(),
-            itemCreator: null, arrange: part => part.OwnerID = SendOwner),
+            itemCreator: null, arrange: null),
     };
 
     /// <summary>
@@ -323,21 +334,27 @@ internal static partial class Program
 
     /// <summary>
     /// The harness's <c>RezScript(source, assetId)</c> (SchedulerHarness.cs
-    /// 298-309) with one line added between the <c>AddScript</c> and the
-    /// <c>OnRezScript</c> it calls: the item's <c>CreatorID</c>, which
-    /// <c>TaskInventoryHelpers.AddScript</c> does not set and which target 1's
-    /// creator test reads at call time. The item id and the asset id are left to
-    /// <c>AddScript</c> as the harness leaves them, and the source is the same, so
-    /// what the section records is the script the harness would have run.
+    /// 298-309), rezzed into a part of this set's own and — when
+    /// <paramref name="creator"/> is given — with the item's <c>CreatorID</c>
+    /// written between the <c>AddScript</c> and the <c>OnRezScript</c> it calls,
+    /// because <c>TaskInventoryHelpers.AddScript</c> does not set it and target 1's
+    /// creator test reads it at call time. The item id is left to
+    /// <c>AddScript</c> and is not recorded; the asset id is the section's own,
+    /// because the loader's bytecode cache is keyed on it.
     /// </summary>
-    private static UUID RezScriptWithCreator(SchedulerHarness h, string source, UUID asset, UUID creator)
+    private static UUID RezScriptOn(
+        SchedulerHarness h,
+        SceneObjectPart part,
+        string source,
+        UUID asset,
+        UUID? creator)
     {
-        var item = TaskInventoryHelpers.AddScript(h.Scene.AssetService, h.Prim, UUID.Random(), asset,
+        var item = TaskInventoryHelpers.AddScript(h.Scene.AssetService, part, UUID.Random(), asset,
             "script1", source);
-        item.CreatorID = creator;
+        if (creator is UUID written) item.CreatorID = written;
         var rez = h.Engine.GetType().GetMethod("OnRezScript", BindingFlags.NonPublic | BindingFlags.Instance);
         Require(rez != null, "the engine no longer carries OnRezScript, so this set cannot write a creator");
-        rez!.Invoke(h.Engine, new object[] { h.Prim.LocalId, item.ItemID, source, 0, false, h.Engine.Name, 0 });
+        rez!.Invoke(h.Engine, new object[] { part.LocalId, item.ItemID, source, 0, false, h.Engine.Name, 0 });
         return item.ItemID;
     }
 
@@ -374,11 +391,13 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// One section: arrange the prim, rez the source on its own asset id, pump
-    /// until the call has parked the script, and record the wake, the sends and
-    /// the lines. <paramref name="itemCreator"/> is null for every section whose
-    /// call reads no creator, and the UUID the item must carry for the two that
-    /// do.
+    /// One section: build the set's own pinned part, arrange it, rez the source
+    /// into it on its own asset id, pump until the call has parked the script, and
+    /// record the wake, the sends and the lines.
+    /// <paramref name="itemCreator"/> is null for every section whose call reads no
+    /// creator, and the UUID the item must carry for the two that do;
+    /// <paramref name="arrange"/> is the difference from the part's pinned
+    /// defaults, and null where there is none.
     /// </summary>
     private static Section RunSendSection(
         bool yengine,
@@ -397,12 +416,24 @@ internal static partial class Program
         // second replaces the first and the section would record 20000 and pass a
         // reading no region produces (Service.cs 484-486's guard).
         RequireAuto(h);
+        SceneObjectPart part = new SceneObjectPart(
+                SendOwner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+            {
+                Name = SendPrimName,
+                UUID = SendPrim,
+                CreatorID = SendCreator,
+                GroupID = UUID.Zero,
+            };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = SendAt;
+        Require(part.AbsolutePosition.X == SendAt.X && part.AbsolutePosition.Y == SendAt.Y
+                && part.AbsolutePosition.Z == SendAt.Z,
+            "the section's part is not at the position it was added at: " + part.AbsolutePosition);
         // The arrangements are set before the rez, because the script's
         // `state_entry` runs inside it.
-        arrange?.Invoke(h.Prim);
-        UUID item = itemCreator is UUID creator
-            ? RezScriptWithCreator(h, SendSources[source].Source, asset, creator)
-            : h.RezScript(SendSources[source].Source, asset);
+        arrange?.Invoke(part);
+        UUID item = RezScriptOn(h, part, SendSources[source].Source, asset, itemCreator);
 
         if (!h.PumpUntil(() => h.RunStateOf(item) == "Sleeping", Cap))
             throw new InvalidOperationException(
@@ -421,9 +452,12 @@ internal static partial class Program
         if (run.Module == null) sent = Array.Empty<Send>();
         else lock (run.Module.Sent) sent = run.Module.Sent.ToArray();
 
-        var part = h.Scene.GetSceneObjectPart(h.Prim.LocalId);
-        Require(part != null, "the scene no longer resolves the script's part");
-        TaskInventoryItem rezzed = h.Prim.Inventory?.GetInventoryItem(item);
+        SceneObjectPart resolved = h.Scene.GetSceneObjectPart(part.LocalId);
+        Require(resolved != null, "the scene no longer resolves the script's part");
+        Require(resolved.UUID == SendPrim,
+            "the scene resolves the part under " + resolved.UUID + ", not the " + SendPrim
+                + " it was added with, so the send would be charged to another key");
+        TaskInventoryItem rezzed = part.Inventory?.GetInventoryItem(item);
         Require(rezzed != null,
             "the " + name + " section's rezzed item " + item + " is not in the prim's inventory, so its creator "
                 + "cannot be read rather than reading as zero");
@@ -447,16 +481,21 @@ internal static partial class Program
         Line(sb, "wake " + wake);
         Line(sb, "state " + state);
         Line(sb, "sends " + sent.Length);
-        Line(sb, "owner " + part!.OwnerID);
-        Line(sb, "root-creator " + part.CreatorID);
+        Line(sb, "owner " + resolved!.OwnerID);
+        Line(sb, "root-creator " + resolved.CreatorID);
         Line(sb, "item-creator " + creatorRead);
-        Line(sb, "group " + part.GroupID);
+        Line(sb, "group " + resolved.GroupID);
         for (int i = 0; i < sent.Length; i++)
+        {
+            Require(sent[i].Object == SendPrim,
+                "the " + name + " section's send " + i + " was asked for " + sent[i].Object
+                    + ", not for the part the pin reads `m_host.UUID` from");
             Line(sb, "send " + i + " object " + sent[i].Object
                 + " owner " + sent[i].Owner
                 + " address " + TextOf(sent[i].Address)
                 + " subject " + TextOf(sent[i].Subject)
                 + " body " + TextOf(sent[i].Body));
+        }
         foreach (string line in lines) Line(sb, "said " + line);
         Line(sb, "debug " + h.SaidOn.Count(entry => entry.Channel == DebugChannel));
         return new Section(h.Engine.Name, sb.ToString());
