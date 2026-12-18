@@ -34,7 +34,7 @@
 //!   the engine is asked with is `min(256, count + ownPrims)`, the script's own
 //!   linkset taking one more place per prim because the answer leaves it out
 //!   (17647-17651);
-//! - the hits come back sorted by depth (17659), the script's own part and
+//! - the hits come back sorted by depth (17662), the script's own part and
 //!   linkset are skipped (17666-17677), and each hit that survives answers its
 //!   key — the part's own, or its root's under `RC_GET_ROOT_KEY` (2) — as a key
 //!   element, the type the pin's `llGetListEntryType` answers for the id's text
@@ -299,7 +299,7 @@ pub(crate) struct HitPart {
 /// avatar body, so an id that is no live part answers the zero key here as the
 /// pin's unresolved id answers it there (17706-17708).
 ///
-/// The sort is the pin's `Sort((a, b) => a.Depth.CompareTo(b.Depth))` (17659).
+/// The sort is the pin's `Sort((a, b) => a.Depth.CompareTo(b.Depth))` (17662).
 /// .NET's list sort is unstable and Rust's is stable, so hits at one depth may
 /// keep their engine order here where the pin's may not; every recorded case
 /// casts at distinct depths, and docs/found/Q471.md records the pair.
