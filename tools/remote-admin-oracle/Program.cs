@@ -1281,6 +1281,18 @@ static class Program
         // hex rule and the refusals around them. Each records the parsed
         // address's `ToString` or the exception's type and message, the
         // message the method's catch writes into the reply's error field.
+        // The scope suffix names an interface no host has (`nosuchif0`):
+        // `IPAddress.Parse` resolves a named scope against the machine's
+        // interfaces, so a resolvable name records the host's own interface
+        // index rather than the pin's answer. The recording host had no
+        // `eth0` and answered `fe80::1`; the queue run reddened `ini.json`
+        // on this one field, and a container whose `eth0` sits at index 2
+        // reproduces the difference exactly, answering `fe80::1%2` (Q689,
+        // the merge-queue run of 2026-12-19). An unresolvable name drops
+        // the scope on every host — the face the port's rule ("%scope
+        // suffix accepted and dropped") reproduces; a numeric scope would
+        // keep its index in `ToString`, diverging from that rule, so none
+        // is recorded.
         var ips = new JsonArray();
         foreach (var text in new[]
                  {
@@ -1291,7 +1303,7 @@ static class Program
                      "306.1.1.1", "256.1.1.1", "127.0.0.256", "1.16777216",
                      "4294967296", "1.2.3.4.5", "1..2", "+1.2.3.4",
                      "127.0.0.5 ", "", "not-an-ip", "1.2.3.4%x",
-                     "::1", "::", "fe80::1%eth0", "::ffff:127.0.0.1",
+                     "::1", "::", "fe80::1%nosuchif0", "::ffff:127.0.0.1",
                      "::ffff:1.2.3.4",
                  })
             ips.Add(IpProbe(text));

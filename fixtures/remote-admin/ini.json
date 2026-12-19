@@ -501,7 +501,7 @@
       "value": "::"
     },
     {
-      "text": "fe80::1%eth0",
+      "text": "fe80::1%nosuchif0",
       "ok": true,
       "value": "fe80::1"
     },
