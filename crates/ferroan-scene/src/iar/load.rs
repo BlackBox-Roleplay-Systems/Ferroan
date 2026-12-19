@@ -1448,6 +1448,99 @@ mod tests {
         );
     }
 
+    /// The two guards of the member's type, in one load: a passing non-object
+    /// member counts as a restore and stores nothing, and the object member
+    /// beside it stores exactly one row. The pin's `LoadAsset` (496–567)
+    /// routes only the `_object.xml` extension through the rewrite
+    /// (531–557), but builds the `AssetBase` and stores it for every type
+    /// that passes the analysis (561–564): the pin stores the other
+    /// twenty-one types' bodies unchanged. This row defers that store — the
+    /// line Q682's review routed to the manager and no row owns — and counts
+    /// the member as a restore instead, on the `!analyzed.object` arm. The
+    /// fixture cannot see the boundary: the two cases whose passing members
+    /// are non-object (`valid-assets-50`, `asset-extensions`) record no
+    /// `part_b`, and the three cases that do record stores carry members that
+    /// never reach the arm — `assets-first`'s is refused under the ordering
+    /// check before the walk analyzes it, and `inventory-after-assets`'s and
+    /// `asset-analysis-failures`'s non-object members fail the analysis
+    /// itself. So the unit test carries both sides. The object member is a
+    /// blank group this test writes rather than a recording: the reader takes
+    /// any `SceneObjectGroup` whose `RootPart` wraps a `SceneObjectPart` that
+    /// parses, and the boundary under test is the arm, not the document — the
+    /// fixture's six storing cases carry the pin's own documents. A row that
+    /// implements the deferred store reddens this test by design; landing it
+    /// is the manager's, with its own evidence.
+    #[test]
+    fn the_passing_non_object_member_counts_and_stores_nothing() {
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
+        let mut notices = Vec::new();
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+            item_xml(user.id).as_bytes(),
+        ));
+        body.extend(member(
+            "assets/44444444-4444-4444-8444-000000000002_texture.tga",
+            b"a body the arm never reads",
+        ));
+        body.extend(member(
+            &object_member_path(),
+            b"<SceneObjectGroup><RootPart><SceneObjectPart></SceneObjectPart></RootPart></SceneObjectGroup>",
+        ));
+        let outcome = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut assets,
+            &mut notices,
+        )
+        .expect("two passing members and one item load");
+        assert!(
+            matches!(outcome, ExecuteOutcome::Completed(count) if count == 1),
+            "{outcome:?}"
+        );
+        let messages: Vec<&str> = notices
+            .iter()
+            .map(|notice| notice.message.as_str())
+            .collect();
+        // The non-object member counts: the summary names both members, so
+        // cutting the guard sends them both through the rewrite and leaves
+        // "1 assets with 1 failures" here instead.
+        assert!(
+            messages
+                .contains(&"[INVENTORY ARCHIVER]: Successfully loaded 2 assets with 0 failures"),
+            "{messages:?}"
+        );
+        // And stores nothing, while the object member beside it stores the
+        // pin's `AssetBase` fields and exactly one row: an arm that stored
+        // the deferred row reddens the length, and one that lost the object
+        // flag reddens the id.
+        assert_eq!(
+            assets.stores.len(),
+            1,
+            "the stores: {:?}",
+            assets
+                .stores
+                .iter()
+                .map(|asset| asset.id.to_string())
+                .collect::<Vec<_>>()
+        );
+        let stored = &assets.stores[0];
+        assert_eq!(
+            stored.id.to_string(),
+            "44444444-4444-4444-8444-000000000001"
+        );
+        assert_eq!(stored.name, STORE_NAME);
+        assert_eq!(stored.type_code, ASSET_TYPE_OBJECT);
+        assert_eq!(stored.creator_id, STORE_CREATOR);
+    }
+
     /// The link charge runs inside the walk: a load whose link text would
     /// carry the retained buffer past `iar.link-bytes` refuses under that id
     /// and reports once, before anything is placed. The counter starts eight
