@@ -176,8 +176,11 @@ fn the_udp_write_stores_the_nine_and_answers_one_detail_packet() {
     );
     assert_eq!(outcome.parcels_cleared, 0);
     // The invoice and the agent reach the packet and nothing else: the write
-    // takes them from the request and the model carries neither.
-    assert_ne!(INVOICE, Uuid::nil());
+    // takes them from the request and the model carries neither. What the
+    // packet itself carries is observed in
+    // `the_udp_write_answers_one_packet_to_the_requester_alone`, which drains
+    // the asker's feed; this test's `detail_packets` is the send's own count,
+    // and `INVOICE` is a constant, so neither asserts the packet here.
 }
 
 /// The word the nine bits make, through the door. `from_parms` is the pin's
@@ -501,4 +504,93 @@ fn field<'a>(row: &'a str, key: &str) -> Option<&'a str> {
             .unwrap_or(part)
             .strip_prefix(&needle)
     })
+}
+/// The one `estateupdateinfo` 2277 sends, observed where it lands: on the
+/// requester's own feed and no other viewer's.
+///
+/// [`EstateFlagWriteOutcome::detail_packets`] counts the send, so on its own it
+/// cannot tell a packet built before the nine were assigned from one built
+/// after, and it cannot tell a packet sent to the region from one sent to the
+/// asker — `Scene::send` (frame.rs 12198-12202) drops the packet when the agent
+/// has no viewer, so an unattached write answers one and sends nothing. The
+/// flags word answers both: 6713 reads `GetEstateFlags` off the estate, and all
+/// nine move it, so a packet built before the assignments carries the other
+/// word and a packet sent elsewhere never reaches this feed.
+#[test]
+fn the_udp_write_answers_one_packet_to_the_requester_alone() {
+    let frame = flag_frame(None);
+    let (_, asker, _) = attach(&frame, AGENT);
+    let (_, other, _) = attach(&frame, OWNER);
+    let before = model(&frame);
+    let flags = EstateFlagWrite {
+        public_access: !before.estate.public_access,
+        tax_free: !before.estate.tax_free,
+        allow_environment_override: !before.estate.allow_environment_override,
+        allow_direct_teleport: !before.estate.allow_direct_teleport,
+        deny_anonymous: !before.estate.deny_anonymous,
+        deny_identified: Some(!before.estate.deny_identified),
+        deny_transacted: Some(!before.estate.deny_transacted),
+        allow_voice: !before.estate.allow_voice,
+        deny_minors: !before.estate.deny_minors,
+    };
+    let outcome = write(&frame, udp(flags));
+    let after = model(&frame);
+
+    assert_eq!(outcome.detail_packets, 1, "2277 sends one packet");
+    let packets: Vec<ferroan_protocol::msgs::EstateOwnerMessage> = asker
+        .take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            crate::avatars::AvatarPacket::EstateOwnerMessage(message) => Some(*message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(packets.len(), 1, "the asker's own feed holds the reply");
+    assert_eq!(
+        packets[0].method_data.method,
+        crate::estate_floater::METHOD_ESTATE_UPDATE_INFO,
+        "the detail packet, and none of the four lists `getinfo` adds (495-499)"
+    );
+    assert_eq!(
+        packets[0].method_data.invoice, INVOICE,
+        "the invoice comes back"
+    );
+    assert!(
+        other
+            .take_avatar_packets(usize::MAX)
+            .iter()
+            .all(|packet| !matches!(packet, crate::avatars::AvatarPacket::EstateOwnerMessage(_))),
+        "2277 sends to the requester alone, not to the region"
+    );
+
+    // 6710-6720 fill the ten parameters and 6713 writes the flags word into
+    // the fourth. `estate_flags` is `GetEstateFlags` and not `GetRegionFlags`,
+    // the two read different objects and set different bits.
+    let word = param_text(&packets[0].param_list[3].parameter);
+    assert_eq!(word, after.estate_flags().to_string());
+    assert_ne!(
+        word,
+        before.estate_flags().to_string(),
+        "the packet is built from the estate the write just stored"
+    );
+}
+
+/// The whole model, so a test can read the estate and the flags word it
+/// computes rather than only the nine.
+fn model(frame: &TerrainFrame) -> crate::region_info::RegionInfoModel {
+    frame
+        .region_info_state()
+        .expect("the frame answers the state")
+        .blocking_wait()
+        .expect("the state resolves")
+        .0
+}
+
+/// A parameter's text with its trailing NUL gone, as 6710-6720 write them.
+fn param_text(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8(bytes[..end].to_vec()).expect("the pin writes ASCII here")
 }
