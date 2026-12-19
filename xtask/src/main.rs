@@ -304,6 +304,18 @@
 //! `verify`. No step names this command, and the module's unit tests over the
 //! comparison's logic are the only part of it any gate runs.
 //!
+//! `llraw generate` and `verify` rebuild the LLRAW oracle at the pin
+//! (P5.18o, Q731). It calls the pinned `LLRAW.LoadStream` and `SaveStream`
+//! over the committed bodies and maps, `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over a real scene, and reads the pin's own lookup table back
+//! through reflection: the arrangement `Array.Sort` leaves it in, and the index
+//! every outcome class of the save's binary search picks. The four files under
+//! `fixtures/llraw/` that are inputs are committed and read in both modes, so
+//! a fixture cannot be regenerated against bytes the run invented. The clone
+//! it builds against has to carry history far enough back for
+//! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
+//! arrange. It does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -317,7 +329,19 @@
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
 //! bounds' refusal test. `profiles cross postgres` runs the same pair against
-//! the pinned PGSQL plugin on the local schema-server container. `groups
+//! the pinned PGSQL plugin on the local schema-server container. `profiles
+//! service-verify` re-records the 61-step `POST /` capture from the pin,
+//! replays it through the Rust service, and compares it with the committed
+//! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
+//! the same for `fixtures/profiles/trust.json`, the seventeen observations the
+//! 61-step capture carries none of: the five caller-state ones — the pin's
+//! answer with an empty JSON-RPC handler table and with the connector a
+//! section that is not enabled builds, and the three bodies that carry the two
+//! caller keys the dispatch places themselves — the six strict-constructor
+//! refusals, the five `new UUID(request["<key>"].AsString())` sites with their
+//! key absent and one with a key whose text is not a UUID, and the six
+//! non-map `params` bodies whose `InvalidCastException` the server's catch
+//! wraps in the whole `-32604` envelope. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own — loaded from
@@ -420,6 +444,7 @@ mod pin3_oracle;
 mod ports;
 mod raw32;
 mod region_report;
+mod region_split;
 mod regionstore;
 mod schema;
 mod sculpt_j2k;
@@ -450,6 +475,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
+       cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
+       cargo xtask frame-split split-region [--list] <startup|circuit_dispatch|scene_call|all>...   (Q795d's move: cut the areas' items out of the region binary's main.rs, cut serve into its stages, widen the moved items to pub(super), rewrite the three child modules and re-cut main.rs's use block and the two source-text tests; re-runnable against an unsplit main.rs -- while the branch is unmerged a merge round is take main's main.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -500,6 +527,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
+       cargo xtask profiles service-verify
+       cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
@@ -507,6 +536,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience connector-kv-generate|connector-kv-verify
        cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask experience caps-generate|caps-verify
+       cargo xtask experience preferences-generate|preferences-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -578,6 +608,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
+       cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -696,6 +727,8 @@ fn main() -> ExitCode {
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
+        ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
+        ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -1117,6 +1150,8 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
+        ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
@@ -1139,6 +1174,20 @@ fn main() -> ExitCode {
             "experience-caps",
             "ExperienceCapsOracle",
             "experience",
+            false,
+        ),
+        ["experience", "preferences-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
+            true,
+        ),
+        ["experience", "preferences-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
             false,
         ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
@@ -1250,6 +1299,8 @@ fn main() -> ExitCode {
         ["terrain-terragen", "verify"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", false)
         }
+        ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
+        ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
