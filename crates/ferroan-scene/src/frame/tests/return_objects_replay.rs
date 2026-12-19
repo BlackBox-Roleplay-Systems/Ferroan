@@ -50,7 +50,7 @@
 //! still answering is "here". The pin reads `IsDeleted ||
 //! GetSceneObjectGroup(uuid) == null` once after the run; Ferroan's return door
 //! removes the group on the calling thread (`enqueue_derez_copies`' deletion
-//! loop, `frame.rs` 24976-25013), so the state is decided before the script's
+//! loop, `frame.rs` 25595-25632), so the state is decided before the script's
 //! last `llSay` lands and is never polled. All ten `gone` and all twenty-two
 //! `here` lines are compared.
 //!
@@ -69,7 +69,8 @@
 //! where the attachment sits beside a returnable box and the count is the only
 //! witness), the per-object parcel refusal's bare `ERR_PARCEL_PERMISSIONS` (the
 //! recording's `mix` block always has something else returnable, so 14861 never
-//! fires there), and the region's hourly return charge. `ReturnThrottle` is not
+//! fires there), the grant's group-owned leg at 14622 (every part the rigs store
+//! is agent-owned, so no block reaches it), and the region's hourly return charge. `ReturnThrottle` is not
 //! reachable from the recording — the harness's `ObjectCapacity` is 15000
 //! (`RegionInfo.cs` 83) and no section comes near it — so the charge is witnessed
 //! at the two levels each can reach and neither can stand in for the other.
@@ -83,7 +84,11 @@
 //! queue refuses the job after the charge was spent. The capacity is the
 //! region's own field, installed through `set_parcel_region` — the door the
 //! region itself uses after its settings load — and the calls go on the frame's
-//! scene-call channel, so each is the production path and not a copy of it.
+//! scene-call channel, so each is the production path and not a copy of it. The
+//! deeded scripted prim is the fourth: it deeds the part to its own owner's key,
+//! 14619's test, and refuses the call with the pin's no-module code, the granter
+//! being the owner's own because an agent's granter answers the same code under
+//! both readings of that test and so witnesses nothing.
 
 use super::*;
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
@@ -940,6 +945,32 @@ fn return_host_part(rig: &ReturnRig) -> ObjectPart {
     part
 }
 
+/// The scripted prim deeded to its own owner's key, the pin's deeded test at
+/// 14619 — `m_host.OwnerID == m_host.GroupID` with both non-nil — and the one
+/// route to `CheckReturnPermission`'s group-owned leg at 14622. Every part the
+/// rigs store is agent-owned, so nothing else here reaches that leg.
+///
+/// The granter is a parameter and not the rig's, because the state that
+/// separates the two readings of 14619 is a granter **equal to the owner's**:
+/// with an agent's granter both readings answer `ERR_RUNTIME_PERMISSIONS`, and
+/// only a grant the owner itself made answers 0 on an agent-owned part — the
+/// recording's `exempt_by_owner_script_owner` — and -4 on a deeded one.
+fn return_deeded_host_part(rig: &ReturnRig, granter: u128) -> ObjectPart {
+    let mut part = return_host_part(rig);
+    part.group_id = part.owner_id;
+    let row = part
+        .items
+        .last_mut()
+        .expect("the rig's scripted prim carries its one running item");
+    assert!(
+        row.perms_mask & PERM_RETURN_OBJECTS != 0,
+        "the rig's scripted prim carries no return grant, so this test would \
+         reach 14614's refusal and not the deeded leg at 14622"
+    );
+    row.perms_granter = Uuid::from_u128(granter);
+    part
+}
+
 /// The three-prim linkset the `mix` block names twice, by its child's key and
 /// by its root's: the parts in link order, root first, as the set links them
 /// before the group enters the scene, and at the middle strip's position.
@@ -968,10 +999,18 @@ fn return_linkset() -> ObjectGroup {
 /// and the managers the rig names installed and every attachment the rig wears
 /// marked on the group side.
 fn return_frame(rig: &ReturnRig) -> TerrainFrame {
+    return_frame_with_host(rig, return_host_part(rig))
+}
+
+/// `return_frame` with the scripted prim swapped for the part a caller names.
+/// The deeded beside-test below wants that one part different and nothing else
+/// in the rig, and a `deeded` field would be a thirteenth literal every rig
+/// here writes to say `false`.
+fn return_frame_with_host(rig: &ReturnRig, host: ObjectPart) -> TerrainFrame {
     let mut groups = vec![ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
-        parts: vec![return_host_part(rig)],
+        parts: vec![host],
     }];
     for box_ in rig.boxes {
         groups.push(ObjectGroup {
@@ -1963,6 +2002,68 @@ fn the_derez_queue_refusing_answers_the_generic_code() {
     );
 }
 
+/// The group-owned leg of `CheckReturnPermission` (14622), which no block of
+/// the recording reaches: every part the rigs store is agent-owned with
+/// `group_id` nil, so 14619's test fails everywhere and the leg the pin answers
+/// through `IsInGroupOwnersRole` — no groups module registered, so `false`,
+/// 14630 — had no witness at all. Two frames off one rig, differing only in who
+/// granted the script.
+///
+/// The first is the state a deeded object is actually in, an agent's granter,
+/// and it answers the pin's code with the pin's whole line and moves nothing.
+/// It witnesses nothing on its own: a walk that stopped testing 14619 would
+/// answer the same code, because an agent's granter is not the owner's. The
+/// second frame's granter **is** the owner's key, which is the state the two
+/// readings part company in — 0 on an agent-owned part, as
+/// `exempt_by_owner_script_owner` records, and -4 on a deeded one — so a Ferroan
+/// that dropped the leg answers `Int(1)` here, having returned the west box.
+#[test]
+fn a_deeded_script_s_grant_answers_the_no_module_code() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let agent = return_frame_with_host(rig, return_deeded_host_part(rig, KEY_TARGET));
+    let agent_seeded = return_seeded(rig, &agent);
+    assert_eq!(
+        return_scene_call(&agent, return_by_id_call(&[KEY_W_BOX])),
+        return_runtime_permissions(),
+        "a deeded script's grant was not refused with the pin's no-module code \
+         (SlConst.cs 91, reached at 14622 through 14729-14732)"
+    );
+    let deeded = return_frame_with_host(rig, return_deeded_host_part(rig, KEY_SCRIPT_OWNER));
+    let seeded = return_seeded(rig, &deeded);
+    assert_eq!(
+        return_scene_call(&deeded, return_by_id_call(&[KEY_W_BOX])),
+        return_runtime_permissions(),
+        "the grant the owner itself made was admitted on a deeded part, so 14619's \
+         test is not being read and the group-owned leg at 14622 is not reached"
+    );
+    for (frame, boxes, which) in [
+        (&agent, &agent_seeded, "the agent's granter"),
+        (&deeded, &seeded, "the owner's own granter"),
+    ] {
+        for box_ in boxes {
+            assert!(
+                frame.objects.local_id_of_uuid(box_.uuid).is_some(),
+                "a refused grant still returned {} under {which}",
+                box_.name
+            );
+        }
+    }
+}
+
+/// The pin's `ReturnObjectsError` for `ERR_RUNTIME_PERMISSIONS` (14729-14732),
+/// the shape the grant's refusal rides at both entries (14747-14748 and
+/// 14826-14827): a `ValueDelayed` carrying the code and the whole shouted line,
+/// `sleep_ms` at zero as this row's other two shouts are.
+fn return_runtime_permissions() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Int(-4),
+        sleep_ms: 0,
+        shout: Some(crate::notecard::script_error_shout(
+            "LSL Runtime Error: No permissions to return objects",
+        )),
+    }
+}
+
 /// `SlConst.OBJECT_RETURN_PARCEL_OWNER` (`SlConst.cs` 169 at Pin10), the scope
 /// the by-owner charge test above names: every parcel the script's owner owns,
 /// which for this rig is the two the two boxes stand on (14771-14776).
@@ -1987,7 +2088,7 @@ fn key_text(tail: u128) -> Vec<u8> {
 /// `defaults()`, both keys true, when the section is absent
 /// (`crates/ferroan-scripting/src/throttles.rs` 64-67) — but Q367's dialog
 /// family books that pause to P4.23's throttle and leaves `sleep_ms` at zero
-/// (`frame.rs` 19606-19614), and this row follows the merged reading rather
+/// (`frame.rs` 19613-19621), and this row follows the merged reading rather
 /// than reopening it. `docs/found/Q456.md` records both halves and the contest.
 fn return_null_item() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
