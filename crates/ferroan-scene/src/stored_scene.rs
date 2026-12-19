@@ -11854,6 +11854,146 @@ mod link_runtime_tests {
         );
     }
 
+    /// The pin's null host figures on the three shapes
+    /// [`StoredScene::linkset_root`] answers [`None`] for: no owner at all, an
+    /// owner the frame holds no part for, and a root the hidden set marks
+    /// removed — the pin's `m_host?.ParentGroup?.LinksetData == null`, whose
+    /// figures the five bodies answer at Pin10: the limit on the available
+    /// call (`llLinksetDataAvailable` 17112-17117), 0 on the count
+    /// (17119-17124), the empty text on the read (17126-17131), EMEMORY for a
+    /// non-empty write against the null group (17174) and NOTFOUND for an
+    /// empty one (17163-17165), and the silent reset (17244-17255). The empty
+    /// name's ENOKEY (17158-17159) runs before any host figure, so it holds on
+    /// the null host too. The hidden root is the deleted part's figure, driven
+    /// the way Q477's object-animation test drives it, and the live figures
+    /// bookending the mark prove the hidden filter — not the resolution —
+    /// answered the nulls: the mark lifted, the child reads its store back,
+    /// and the reset attempts behind the mark touched nothing.
+    #[test]
+    fn a_gone_or_hidden_root_answers_the_pins_null_figures() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        // Live figures first, so the nulls cannot pass for them: the child
+        // writes and the root's entry holds it, the solo its own.
+        assert_eq!(
+            scene.linkset_write(Some(child_id), "alpha", "one").code,
+            LINKSETDATA_OK
+        );
+        assert_eq!(scene.linkset_count_keys(Some(child_id)), 1);
+        assert_eq!(scene.linkset_read(Some(child_id), "alpha"), "one");
+        assert!(scene.linkset_available(Some(child_id)) < linkset_store::LINKSETDATA_MAX);
+        assert_eq!(
+            scene.linkset_write(Some(solo_id), "beta", "two").code,
+            LINKSETDATA_OK
+        );
+
+        // No owner, and an id the frame holds no part for: the same null
+        // figures through all five calls, and nothing posted or changed.
+        for calling in [None, Some(9999)] {
+            assert_eq!(
+                scene.linkset_available(calling),
+                linkset_store::LINKSETDATA_MAX,
+                "available on a null host (17112-17117)"
+            );
+            assert_eq!(
+                scene.linkset_count_keys(calling),
+                0,
+                "count_keys on a null host (17119-17124)"
+            );
+            assert_eq!(
+                scene.linkset_read(calling, "alpha"),
+                "",
+                "read on a null host (17126-17131)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", "one"),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_EMEMORY,
+                    posted: None,
+                },
+                "a non-empty write against a null group (17174)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", ""),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                },
+                "an empty write against a null store (17163-17165)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "", "one").code,
+                LINKSETDATA_ENOKEY,
+                "the empty name answers before any host figure (17158-17159)"
+            );
+            assert_eq!(
+                scene.linkset_reset(calling),
+                None,
+                "the null store's reset posts nothing (17244-17255)"
+            );
+        }
+
+        // The hidden root: the deleted part's figure. Both the root and its
+        // child resolve to the marked root, and both answer the nulls while
+        // the mark stands.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(root_id);
+        for calling in [Some(root_id), Some(child_id)] {
+            assert_eq!(
+                scene.linkset_available(calling),
+                linkset_store::LINKSETDATA_MAX,
+                "available on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_count_keys(calling),
+                0,
+                "count_keys on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_read(calling, "alpha"),
+                "",
+                "read on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", "one"),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_EMEMORY,
+                    posted: None,
+                },
+                "a non-empty write against a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", ""),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                },
+                "an empty write against a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_reset(calling),
+                None,
+                "the hidden root's reset posts nothing"
+            );
+        }
+        // The solo's own group is untouched by the root's mark.
+        assert_eq!(scene.linkset_count_keys(Some(solo_id)), 1);
+        assert_eq!(scene.linkset_read(Some(solo_id), "beta"), "two");
+
+        // The mark lifted, the child reads its store back: the filter, not
+        // the resolution, was what answered the nulls.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&root_id);
+        assert_eq!(scene.linkset_count_keys(Some(child_id)), 1);
+        assert_eq!(scene.linkset_read(Some(child_id), "alpha"), "one");
+        assert!(scene.linkset_available(Some(child_id)) < linkset_store::LINKSETDATA_MAX);
+    }
+
     /// The point byte a seated runtime root carries, and the lift that clears
     /// it. `AttachmentPoint`'s setter writes `IsAttachment` and `Shape.State`
     /// together (`SceneObjectGroup.cs` 453–457), and `attachment_point` reads
