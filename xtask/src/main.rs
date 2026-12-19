@@ -430,6 +430,7 @@ mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
+mod profiles_compare;
 mod raw32;
 mod region_report;
 mod regionstore;

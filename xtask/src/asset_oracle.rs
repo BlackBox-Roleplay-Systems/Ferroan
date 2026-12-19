@@ -89,7 +89,7 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
-const PROFILES_CROSS: PluginCross = PluginCross {
+pub(crate) const PROFILES_CROSS: PluginCross = PluginCross {
     label: "profiles",
     artifacts: ".scratch/profiles-oracle/artifacts",
     project: "tools/profiles-oracle/ProfilesOracle.csproj",
