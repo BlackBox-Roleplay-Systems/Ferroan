@@ -1339,10 +1339,15 @@ fn the_clamp_high_section_clamps_to_the_high_end() {
         section.damage("root-damage"),
         "llSetDamage(250.0) did not clamp to the recorded value"
     );
+    // The ceiling is the pin's own literal, `Math.Clamp(value, 0f, 100f)` at
+    // `LSLSystemAPI.cs` 6712, and not a fresh presence's default health: the
+    // two are different facts that happen to carry the same number, so this
+    // compares the recorded line against 100.0 written out rather than against
+    // the constant the scene's clamp is bound to.
     assert_eq!(
         section.damage("root-damage"),
-        Some(HEALTH_DEFAULT),
-        "the recording's clamp-high value is not the door's own default health"
+        Some(100.0),
+        "the recording's clamp-high value is not the pin's clamp ceiling of 100.0"
     );
 }
 
