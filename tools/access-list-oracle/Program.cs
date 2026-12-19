@@ -411,10 +411,17 @@ static class Program
             SeedFlags: BaseFlags | 512,
             Updates: [new(2, "t1", [new("banned", 0, 2)])]),
 
-        // ---- the experience flags (Q662, P5.4b, stores through this handler) ----
+        // ---- the experience flags (Q662, P5.4b) ----
         // The shared handler masks 8 and 0x10 like any other bit and stores
-        // the rows under the packet's word; no Use bit belongs to them. The
-        // entries' reading is P5.4b's close; the storage is this handler's.
+        // the rows under the packet's word; no Use bit belongs to them
+        // (1145-1148, 1168-1171 test only the access and ban bits). The two
+        // owner cases record the storage; the member cases record the powers
+        // the row names — flag 8 asks LandManageAllowed (536870912, 708-709)
+        // and flag 0x10 asks LandManageBanned (1073741824, 710-711) — one
+        // power per member, so a transposed pair, a dropped bit or a fold
+        // accepting any asked power moves the record. IsGroupMember's
+        // (held & powers) == powers (PermissionsModule.cs 539) makes the
+        // 0x18 pair ask both powers at once.
         new("experience-allow-stores",
             SeedFlags: BaseFlags,
             Actor: "owner",
@@ -423,6 +430,134 @@ static class Program
             SeedFlags: BaseFlags,
             Actor: "owner",
             Updates: [new(0x10, "t1", [new("agentE", 0, 0x10)])]),
+        // The allow entry through the group rule: a member of the
+        // group-owned parcel's group holding LandManageAllowed only stores
+        // under 8, and the parcel's flags stand.
+        new("experience-allow-member-allowed-power",
+            SeedFlags: BaseFlags,
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 536870912,
+            Updates: [new(8, "t1", [new("agentD", 0, 8)])]),
+        // The block bit asks LandManageBanned, which this member does not
+        // hold: refused (716-717), and the seeded access row stands.
+        new("experience-allow-member-block-power",
+            SeedFlags: BaseFlags,
+            Seed: [new("agentA", 0, 1)],
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 1073741824,
+            Updates: [new(8, "t1", [new("agentD", 0, 8)])]),
+        // The mirror: a member holding LandManageBanned only is refused the
+        // allow bit and stores the block entry under 0x10.
+        new("experience-block-member-banned-power",
+            SeedFlags: BaseFlags,
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 1073741824,
+            Updates: [new(0x10, "t1", [new("agentE", 0, 0x10)])]),
+        new("experience-block-member-allowed-power",
+            SeedFlags: BaseFlags,
+            Seed: [new("agentA", 0, 1)],
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 536870912,
+            Updates: [new(0x10, "t1", [new("agentE", 0, 0x10)])]),
+        // A stranger holds no power at all: the allow bit refuses as the
+        // access bit does.
+        new("experience-allow-stranger-refused",
+            SeedFlags: BaseFlags,
+            Seed: [new("agentA", 0, 1)],
+            Actor: "stranger",
+            Updates: [new(8, "t1", [new("agentD", 0, 8)])]),
+        // Flags 0x9 (access and experience allow) ask one power — both bits
+        // map to LandManageAllowed — and store under the masked word 9, which
+        // turns UseAccessList on; the block's own flag (8) never reaches the
+        // row (1157-1162).
+        new("experience-mixed-9-allowed-power",
+            SeedFlags: BaseFlags,
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 536870912,
+            Updates: [new(9, "t1", [new("agentD", 0, 8)])]),
+        // Flags 0x18 ask both powers: a member holding only one is refused
+        // (539's fold), and a member holding both stores under 0x18 with no
+        // Use bit belonging to it.
+        new("experience-mixed-18-allowed-only-refused",
+            SeedFlags: BaseFlags,
+            Seed: [new("agentA", 0, 1)],
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 536870912,
+            Updates: [new(0x18, "t1", [new("agentD", 0, 0x18)])]),
+        new("experience-mixed-18-both-powers-stores",
+            SeedFlags: BaseFlags,
+            GroupOwned: true,
+            GroupId: ParcelGroup.ToString(),
+            OwnerId: ParcelGroup.ToString(),
+            Actor: "stranger",
+            Member: true,
+            Powers: 536870912 | 1073741824,
+            Updates: [new(0x18, "t1", [new("agentD", 0, 0x18)])]),
+        // The lone zero agent on flag 8 (1141-1151): the experience rows go
+        // and the access and ban rows and both Use bits stand — no Use bit
+        // belongs to 8.
+        new("clear-all-experience",
+            SeedFlags: BaseFlags | 512 | 1024,
+            Seed:
+            [
+                new("agentA", 0, 1),
+                new("banned", 0, 2),
+                new("agentD", 0, 8),
+                new("agentE", 0, 0x10),
+            ],
+            Updates: [new(8, "t1", [new("zero", 0, 8)])]),
+        // The first packet of a flag-8 transaction clears the rows whose
+        // stored flags touch 8 (1132-1139) and keeps the rest: the access
+        // row, the block row, and the mixed-word row stored under 9 — 9 & 8
+        // is 8, so the mask test takes it and an equality test would not.
+        new("experience-transaction-clear-masks",
+            SeedFlags: BaseFlags,
+            Seed:
+            [
+                new("agentA", 0, 1),
+                new("agentD", 0, 8),
+                new("agentF", 0, 9),
+                new("agentE", 0, 0x10),
+            ],
+            Updates: [new(8, "t1", [new("agentB", 0, 8), new("agentC", 0, 8)])]),
+        // What the viewer sees of the stored experience rows: the pin buckets
+        // 8 and 0x10 into the allowed and blocked lists (1091-1094) and sends
+        // neither, so the reply carries only the access and ban buckets. The
+        // experience rows never expire, so their absence is the bucket test's,
+        // not 1085's.
+        new("experience-rows-not-sent",
+            Seed:
+            [
+                new("agentA", null, 1),
+                new("banned", null, 2),
+                new("agentD", null, 8),
+                new("agentE", null, 0x10),
+            ],
+            Request: new()),
     ];
 
     /// <summary>
