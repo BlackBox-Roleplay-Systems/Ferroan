@@ -2112,14 +2112,29 @@ impl Doc {
     fn attribute(&mut self, key: &str, value: &str) -> Result<(), Failure> {
         let len = key.len() + attr_escaped_len(value) + 4;
         self.charge(len)?;
-        let mut attr = String::with_capacity(len);
+        self.attribute_charged(key, value, len);
+        Ok(())
+    }
+
+    /// ` key="value"` for a length a preceding [`Doc::charge`] already
+    /// accounted for: the globals-signature call site counts the attribute's
+    /// length before it builds the signature string itself. `charged` must be
+    /// the attribute's exact length; the assertion recomputes it from the
+    /// value, so a drifted count fails a debug build here rather than
+    /// mis-charging the document.
+    fn attribute_charged(&mut self, key: &str, value: &str, charged: usize) {
+        debug_assert_eq!(
+            charged,
+            key.len() + attr_escaped_len(value) + 4,
+            "the charge must be the attribute's exact length"
+        );
+        let mut attr = String::with_capacity(charged);
         attr.push(' ');
         attr.push_str(key);
         attr.push_str("=\"");
         escape_attr(value, &mut attr);
         attr.push('"');
-        self.push_charged(&attr, len);
-        Ok(())
+        self.push_charged(&attr, charged);
     }
 
     /// ` />`, the empty element's closing, `XmlDocument`'s own shape
@@ -2305,6 +2320,59 @@ fn build_globals_signature(sizes: &[i32; 11], globals: &[Global]) -> String {
         }
     }
     out
+}
+
+/// The exact length [`build_globals_signature`]'s output has as an attribute
+/// value, counted in a pass that allocates nothing — the relation
+/// [`attr_escaped_len`] has to [`escape_attr`] — so the call site charges the
+/// attribute before it builds the signature. The entry check has refused a
+/// type name outside the eleven arrays, so the distinct group names are a
+/// subset of [`GlobalArray::ALL`]'s names and every declaration lands in
+/// exactly one group; the group order does not move the total, each group's
+/// own bytes being the same wherever it sits. The digits and separators count
+/// as [`build_globals_signature`] writes them and the names count through
+/// [`attr_escaped_len`], exactly as the attribute escapes them.
+/// `the_signature_count_mirrors_the_build` proves the count against the
+/// build.
+fn globals_signature_attr_len(sizes: &[i32; 11], globals: &[Global]) -> usize {
+    // The space, the key, `="` and the closing quote.
+    let mut len = "GlobalsSignature".len() + 4;
+    // `sz=` the eleven sizes with their commas.
+    len += "sz=".len()
+        + sizes.len().saturating_sub(1)
+        + sizes.iter().copied().map(decimal_len).sum::<usize>();
+    // One group per declared type name: `;name:` and its slots as
+    // `index=name` pairs with their commas.
+    for array in GlobalArray::ALL {
+        let name = array.type_name();
+        let mut slots = 0usize;
+        let mut slot_bytes = 0usize;
+        for global in globals.iter().filter(|g| g.type_name == name) {
+            slot_bytes += usize::from(slots > 0)
+                + decimal_len(global.index)
+                + 1
+                + attr_escaped_len(&global.name);
+            slots += 1;
+        }
+        if slots > 0 {
+            len += 1 + attr_escaped_len(name) + 1 + slot_bytes;
+        }
+    }
+    len
+}
+
+/// The decimal digits `i32::to_string` writes for one value, the sign
+/// included — counted, not built.
+fn decimal_len(value: i32) -> usize {
+    let mut digits = usize::from(value < 0);
+    let mut magnitude = value.unsigned_abs();
+    let mut width = 1;
+    while magnitude >= 10 {
+        magnitude /= 10;
+        width += 1;
+    }
+    digits += width;
+    digits
 }
 
 /// The `MigrateOutEventHandler` stream (`XMRInstCapture.cs` 225-232) around
@@ -2564,10 +2632,14 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
     doc.attribute("SourceHash", state.source_hash)?;
     doc.attribute("StateSchemaVersion", &STATE_SCHEMA_VERSION.to_string())?;
     doc.attribute("MigrationVersion", &MIGRATION_VERSION.to_string())?;
-    doc.attribute(
-        "GlobalsSignature",
-        &build_globals_signature(&state.globals_sizes, state.globals),
-    )?;
+    // The signature's exact attribute length is counted before the string is
+    // built, the way every text is charged before its escaped copy: a
+    // signature past the remaining bound refuses with nothing of it
+    // allocated, and the build runs only under a charge that covers it.
+    let signature_len = globals_signature_attr_len(&state.globals_sizes, state.globals);
+    doc.charge(signature_len)?;
+    let signature = build_globals_signature(&state.globals_sizes, state.globals);
+    doc.attribute_charged("GlobalsSignature", &signature, signature_len);
     doc.attribute("ApiFingerprint", API_FINGERPRINT)?;
     doc.open_children()?;
 
@@ -2617,14 +2689,26 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
         for event in state.queue {
             doc.open("Event")?;
             doc.attribute("Name", event.name)?;
-            doc.open_children()?;
-            for param in event.params {
-                write_value(&mut doc, "param", param, 1, &patterns)?;
+            if event.params.is_empty() && event.detect.is_empty() {
+                // The pin appends no child for empty params and empty
+                // detects — `AppendXMLObjectArray` and
+                // `AppendXMLDetectArray` loop over nothing
+                // (`XMRInstCapture.cs` 158-171) — and `OuterXml` answers the
+                // self-closing form for every childless element, the shape
+                // the recording's own `<Plugins />` proves. A queued
+                // paramless event, a `timer` with nothing behind it, is this
+                // shape at the pin.
+                doc.close_empty()?;
+            } else {
+                doc.open_children()?;
+                for param in event.params {
+                    write_value(&mut doc, "param", param, 1, &patterns)?;
+                }
+                for record in event.detect {
+                    write_detect(&mut doc, record, &patterns)?;
+                }
+                doc.close("Event")?;
             }
-            for record in event.detect {
-                write_detect(&mut doc, record, &patterns)?;
-            }
-            doc.close("Event")?;
         }
         doc.close("EventQueue")?;
     }
@@ -3986,8 +4070,8 @@ mod write_tests {
         STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
         STATE_QUEUE_EVENTS, STATE_VALUES, StatePermissions, StateValue, WriteEvent, XmlState,
         attr_escaped_len, build_globals_signature, decode, escape_attr, escape_text, escaped_len,
-        parse, parse_i64, render_with, rotation_text, value_text, vector_text, write_detect,
-        write_migrate_out_blob, write_xml_state,
+        globals_signature_attr_len, load_snapshot, parse, parse_i64, render_with, rotation_text,
+        value_text, vector_text, write_detect, write_migrate_out_blob, write_xml_state,
     };
     use crate::codec::{MIGRATE_STRING, Value as CodecValue};
     use base64::Engine as _;
@@ -4509,6 +4593,144 @@ mod write_tests {
         }
     }
 
+    /// The signature count mirrors the build: for every case, the counted
+    /// attribute length equals the built attribute's exact length — the key,
+    /// the escaped signature and the two quotes. The cases carry the queued
+    /// capture's own declarations (the integration test parses that
+    /// attribute from the fixture and compares the whole document), all
+    /// eleven types with several slots each, shuffled arrival, the sizes and
+    /// indices at both `i32` extremes, and a name whose characters the
+    /// attribute escapes.
+    #[test]
+    fn the_signature_count_mirrors_the_build() {
+        let cases: Vec<([i32; 11], Vec<Global>)> = vec![
+            ([0; 11], vec![]),
+            (
+                [0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0],
+                vec![
+                    Global {
+                        name: "gRate".to_owned(),
+                        type_name: "iarFloats".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gCount".to_owned(),
+                        type_name: "iarIntegers".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gLabel".to_owned(),
+                        type_name: "iarStrings".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gOffset".to_owned(),
+                        type_name: "iarVectors".to_owned(),
+                        index: 0,
+                    },
+                ],
+            ),
+            (
+                // The same declarations in shuffled arrival: the build sorts
+                // the groups, the count does not care, and the totals agree.
+                [0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0],
+                vec![
+                    Global {
+                        name: "gOffset".to_owned(),
+                        type_name: "iarVectors".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gLabel".to_owned(),
+                        type_name: "iarStrings".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gRate".to_owned(),
+                        type_name: "iarFloats".to_owned(),
+                        index: 0,
+                    },
+                    Global {
+                        name: "gCount".to_owned(),
+                        type_name: "iarIntegers".to_owned(),
+                        index: 0,
+                    },
+                ],
+            ),
+            (
+                // Every one of the eleven types, three slots each, the sizes
+                // and one index at both extremes.
+                [i32::MIN, i32::MAX, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+                GlobalArray::ALL
+                    .iter()
+                    .flat_map(|array| {
+                        let name = array.type_name();
+                        [0, 1, i32::MAX].map(move |index| Global {
+                            name: format!("{name}-{index}"),
+                            type_name: name.to_owned(),
+                            index,
+                        })
+                    })
+                    .collect(),
+            ),
+            (
+                // A name whose characters the attribute escapes: the count
+                // charges the escaped form the way the attribute writes it.
+                [0; 11],
+                vec![Global {
+                    name: "g&<>\u{1}Label".to_owned(),
+                    type_name: "iarArrays".to_owned(),
+                    index: 0,
+                }],
+            ),
+        ];
+        for (sizes, globals) in cases {
+            let built = build_globals_signature(&sizes, &globals);
+            assert_eq!(
+                globals_signature_attr_len(&sizes, &globals),
+                "GlobalsSignature".len() + attr_escaped_len(&built) + 4,
+                "the count of {built:?}"
+            );
+        }
+    }
+
+    /// A queued event with no params and no detects — a paramless `timer`,
+    /// which the pin queues — writes the self-closing `<Event Name="timer" />`,
+    /// the childless shape `OuterXml` answers (`XMRInstCapture.cs` 158-171
+    /// appends no child to it), and the reader parses back as the one event
+    /// with neither a param nor a detect.
+    #[test]
+    fn a_childless_event_writes_the_self_closing_element() {
+        let queue = [WriteEvent {
+            name: "timer",
+            params: &[],
+            detect: &[],
+        }];
+        let state = XmlState {
+            queue: &queue,
+            ..minimal()
+        };
+        let written = write_xml_state(&state).expect("the write refused");
+        assert!(
+            written.contains("<Event Name=\"timer\" />"),
+            "the childless event is not the self-closing shape: {written}"
+        );
+        assert!(
+            !written.contains("<Event Name=\"timer\"></Event>"),
+            "the childless event kept the paired form"
+        );
+        let loaded = load_snapshot(state.item, written.as_bytes())
+            .unwrap_or_else(|failure| panic!("the written document does not load: {failure:?}"));
+        assert_eq!(
+            loaded.document.queue.len(),
+            1,
+            "the event did not parse back"
+        );
+        assert_eq!(loaded.document.queue[0].name, "timer");
+        assert!(loaded.document.queue[0].params.is_empty());
+        assert!(loaded.document.queue[0].detect.is_empty());
+    }
+
     /// `BuildGlobalsSignature` (XMRInstMain.cs 250-298) against the two
     /// captures' own attributes and the ordering rules: type names in
     /// ordinal order, slots in ascending index order, whatever order the
@@ -4942,8 +5164,11 @@ mod write_tests {
             ..minimal()
         };
         let doc = write_xml_state(&state).unwrap();
+        // The event carries no params and no detects, so the pin appends no
+        // child and `OuterXml` self-closes the element (XMRInstCapture.cs
+        // 158-171); the escaped name still proves the attribute table.
         assert!(
-            doc.contains(r#"<Event Name="a&quot;b&amp;c&lt;d">"#),
+            doc.contains(r#"<Event Name="a&quot;b&amp;c&lt;d" />"#),
             "the event name is not escaped by the attribute table"
         );
     }
