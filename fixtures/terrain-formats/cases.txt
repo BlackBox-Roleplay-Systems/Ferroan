@@ -1,0 +1,176 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+ladder-values 0:-1:-100:0.0078125:0.25:0.5:1:63.5:64:100:127.5:128:200:255:300.5:508:508.0078:511:1000:0.3
+map ladder 256 256 4dc0b5ae0d4573d6f587eb4dc5974bbb94f486a25ceb194f38bbb198f088459b
+low-ladder-values 3:17:33:50:64:81:98:115:132:149:166:183:200:217:234:251:5:10:15:250
+map low 256 256 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238
+table rows 12
+table .r32 type RAW32 extension .r32 supported-height 4096 tile-save false extended-tile-save false tostring RAW32
+table .f32 type RAW32 extension .r32 supported-height 4096 tile-save false extended-tile-save false tostring RAW32
+table .ter type Terragen extension .ter supported-height 4096 tile-save false extended-tile-save false tostring Terragen
+table .raw type LLRAW extension .raw supported-height 4096 tile-save false extended-tile-save false tostring LL/SL RAW
+table .jpg type JPEG extension .jpg supported-height 256 tile-save true extended-tile-save false tostring JPEG
+table .jpeg type JPEG extension .jpg supported-height 256 tile-save true extended-tile-save false tostring JPEG
+table .bmp type BMP extension .gsd supported-height 256 tile-save false extended-tile-save false tostring BMP
+table .png type PNG extension .gsd supported-height 256 tile-save true extended-tile-save false tostring PNG
+table .gif type GIF extension .gsd supported-height 256 tile-save false extended-tile-save false tostring GIF
+table .tif type TIFF extension .gsd supported-height 256 tile-save false extended-tile-save false tostring TIFF
+table .tiff type TIFF extension .gsd supported-height 256 tile-save false extended-tile-save false tostring TIFF
+table .gsd type GenericSystemDrawing extension .gsd supported-height 256 tile-save false extended-tile-save false tostring SYS.DRAWING
+table alias .f32 same-instance .r32 false
+table alias .jpeg same-instance .jpg false
+table alias .tiff same-instance .tif true
+body r32 262144 4dc0b5ae0d4573d6f587eb4dc5974bbb94f486a25ceb194f38bbb198f088459b
+body ter 131140 cc09e537e17734835a9949e680249ac334a68292d477d459dc4688bb33dc6087
+body raw 851968 65f47aea778d8c913b6321644dec366096472d2d2babf1cdb74871bf15d31069
+body png 1663 1009f932fdf058d62dde1dbeecaf1abd1056a660f979f34ec27d226f3c40201d
+body bmp 822 db1716d77e45ffcd8e7ed21d0a31823aebad9db3db0f94e3b0b957a73bad679a
+load r32 channel 256x256 4dc0b5ae0d4573d6f587eb4dc5974bbb94f486a25ceb194f38bbb198f088459b cells (0,0)=0 (3,12)=63.5 (7,3)=255 (15,0)=508 (15,15)=0.5 (16,0)=508.0078 (0,16)=200 (16,16)=64 (21,7)=508 (128,64)=508.0078 (255,0)=508 (255,255)=0.5
+load ter channel 256x256 b1f41f6828bf5ca16d0b8cef28a163c95b998a7ac8c7d720e012631c92711813 cells (0,0)=0.0030517578 (3,12)=63.49945 (7,3)=254.99573 (15,0)=508.0078 (15,15)=0.5065918 (16,0)=508.0078 (0,16)=199.99237 (16,16)=64.00299 (21,7)=508.0078 (128,64)=508.0078 (255,0)=508.0078 (255,255)=0.5065918
+load raw channel 256x256 cfeb6e7c0db10e051933a6c851f5dbdc9f2e9f20fad7dfd7850289e4278ac7df cells (0,0)=0 (3,12)=63.5 (7,3)=255 (15,0)=506.01562 (15,15)=0.5 (16,0)=508.0078 (0,16)=200 (16,16)=64 (21,7)=506.01562 (128,64)=508.0078 (255,0)=506.01562 (255,255)=0.5
+load png channel 256x256 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d cells (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+load bmp channel 16x16 d51e7ea4dc8e55833e7de1c20ebe748e7cfd48fd9631e40dd83414b153feb5f1 cells (0,0)=112.94118 (3,12)=24.094118 (7,3)=93.86667 (15,0)=120.4706 (15,15)=7.5294123 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+load jpg NotImplementedException: The method or operation is not implemented.
+module load .r32 loaded
+module channel after .r32 load 4dc0b5ae0d4573d6f587eb4dc5974bbb94f486a25ceb194f38bbb198f088459b
+module cells after .r32 load (0,0)=0 (3,12)=63.5 (7,3)=255 (15,0)=508 (15,15)=0.5 (16,0)=508.0078 (0,16)=200 (16,16)=64 (21,7)=508 (128,64)=508.0078 (255,0)=508 (255,255)=0.5
+module load .f32 loaded
+module channel after .f32 load 4dc0b5ae0d4573d6f587eb4dc5974bbb94f486a25ceb194f38bbb198f088459b
+module cells after .f32 load (0,0)=0 (3,12)=63.5 (7,3)=255 (15,0)=508 (15,15)=0.5 (16,0)=508.0078 (0,16)=200 (16,16)=64 (21,7)=508 (128,64)=508.0078 (255,0)=508 (255,255)=0.5
+module load .ter loaded
+module channel after .ter load b1f41f6828bf5ca16d0b8cef28a163c95b998a7ac8c7d720e012631c92711813
+module cells after .ter load (0,0)=0.0030517578 (3,12)=63.49945 (7,3)=254.99573 (15,0)=508.0078 (15,15)=0.5065918 (16,0)=508.0078 (0,16)=199.99237 (16,16)=64.00299 (21,7)=508.0078 (128,64)=508.0078 (255,0)=508.0078 (255,255)=0.5065918
+module load .raw loaded
+module channel after .raw load cfeb6e7c0db10e051933a6c851f5dbdc9f2e9f20fad7dfd7850289e4278ac7df
+module cells after .raw load (0,0)=0 (3,12)=63.5 (7,3)=255 (15,0)=506.01562 (15,15)=0.5 (16,0)=508.0078 (0,16)=200 (16,16)=64 (21,7)=506.01562 (128,64)=508.0078 (255,0)=506.01562 (255,255)=0.5
+module load .jpg TerrainException: unable to load heightmap: parser JPEG does not support loading
+module channel after .jpg load 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90
+module cells after .jpg load (0,0)=0 (3,12)=0 (7,3)=0 (15,0)=0 (15,15)=0 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+module load .jpeg TerrainException: unable to load heightmap: parser JPEG does not support loading
+module channel after .jpeg load 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90
+module cells after .jpeg load (0,0)=0 (3,12)=0 (7,3)=0 (15,0)=0 (15,15)=0 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+module load .bmp loaded
+module channel after .bmp load 1ddb1a630b239631693d5aa0dff96066248dc135f6bd3a5fbcb9ab23ba10f866
+module cells after .bmp load (0,0)=112.94118 (3,12)=24.094118 (7,3)=93.86667 (15,0)=120.4706 (15,15)=7.5294123 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+module load .png loaded
+module channel after .png load 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d
+module cells after .png load (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+module load .gif loaded
+module channel after .gif load 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d
+module cells after .gif load (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+module load .tif loaded
+module channel after .tif load 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d
+module cells after .tif load (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+module load .tiff loaded
+module channel after .tiff load 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d
+module cells after .tiff load (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+module load .gsd loaded
+module channel after .gsd load 3b8bf11b97c9e2d7b667f4bbc2f02b2eab357aebcaaf3d488427fa1f7014476d
+module cells after .gsd load (0,0)=0 (3,12)=63.24706 (7,3)=128 (15,0)=128 (15,15)=0 (16,0)=128 (0,16)=128 (16,16)=64.250984 (21,7)=128 (128,64)=128 (255,0)=128 (255,255)=0
+module load .xyz TerrainException: unable to load heightmap from file terrain.xyz: no loader available for that format
+module channel after .xyz load 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90
+module cells after .xyz load (0,0)=0 (3,12)=0 (7,3)=0 (15,0)=0 (15,15)=0 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+module load .TER TerrainException: unable to load heightmap from file terrain.TER: no loader available for that format
+module channel after .TER load 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90
+module cells after .TER load (0,0)=0 (3,12)=0 (7,3)=0 (15,0)=0 (15,15)=0 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+module load terrain TerrainException: unable to load heightmap from file terrain: no loader available for that format
+module channel after terrain load 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90
+module cells after terrain load (0,0)=0 (3,12)=0 (7,3)=0 (15,0)=0 (15,15)=0 (16,0)=0 (0,16)=0 (16,16)=0 (21,7)=0 (128,64)=0 (255,0)=0 (255,255)=0
+merge scene fill 21
+merge scene channel before fcdd41fbadfe6a69d9687b3777692c2de82c831856fa8bcef978c3c17b0117fa
+merge scene max-height 22
+merge case disp16x8 disp 16 8 0 rot 0 rotdisp 0 0
+module load disp16x8 loaded
+module channel after disp16x8 load 1f5e0777689ab5d9bbb9ec0bdae381ce7c7adf83ba68f5eb71e83968f4eb535c
+module cells after disp16x8 load (0,0)=21 (3,12)=21 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=52.705883 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case disp250x250 disp 250 250 0 rot 0 rotdisp 0 0
+module load disp250x250 loaded
+module channel after disp250x250 load 49c58ff0e5a2d7b564669c2c6960693578033a5e0488c692b80c0995e0128475
+module cells after disp250x250 load (0,0)=21 (3,12)=21 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=77.803925
+merge case disp-neg disp -8 -8 0 rot 0 rotdisp 0 0
+module load disp-neg loaded
+module channel after disp-neg load 0fb5fdc974dd2286d3e62fb340e62dcd85a335de61376983e7d499ae3158501e
+module cells after disp-neg load (0,0)=56.72157 (3,12)=21 (7,3)=37.64706 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case disp3e9 disp 3E+09 0 0 rot 0 rotdisp 0 0
+module load disp3e9 loaded
+module channel after disp3e9 load fcdd41fbadfe6a69d9687b3777692c2de82c831856fa8bcef978c3c17b0117fa
+module cells after disp3e9 load (0,0)=21 (3,12)=21 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case z10 disp 0 0 10 rot 0 rotdisp 0 0
+module load z10 loaded
+module channel after z10 load 93abd8ed08041f89b3190246dd9784ca738e71d5b6766060c606daee8edcfc64
+module cells after z10 load (0,0)=122.94118 (3,12)=34.094116 (7,3)=103.86667 (15,0)=130.4706 (15,15)=17.529411 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot90 disp 0 0 0 rot 1.5707964 rotdisp 8 8
+module load rot90 loaded
+module channel after rot90 load e0cd310e2c1c33954fd2039778ccc5a0ac6beacade318ddecd14f860e7ee79a8
+module cells after rot90 load (0,0)=1.5058824 (3,12)=22.588238 (7,3)=40.658825 (15,0)=98.88628 (15,15)=112.94118 (16,0)=106.41569 (0,16)=21 (16,16)=120.4706 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot45 disp 0 0 0 rot 0.7853982 rotdisp 0 0
+module load rot45 loaded
+module channel after rot45 load 35fcc7bdb67143330d8571af1b28a0d360dede41c22982bdff12150a3c31ba24
+module cells after rot45 load (0,0)=114.94903 (3,12)=67.26275 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=37.64706 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot90-z disp 0 0 5 rot 1.5707964 rotdisp 8 8
+module load rot90-z loaded
+module channel after rot90-z load a377b9935e8c5176a84dc37ee33d59705f3dcbf5bd25c4e5c60b16ee04339a03
+module cells after rot90-z load (0,0)=6.5058823 (3,12)=27.588238 (7,3)=45.658825 (15,0)=103.88628 (15,15)=117.94118 (16,0)=111.41569 (0,16)=21 (16,16)=125.4706 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot90-tenth disp 0 0 0 rot 1.5707964 rotdisp 0.1 0.1
+module load rot90-tenth loaded
+module channel after rot90-tenth load 6c3709d09b0b1b4d94cb0bd31ea1ac91081661205642b60af9ef9a464de56b35
+module cells after rot90-tenth load (0,0)=106.41569 (3,12)=21 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot90-disp disp 2.5 -1.25 0 rot 1.5707964 rotdisp 8 8
+module load rot90-disp loaded
+module channel after rot90-disp load f5eef5c7a0370aced1c9318487eb8e0c3364d301ad2c92ccb9fc491111a772c4
+module cells after rot90-disp load (0,0)=21 (3,12)=7.5294123 (7,3)=26.101961 (15,0)=84.329414 (15,15)=97.882355 (16,0)=91.858826 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+save scene low max-height 252
+save scene low channel 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238
+module save low .r32 wrote 262144 bytes 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238
+module save low .f32 wrote 262144 bytes 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238
+module save low .ter wrote 131140 bytes bab3c54f2263f355520619752b67e5d601e3be751eb0d0f67142a58a7c7a5dbd
+module save low .raw wrote 851968 bytes 45faaeec2dac6fd1d1da5d24932c26462c84f2f0844a5edb213f1eb98adcd8bc
+module save low .jpg threw NullReferenceException: Object reference not set to an instance of an object.
+module save low .jpeg threw NullReferenceException: Object reference not set to an instance of an object.
+module save low .bmp threw NullReferenceException: Object reference not set to an instance of an object.
+module save low .png wrote 1560 bytes 40b7270adf15f1cdbc559ec2ccf4224060dec58d5ed5133ae2a38a64cc0c6124
+module save low .gif wrote 1560 bytes 40b7270adf15f1cdbc559ec2ccf4224060dec58d5ed5133ae2a38a64cc0c6124
+module save low .tif wrote 1560 bytes 40b7270adf15f1cdbc559ec2ccf4224060dec58d5ed5133ae2a38a64cc0c6124
+module save low .tiff wrote 1560 bytes 40b7270adf15f1cdbc559ec2ccf4224060dec58d5ed5133ae2a38a64cc0c6124
+module save low .gsd wrote 1560 bytes 40b7270adf15f1cdbc559ec2ccf4224060dec58d5ed5133ae2a38a64cc0c6124
+save scene 255 max-height 256
+save scene 255 channel 84720bcd4112ddcc3f7d98658ba06e93e1c4c3064844191ae6ac9d0a73ce46d5
+module save 255 .r32 wrote 262144 bytes 84720bcd4112ddcc3f7d98658ba06e93e1c4c3064844191ae6ac9d0a73ce46d5
+module save 255 .f32 wrote 262144 bytes 84720bcd4112ddcc3f7d98658ba06e93e1c4c3064844191ae6ac9d0a73ce46d5
+module save 255 .ter wrote 131140 bytes 10c5f99d804af02a28822d9e6c3fb2bc7d601d0519ba35ff67d3d189e2c1c4da
+module save 255 .raw wrote 851968 bytes 2bda1c4b627e80eeba6dbebd7a81e69a20b4a3f20c16dfb29e6afac2344fbb1a
+module save 255 .jpg gate wrote nothing
+module save 255 .jpeg gate wrote nothing
+module save 255 .bmp gate wrote nothing
+module save 255 .png gate wrote nothing
+module save 255 .gif gate wrote nothing
+module save 255 .tif gate wrote nothing
+module save 255 .tiff gate wrote nothing
+module save 255 .gsd gate wrote nothing
+save scene 4095 max-height 4096
+save scene 4095 channel f91ce63f1f5e369adb26672a38d476cb83f8a6ed1bac8a60c0fc7fbd72ca9c77
+module save 4095 .r32 gate wrote nothing
+module save 4095 .f32 gate wrote nothing
+module save 4095 .ter gate wrote nothing
+module save 4095 .raw gate wrote nothing
+module save 4095 .jpg gate wrote nothing
+module save 4095 .jpeg gate wrote nothing
+module save 4095 .bmp gate wrote nothing
+module save 4095 .png gate wrote nothing
+module save 4095 .gif gate wrote nothing
+module save 4095 .tif gate wrote nothing
+module save 4095 .tiff gate wrote nothing
+module save 4095 .gsd gate wrote nothing
+save scene 3e9 max-height -2147483648
+save scene 3e9 channel 6cc79656c65de23c771b85c4f3a7f4fad004fb8b7e8435b146193b7c2113a360
+module save 3e9 .r32 wrote 262144 bytes 6cc79656c65de23c771b85c4f3a7f4fad004fb8b7e8435b146193b7c2113a360
+module save 3e9 .f32 wrote 262144 bytes 6cc79656c65de23c771b85c4f3a7f4fad004fb8b7e8435b146193b7c2113a360
+module save 3e9 .ter threw OverflowException: Value was either too large or too small for an Int32.
+module save 3e9 .raw wrote 851968 bytes 3cf67cd5ad2fac56e3b24f10be7d4d92a06b746f88402a1393f77adb1d7ab01c
+module save 3e9 .jpg threw NullReferenceException: Object reference not set to an instance of an object.
+module save 3e9 .jpeg threw NullReferenceException: Object reference not set to an instance of an object.
+module save 3e9 .bmp threw NullReferenceException: Object reference not set to an instance of an object.
+module save 3e9 .png wrote 870 bytes db157c9795e8f8d765048d98fafeb9d64e00786866ff97a66cded0a2f8c76ed7
+module save 3e9 .gif wrote 870 bytes db157c9795e8f8d765048d98fafeb9d64e00786866ff97a66cded0a2f8c76ed7
+module save 3e9 .tif wrote 870 bytes db157c9795e8f8d765048d98fafeb9d64e00786866ff97a66cded0a2f8c76ed7
+module save 3e9 .tiff wrote 870 bytes db157c9795e8f8d765048d98fafeb9d64e00786866ff97a66cded0a2f8c76ed7
+module save 3e9 .gsd wrote 870 bytes db157c9795e8f8d765048d98fafeb9d64e00786866ff97a66cded0a2f8c76ed7
