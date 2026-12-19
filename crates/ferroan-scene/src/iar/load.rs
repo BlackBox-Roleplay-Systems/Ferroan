@@ -1307,9 +1307,10 @@ mod tests {
         // or showed the whole text, goes red here.
         // This member is ASCII and carries no trailing NUL, so the sanitizer
         // leaves it as it is and its length in UTF-16 code units is its
-        // character count. `the_failed_xml_line_counts_and_cuts_in_utf16_units`
-        // below carries the unit arithmetic the fixture cannot, and the
-        // recorded `object-failed-xml` case carries the pin's own line.
+        // character count. The recorded `object-after-root` case carries this
+        // same document and the pin's line for it, and `object-failed-xml`
+        // carries the non-ASCII cut; the unit test below holds the arithmetic
+        // in one place.
         let shown: String = xml.chars().take(FAILED_XML_CHARS).collect();
         let expected_failed = format!(
             "[SERIALIZER]: Failed XML ({0} bytes) = {1}{2}",

@@ -2901,9 +2901,8 @@ static class CaseList
                         Archive.ItemFile(Archive.Dir("Loot", loot), itemName, Ids.OldItem(c, shape.Slot)),
                         Archive.ItemXml(Ids.OldItem(c, shape.Slot), itemName, assetId, creator, shape.ItemExtra));
                 }
-                string xml = shape.CutProbe
-                    ? CutProbeMember()
-                    : ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape);
+                string xml = shape.MemberText
+                    ?? ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape);
                 if (shape.ScriptState)
                     xml = WithScriptStates(xml, itemId);
                 w.WriteFile(
@@ -2956,10 +2955,9 @@ static class CaseList
         string CreatorText,
         string ItemExtra,
         Func<UUID, UUID, UUID, string, (string, UUID, string)[]> Items,
-        // The one shape whose member is not a serializer's document: it carries
-        // text written to measure `Util.LogFailedXML`'s cut, and defaults to
-        // false so the six serializer shapes above stay as they are.
-        bool CutProbe = false);
+        // The member text for the shapes whose member is not a document the
+        // pin's writer produces, and null for the five that are.
+        string MemberText = null);
 
     static List<ObjectShape> ObjectShapes()
     {
@@ -3034,8 +3032,51 @@ static class CaseList
                 [
                     ("Holder", objectAsset, creator),
                 ],
-                CutProbe: true),
+                MemberText: CutProbeMember()),
+            // A well-formed document whose root is not a scene object, which is
+            // the one refusal the two recorded failures above do not reach: here
+            // `TryFromXml` answers false at its root-name check (133–140) and
+            // logs nothing, and `FromOriginalXmlFormat`'s reader throws inside
+            // `Xml2ToSOP`'s `ReadStartElement("SceneObjectPart")` (2052) rather
+            // than at a syntax error, so the catch at 67–72 is what logs. The
+            // three lines and the empty store are the measurement of that, and
+            // they are the lines the port answers `ObjectRead::Unreadable` with.
+            new("object-wrong-root", 10, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<NotASceneObject><Child>text</Child></NotASceneObject>"),
+            // A root the reader has closed with elements after it, which is not
+            // a well-formed document, and one element nested past the port's
+            // 64-element tail depth so the port refuses it under `iar.xml-depth`
+            // and not under a syntax error. The pin has no depth cap and throws
+            // on the same bytes, so this is the case that shows the bound
+            // Ferroan adds over Pin10 changes no observable the recording
+            // carries. 65 is `MAX_TAIL_DEPTH + 1` as
+            // `the_iar_route_reports_the_depth_cap_under_the_iar_id` builds it;
+            // the count is written here and not imported, so a change to the
+            // Rust constant moves the bound's witness and leaves this case
+            // recording what the pin logs for the bytes it carries.
+            new("object-after-root", 11, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: AfterRootMember()),
         ];
+    }
+
+    /// The member `object-after-root` carries: a closed root and 65 elements
+    /// after it.
+    static string AfterRootMember()
+    {
+        var builder = new StringBuilder("<SceneObjectGroup></SceneObjectGroup>");
+        for (int i = 0; i < 65; i++)
+            builder.Append("<a>");
+        for (int i = 0; i < 65; i++)
+            builder.Append("</a>");
+        return builder.ToString();
     }
 
     /// The member `object-failed-xml` carries: text that will not parse and is

@@ -12206,6 +12206,432 @@
         "stores": [],
         "refuse_items": []
       }
+    },
+    {
+      "name": "object-wrong-root",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByXX2\u002BbMBDA/ZxPYfFObIPBaHLcVY2mIWXtw9Zn5IHXugM7AjdKv/1ECBHJS7ppyYTG78F/jjtjfHfWIev8WW/UfFuV4FJgjDFjrOtjetS3BCQEhGDCcMjCMACY4CAMAMRgROCOQz8S\u002BM22KuFG1Y22ZuGROfagMrkttHlaeK/uh594N2LGZRcnsJIvts4O\u002BtiDlTZDSeiJGYRcNo1yTaZNXr4WqhCfZNkojk7FM472K4vZvz6K/xJtNso4W7\u002BhlbUuy6I9fhzHsU8ZY36SJInfRTXN2xb95fxv0\u002BU4/yOCKYARGBF4nPk/R3P0cWXN00qbnxd6xzn/Exqd3v8kJgCuwIjA4/S//pP8/2zLQtVZFu7xKaXUp61Z0poNlOVFK4uJMfj/XP6HcXCc/0HAoqn\u002Buwo87QMgdaoSPF2K93iVo3Qp\u002BL2slOiCgaPdhN\u002B2BV66FK1tZ39okrYZLEI46rU7s29vayV66W7S7q6X9kN\u002BVyvpbP34mC6Fbdbyg1l8keu1KuD\u002BCUdDlZ3l4BOvc65joSvI0XvcldnvLyp3v3\u002Bhn63/YnZa/wUBm/7/rgG/t\u002B72a66Meth5V/C7Z10Wwqmt46gbc3SqdJWtTUxMTEyAy/ELAAD//wMAoaED8AAWAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000004c0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000004c0008",
+            "first": "Mapped",
+            "last": "Creator",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000004c0000",
+            "owner": "00000000-0000-4000-8000-0000004c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004c0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (54 bytes) = \u003CNotASceneObject\u003E\u003CChild\u003Etext\u003C/Child\u003E\u003C/NotASceneObject\u003E"
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004c0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000004c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004c0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004c0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004c0008",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004c0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004c0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004c0008",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004c0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (54 bytes) = \u003CNotASceneObject\u003E\u003CChild\u003Etext\u003C/Child\u003E\u003C/NotASceneObject\u003E"
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004c0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "object-after-root",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUW\u002BbMBDH/ZxPYfFObIPBaHLcVYu2IWXdw9Zn5ILX0YKNgETtt58cQkayh3RTkwqNn8CG486Az3/rZJ3\u002BzDdq/lQW4FxgjDFjrOtDetBbPOIDQjBh2Ge\u002B7wFMsOd7AGIwInDHvh8J/OqpLOBG1U1u9MIhc\u002BxApVOT5fp\u002B4azbH27kXIkZl906gaV8MHWy98cOLHM9tPiOmEHIZdOotklynRbrTGXioywaxdGxecbRbmQxe\u002Bup\u002BC/J9Ubp1tTPaGVMmyTBDjcMw9CljDE3iqLI7VY1zWyLXln/Vi6H\u002Bg8IDgAMwIjA49T/HM3R\u002B5XR96tcP57pHafyT2hwvP\u002BTkAC4AiMCjzP/\u002Bb/o/7MpMlUnib/DpZRSl9qwyIYNnO/OWllMjCH/p/Tvh96h/j2PBcFU/10CHvcLIG5VKXi8FC/JKkfxUvAbWSrRLQaOtjf82hZ48VLY2C5\u002B30S2GQxCOOq9u7Dvz5USvXV7Y7\u002But/aX/EOtZGvq29t4KUxTyXd68UVWlcrg7glHQ5dt5OAXLzKto6EryNFL0pWYuweVtn\u002B/oZ/SvxX7Uf3n\u002BXTS/yXg31Kl1ddtZj/VZl0Jjv40yfEfaDrBxMTEBPjNLwAAAP//AwD8H5mKABYAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000004d0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000004d0008",
+            "first": "Mapped",
+            "last": "Creator",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000004d0000",
+            "owner": "00000000-0000-4000-8000-0000004d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004d0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (492 bytes) = \u003CSceneObjectGroup\u003E\u003C/SceneObjectGroup\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003C/a\u003E\u003C/a\u003E\u003C/a\u003E\u003C/a\u003E\u003C/..."
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004d0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000004d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004d0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004d0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004d0008",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004d0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004d0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004d0008",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004d0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (492 bytes) = \u003CSceneObjectGroup\u003E\u003C/SceneObjectGroup\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003Ca\u003E\u003C/a\u003E\u003C/a\u003E\u003C/a\u003E\u003C/a\u003E\u003C/..."
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004d0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
     }
   ],
   "sources": [
