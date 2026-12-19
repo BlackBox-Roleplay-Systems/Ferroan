@@ -3,12 +3,26 @@
 
 //! Pull-request scope, the live-job gate, and the sqlite3 install step.
 //!
-//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` to
-//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A `pull_request`
-//! and a `merge_group` batch are classified the same way, each against the
-//! base the event carries. A push, a schedule, a manual run, a missing base,
-//! and a fetch or diff failure are not documentation-only, so the full suite
-//! still runs.
+//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` and
+//! `folded=true` or `folded=false` to `GITHUB_OUTPUT` (or stdout when that
+//! variable is unset). A `pull_request` and a `merge_group` batch are
+//! classified the same way, each against the base the event carries. A push,
+//! a schedule, a manual run, a missing base, and a fetch or diff failure are
+//! not documentation-only, so the full suite still runs.
+//!
+//! `folded` says whether the `fold-entries` staleness check runs (D-Q797).
+//! It is true on a push, a schedule, a manual run and a missing base, where
+//! every generated section is checked, and on a pull request or a batch only
+//! when the diff touches one of the three documents `fold-entries` writes or
+//! the fold task's own source `xtask/src/fold.rs`: the gate covers the
+//! producer as well as the products, because a change to the joins, the
+//! entry ordering, the link re-relativisation or the refusals can leave
+//! every document unequal to what its entries fold to while the diff
+//! touches none of them. A pull request that adds entry files only therefore
+//! never fails on a section its own diff did not touch: the manager's daily
+//! fold pull request, which touches the documents, and the nightly run carry
+//! the check. The rest of `xtask/` cannot change what an entry folds to, so
+//! it does not turn the check on.
 //!
 //! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
@@ -31,9 +45,13 @@ use std::process::{Command, ExitCode};
 /// Markdown a program reads. A search of `xtask/src` and the crates' test code
 /// on 15 December 2026 (D-Q790 moved the shared lists into entry folders)
 /// found these and no others: the pin and the Tranquillity cache key, the root
-/// readme, and the five entry folders — the limit-id gate and the crates that
-/// pin bounds to rows read `docs/limits/<id>.md`, and `cargo xtask docs` prints
-/// all five (its real-tree test parses the limits and decisions tables).
+/// readme, and the eight entry folders — the limit-id gate and the crates that
+/// pin bounds to rows read `docs/limits/<id>.md`, `cargo xtask docs` prints
+/// `docs/testing/oracles/` (its real-tree test parses the limits and decisions
+/// tables), and `cargo xtask fold-entries` reads the last three, writing them
+/// into the generated sections of the three documents it folds (D-Q797). The
+/// `entries/` folders beside a crate or tool README are not here: no program
+/// reads them, so a pull request that edits only one is documentation-only.
 const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md"];
 const PROGRAM_READ_FOLDERS: &[&str] = &[
     "docs/limits/",
@@ -41,6 +59,9 @@ const PROGRAM_READ_FOLDERS: &[&str] = &[
     "docs/tranquillity-bugs/",
     "docs/testing/oracles/",
     "notice/",
+    "docs/architecture/entries/",
+    "docs/testing/entries/",
+    "tools/script-oracle/naming/",
 ];
 
 /// True when every path is Markdown and none is a file a program reads.
@@ -86,22 +107,62 @@ pub(crate) fn scope() -> ExitCode {
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let base = env::var("BASE_SHA").unwrap_or_default();
     let scoped = matches!(event.as_str(), "pull_request" | "merge_group") && is_full_sha(&base);
-    let docs_only = if scoped {
+    let changed = if scoped {
         match changed_paths(&base) {
-            Ok(paths) => documentation_only(&event, &base, Ok(&paths)),
+            Ok(paths) => Some(paths),
             Err(error) => {
                 eprintln!("ci scope: {error}");
-                documentation_only(&event, &base, Err(()))
+                None
             }
         }
     } else {
-        documentation_only(&event, &base, Err(()))
+        None
     };
-    if let Err(error) = write_docs_only(docs_only) {
+    let docs_only = documentation_only(&event, &base, changed.as_deref().ok_or(()));
+    let folded = !scoped || needs_fold_check(changed.as_deref());
+    if let Err(error) = write_outputs(&[("docs_only", docs_only), ("folded", folded)]) {
         eprintln!("ci scope: {error}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// The fold task's own source: the producer of every generated section.
+/// The joins, the entry ordering, the link re-relativisation, the refusals
+/// and the document table all live there, so a diff touching it can leave
+/// the three documents no longer equal to what their entries fold to while
+/// touching none of them. The staleness check must run on such a diff, or
+/// the change lands with CI green and the documents only show stale on the
+/// post-merge run or the next daily fold, by which time they have been
+/// silently rewritten.
+const FOLD_PRODUCER: &str = "xtask/src/fold.rs";
+
+/// True when any changed path is one of the documents
+/// `cargo xtask fold-entries` writes. The documents are read from the fold
+/// task's own table, so a document added there is covered here too.
+pub(crate) fn paths_touch_a_folded_document(paths: &str) -> bool {
+    paths
+        .lines()
+        .any(|line| crate::fold::DOCS.iter().any(|doc| doc.path == line.trim()))
+}
+
+/// True when any changed path is the fold task's own source. The rest of
+/// `xtask/` is not here: no other source file changes what an entry folds
+/// to, and turning the check on for them would fail an item pull request
+/// that registers its own task and adds its entry file on a section its own
+/// diff did not touch.
+pub(crate) fn paths_touch_the_fold_producer(paths: &str) -> bool {
+    paths.lines().any(|line| line.trim() == FOLD_PRODUCER)
+}
+
+/// Whether the staleness check runs for a pull request or a batch whose diff
+/// is known: when the diff touches one of the three documents or the
+/// producer itself. A missing diff cannot say whether a generated section
+/// is touched, so the check runs rather than being skipped on a guess.
+pub(crate) fn needs_fold_check(changed: Option<&str>) -> bool {
+    changed.is_none_or(|paths| {
+        paths_touch_a_folded_document(paths) || paths_touch_the_fold_producer(paths)
+    })
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
@@ -127,8 +188,14 @@ fn changed_paths(base: &str) -> Result<String, String> {
     String::from_utf8(diff.stdout).map_err(|_| "git diff output is not UTF-8".to_string())
 }
 
-fn write_docs_only(docs_only: bool) -> Result<(), String> {
-    let line = format!("docs_only={}\n", if docs_only { "true" } else { "false" });
+fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
+    let mut lines = String::new();
+    for (name, value) in values {
+        lines.push_str(&format!(
+            "{name}={}\n",
+            if *value { "true" } else { "false" }
+        ));
+    }
     match env::var_os("GITHUB_OUTPUT") {
         Some(path) => {
             let mut file = OpenOptions::new()
@@ -136,10 +203,10 @@ fn write_docs_only(docs_only: bool) -> Result<(), String> {
                 .append(true)
                 .open(&path)
                 .map_err(|error| format!("could not append GITHUB_OUTPUT: {error}"))?;
-            file.write_all(line.as_bytes())
+            file.write_all(lines.as_bytes())
                 .map_err(|error| format!("could not write GITHUB_OUTPUT: {error}"))?;
         }
-        None => print!("{line}"),
+        None => print!("{lines}"),
     }
     Ok(())
 }
@@ -377,8 +444,9 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LIVE_JOBS, SqliteInstall, db_client_install, documentation_only, evaluate,
-        evaluate_for_event, evaluate_pull_request, paths_are_docs_only, sqlite_install,
+        LIVE_JOBS, PROGRAM_READ_FOLDERS, SqliteInstall, db_client_install, documentation_only,
+        evaluate, evaluate_for_event, evaluate_pull_request, needs_fold_check, paths_are_docs_only,
+        paths_touch_a_folded_document, paths_touch_the_fold_producer, sqlite_install,
     };
 
     #[test]
@@ -398,6 +466,75 @@ mod tests {
         assert!(!paths_are_docs_only(
             "docs/TESTING.md\n.github/workflows/live.yml\n"
         ));
+        // The three entry folders Q797 added are read by `fold-entries`.
+        assert!(!paths_are_docs_only(
+            "docs/architecture/entries/implemented/001-ferroan-types.md\n"
+        ));
+        assert!(!paths_are_docs_only(
+            "docs/testing/entries/honest-status/001-x.md\n"
+        ));
+        assert!(!paths_are_docs_only(
+            "tools/script-oracle/naming/001-bot.md\n"
+        ));
+    }
+
+    #[test]
+    fn the_fold_staleness_check_runs_when_a_document_or_the_producer_changes() {
+        // Every document the fold writes, read from its own table.
+        for doc in crate::fold::DOCS {
+            assert!(paths_touch_a_folded_document(doc.path));
+            assert!(paths_touch_a_folded_document(&format!(
+                "x\ntext\n{}",
+                doc.path
+            )));
+        }
+        assert!(!paths_touch_a_folded_document(""));
+        assert!(!paths_touch_a_folded_document("docs/LIMITS.md\n"));
+        // An item pull request adds entry files and never touches a
+        // generated section, so the check stays off for it (D-Q797).
+        assert!(!needs_fold_check(Some(
+            "docs/testing/entries/honest-status/069-x.md\n\
+             tools/script-oracle/naming/084-y.md\n"
+        )));
+        assert!(needs_fold_check(Some("ARCHITECTURE.md\n")));
+        assert!(needs_fold_check(Some("docs/TESTING.md\ndocs/LIMITS.md\n")));
+        // The producer as well as the products (first-pass review of
+        // dbd74b916a, check 4): a diff that changes the joins, the entry
+        // ordering, the link re-relativisation or the refusals leaves every
+        // document stale while touching none of them, so the check must run
+        // on it. A rename's deletion side carries the old path, so moving
+        // the file does not slip the gate either.
+        assert!(needs_fold_check(Some("xtask/src/fold.rs\n")));
+        assert!(needs_fold_check(Some(
+            "docs/LIMITS.md\nxtask/src/fold.rs\n"
+        )));
+        assert!(paths_touch_the_fold_producer("xtask/src/fold.rs"));
+        // The rest of the task folder cannot change what an entry folds to,
+        // so it does not turn the check on: an item pull request that
+        // registers its own task and adds its own entry file stays exempt.
+        assert!(!needs_fold_check(Some("xtask/src/memory.rs\n")));
+        assert!(!needs_fold_check(Some("xtask/src/main.rs\n")));
+        assert!(!paths_touch_the_fold_producer("xtask/src/fold.rs.bak\n"));
+        // A diff that could not be read runs the check rather than skipping
+        // it on a guess.
+        assert!(needs_fold_check(None));
+    }
+
+    #[test]
+    fn the_fold_entry_folders_are_the_ones_the_scope_rule_names() {
+        // The scope rule and the fold must agree on the folders, or a pull
+        // request adding an entry file would be classified one way and
+        // folded another.
+        for doc in crate::fold::DOCS {
+            assert!(
+                PROGRAM_READ_FOLDERS.iter().any(|folder| {
+                    let folder = folder.trim_end_matches('/');
+                    doc.root == folder || doc.root.starts_with(&format!("{folder}/"))
+                }),
+                "{} is not a program-read folder",
+                doc.root
+            );
+        }
     }
 
     #[test]
