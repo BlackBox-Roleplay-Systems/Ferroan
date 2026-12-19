@@ -56,7 +56,7 @@
 //     (the eight bodies 13449-13494 and 13757-13799, `TerrainInBounds`
 //      13437-13446, `ShoutError` 658-663, `FindInventoryItem` 19519-19527)
 //   Source/OpenSim.Region.ScriptEngine.Shared/Api/OSSL_Api.cs
-//     (the YEngine faces 548-609 and 4154-4251, cited for the divergences
+//     (the YEngine faces 548-610 and 4154-4252, cited for the divergences
 //      docs/found/Q519.md records)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (setEstateTerrainBaseTexture 228-254, SetEstateTerrainTextures
@@ -504,11 +504,15 @@ impl Scene {
                 }
             };
             ids[index] = id;
-            // 13787: any non-zero id makes the write run.
+            // 13787: any non-zero id sets the flag.
             if id != Uuid::nil() {
                 has_changes = true;
             }
         }
+        // 13789: the flag is the pin's own test in front of the estate call, so an
+        // all-empty list reaches `SetEstateTerrainTextures` not at all and runs no
+        // tail — the two halves of the pin's one guard, 13787 setting it and 13789
+        // reading it.
         if has_changes && os_set_terrain_textures_write(&mut self.terrain, &ids, *ltypes) {
             self.send_region_handshake_to_all(&self.terrain);
         }
@@ -648,8 +652,11 @@ fn os_set_terrain_base_texture(settings: &mut TerrainSettings, level: i32, textu
 /// writes the classic and the PBR slot (260-281), type 1 the PBR slot
 /// (283-300), type 0 the classic slot (302-319), each only for a non-zero
 /// id, and the `default: return` (321-322) before the tail. The answer is
-/// whether the pin's `Save()`, trigger and `sendRegionHandshakeToAll()` run
-/// (325-327).
+/// whether the switch named the call's type at all; the tail — `Save()`,
+/// `TriggerRegionInfoChange()` and `sendRegionHandshakeToAll()` (325-327) —
+/// runs only when the caller reaches this method, which the pin decides with
+/// its own `hasChanges` test in front of the call (`LSLSystemAPI.cs` 13789),
+/// so an all-empty list runs no tail here either.
 fn os_set_terrain_textures_write(
     settings: &mut TerrainSettings,
     ids: &[Uuid; 4],
