@@ -1140,9 +1140,17 @@ mod tests {
     /// own, adjusts to (10, 220), and records the cell (2, 55) the lookup
     /// lands on and the synthetic id (10, 220) packs over the fixture handle —
     /// which the frameless cap answers, and the framed cap answers with the
-    /// parcel's own fake id over the cover map instead. A port that skipped
-    /// the lookup, or that ran it at the request point (10, 20), differs on
-    /// both.
+    /// parcel's own fake id over the cover map instead. The cover map's fake id
+    /// is the same at every cell, so no single assertion catches both wrong
+    /// ports; each catches one, from its own side. A port that skipped the
+    /// lookup answers the synthetic id (10, 220) on the framed cap, where the
+    /// parcel's fake id belongs — reddening that assertion while the frameless
+    /// contrast still matches the recording. A port that ran the lookup at the
+    /// request point (10, 20) finds the same cover parcel on the framed cap
+    /// but packs (10, 20) into the frameless cap's synthetic id, past the
+    /// recorded (10, 220) — reddening that one instead. The recorded cell
+    /// (2, 55) is the adjusted point over the four-metre grid, so the
+    /// assertion on the packed point pins the lookup's cell.
     #[tokio::test]
     async fn the_sub_branch_runs_the_clipped_lookup_when_the_grid_names_us_back() {
         let frame = Arc::new(
