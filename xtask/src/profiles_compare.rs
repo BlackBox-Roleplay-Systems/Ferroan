@@ -166,8 +166,11 @@ fn compare_profiles_sides() -> Result<(usize, usize), String> {
     Ok((forms.len(), rows))
 }
 
-/// One recorded call: the body, the shard header and the content type the
-/// oracle sent, all three from the fixture's step.
+/// One recorded call: the body, the content type and the shard flag from the
+/// fixture's step. The flag selects between the one fixed shard header both
+/// the oracle and this compare post (`X-SecondLife-Shard: fixture`,
+/// `tools/profiles-oracle/ServiceCases.cs` 218-219) and no header: the
+/// fixture carries the flag, not the header's value.
 #[cfg(any(target_os = "linux", test))]
 struct Form {
     label: String,
