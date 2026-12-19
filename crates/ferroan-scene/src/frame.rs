@@ -24223,10 +24223,27 @@ impl Scene {
         // request's 236-239 check used — the pin's `GetSceneObjectPart`
         // answers any part in the graph, rezzed this session included.
         let Some(local_id) = self.objects.local_of_uuid(updater.prim) else {
-            // 477-484: the null-part arm dereferences `part.ParentGroup`
-            // and throws — unreachable from the vector path, which resolved
-            // the part before it registered. Ferroan answers the zero the
-            // arm returns beside the chat it cannot write.
+            // 477-484: the null-part arm tests `part == null` and then reads
+            // `part.ParentGroup` in the error chat, so it throws — TB228. The
+            // vector path cannot reach it, having resolved the part before the
+            // updater registered; the URL path can, and Q605 is the row that
+            // makes it so. `LoadImageURLModule` registers its fetch after the
+            // updater (204) and calls `ReturnData` on every arm including the
+            // failures (298-301), so a prim deleted while the image is in
+            // flight arrives here with its part gone.
+            //
+            // Ferroan sends nothing — no chat, because the position the chat
+            // would name is read from the same group the pin cannot — and logs
+            // the operator diagnostic the 27 November 2026 decision names, then
+            // answers the zero the arm returns beside the chat it cannot write.
+            ferroan_diag::log_boundary(
+                crate::dynamic_texture::ROUTE,
+                &format!(
+                    "dynamic texture data for updater {} and prim {} arrived after the part was gone; \
+                     the pin throws reading ParentGroup (TB228), nothing is sent",
+                    updater.updater_id, updater.prim
+                ),
+            );
             return (Uuid::nil(), None);
         };
         let Some((part, root)) = self.objects.parts_of(local_id) else {

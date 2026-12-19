@@ -1086,6 +1086,9 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
 
+/// Bytes in one body the URL image fetch buffers.
+pub const URL_IMAGE_FETCHED_BYTES: &str = "modules.url-image-fetched-bytes";
+
 /// Local dynamic-texture assets one region keeps for its viewers' texture
 /// reads.
 pub const DYNAMIC_LOCAL_ASSETS: &str = "region.dynamic-assets";
