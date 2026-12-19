@@ -3484,11 +3484,12 @@ static class FlowOracle
         builder.Append("service OpenSim.Services.LLLoginService.LLLoginService\n");
         builder.Append("\n");
         builder.Append("The constructor's plugin loads are pointed at this tool's own assembly, which\n");
-        builder.Append("holds no public type implementing any of the six service interfaces, so\n");
+        builder.Append("holds no public type implementing any of the service interfaces, so\n");
         builder.Append("ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)\n");
         builder.Append("and the constructor completes; the two required keys are checked for length\n");
-        builder.Append("only (LLLoginService.cs 237-238). The six services the admission reads are\n");
-        builder.Append("then installed as DispatchProxy recorders over the pin's protected fields.\n");
+        builder.Append("only (LLLoginService.cs 237-238). The seven services the admission and the\n");
+        builder.Append("launch read are then installed as DispatchProxy recorders over the pin's\n");
+        builder.Append("protected fields.\n");
         builder.Append("That departs from the way Robust builds the service.\n");
         builder.Append("\n");
         builder.Append("MainConsole.Instance is installed before every construction and the static\n");

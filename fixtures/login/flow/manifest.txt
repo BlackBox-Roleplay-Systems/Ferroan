@@ -3,11 +3,12 @@ mode flow
 service OpenSim.Services.LLLoginService.LLLoginService
 
 The constructor's plugin loads are pointed at this tool's own assembly, which
-holds no public type implementing any of the six service interfaces, so
+holds no public type implementing any of the service interfaces, so
 ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)
 and the constructor completes; the two required keys are checked for length
-only (LLLoginService.cs 237-238). The six services the admission reads are
-then installed as DispatchProxy recorders over the pin's protected fields.
+only (LLLoginService.cs 237-238). The seven services the admission and the
+launch read are then installed as DispatchProxy recorders over the pin's
+protected fields.
 That departs from the way Robust builds the service.
 
 MainConsole.Instance is installed before every construction and the static
