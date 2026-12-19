@@ -3,7 +3,7 @@
 //
 // osSetTerrainTextureHeight (Q519, P4.G15.3): declared at `ISystemAPI.cs`
 // 672 at Pin10 7dbaf74dd6, the Phlox body at `LSLSystemAPI.cs`
-// 13793-13799 and the YEngine body at `OSSL_Api.cs` 4240-4251; the shim
+// 13793-13799 and the YEngine body at `OSSL_Api.cs` 4240-4252; the shim
 // (`SyscallShim.cs` 8654-8660) reads the corner with `ConvToInt` and the two
 // heights with `ConvToFloat` and defers the call.
 //

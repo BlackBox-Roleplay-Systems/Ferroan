@@ -3,7 +3,7 @@
 //
 // osTerrainFlush (Q519, P4.G15.3): declared at `ISystemAPI.cs` 647 at Pin10
 // 7dbaf74dd6, the Phlox body at `LSLSystemAPI.cs` 13487-13494 and the
-// YEngine body at `OSSL_Api.cs` 598-609; the shim (`SyscallShim.cs`
+// YEngine body at `OSSL_Api.cs` 599-610; the shim (`SyscallShim.cs`
 // 8509-8512) is inline and pushes nothing.
 //
 // The body's order is the throttle first: `Util.GetTimeStamp()` (the

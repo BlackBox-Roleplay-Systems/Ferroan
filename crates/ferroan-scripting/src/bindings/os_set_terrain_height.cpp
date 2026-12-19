@@ -4,8 +4,8 @@
 // osSetTerrainHeight (Q519, P4.G15.3): the pin declares one form
 // (`ISystemAPI.cs` 643 at Pin10 7dbaf74dd6, `int osSetTerrainHeight(int x,
 // int y, float val)`), the Phlox body is `LSLSystemAPI.cs` 13449-13456 and
-// the YEngine body `OSSL_Api.cs` 548-552 over the private `SetTerrainHeight`
-// 562-572; the shim (`SyscallShim.cs` 8479-8486) is inline, reads the two
+// the YEngine body `OSSL_Api.cs` 548-553 over the private `SetTerrainHeight`
+// 563-575; the shim (`SyscallShim.cs` 8479-8486) is inline, reads the two
 // coordinates with `ConvToInt` and the height with `ConvToFloat`, and pushes
 // the `ConvToLSLType` answer back.
 //
@@ -17,7 +17,7 @@
 // null heightmap), then `CanTerraformLand(m_host.OwnerID, new Vector3(x, y,
 // 0))` (13453), then the write `World.Heightmap[x, y] = val` (13454) and
 // the 1. The YEngine face throws `OSSLError("osSetTerrainHeight: Coordinate
-// out of bounds")` (`OSSL_Api.cs` 564-565) where the Phlox body shouts and
+// out of bounds")` (`OSSL_Api.cs` 565-566) where the Phlox body shouts and
 // answers 0; the recording is the Phlox harness's, so the shout and the 0
 // are the behaviour this row ports, and docs/found/Q519.md records the
 // divergence.

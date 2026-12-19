@@ -12,7 +12,7 @@
 //!   (`SceneHelpers.SetupScene` adds the gods module and the services, and
 //!   only `PermissionsModule` subscribes `OnTerraformLand` and
 //!   `OnIsAdministrator`), so the pin's `CanTerraformLand` and `IsGod` answer
-//!   their handler-less `true` (`Scene.Permissions.cs` 833-846, 883-896) and
+//!   their handler-less `true` (`Scene.Permissions.cs` 833-845, 883-895) and
 //!   every write in the recording lands. The replay's frames run
 //!   [`PermissionMode::NoModule`] through `set_edit_permissions` — the
 //!   stance a region without the module runs under, the one
@@ -37,7 +37,7 @@
 //! - The heightmap reads compare against `TerrainFrame::ground`, the frame's
 //!   own cell read: `Heightmap::height_at` at an interior integer coordinate
 //!   is the cell itself (the bilinear weights collapse at `dx = dy = 0`,
-//!   height.rs 399-431), and every point the recording reads is interior. The
+//!   height.rs 399-432), and every point the recording reads is interior. The
 //!   write the call queues rides the pending mutation the frame loop drains
 //!   after the answer (`scene_os_terrain_height.rs`), so the read after the
 //!   run sees what the script's own `osGetTerrainHeight` said during it.
@@ -1524,7 +1524,8 @@ fn the_estate_writes_skip_the_gate_only_for_an_owner_who_is_not_a_god() {
 /// handler-less true for every owner in it — so this drives both setters on a
 /// scene the frame's own default stance would refuse: Enforce, with no parcel
 /// at the cell, where `can_terraform_land` answers false
-/// (`crates/ferroan-scene/src/parcels/edit.rs` 630, 643-645). The control is
+/// (`crates/ferroan-scene/src/parcels/edit.rs` 630's Enforce gate, then the
+/// no-parcel refusal at 643-645). The control is
 /// the same call on the recording's NoModule stance, which answers 1 and queues
 /// the write for the frame loop to apply.
 #[test]

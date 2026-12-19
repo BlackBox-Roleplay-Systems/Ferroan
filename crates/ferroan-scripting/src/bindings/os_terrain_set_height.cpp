@@ -4,7 +4,7 @@
 // osTerrainSetHeight (Q519, P4.G15.3): the deprecated name for
 // osSetTerrainHeight, declared at `ISystemAPI.cs` 644 at Pin10
 // 7dbaf74dd6, with the Phlox body at `LSLSystemAPI.cs` 13459-13466 and the
-// YEngine body at `OSSL_Api.cs` 555-560; the shim (`SyscallShim.cs`
+// YEngine body at `OSSL_Api.cs` 555-561; the shim (`SyscallShim.cs`
 // 8487-8494) is the same inline three-read shape as its sibling's.
 //
 // The Phlox body is osSetTerrainHeight's body under its own gate key:
@@ -13,8 +13,9 @@
 // `CanTerraformLand(m_host.OwnerID, ...)` and the same heightmap write. It
 // runs no deprecation shout, unlike the YEngine face, whose
 // `OSSLDeprecated("osTerrainSetHeight", "osSetTerrainHeight")`
-// (`OSSL_Api.cs` 557, over `OSSLShoutError` 534-537) shouts on DEBUG_CHANNEL
-// and sleeps the script a second (524-528). The recording is the Phlox
+// (`OSSL_Api.cs` 558, over `OSSLDeprecated` 534-537 and `OSSLShoutError`
+// 282-297) shouts on DEBUG_CHANNEL (287-291) and sleeps the script a
+// second (294). The recording is the Phlox
 // harness's and holds no shout for this name, so the port carries none;
 // docs/found/Q519.md records the divergence.
 //

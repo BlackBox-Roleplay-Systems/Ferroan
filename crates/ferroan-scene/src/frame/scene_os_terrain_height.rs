@@ -359,7 +359,7 @@ impl Scene {
     /// The write is `setEstateTerrainBaseTexture`
     /// (`EstateManagementModule.cs` 228-254), the OSSL path: the zero-UUID
     /// return, the four cases into the classic set (the OSSL path takes no
-    /// viewer flag, so the viewer method's TPBR branch at 639 is not here;
+    /// viewer flag, so the viewer method's TPBR branch at 640 is not here;
     /// docs/found/Q621.md records the split), the `default: return` before
     /// the tail, then `sendRegionHandshakeToAll()` (205-208). `Save()` and
     /// `TriggerRegionInfoChange()` are omitted; the module docs above and
@@ -383,7 +383,7 @@ impl Scene {
         // 13761: the parse refusal is a silent return, as the pin's
         // `!UUID.TryParse(...)` branch is. The all-zeroes text parses (the
         // pin's `UUID.TryParse` answers true for it) and the zero return is
-        // the estate method's own (229-230).
+        // the estate method's own (230-231).
         let Some(texture) = call
             .args
             .texts
@@ -624,8 +624,8 @@ fn find_inventory_asset(items: &[InventoryItem], name: &str, asset_type: i32) ->
 }
 
 /// `setEstateTerrainBaseTexture` (`EstateManagementModule.cs` 228-254), the
-/// OSSL path's base-texture write: the zero-UUID return (229-230), the four
-/// cases into the classic set (232-247) and the `default: return` (248-249),
+/// OSSL path's base-texture write: the zero-UUID return (230-231), the four
+/// cases into the classic set (235-246) and the `default: return` (247-248),
 /// all before the tail. The answer is whether the pin's `Save()`, trigger and
 /// `sendRegionHandshakeToAll()` run (251-253).
 ///
@@ -687,7 +687,7 @@ fn os_set_terrain_textures_write(
 /// over `SetEstateTerrainTextureHeights` (686-713): the four corner cases
 /// assign the corner's `Elevation1` and `Elevation2` (690-705) and the
 /// `default: return` (706-707) is before the tail. The answer is whether the
-/// pin's `Save()`, trigger and `sendRegionHandshakeToAll()` run (709-711).
+/// pin's `Save()`, trigger and `sendRegionHandshakeToAll()` run (710-712).
 fn os_set_terrain_texture_heights(
     settings: &mut TerrainSettings,
     corner: i32,
@@ -906,10 +906,10 @@ mod tests {
         let mut settings = TerrainSettings::default();
         let fresh = TerrainSettings::default();
         let texture = Uuid::from_u128(0x519);
-        // 229-230: the zero UUID returns before the assignment and the tail.
+        // 230-231: the zero UUID returns before the assignment and the tail.
         assert!(!os_set_terrain_base_texture(&mut settings, 0, Uuid::nil()));
         assert_eq!(settings, fresh);
-        // 232-247: the four cases, each its own classic slot.
+        // 235-246: the four cases, each its own classic slot.
         for level in 0..4 {
             assert!(os_set_terrain_base_texture(&mut settings, level, texture));
         }

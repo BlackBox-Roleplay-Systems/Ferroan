@@ -3,7 +3,7 @@
 //
 // osSetTerrainTextures (Q519, P4.G15.3): declared at `ISystemAPI.cs` 671 at
 // Pin10 7dbaf74dd6, the Phlox body at `LSLSystemAPI.cs` 13767-13790 and the
-// YEngine body at `OSSL_Api.cs` 4180-4223; the shim (`SyscallShim.cs`
+// YEngine body at `OSSL_Api.cs` 4180-4231; the shim (`SyscallShim.cs`
 // 8648-8653) reads the list with `ConvToLSLList` and the type with
 // `ConvToInt` and defers the call.
 //
