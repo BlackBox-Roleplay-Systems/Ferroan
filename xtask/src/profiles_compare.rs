@@ -732,31 +732,6 @@ fn stamp_at(body: &str, key: &str) -> Option<i64> {
     rest[..end].parse().ok()
 }
 
-/// The two stamp numbers as `0`, so the comparison sees every byte but the
-/// wall clock each side stamped — the mask
-/// [`crate::asset_oracle`]'s `compare_captures` applies to the service-verify
-/// recording, applied here to the live pair.
-#[cfg(any(target_os = "linux", test))]
-fn mask_stamps(text: &str) -> String {
-    let mut masked = text.to_string();
-    for key in ["\"CreationDate\":", "\"ExpirationDate\":"] {
-        let mut from = 0;
-        while let Some(relative) = masked[from..].find(key) {
-            let digits = from + relative + key.len();
-            let end = digits
-                + masked[digits..]
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(masked.len() - digits);
-            masked.replace_range(digits..end, "0");
-            // The mask is shorter than the number it hides, so the old end can
-            // sit past the new end of the string; clamping keeps the next find
-            // on the tail, which holds no further copy of the key.
-            from = end.min(masked.len());
-        }
-    }
-    masked
-}
-
 /// The 61 answers of the two sides against each other: the same status, the
 /// same content type as [`content_type_header`] renders it — the spelling the
 /// recording's pipeline captured — and the same body beyond the two stamp
@@ -811,8 +786,8 @@ fn compare_replies(
                 ));
             }
         }
-        let left_masked = mask_stamps(&left.body);
-        let right_masked = mask_stamps(&right.body);
+        let left_masked = crate::asset_oracle::mask_stamps(&left.body);
+        let right_masked = crate::asset_oracle::mask_stamps(&right.body);
         if left_masked != right_masked {
             return Err(format!(
                 "{context}: the replies differ beyond the stamps\ncsharp:\n{}\nferroan:\n{}",
@@ -1017,12 +992,12 @@ mod tests {
     fn the_mask_hides_only_the_two_stamp_numbers() {
         let body = r#"{"CreationDate":1796779901,"Name":"A shop","ExpirationDate":1828315901}"#;
         assert_eq!(
-            mask_stamps(body),
+            crate::asset_oracle::mask_stamps(body),
             r#"{"CreationDate":0,"Name":"A shop","ExpirationDate":0}"#
         );
         // A number that is not a stamp stays.
         assert_eq!(
-            mask_stamps(r#"{"Price":1796779901}"#),
+            crate::asset_oracle::mask_stamps(r#"{"Price":1796779901}"#),
             r#"{"Price":1796779901}"#
         );
     }

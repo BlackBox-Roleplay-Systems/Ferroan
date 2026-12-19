@@ -1817,12 +1817,21 @@ fn decode_reply(reply: &serde_json::Value, index: usize, label: &str) -> Result<
     String::from_utf8(decoded).map_err(|_| format!("step {index} ({label}): the reply is not text"))
 }
 
-/// The two stamp numbers as `0`, so the comparison sees every byte but the
-/// wall clock the pin stamped. The oracle records the numbers it replaced in
-/// the step's `clock` and `expiration`, and the arithmetic between them is
-/// compared above, so the mask hides only the seconds that separate the two
-/// runs.
-fn mask_stamps(text: &str) -> String {
+/// The two stamp numbers as `0`, so a comparison sees every byte but the wall
+/// clock the side stamped. The oracle records the numbers it replaced in the
+/// step's `clock` and `expiration`, and the arithmetic between them is
+/// compared beside this mask, so the mask hides only the seconds that separate
+/// the two runs: [`compare_captures_values`] applies it to the service-verify
+/// recording, and the profiles live compare applies it to the pair.
+///
+/// The clamp matters when a stamp number sits near the end of the string: the
+/// mask is shorter than the number it hides, so the old end can sit past the
+/// new end of the string and the next `find` would slice out of range. The
+/// committed captures' stamped echoes carry long tails after the numbers, so
+/// the clamp guards the shapes a reply can take rather than a row these
+/// fixtures hold; `the_stamp_mask_clamps_when_the_number_sits_at_the_end`
+/// pins the guard.
+pub(crate) fn mask_stamps(text: &str) -> String {
     let mut masked = text.to_string();
     for key in ["\"CreationDate\":", "\"ExpirationDate\":"] {
         let mut from = 0;
@@ -1833,7 +1842,10 @@ fn mask_stamps(text: &str) -> String {
                     .find(|c: char| !c.is_ascii_digit())
                     .unwrap_or(masked.len() - digits);
             masked.replace_range(digits..end, "0");
-            from = end;
+            // The mask is shorter than the number it hides, so the old end can
+            // sit past the new end of the string; clamping keeps the next find
+            // on the tail, which holds no further copy of the key.
+            from = end.min(masked.len());
         }
     }
     masked
@@ -2709,6 +2721,22 @@ mod tests {
         assert!(
             error.contains("the expiration arithmetic differs"),
             "the failure names the arithmetic: {error}"
+        );
+    }
+
+    /// A stamp number sitting at the end of the string: the mask is shorter
+    /// than the number it hides, so without the clamp the next `find` would
+    /// slice the shortened string past its end. The clamp keeps the cursor on
+    /// the tail, which holds no further copy of the key.
+    #[test]
+    fn the_stamp_mask_clamps_when_the_number_sits_at_the_end() {
+        assert_eq!(
+            mask_stamps(r#"{"CreationDate":1796779901}"#),
+            r#"{"CreationDate":0}"#
+        );
+        assert_eq!(
+            mask_stamps(r#"{"a":1,"ExpirationDate":1828315901}"#),
+            r#"{"a":1,"ExpirationDate":0}"#
         );
     }
 }
