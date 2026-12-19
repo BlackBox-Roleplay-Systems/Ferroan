@@ -45,13 +45,26 @@
 //   observable.
 // - gate: the master switch off (AllowOSFunctions=false), the kill osSetTerrainFlush's
 //   OsslCheck throws, the marker say and the shout beside it, in the
-//   RunOsDisabled shape the inertia set's gate section records.
+//   RunOsDisabled shape the inertia set's gate section records. The kill is
+//   the frame handler's own, not the generated arm's: the flush's marker
+//   carries `gate=handler`, because the pin's body stamps before it checks
+//   (13491 ahead of 13492) and a test in front would take no stamp.
 // - threat: the shipped threat stance (the gate's own default, recorded
 //   explicitly so the replay builds the same one): osSetTerrainHeight's High
 //   call refused at the handler's own gate test, the refusal's text (the two
 //   spaces after "denied" and all) carried by the kill shout. This is the
-//   section that proves the handler runs the gate — the master-switch section
-//   above is refused by the generated arm before any handler runs.
+//   section that proves the handler runs the gate.
+// - gate-reset: the same master switch and the same script as gate, and the
+//   second call the first one's stamp owes. The kill stamps (13491) before
+//   the gate refuses (13492); the scheduler's reset of the crashed script
+//   runs a fresh state_entry over the same Interpreter and so the same
+//   LSLSystemAPI (`PhloxExecutionScheduler.cs` 841-903, `Interpreter.cs`
+//   122-126, `LSLSystemAPI.cs` 691-696, which clears no field of the kind),
+//   so the flush inside the minute returns at the throttle (13490) before
+//   any gate test, and the script says its after marker and lives. A port
+//   that let a master-switch test run in front of the stamp kills this
+//   second call too, which is the one difference the gate section alone
+//   cannot show: both record one kill and one marker.
 //
 // The runs rezz into the placed part (the harness's RezScriptInto), as the
 // inertia sections run; the write runs say nothing, their proof being the
@@ -125,13 +138,17 @@ internal static partial class Program
     private const string PlantedTextureName = "planted-texture";
     private const string PlantedMaterialName = "planted-material";
 
-    // The two gate sections' assets, named by their kill shouts.
+    // The three kill-shaped sections' assets, named by their kill shouts.
+    // gate-reset's is its own though it runs the gate section's script: the
+    // first of its two runs dies under this asset's name, so a recording that
+    // swapped the two sections would carry a shout naming the wrong one.
     private static readonly UUID GateAssetMaster = new("00000000-0000-0000-0000-000005190020");
     private static readonly UUID GateAssetThreat = new("00000000-0000-0000-0000-000005190021");
+    private static readonly UUID GateAssetReset = new("00000000-0000-0000-0000-000005190022");
 
     // The config lines the sections record, the replay builds the same gate
     // from: High for the sections whose gated calls must run, the master
-    // switch off and the shipped VeryLow for the two kill sections.
+    // switch off and the shipped VeryLow for the three kill-shaped sections.
     private const string HighConfig = "OSFunctionThreatLevel=High";
     private const string MasterOffConfig = "AllowOSFunctions=false";
     private const string ShippedConfig = "OSFunctionThreatLevel=VeryLow";
@@ -258,8 +275,10 @@ internal static partial class Program
         + "        llSay(0, \"flush-after\");\n"
         + "    }\n}\n";
 
-    // The two kill sections' scripts: a marker, the gated call, a marker the
-    // kill never reaches.
+    // The kill sections' scripts: a marker, the gated call, a marker the kill
+    // never reaches. The reset section runs this one too — its first run dies
+    // at the call exactly as the gate section's does, and its second, over
+    // the reset, reaches the marker the throttle lets it through to.
     private static string OsslTerrainGateScript =>
         "default\n{\n    state_entry()\n    {\n"
         + "        llSay(0, \"before\");\n"
@@ -313,9 +332,10 @@ internal static partial class Program
     // ── The run ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The six sections: the heights and their stored cells, the texture slots
+    /// The seven sections: the heights and their stored cells, the texture slots
     /// with the settings read beside every run, the elevations, the flush's
-    /// silence, and the two kill sections.
+    /// silence, and the three kill-shaped sections — the two kills and the
+    /// reset whose second call the first kill's stamp owes.
     /// </summary>
     private static string RunOsslTerrain(string revision, bool yengine)
     {
@@ -331,6 +351,7 @@ internal static partial class Program
             cfg => cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false"),
             GateAssetMaster, OsslTerrainGateScript,
             "OSSL Permission Error: All unsafe OSSL funtions disabled");
+        RunTerrainGateReset(sb, yengine);
         RunTerrainGate(
             sb, yengine, "threat", ShippedConfig,
             cfg => cfg.AddConfig("OSSL").Set("OSFunctionThreatLevel", "VeryLow"),
@@ -551,6 +572,96 @@ internal static partial class Program
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
         Line(sb, "asset " + asset);
         foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "status " + status);
+        Line(sb, "on-run-queue false");
+        Line(sb, "queue " + tap.Queue().Count);
+    }
+
+    /// <summary>
+    /// The reset section: the master switch off and the gate section's own
+    /// script, run twice over one reset. The first run dies at the flush's
+    /// OsslCheck (13492) after the stamp (13491) is taken, so the kill it
+    /// records is the gate section's kill and nothing more. The reset is the
+    /// scheduler's own — `ResetOnScheduler` queues `ResetScript`, and
+    /// `ResetNow` (841-903) takes a crashed script back: `TerminatedReason`
+    /// cleared, `GeneralEnable` on, a fresh `state_entry` posted, over the
+    /// same `Interpreter` and so the same `SyscallShim` and `LSLSystemAPI`
+    /// (`Interpreter.cs` 122-126, `m_Apis` 164, the API built once at 276).
+    /// `OnScriptReset` clears no field of the kind (691-696), so
+    /// `m_lastOsTerrainFlush` (13484) survives it and the second flush is
+    /// inside the minute: the body returns at the throttle (13490) before it
+    /// reaches the gate, the script says its after marker and settles Waiting.
+    /// <para>
+    /// The recorded lines are both runs' says in order with a `reset` line
+    /// between them and the settled status after. A port that ran a
+    /// master-switch test in front of the stamp takes none on the first run
+    /// and kills the second: the pump below would then never see Waiting, and
+    /// were it to settle killed the four-say and status checks would name it.
+    /// </para>
+    /// </summary>
+    private static void RunTerrainGateReset(StringBuilder sb, bool yengine)
+    {
+        using var h = new SchedulerHarness(
+            cfg =>
+            {
+                cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false");
+                cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false");
+            },
+            withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID item = h.RezScript(OsslTerrainGateScript, GateAssetReset);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap))
+            throw new InvalidOperationException("the ossl-terrain gate-reset script was not killed: " + h.Diagnose(item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        string killed = h.StatusOf(item);
+        if (!killed.Contains("RunState=Killed") || !killed.Contains("GeneralEnable=False"))
+            throw new InvalidOperationException("the ossl-terrain gate-reset script's first status is " + killed);
+        if (!killed.Contains("terminated=OSSL Permission Error: All unsafe OSSL funtions disabled"))
+            throw new InvalidOperationException("the ossl-terrain gate-reset script's first stop is not the master switch's: " + killed);
+        if (h.IsOnRunQueue(item))
+            throw new InvalidOperationException("the ossl-terrain gate-reset script is still on the run queue after the kill");
+        var first = h.SaidOn.ToList();
+        if (first.Count != 2)
+            throw new InvalidOperationException($"the ossl-terrain gate-reset script said {first.Count} lines before the kill, not two");
+        if (first[1].Item1 != global::Phlox.ScriptEngine.SlConst.DEBUG_CHANNEL)
+            throw new InvalidOperationException("the ossl-terrain gate-reset script's kill line is not on the debug channel");
+
+        // The state the pump above proved, which the reset line carries: a
+        // killed script is the one `ResetNow` takes back (841-903), and the
+        // recorded word is what the harness read rather than a word this file
+        // assumes.
+        string killed_state = h.RunStateOf(item);
+
+        // The pin's reset of a crashed script, which keeps the API object the
+        // stamp lives in.
+        h.ResetOnScheduler(item);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException(
+                "the ossl-terrain gate-reset script did not settle after the reset — the second flush was refused where the pin returns at the throttle: "
+                + h.Diagnose(item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        string status = h.StatusOf(item);
+        if (!status.Contains("RunState=Waiting") || !status.Contains("GeneralEnable=True"))
+            throw new InvalidOperationException("the ossl-terrain gate-reset script's settled status is " + status);
+        var all = h.SaidOn.ToList();
+        if (all.Count != 4)
+            throw new InvalidOperationException($"the ossl-terrain gate-reset script said {all.Count} lines over both runs, not four");
+        if (all[0] != first[0] || all[1] != first[1])
+            throw new InvalidOperationException("the ossl-terrain gate-reset script's second run displaced the first run's lines");
+        if (all[2].Item2 != "before" || all[3].Item2 != "after")
+            throw new InvalidOperationException(
+                $"the ossl-terrain gate-reset script's second run said {all[2].Item2} and {all[3].Item2}, not before and after");
+
+        Line(sb, "section gate-reset");
+        Line(sb, "config " + MasterOffConfig);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(OsslTerrainGateScript))));
+        Line(sb, "asset " + GateAssetReset);
+        foreach (var (channel, message) in first)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "reset " + killed_state);
+        foreach (var (channel, message) in all.Skip(first.Count))
             Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         Line(sb, "status " + status);
         Line(sb, "on-run-queue false");

@@ -66,10 +66,16 @@
 //! - gate and threat: the master switch's kill and the handler's own threat
 //!   refusal, each a stopped script with the pin's terminated text, the
 //!   marker say and the kill shout.
+//! - gate-reset: the master switch's kill run twice over one reset, the
+//!   second flush answered at the throttle so the script says its after
+//!   marker and lives. It is the section the flush marker's `gate=handler`
+//!   exists for: a generated master-switch test in front of the handler takes
+//!   no stamp on the first kill and refuses the second call the pin returns.
 //!
-//! The twelve `.lsl` inputs are the scripts the recording is of; every run's
-//! `script` line ties it to its input by hash, and `ossl-terrain.sha256`
-//! covers the recording.
+//! The twelve `.lsl` inputs are the scripts the recording is of — the reset
+//! section runs the gate section's own, so seven sections and twelve inputs
+//! — and every run's `script` line ties it to its input by hash, and
+//! `ossl-terrain.sha256` covers the recording.
 
 use super::*;
 use crate::client_flags::PermissionMode;
@@ -97,6 +103,7 @@ const OSSL_TERRAIN_ITEM_ELEVATIONS: u128 = 0x4519_0030;
 const OSSL_TERRAIN_ITEM_FLUSH: u128 = 0x4519_0040;
 const OSSL_TERRAIN_ITEM_GATE: u128 = 0x4519_0050;
 const OSSL_TERRAIN_ITEM_THREAT: u128 = 0x4519_0051;
+const OSSL_TERRAIN_ITEM_GATE_RESET: u128 = 0x4519_0052;
 
 /// The planted items the name walk finds, and the keys the texture runs
 /// write: the same pinned ids the oracle set declares, so the settings the
@@ -153,13 +160,21 @@ enum TerrainEvent {
     Read(TerrainRead),
 }
 
-/// The recorded kill section: the config line, the script's hash and asset,
-/// the says, the termination reason and the settled state.
+/// The recorded kill-shaped section: the config line, the script's hash and
+/// asset, the says, the termination reason and the settled state.
+///
+/// The two kill sections record one run and end `RunState=Killed`.
+/// `gate-reset` records two runs of one script over one reset: its says are
+/// both runs' in order, `reset_at` is the index the second run's lines start
+/// at, `reset_from` the run state the harness read when it reset, and the
+/// section's one `status` line the state the second run settled on.
 struct TerrainGate {
     config: String,
     script: String,
     asset: String,
     says: Vec<(i32, Vec<u8>)>,
+    reset_at: Option<usize>,
+    reset_from: String,
     terminated: String,
     on_run_queue: bool,
     queue: usize,
@@ -204,7 +219,8 @@ impl TerrainSection {
     }
 }
 
-/// The whole recording: the four run sections and the two kill sections.
+/// The whole recording: the four run sections and the three kill-shaped
+/// sections.
 struct TerrainRecording {
     sections: Vec<TerrainSection>,
 }
@@ -241,10 +257,16 @@ fn ossl_terrain_input(name: &str) -> &'static str {
     }
 }
 
-/// One kill section's script.
+/// One kill-shaped section's script. The reset section runs the gate
+/// section's own script: the two sections differ in what happens after the
+/// kill, not in what the script says into it, and a second input would only
+/// give the recording a second hash to compare.
 fn ossl_terrain_gate_input(name: &str) -> &'static str {
     match name {
         "gate" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-gate.lsl"),
+        "gate-reset" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-terrain-gate.lsl")
+        }
         "threat" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-threat.lsl"),
         other => panic!("the {other} section is not a kill section"),
     }
@@ -278,7 +300,7 @@ fn ossl_terrain_recording() -> TerrainRecording {
             }
             "section" => {
                 assert!(run.is_none(), "a section opens inside a run");
-                let kill = rest == "gate" || rest == "threat";
+                let kill = rest == "gate" || rest == "threat" || rest == "gate-reset";
                 sections.push(TerrainSection {
                     name: rest.to_owned(),
                     config: String::new(),
@@ -289,6 +311,8 @@ fn ossl_terrain_recording() -> TerrainRecording {
                         script: String::new(),
                         asset: String::new(),
                         says: Vec::new(),
+                        reset_at: None,
+                        reset_from: String::new(),
                         terminated: String::new(),
                         on_run_queue: false,
                         queue: 0,
@@ -383,7 +407,8 @@ fn ossl_terrain_recording() -> TerrainRecording {
                 gate.asset = rest.to_owned();
             }
             "status" => {
-                let gate = last_section(&mut sections, key)
+                let section = last_section(&mut sections, key);
+                let gate = section
                     .gate
                     .as_mut()
                     .expect("a status line outside a kill section");
@@ -392,10 +417,25 @@ fn ossl_terrain_recording() -> TerrainRecording {
                     .unwrap_or_else(|| panic!("the status line has no reason: {line}"))
                     .1
                     .to_owned();
-                assert!(
-                    rest.contains("RunState=Killed") && rest.contains("GeneralEnable=False"),
-                    "the kill section's script did not stop: {rest}"
-                );
+                if section.name == "gate-reset" {
+                    // The section's one status line is the state the second
+                    // run settled on: the reset took the killed script back,
+                    // that run reached the end of its state_entry and waits,
+                    // and it carries no termination reason.
+                    assert!(
+                        rest.contains("RunState=Waiting") && rest.contains("GeneralEnable=True"),
+                        "the reset section's script did not survive its second run: {rest}"
+                    );
+                    assert_eq!(
+                        gate.terminated, "-",
+                        "the reset section's script carries a reason: {rest}"
+                    );
+                } else {
+                    assert!(
+                        rest.contains("RunState=Killed") && rest.contains("GeneralEnable=False"),
+                        "the kill section's script did not stop: {rest}"
+                    );
+                }
             }
             "on-run-queue" => {
                 let gate = last_section(&mut sections, key)
@@ -407,6 +447,27 @@ fn ossl_terrain_recording() -> TerrainRecording {
                     "true" => true,
                     other => panic!("unknown on-run-queue value {other}"),
                 };
+            }
+            "reset" => {
+                let section = last_section(&mut sections, key);
+                assert_eq!(
+                    section.name, "gate-reset",
+                    "a section other than the reset's records a reset"
+                );
+                let gate = section
+                    .gate
+                    .as_mut()
+                    .expect("a reset line outside a kill section");
+                assert!(gate.reset_at.is_none(), "the reset section resets twice");
+                // The state the harness read when it reset the script: the
+                // pin's `ResetNow` takes a crashed one back and clears its
+                // reason, which is what the second run's status shows.
+                assert_eq!(
+                    rest, "Killed",
+                    "the reset section reset a script that was not killed: {rest}"
+                );
+                gate.reset_from = rest.to_owned();
+                gate.reset_at = Some(gate.says.len());
             }
             "settings" => {
                 let section = last_section(&mut sections, key);
@@ -488,9 +549,10 @@ fn ossl_terrain_recording() -> TerrainRecording {
             "elevations",
             "flush",
             "gate",
+            "gate-reset",
             "threat"
         ],
-        "the recording's sections are not the six the row's oracle names"
+        "the recording's sections are not the seven the row's oracle names"
     );
     for section in &sections {
         assert!(
@@ -1365,10 +1427,115 @@ fn the_gate_section_stops_with_the_pin_s_text() {
     assert_terrain_gate("gate", OSSL_TERRAIN_ITEM_GATE);
 }
 
+/// The reset section: the gate section's own master switch and its own
+/// script, run twice over one reset, and the second run's flush answered at
+/// the throttle instead of killed.
+///
+/// The pin's first run stamps before its gate refuses (`LSLSystemAPI.cs`
+/// 13491 ahead of 13492), and a reset keeps the API object the stamp lives
+/// in: `Interpreter.Reset` calls `OnScriptReset` on the same shim
+/// (`Interpreter.cs` 122-126), `OnScriptReset` clears no field of the kind
+/// (691-696), and `ResetNow` takes a crashed script back over the same
+/// `Interpreter` (`PhloxExecutionScheduler.cs` 841-903, the per-item API
+/// built once at 276). The second flush is therefore inside the minute and
+/// the body returns at 13490 before it reaches the gate, so the script says
+/// its after marker and settles.
+///
+/// Ferroan has no `llResetScript`, so the replay's second run is a second
+/// start of the same item on the same frame: the session a stamp is keyed by
+/// is the item (`SessionId::Item`), and keeping one item's session across a
+/// start is the one thing the pin's reset also keeps. What the section proves
+/// is the order the marker's `gate=handler` exists for — the stamp inside the
+/// handler, and no generated master-switch test in front of it taking none on
+/// the first kill. A port that ran such a test there would refuse this second
+/// run with the gate section's own text, and both the outcome below and the
+/// second run's two says would fail.
+#[test]
+fn the_gate_reset_section_returns_at_the_throttle_after_the_kill() {
+    let recording = ossl_terrain_recording();
+    let section = recording.section("gate-reset");
+    let gate = section.gate();
+    assert_eq!(
+        gate.config, "AllowOSFunctions=false",
+        "the reset section's config is not the master switch off"
+    );
+    assert_eq!(
+        gate.reset_at,
+        Some(2),
+        "the reset section does not split its says into the killed run's two and \
+         the reset run's two"
+    );
+    assert_eq!(
+        gate.reset_from, "Killed",
+        "the reset section did not record resetting a killed script"
+    );
+    assert_eq!(
+        gate.script,
+        recording.section("gate").gate().script,
+        "the reset section does not run the gate section's script"
+    );
+    assert!(
+        !gate.on_run_queue,
+        "the reset section's script is on the run queue"
+    );
+    assert_eq!(
+        gate.queue, 0,
+        "the reset section's run left events in the queue"
+    );
+
+    let script = ossl_terrain_gate_input("gate-reset");
+    let frame = terrain_frame(
+        section,
+        None,
+        vec![terrain_script_item(OSSL_TERRAIN_ITEM_GATE_RESET)],
+    );
+    // The first run: the gate section's own kill under this section's asset,
+    // and the stamp it takes on the way to it.
+    let (outcome, says) = start_terrain_run(
+        &frame,
+        OSSL_TERRAIN_ITEM_GATE_RESET,
+        Some(&gate.asset),
+        script,
+    );
+    match outcome {
+        RegionScriptOutcome::Refused(reason) => assert_eq!(
+            reason,
+            recording.section("gate").gate().terminated,
+            "the reset section's first run stopped with a different reason"
+        ),
+        other => panic!("the reset section's first run did not stop: {other:?}"),
+    }
+    let split = gate.reset_at.expect("the parser read the reset line");
+    assert_terrain_says("the reset section's first run", &says, &gate.says[..split]);
+
+    // The second run, inside the minute the first run's stamp opened: the
+    // throttle answers it and the script runs to the end of its state_entry.
+    let (outcome, says) = start_terrain_run(
+        &frame,
+        OSSL_TERRAIN_ITEM_GATE_RESET,
+        Some(&gate.asset),
+        script,
+    );
+    match outcome {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "the reset run did not run state_entry");
+            assert!(finished, "the reset run did not finish");
+        }
+        other => panic!(
+            "the reset section's second run did not survive its flush, so the \
+             first kill took no stamp: {other:?}"
+        ),
+    }
+    assert_terrain_says("the reset section's second run", &says, &gate.says[split..]);
+}
+
 /// The handler's own threat refusal: the shipped VeryLow maximum, the High
 /// height setter refused at the handler's gate test — the section that proves
-/// the handler runs the gate, the master-switch section being refused by the
-/// generated arm before any handler runs.
+/// the handler runs the gate.
 #[test]
 fn the_threat_section_stops_with_the_pin_s_text() {
     let recording = ossl_terrain_recording();

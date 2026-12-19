@@ -321,11 +321,20 @@ impl Scene {
     /// `World?.RequestModuleInterface<ITerrainModule>()?.TaintTerrain()`
     /// (13493).
     ///
-    /// The throttle has no script-visible effect — `TaintTerrain` reaches
-    /// viewers, not the script — so the recording holds the call's silence
-    /// and the gate section's kill, and the stamp state is unit-tested
-    /// against injected instants below; docs/found/Q519.md records what the
-    /// two engines' harnesses can tell apart. The taint rides the pending
+    /// The throttle's effect is the taint and nothing else while a gate lets
+    /// the call through — `TaintTerrain` reaches viewers, not the script — so
+    /// the `flush` section holds the call's silence and the stamp state is
+    /// unit-tested against injected instants below. Under a refusing gate it
+    /// is script-visible after all, and the recording's `gate-reset` section
+    /// carries it: the first kill stamps (13491) before the gate refuses
+    /// (13492), and a reset keeps the API object the stamp lives in
+    /// (`Interpreter.cs` 122-126, `LSLSystemAPI.cs` 691-696,
+    /// `PhloxExecutionScheduler.cs` 841-903), so the next call inside the
+    /// minute returns here and the script runs on. That is what the marker's
+    /// `gate=handler` buys: a generated master-switch test in front of this
+    /// handler would take no stamp on the first kill and refuse the second
+    /// call where the pin returns it. docs/found/Q519.md records what the two
+    /// engines' harnesses can tell apart. The taint rides the pending
     /// mutation; a region without a map drops it, and the pin's
     /// `TaintTerrain` would fault on its null heightmap, which no region
     /// reaches.
