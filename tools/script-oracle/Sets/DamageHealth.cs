@@ -6,7 +6,7 @@
 // beside the `on_damage` and `final_damage` events, and the health after each
 // call, on a damage-enabled region and on one that is not.
 //
-// Nine sections, each its own harness so no section's worn script, presence or
+// Ten sections, each its own harness so no section's worn script, presence or
 // region setting can reach the next one:
 //
 //   scene              the defaults the sections below turn: `AllowDamage`

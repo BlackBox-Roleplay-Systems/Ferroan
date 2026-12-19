@@ -10,7 +10,7 @@
 //!
 //! # What the recording holds
 //!
-//! Nine sections, each its own harness at the pin so no section's worn script,
+//! Ten sections, each its own harness at the pin so no section's worn script,
 //! presence or region setting reaches the next:
 //!
 //! * `scene` — the three defaults the sections below turn: the region's
@@ -349,7 +349,7 @@ impl DhSection {
     }
 }
 
-/// The parsed recording: the nine sections in `Record`'s order.
+/// The parsed recording: the ten sections in `Record`'s order.
 struct DhRecording {
     sections: Vec<DhSection>,
 }
@@ -365,7 +365,7 @@ impl DhRecording {
 }
 
 /// The recording and its digest and its ten sources, every tie checked: the
-/// digest over the recording's own bytes, the pin, the engine, the nine sections
+/// digest over the recording's own bytes, the pin, the engine, the ten sections
 /// in `Record`'s order, each section's engine, and every `script` line against
 /// the SHA-256 of the source the section's role names.
 fn dh_recording() -> DhRecording {
@@ -506,7 +506,7 @@ fn dh_recording() -> DhRecording {
             "adjust-outside",
             "adjust-range",
         ],
-        "damage-health.txt's sections are not the set's nine in Record's order"
+        "damage-health.txt's sections are not the set's ten in Record's order"
     );
     for section in &sections {
         assert_eq!(
@@ -1101,7 +1101,7 @@ fn dh_window(frame: &TerrainFrame, millis: u64) {
     }
 }
 
-// ── The nine sections ────────────────────────────────────────────────────────
+// ── The ten sections ─────────────────────────────────────────────────────────
 
 /// The `scene` section: the three defaults the sections below turn. The region's
 /// flag is read through the frame's own door, the one the region's stored-row
@@ -1904,7 +1904,7 @@ fn the_adjust_range_section_lets_the_amount_land_unadjusted() {
     );
 }
 
-// ── The lane path, beside the nine sections ──────────────────────────────────
+// ── The lane path, beside the ten sections ───────────────────────────────────
 
 /// The `set-health` section's first call, across the lane.
 ///
