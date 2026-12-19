@@ -23,12 +23,15 @@
 //!
 //! The capture's `backend` field picks the store the replay runs over (Q34f):
 //! SQLite over copies of the committed fixtures, MySQL and PostgreSQL over the
-//! dedicated database the `cargo xtask profiles service-verify mysql|postgres`
-//! task recorded on and cleared back to empty — the state the recording started
-//! from — whose connection string the task carries in
-//! `FERROAN_PROFILES_SERVICE_MYSQL` or `FERROAN_PROFILES_SERVICE_POSTGRES`. The
-//! account service stays the SQLite fixture copy on all three backends: the
-//! oracle records against an empty one there too.
+//! one dedicated database the `cargo xtask profiles service-verify mysql|postgres`
+//! task recorded on, whose connection string the task carries in
+//! `FERROAN_PROFILES_SERVICE_MYSQL` or `FERROAN_PROFILES_SERVICE_POSTGRES`.
+//! Every server-backed test shares that database, so each one's `fresh` first
+//! empties the six tables the oracle's `Clear` starts a recording from — the
+//! state the recording began in — and the task runs the target single-threaded
+//! so one test's clear cannot land inside another test's replay. The account
+//! service stays the SQLite fixture copy on all three backends: the oracle
+//! records against an empty one there too.
 //!
 //! The tests below the replay cover the paths the capture does not: the trust
 //! gate from a caller outside the trust list (every captured call comes from
@@ -58,6 +61,7 @@ use std::path::{Path, PathBuf};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Method, Request, header};
 use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
 use ferroan_services::ProfilesError;
 use ferroan_services::ProfilesHttp;
 use ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES;
@@ -233,13 +237,16 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A fresh service over the store the capture's `backend` names: SQLite over a
-/// copy of the committed schema fixture, MySQL and PostgreSQL over the
+/// copy of the committed schema fixture, MySQL and PostgreSQL over the one
 /// dedicated database the `cargo xtask profiles service-verify mysql|postgres`
-/// task just recorded on and cleared back to empty — the state the recording
-/// started from — whose connection string the task carries. All three start
-/// migrated and empty, the state the oracle's fresh temp files reach through
-/// the plugins' own migrations, and the account service stays the SQLite
-/// fixture copy. The guard drops last, after the caller closes the pools.
+/// task recorded on. Every server-backed test shares that database, so this
+/// empties the six tables first — the state the oracle's `Clear` starts each
+/// recording from, and the state the task's pre-replay clear leaves; a replay
+/// that ran over another test's leftover rows would upsert over rows the
+/// recording never saw. The task runs the target single-threaded so one test's
+/// clear cannot land inside another test's replay. All three start migrated and
+/// empty, and the account service stays the SQLite fixture copy. The guard
+/// drops last, after the caller closes the pools.
 async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
     let dir = ferroan_testkit::TempDir::new(prefix);
     let accounts_db = dir.path().join("UserAccount.db");
@@ -259,16 +266,16 @@ async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
             .unwrap();
             config(&profiles_db, &accounts_db)
         }
-        Some("mysql") => server_config(
-            "OpenSim.Data.MySQL.dll",
-            "FERROAN_PROFILES_SERVICE_MYSQL",
-            &accounts_db,
-        ),
-        Some("postgres") => server_config(
-            "OpenSim.Data.PGSQL.dll",
-            "FERROAN_PROFILES_SERVICE_POSTGRES",
-            &accounts_db,
-        ),
+        Some("mysql") => {
+            let connection = server_connection("FERROAN_PROFILES_SERVICE_MYSQL");
+            clear_server_store("OpenSim.Data.MySQL.dll", &connection).await;
+            server_config("OpenSim.Data.MySQL.dll", &connection, &accounts_db)
+        }
+        Some("postgres") => {
+            let connection = server_connection("FERROAN_PROFILES_SERVICE_POSTGRES");
+            clear_server_store("OpenSim.Data.PGSQL.dll", &connection).await;
+            server_config("OpenSim.Data.PGSQL.dll", &connection, &accounts_db)
+        }
         other => panic!("the capture records the unknown backend {other:?}"),
     };
     let http = ProfilesHttp::open(&config).await.unwrap();
@@ -278,19 +285,72 @@ async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
 /// The server-backed replay's config: the profiles store on the provider the
 /// caller names, over the connection the task's dedicated database carries in
 /// the named variable, and the account service on the SQLite fixture copy.
-fn server_config(provider: &str, connection_var: &str, accounts_db: &Path) -> Config {
-    let connection = std::env::var(connection_var).unwrap_or_else(|error| {
+fn server_config(provider: &str, connection: &str, accounts_db: &Path) -> Config {
+    store_config(provider, connection, accounts_db, "OpenSim.Data.SQLite.dll")
+}
+
+/// The task's dedicated-database connection string, from the variable the
+/// server verify task carries it in.
+fn server_connection(connection_var: &str) -> String {
+    std::env::var(connection_var).unwrap_or_else(|error| {
         panic!(
-            "{connection_var} is unset: the {provider} replay runs over the \
+            "{connection_var} is unset: the server-backed replay runs over the \
              task's dedicated database ({error})"
         )
-    });
-    store_config(
-        provider,
-        &connection,
-        accounts_db,
-        "OpenSim.Data.SQLite.dll",
-    )
+    })
+}
+
+/// The six tables the oracle's `Clear` empties before every recording
+/// (`ServiceCases.cs`), emptied here before every server-backed replay: the
+/// recording's steps encode transitions from that empty state, and on the
+/// server backends the tests share one database, so a later test would
+/// otherwise replay over the rows an earlier one wrote — a MySQL picks upsert
+/// over an existing row drops the five columns the recording's insert set
+/// (`docs/found/Q34.md`), which is how the 61-step replay first failed when
+/// the untrusted-caller test ran before it.
+const CLEARED_TABLES: [&str; 6] = [
+    "classifieds",
+    "userpicks",
+    "usernotes",
+    "userprofile",
+    "userdata",
+    "usersettings",
+];
+
+/// Empty the six tables over the task's dedicated database, then close the
+/// pool again: the replay's own `ProfilesHttp` opens its own.
+async fn clear_server_store(provider: &str, connection: &str) {
+    let backend = match provider {
+        "OpenSim.Data.MySQL.dll" => Backend::Mysql,
+        "OpenSim.Data.PGSQL.dll" => Backend::Postgres,
+        other => panic!("clear_server_store has no backend for {other:?}"),
+    };
+    let pool = Pool::connect(backend, connection)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("the {backend:?} replay cannot reach its database: {error}")
+        });
+    if let Some(raw) = pool.mysql() {
+        for table in CLEARED_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(raw)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("the {backend:?} replay cannot clear {table}: {error}")
+                });
+        }
+    } else {
+        let raw = pool.postgres().expect("a server pool");
+        for table in CLEARED_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(raw)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("the {backend:?} replay cannot clear {table}: {error}")
+                });
+        }
+    }
+    pool.close().await;
 }
 
 /// One call through the real router from one peer: the status, the content

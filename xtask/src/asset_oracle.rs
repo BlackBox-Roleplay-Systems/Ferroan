@@ -1536,7 +1536,10 @@ fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
             Engine::Postgres => docker_psql(&name, sql)?,
         }
         // The replay: every test in the target, over the capture this run
-        // recorded and the database this run owns.
+        // recorded and the database this run owns. Single-threaded: the
+        // server-backed tests share this one database and each empties the six
+        // tables as it opens its store (`profiles_service.rs` `fresh`), so two
+        // of them must not replay at once.
         let mut command = Command::new("cargo");
         command
             .current_dir(&root)
@@ -1557,8 +1560,12 @@ fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
                 "profiles_service",
                 "--",
                 "--nocapture",
+                "--test-threads=1",
             ]);
-        println!("$ cargo test -p ferroan-services --test profiles_service");
+        println!(
+            "$ cargo test -p ferroan-services --test profiles_service \
+             -- --nocapture --test-threads=1"
+        );
         match command.status() {
             Ok(status) if status.success() => {}
             Ok(status) => {
