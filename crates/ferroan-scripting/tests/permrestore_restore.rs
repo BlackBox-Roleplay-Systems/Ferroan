@@ -817,10 +817,7 @@ fn the_take_controls_call_reads_the_restored_mask() {
         .collect();
     assert_eq!(
         says,
-        vec![
-            refusals[0].clone(),
-            (0, "after take".to_owned()),
-        ],
+        vec![refusals[0].clone(), (0, "after take".to_owned()),],
         "a mask without the bit must still refuse with the pin's text"
     );
 }
