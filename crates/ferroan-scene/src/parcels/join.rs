@@ -348,17 +348,12 @@ mod tests {
     use serde::Deserialize;
     use uuid::Uuid;
 
-    /// `LandData`'s own default flags, the value the parcel fixtures' cases
-    /// start from.
-    const BASE_FLAGS: u32 = 0x2800_204b;
-
     const fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
     }
 
     const OWNER: Uuid = id(0xa1);
     const OTHER: Uuid = id(0xa2);
-    const ESTATE_OWNER: Uuid = id(0xe1);
     const MANAGER: Uuid = id(0xe2);
     const STRANGER: Uuid = id(0xb1);
     const PARCEL_GROUP: Uuid = id(0xf1);
@@ -903,8 +898,6 @@ mod tests {
         /// same id twice would leave the actor's recorder hearing nothing.
         #[serde(rename = "otherViewer")]
         other_viewer: String,
-        #[serde(rename = "parcelGroup")]
-        parcel_group: String,
     }
 
     /// The five permission settings every case runs under, which the fixture
