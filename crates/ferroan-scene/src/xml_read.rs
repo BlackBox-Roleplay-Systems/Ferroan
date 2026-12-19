@@ -1075,6 +1075,9 @@ pub fn blank_part() -> ObjectPart {
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column or XML element carries one (Q474).
+        damage: -1.0,
     }
 }
 

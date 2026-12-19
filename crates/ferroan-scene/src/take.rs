@@ -677,6 +677,8 @@ mod tests {
             scripted_sit_only: false,
             sit_flags_stored: 0,
             from_user_inventory_item_id: Uuid::nil(),
+            // Runtime-only, as the pin's `m_damage` is (Q474).
+            damage: -1.0,
         }
     }
 

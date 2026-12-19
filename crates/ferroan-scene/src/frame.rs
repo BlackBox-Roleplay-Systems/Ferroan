@@ -101,7 +101,7 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
     SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
+    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_HEALTH, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
     SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LAST_OWNER,
@@ -136,7 +136,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
     SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
     SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_DAMAGE,
+    SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
@@ -273,6 +274,11 @@ mod scene_state;
 // docs/found/Q795.md.
 mod scene_animation;
 mod scene_bot_nav;
+// Q474's damage and health row: the two scene calls, the two lane calls' frame
+// half and the per-call delivery. New methods of this row land there and not in
+// this file, which is busy; the declarations, the import names and the dispatch
+// arms below are the only edits it carries.
+mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_getters;
@@ -2112,6 +2118,36 @@ pub(crate) enum Request {
     LegacySitOffsets {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
+    /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
+    /// that runs it asks the frame thread — which owns the scene state (D39) —
+    /// to put the damage through the door. `host` is the pair the pin's body
+    /// reads off `m_host`, `(m_host.UUID, m_host.OwnerID)`, and the frame
+    /// resolves the local id the entry carries from the first. `caller` is the
+    /// lane worker's own thread, captured on it and not on the frame, because
+    /// the door's `canWait` test compares it against the script thread
+    /// (`PhloxEngine.cs` 1877). The reply rides the frame's plain request
+    /// channel, as `SimulatorFacts`' does, and is sent once the door has run,
+    /// so the script resumes after the damage landed — the pin's
+    /// `CompleteSyscall` follows `ApplyDamage` inside the deferred delegate.
+    LlDamage {
+        host: (Uuid, Uuid),
+        target: Uuid,
+        amount: f32,
+        damage_type: i32,
+        caller: ThreadId,
+        reply: Sender<()>,
+    },
+    /// `llSetHealth`'s body (Q474): the same deferral and the same shape, with
+    /// the absolute health the pin clamps to 0..100 and turns into the
+    /// difference the door lands (`LSLSystemAPI.cs` 20157-20171).
+    LlSetHealth {
+        host: (Uuid, Uuid),
+        target: Uuid,
+        health: f32,
+        caller: ThreadId,
+        reply: Sender<()>,
     },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
@@ -7718,6 +7754,30 @@ fn answer(
             // logins and `seat_avatar` reads the scene's value at the seat,
             // which is the pin's per-presence copy taken at login (1205).
             scene.legacy_sit_offsets = legacy_sit_offsets;
+            let _ = reply.send(());
+        }
+        // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
+        // frame thread to put the damage through the door, and the reply goes
+        // back once it has, so the script resumes after the damage landed.
+        Request::LlDamage {
+            host,
+            target,
+            amount,
+            damage_type,
+            caller,
+            reply,
+        } => {
+            scene.ll_damage(host, target, amount, damage_type, caller);
+            let _ = reply.send(());
+        }
+        Request::LlSetHealth {
+            host,
+            target,
+            health,
+            caller,
+            reply,
+        } => {
+            scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(());
         }
         Request::MakeChild { agent, reply } => {
@@ -16712,6 +16772,15 @@ impl Scene {
             SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
             SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
+            // Q474's two scene calls (P4.G8.11): `llSetDamage` writes the
+            // group's root damage and `llGetHealth` reads a presence's health.
+            // Both bodies are `scene_damage_health`'s, this row's own module;
+            // the row's other two calls, `llDamage` and `llSetHealth`, are lane
+            // calls and reach the scene through `Request::LlDamage` and
+            // `Request::LlSetHealth` instead, because each carries the host the
+            // script runs on and the pin defers both off the script thread.
+            SCENE_SET_DAMAGE => self.scene_set_damage(call),
+            SCENE_GET_HEALTH => self.scene_get_health(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }

@@ -278,6 +278,15 @@ pub struct ObjectPart {
     /// rez linked back to (`DoPreRezWhenFromItem`, Q73). Neither the store
     /// nor the object XML keeps it; `ObjectProperties` sends it as `ItemID`.
     pub from_user_inventory_item_id: Uuid,
+    /// `SceneObjectPart.m_damage` (Q474, P4.G8.11): the collidable damage
+    /// `llSetDamage` sets and the scene's collision damage reads, held at `-1.0`
+    /// for "none" (`SceneObjectPart.cs` 359, 855-860 at Pin10). Runtime-only as
+    /// the pin's is: no store column, no object-XML element, and the field
+    /// initializer runs on a restored part, so every loaded part reads `-1.0`
+    /// until a script on it sets the value. `llSetDamage` writes the group's
+    /// root and clamps to 0..100 (`LSLSystemAPI.cs` 6696-6714); a child's own
+    /// value is never read, because `SceneObjectGroup.Damage` is the root's.
+    pub damage: f32,
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
@@ -1072,6 +1081,9 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column carries one (Q474).
+        damage: -1.0,
     })
 }
 
@@ -1984,6 +1996,9 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column carries one (Q474).
+        damage: -1.0,
     };
     Ok(MysqlBuilt {
         uuid,
@@ -2728,6 +2743,9 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column carries one (Q474).
+        damage: -1.0,
     };
     Ok(PgBuilt {
         original: uuid,
