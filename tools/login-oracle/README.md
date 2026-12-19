@@ -126,11 +126,14 @@ turns on (`Content-Type`, `X-Content-Encoding`, `Keep-Alive`, `Connection`),
 the body — gunzipped when the send compressed it and folded over the three
 members nothing outside fixes, the random circuit code (990), the random caps
 path (`CapsUtil.cs` 53–57) and the random session (367), each to its shape
-marker — and the body's byte count, recorded only where the body carries no
-random member: their digit counts leak into every raw length and the fold
-replaces the values but not the bytes, so consecutive generations carried
-three different byte counts on the create posts while the access questions'
-414 never moved, and the create posts answer null. The failed reply's three
+marker (the two UUID members fold their canonical `8-4-4-4-12` runs, so a
+compound value's separators survive and a value that is not UUID-shaped
+keeps its own text and fails the comparison) — and the body's byte count,
+recorded only where the body carries no random member: their digit counts
+leak into every raw length and the fold replaces the values but not the
+bytes, so consecutive generations carried three different byte counts on the
+create posts while the access questions' 414 never moved, and the create
+posts answer null. The failed reply's three
 members (`m_key`, `m_value` and `m_login`, 47–49) are read off the object the
 pin answered by reflection. The cases: `launch-failure-wire`, the create's
 member failure is the attempt's and the reply carries its reason, with the
