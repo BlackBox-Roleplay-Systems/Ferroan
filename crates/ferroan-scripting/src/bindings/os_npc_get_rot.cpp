@@ -12,11 +12,17 @@
 //
 // `GetWorldRotation` (`ScenePresence.cs` 1062-1073) is the presence's own
 // rotation except while it is seated on a part, where it is the part's world
-// rotation times the local one. The read is the pose's rotation on both sides
-// of that split: the frame stores the seat's world rotation in the pose
-// (`frame.rs`'s `Presence.rotation`, the field the viewer's agent update
-// carries as its body rotation, `ScenePresence.cs` 5227), and a seated NPC's
-// pose is written by the sit door as the world rotation (Q629, P5.42).
+// rotation times the local one. The pose carries the local rotation on both
+// sides of that split: `frame.rs`'s `Presence.rotation` is the local body
+// rotation the viewer's agent update carries (`ScenePresence.cs` 5227), the
+// sit door writes `HandleAgentSit`'s local value into it (3899-3911, over
+// the `Rotation` setter at 945-950 whose remarks send a caller wanting the
+// world rotation to `GetWorldRotation`; Q629, P5.42), and `osNpcSetRot`
+// writes the same local store (`BotManager.cs` 1397-1404). The handler
+// composes the seated read: while `sitting_on()` names a part still in the
+// scene it answers that part's `GetWorldRotation`
+// (`SceneObjectPart.cs` 2760-2764) times the pose's local rotation, and
+// unseated it answers the pose's rotation alone.
 //
 // The compiler table declares the parameter `key` (`ossl-builtins.txt` 218)
 // and the result `rotation`, so the key crosses as `osNpcGetPos`'s does and
