@@ -18,5 +18,12 @@ default
         llSay(0, "q-named-agent " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT]), ","));;
         llSay(0, "q-named-unload " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD]), ","));;
         llSay(0, "q-named-auto-align " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN]), ","));;
+        llSay(0, "q-code-hex " + llDumpList2String(llParcelMediaQuery(["0x1F"]), ","));;
+        llSay(0, "q-code-overflow " + llDumpList2String(llParcelMediaQuery(["2147483648"]), ","));;
+        llSay(0, "q-code-uint-cast " + llDumpList2String(llParcelMediaQuery(["0xFFFFFFFF"]), ","));;
+        llSay(0, "q-code-text " + llDumpList2String(llParcelMediaQuery(["abc"]), ","));;
+        llSay(0, "q-code-empty " + llDumpList2String(llParcelMediaQuery([""]), ","));;
+        llSay(0, "q-code-trailing " + llDumpList2String(llParcelMediaQuery(["7x"]), ","));;
+        llSay(0, "q-code-tab " + llDumpList2String(llParcelMediaQuery(["	7"]), ","));;
     }
 }

@@ -516,8 +516,10 @@ internal static partial class Program
     /// <summary>
     /// The query's own battery over the state the command walk left: the five
     /// arms on a written parcel, several codes in one list in the order asked,
-    /// the empty list, the one code the enum does not name, and the eight named
-    /// codes the query has no arm for.
+    /// the empty list, the one code the enum does not name, the eight named
+    /// codes the query has no arm for, and the seven *strings* standing where a
+    /// code belongs — the recording's only reading of the pin's `LSLInteger`
+    /// scanner, which is hand-written and not `int.Parse`.
     /// </summary>
     private static readonly Case[] QueryCases =
     {
@@ -552,6 +554,33 @@ internal static partial class Program
         Says("q-named-agent", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT])")),
         Says("q-named-unload", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD])")),
         Says("q-named-auto-align", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN])")),
+        // A *string* where a code belongs. `GetLSLIntegerItem` hands it to
+        // `new LSLInteger(lso.m_string)` (LSL_Types.cs 1026), which is a
+        // hand-written scanner at 2574-2658 and not `int.Parse`: it skips only
+        // U+0020 at the front, takes a `0x`/`0X` run, ignores whatever follows
+        // the digits, answers 0 for a string it cannot start to read, and
+        // answers -1 for a run that overflows. These seven are the rows that
+        // decide it, and the query is the body that shows them, because the
+        // codes it answers are five of the thirteen and every other code shouts
+        // its own name or number: `"0x1F"` reads 31, `"2147483648"` and
+        // `"0xFFFFFFFF"` both read -1, `"abc"` and `""` both read 0 — which is
+        // `Stop` and not `Url`, the enum running 0 to 12 — `"7x"` reads 7 and so
+        // shouts `Agent`, and a real tab reads 0 where a `trim` would have read
+        // 7 and shouted `Agent` instead.
+        Says("q-code-hex", Dump("llParcelMediaQuery([\"0x1F\"])")),
+        Says("q-code-overflow", Dump("llParcelMediaQuery([\"2147483648\"])")),
+        // The run fits `uint`, so nothing overflows: the unchecked `(int)` at
+        // 2614 wraps it, and it lands on the same -1 an overflow answers, which
+        // is why this row and `q-code-overflow` cannot tell the two apart and
+        // both are recorded.
+        Says("q-code-uint-cast", Dump("llParcelMediaQuery([\"0xFFFFFFFF\"])")),
+        Says("q-code-text", Dump("llParcelMediaQuery([\"abc\"])")),
+        Says("q-code-empty", Dump("llParcelMediaQuery([\"\"])")),
+        Says("q-code-trailing", Dump("llParcelMediaQuery([\"7x\"])")),
+        // A real tab, which is not U+0020: the scanner's skip loop at 2589
+        // breaks on it, no branch names it and the digit loop does not take it,
+        // so the code is 0 and the answer is the url. A `trim` would read 7.
+        Says("q-code-tab", Dump("llParcelMediaQuery([\"\t7\"])")),
     };
 
     // ── The identifiers the recording pins ────────────────────────────────────

@@ -14,3 +14,10 @@ q-named-time	        llSay(0, "q-named-time " + llDumpList2String(llParcelMediaQ
 q-named-agent	        llSay(0, "q-named-agent " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT]), ","));;
 q-named-unload	        llSay(0, "q-named-unload " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD]), ","));;
 q-named-auto-align	        llSay(0, "q-named-auto-align " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN]), ","));;
+q-code-hex	        llSay(0, "q-code-hex " + llDumpList2String(llParcelMediaQuery(["0x1F"]), ","));;
+q-code-overflow	        llSay(0, "q-code-overflow " + llDumpList2String(llParcelMediaQuery(["2147483648"]), ","));;
+q-code-uint-cast	        llSay(0, "q-code-uint-cast " + llDumpList2String(llParcelMediaQuery(["0xFFFFFFFF"]), ","));;
+q-code-text	        llSay(0, "q-code-text " + llDumpList2String(llParcelMediaQuery(["abc"]), ","));;
+q-code-empty	        llSay(0, "q-code-empty " + llDumpList2String(llParcelMediaQuery([""]), ","));;
+q-code-trailing	        llSay(0, "q-code-trailing " + llDumpList2String(llParcelMediaQuery(["7x"]), ","));;
+q-code-tab	        llSay(0, "q-code-tab " + llDumpList2String(llParcelMediaQuery(["	7"]), ","));;
