@@ -83,9 +83,10 @@
 //! * **292**, `LogError("[LOADIMAGEURLMODULE]: unexpected exception {0}")`, has
 //!   no analogue. It catches what the outer `try` at 202 lets past the inner one
 //!   at 212, and every one of those is a structured error in Ferroan rather than
-//!   a throw: the task's completion at 204 is [`Failure::NoResponse`], the
-//!   status at 207 is [`Failure::NotSuccess`], and the stream read is
-//!   [`Failure::NoData`]. There is no uncaught exception left to report.
+//!   a throw: the task's completion at 204 and the status at 207 are both
+//!   [`Failure::NoResponse`], because `open`'s `io::Result` cannot tell them
+//!   apart, and the stream read is [`Failure::NoData`]. There is no uncaught
+//!   exception left to report.
 //! * **295**, `LogDebug("[LOADIMAGEURLMODULE]: Returning {0} bytes of image data
 //!   for request {1}")`, carries `state.RequestID` — the `UUID`
 //!   `AsyncConvertUrl` (85–88) was handed and `RequestState` (306–318) stores.
@@ -132,19 +133,21 @@ const ROUTE: &str = "load-image-url";
 /// Every variant answers the same [`Fetched`]: empty data and a zero size. The
 /// caller's behaviour is identical whatever the variant, because 298–301 calls
 /// `ReturnData` on every arm, and the difference between them is the log line
-/// the pin writes beside it — which two of these write none, and one of those
-/// two is Ferroan's own bound — and the reason a test reads back.
+/// the pin writes beside it — three of these write none, and one of those three
+/// is Ferroan's own bound — and the reason a test reads back.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
-    /// 204: `task.IsCompletedSuccessfully` was false — a transport error, a
-    /// cancellation, or a response the client never obtained. The pin logs
-    /// nothing here and falls through to 295.
+    /// 204 and 207, collapsed into one because [`fetch`]'s transport contract
+    /// cannot tell them apart. 204 is `task.IsCompletedSuccessfully` being
+    /// false — a transport error, a cancellation, or a response the client
+    /// never obtained; 207 is a response whose status was not a success.
+    /// `open` answers `io::Result`, so both arrive as an `Err` and neither is
+    /// distinguishable from the other. The two arms are the same observable in
+    /// the pin as well: both fall through to 295 with the empty array and the
+    /// zero size, and both write no line. [`crate::draw::image::from_url`]
+    /// collapses them the same way, into its `Ok(None)`.
     #[error("the request did not complete")]
     NoResponse,
-    /// 207: the response arrived and its status was not a success. The pin
-    /// logs nothing here either.
-    #[error("the response was not a success status")]
-    NotSuccess,
     /// 210 and 284: the response carried no content stream, which the pin logs
     /// as `[LOADIMAGEURLMODULE] No data returned`. Ferroan's arm covers that
     /// test and a stream read that fails, the latter being what the pin's 209
@@ -230,14 +233,22 @@ pub struct Proxy {
 }
 
 /// Read the two `[Startup]` keys (109–122). `None` is the pin's
-/// `string.IsNullOrEmpty(proxyurl)` arm at 110, which leaves `m_proxy` null.
+/// `string.IsNullOrEmpty(proxyurl)` arm at 110, which leaves `m_proxy` null —
+/// with one addition the pin does not make: **both keys are trimmed**, so a
+/// whitespace-only value is absent here where 110 and 113 would take it as a
+/// value and construct a `WebProxy` over it. The trim is this repository's
+/// convention for a configuration list rather than a liberty, since
+/// `ferroan_outbound`'s `parse_config_list`
+/// (`crates/ferroan-outbound/src/lib.rs` 905–914) splits, trims each entry and
+/// re-tests it; it is applied to the whole key and not to each split entry,
+/// which is the one place the two differ.
 ///
 /// The pin's `new WebProxy(proxyurl, true)` (116, 120) throws over a value that
 /// is not a URI, and the throw leaves `Initialise` and so fails the module's
 /// load. Ferroan carries the string unvalidated: there is no `WebProxy` for a
 /// Ferroan caller to hand it to, and the throw's only observable is the failed
 /// load, which a Ferroan region does not have because nothing here reads the
-/// keys. docs/found/Q605.md records the divergence.
+/// keys. docs/found/Q605.md records all three divergences.
 pub fn proxy(http_proxy: Option<&str>, http_proxy_exceptions: Option<&str>) -> Option<Proxy> {
     let url = http_proxy?.trim();
     if url.is_empty() {
@@ -460,7 +471,7 @@ pub fn ladder(width: u32, height: u32) -> (u32, u32) {
 /// forward scale is `dst / src` and the source coordinate is
 /// `(dst + 0.5) / forward`; an exact integer is the shared edge between two
 /// pixels and Skia steps to the one on the left. Dividing by the destination
-/// instead is a different rounding, and the rule is `sculpt.rs` 268–296's.
+/// instead is a different rounding, and the rule is `sculpt.rs` 269–296's.
 ///
 /// The rows come back straight alpha, the order [`Decoded`] and
 /// [`crate::Bitmap`] hold. [`premultiplied_bgra`] is the conversion to the
@@ -558,12 +569,20 @@ pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Enco
 
     let pixels = usize::try_from(width).map_err(|_| EncodeError)?;
     let rows = usize::try_from(height).map_err(|_| EncodeError)?;
-    if rgba.len() != pixels * rows * 4 {
+    // Checked, as `resize`'s is: this is a public entry point taking a
+    // caller's width and height, and `width * height * 4` overflows `usize`
+    // for a pair near 2^32 pixels — panicking under overflow checks and
+    // wrapping without them — before the comparison could refuse it.
+    let expected = pixels
+        .checked_mul(rows)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(EncodeError)?;
+    if rgba.len() != expected {
         return Err(EncodeError);
     }
     // Bgra8888 stores blue first and JPEG's order is red, green, blue, so the
     // swap and the alpha drop are one pass over the premultiplied rows.
-    let mut rgb = Vec::with_capacity(pixels * rows * 3);
+    let mut rgb = Vec::with_capacity(expected / 4 * 3);
     for pixel in premultiplied_bgra(rgba).ok_or(EncodeError)?.chunks(4) {
         rgb.push(pixel[2]);
         rgb.push(pixel[1]);
@@ -654,13 +673,14 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_reads_are_the_pins_and_an_empty_key_is_no_proxy() {
+    fn the_proxy_reads_the_pins_two_keys_with_a_trim_the_pin_does_not_make() {
         assert_eq!(proxy(None, None), None);
         assert_eq!(proxy(Some(""), None), None, "110's IsNullOrEmpty arm");
         assert_eq!(
             proxy(Some("   "), None),
             None,
-            "whitespace is empty to the trim"
+            "Ferroan trims both keys, and 110's IsNullOrEmpty would not: \
+             the pin constructs a WebProxy over the whitespace and throws"
         );
         let read = proxy(Some("http://proxy.example:8080"), None).expect("a proxy");
         assert_eq!(read.url, "http://proxy.example:8080");
