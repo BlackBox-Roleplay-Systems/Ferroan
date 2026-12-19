@@ -336,7 +336,12 @@ fn the_compile_cases_match_the_phlox_recording() {
 /// The table holds every declared `bot*` name under its full name and none of
 /// them under the cut prefix: `bot` holds each declared name as a function,
 /// no table holds a `bot*` name with the prefix cut, and neither `ll`, `ossl`
-/// nor `iw` holds any of them. The probe runs over every name
+/// nor `iw` holds any of them. Since Q495 the `ll` half of the four
+/// prefix-cut checks reads `CreateBot` and not `GetOwner`: `llGetOwner` is
+/// bound for an ordinary region script, so `ll.GetOwner` is that LSL
+/// function's own entry in the table and not a leak of `botGetOwner`'s cut
+/// form, while no LSL name claims `CreateBot` and it still probes one.
+/// `docs/found/Q495.md` carries the measurement. The probe runs over every name
 /// `declared_bot_names()` returns, not a sample of three: the table is
 /// registered by one loop over the generated forms, so a dropped or
 /// mis-tabled entry is a name that loop skipped, and a sample cannot see it.
@@ -355,7 +360,11 @@ fn the_bot_table_holds_the_full_names() {
     }
     conditions.push("bot.GetOwner == nil".to_owned());
     conditions.push("bot.CreateBot == nil".to_owned());
-    conditions.push("ll.GetOwner == nil".to_owned());
+    // Q495 binds `llGetOwner` for an ordinary region script, so `ll.GetOwner`
+    // is the LSL function's entry under `register_scene(L, "ll")` and cannot
+    // probe `botGetOwner`'s cut form any more; `CreateBot` is claimed by no LSL
+    // name and still is one. The count of cut-prefix checks stays at four.
+    conditions.push("ll.CreateBot == nil".to_owned());
     conditions.push("ossl.GetOwner == nil".to_owned());
     let source = format!(
         "local apart = {}\nll.Say(0, if apart then \"apart\" else \"mixed\")\n",
