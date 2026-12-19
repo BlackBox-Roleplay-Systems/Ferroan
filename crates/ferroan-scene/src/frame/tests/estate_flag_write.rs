@@ -610,9 +610,14 @@ fn root_at(frame: &TerrainFrame, agent: Uuid, position: [f32; 3]) {
         .expect("the arrival resolves");
 }
 
+/// The record `record_parcels` installs: the elements the frame sent, keyed by
+/// the agent each one went to. A named type so the sender's signature stays
+/// inside clippy's type-complexity budget.
+type ParcelRecord = Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>>;
+
 /// The parcel elements per recipient, installed after every arrival so the
 /// record holds only the writes under test's own sends.
-fn record_parcels(frame: &TerrainFrame) -> Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>> {
+fn record_parcels(frame: &TerrainFrame) -> ParcelRecord {
     let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
     let record = Arc::clone(&sent);
     frame

@@ -846,16 +846,16 @@ pub fn test_grid_environment_map(owner: Uuid, cols: usize, rows: usize) -> Parce
     let width = map.width;
     let cell_rows = map.cells.len() / width;
     let cells = Arc::make_mut(&mut map.cells);
-    let mut local_id = 0;
+    let mut local_id: i32 = 0;
     for py in 0..cell_rows / 4 {
         for px in 0..width / 4 {
             local_id += 1;
             let mut parcel = Parcel::estate_land(owner, 1);
-            parcel.local_id = local_id as i32;
+            parcel.local_id = local_id;
             parcel.area = 256;
             parcel.simwide_area = (width * 4 * cell_rows * 4) as i32;
             parcel.environment = Some("a windlight".to_owned());
-            parcel.environment_version = local_id as i32;
+            parcel.environment_version = local_id;
             map.parcels.push(parcel);
             for y in py * 4..py * 4 + 4 {
                 for x in px * 4..px * 4 + 4 {
