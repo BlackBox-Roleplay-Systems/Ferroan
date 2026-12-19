@@ -4675,15 +4675,21 @@ mod tests {
             compared.push((accessor.to_owned(), label.to_owned()));
         }
 
-        let mut expected: Vec<(&str, &str)> = WRITE_COERCIONS_NOT_COMPARED
-            .iter()
-            .copied()
-            .filter(|(name, case)| {
+        // Every entry of the const is required to be in the capture, as
+        // `WRITE_NOT_REPLAYED`'s own loop requires its rows. Filtering the const
+        // through presence instead — which an earlier pass of this test did — let
+        // a row the capture dropped disappear from both sides of the comparison
+        // below and leave the test green, so the naming table could shrink
+        // quietly beside the fixture.
+        for (name, case) in WRITE_COERCIONS_NOT_COMPARED {
+            assert!(
                 cases.iter().any(|row| {
-                    row["accessor"].as_str() == Some(name) && row["label"].as_str() == Some(case)
-                })
-            })
-            .collect();
+                    row["accessor"].as_str() == Some(*name) && row["label"].as_str() == Some(*case)
+                }),
+                "{name} {case}: a row this test named is not in the capture"
+            );
+        }
+        let mut expected: Vec<(&str, &str)> = WRITE_COERCIONS_NOT_COMPARED.to_vec();
         // Sorted, because the capture's order is the oracle's case order and the
         // const's is the order this row reads: the two agree on the set and not
         // on the sequence.
