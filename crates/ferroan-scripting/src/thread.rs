@@ -3186,7 +3186,7 @@ fn inject_unmarked_sleep(
 /// drains the rest of the window at the same instant when it did.
 ///
 /// **A damage head never arrives at this function**, and the two damage lines
-/// inside it are not there for one. `kind` comes only from `pop_deliverable`,
+/// inside its `match` are not there for one. `kind` comes only from `pop_deliverable`,
 /// which pops the minimum-delay heap; `RegionEvent` carries `TouchStart` and
 /// `Changed(i32)` and nothing else; and that heap's three writers are
 /// `post_region_event`'s pushes of a `RegionEvent`'s own kind and arg. Q474's
@@ -3194,17 +3194,20 @@ fn inject_unmarked_sleep(
 /// `RegionHeld::posted`, and `drive_held` publishes the handoff and pops that
 /// head — so no path hands this function a `SessionPost::Damage`.
 ///
-/// The two lines are still needed, because both act on session state an
-/// *earlier* drive can have left and this function can still meet: the reset
-/// branch drops `pending_damage`, which a sliced damage handler set and only
-/// `drive_held`'s ran-list resolution clears, and the lane-fault path signals
-/// every completion the session still holds, queued or pending. Each mirrors
-/// the pin — a reset nulls `RunningEvent` without signalling it
-/// (`RuntimeState.cs` 429) and a termination signals a script's running event
-/// with the rest (`PhloxExecutionScheduler.cs` 3454) — and dropping either
-/// would leave the door's counter waiting on a handler that cannot finish,
-/// which is the 500 ms bound they exist to avoid. `docs/found/Q474.md` carries
-/// the measurement.
+/// The three Q474 lines inside it are still needed, and each acts on session
+/// state an *earlier* drive can have left and this function can still meet. The
+/// handoff clear at the top is the first: a session that ran an `on_damage` head
+/// through `drive_held` still holds that head's handoff, and the delivered
+/// handler's `llAdjustDamage` would read the stale kind and answer success where
+/// the pin shouts. The reset branch drops `pending_damage`, which a sliced
+/// damage handler set and only `drive_held`'s ran-list resolution clears. The
+/// lane-fault path signals every completion the session still holds, queued or
+/// pending. The last two mirror the pin — a reset nulls `RunningEvent` without
+/// signalling it (`RuntimeState.cs` 429) and a termination signals a script's
+/// running event with the rest (`PhloxExecutionScheduler.cs` 3454) — and
+/// dropping either would leave the door's counter waiting on a handler that
+/// cannot finish, which is the 500 ms bound they exist to avoid.
+/// `docs/found/Q474.md` carries the measurement.
 #[allow(clippy::too_many_arguments)]
 fn run_delivery(
     lane: &mut Lane,
@@ -3228,6 +3231,25 @@ fn run_delivery(
     let Some(held) = started.get_mut(&item) else {
         return false;
     };
+    // Q474: every delivery here starts a fresh handler, so the session's
+    // damage handoff is cleared before the drive rather than left standing
+    // from the last one. The pin's `RunningEvent` is the event being run, and
+    // the only events that reach this function are the two
+    // [`RegionEvent`] variants — `TouchStart` and `Changed`
+    // (`LSLSystemAPI.cs` 20143-20147: `llAdjustDamage` shouts unless
+    // `RunningEvent.EventType` is `ON_DAMAGE`). A session that ran an
+    // `on_damage` head through `drive_held` still holds that head's handoff,
+    // because `drive_held` publishes one per posted head and nothing clears it
+    // when the handler finishes; without this line the delivered handler's
+    // `llAdjustDamage` reads the stale handoff, finds `OnDamage`, and answers
+    // success where the pin shouts.
+    //
+    // `drive_held` needs no such line for the same reason it needs none for
+    // the detect array: its three arms publish on every head, and the two
+    // cases it skips — a resumed handler, whose handoff is the one that
+    // started it, and a drive with no head and no handler, which runs no
+    // script — leave a handoff that is either correct or unread.
+    runtime.publish_damage(SessionId::Item(item), None);
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
@@ -13076,6 +13098,233 @@ print(ll.UnescapeURL(\"%FF%41\"))
             resumed.key(0),
             "00000000-0000-0000-0000-000000000494",
             "the resume drive answered a different record"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The batch one `on_damage` post carries: the count the handler reads and
+    /// the length `llAdjustDamage`'s number is checked against
+    /// (`PhloxEngine.cs` 1882, `LSLSystemAPI.cs` 20149). It writes nothing —
+    /// both tests below read what the handoff decides, not the amount a write
+    /// lands — and the trait is imported here rather than at the module's head
+    /// because no non-test code in this file names it: `post_damage` takes the
+    /// post, which carries the hook as an `Arc<dyn …>`.
+    struct Batch;
+
+    impl crate::events::DamageAdjust for Batch {
+        fn len(&self) -> usize {
+            1
+        }
+
+        fn adjust(&self, _index: usize, _amount: f32) {}
+    }
+
+    /// A bridge that answers nothing, installed so the drives below run under a
+    /// scene-call context (Q432c). Neither test's script makes a scene call, so
+    /// the answer is never read; what the bridge is for is the context itself.
+    /// [`drive_context`] installs none without one — `bridge?` and `owner?` both
+    /// short-circuit it — and [`crate::executor::ferroan_adjust_damage`] reads
+    /// the session off that context, so a thread with no bridge answers every
+    /// `llAdjustDamage` from its "no drive runs" arm and shouts whatever the
+    /// handoff holds. Both tests would then be green for a reason that has
+    /// nothing to do with the handoff.
+    struct NoSceneCalls;
+
+    impl SceneBridge for NoSceneCalls {
+        fn call(&self, _call: crate::scene::SceneCall) -> crate::scene::SceneAnswer {
+            crate::scene::SceneAnswer::Value(crate::scene::SceneValue::Void)
+        }
+    }
+
+    /// A delivery clears the damage handoff the last damage head published
+    /// (Q474). The pin's `RunningEvent` is the event being run and
+    /// `llAdjustDamage` shouts unless it is the `on_damage`
+    /// (`LSLSystemAPI.cs` 20143-20147), so a handler started through
+    /// [`run_delivery`] never reads a handoff an earlier `on_damage` head left
+    /// standing: `drive_held` publishes one per posted head and nothing clears
+    /// it when the handler finishes, which is the pin's own shape —
+    /// `RunningEvent` is set where a handler starts and cleared nowhere but a
+    /// reset and a restore (`RuntimeState.cs` 429).
+    ///
+    /// Both the state and what it decides are read. The handoff is the pair the
+    /// refusal keys on, and the shout is what the delivered handler actually
+    /// hears, in the recording's own words: `adjust-outside` in
+    /// `fixtures/script-oracle/damage-health.txt` carries this same
+    /// `DEBUG_CHANNEL` line before its script's own `after`. The delivery takes
+    /// the immediate route because the source sets no event floor, so
+    /// [`RegionDelay::holds`] is false and `post_region_event` starts the event
+    /// itself rather than queueing it; a floor would reach this function through
+    /// [`min_delay_wake`] and [`drain_held`] instead, with the same clear.
+    #[test]
+    fn a_delivered_event_clears_the_damage_handoff() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(781);
+        let source = b"default {\
+            state_entry() { }\
+            on_damage(integer count) { }\
+            touch_start(integer count) {\
+                llAdjustDamage(0, 1.0);\
+                llSay(0, \"after\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 6_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        // Before the start: the command's own order is what puts every drive
+        // under the bridge, and the handoff is read off that context.
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(781),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        thread
+            .post_damage(
+                item_id,
+                DamagePost {
+                    kind: DamageEventKind::OnDamage,
+                    count: 1,
+                    hook: Some(Arc::new(Batch)),
+                    done: None,
+                },
+            )
+            .unwrap();
+        // The damage drive. Its handler runs and finishes, and the handoff
+        // stands behind it: that is the state this test is about, not a leak,
+        // so the first assertion is that it is there to clear.
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(
+            runtime
+                .damage(SessionId::Item(item_id))
+                .map(|handoff| handoff.kind),
+            Some(DamageEventKind::OnDamage),
+            "the on_damage head's drive published no handoff for the delivery \
+             to clear"
+        );
+        // The delivery. `region_post` answers after `post_region_event` has run
+        // the drive, so the says below are already in the channel here.
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        assert_eq!(
+            runtime
+                .damage(SessionId::Item(item_id))
+                .map(|handoff| handoff.kind),
+            None,
+            "the delivered touch left the on_damage handoff standing, so its \
+             handler reads a running event the pin is not running"
+        );
+        assert_eq!(
+            collect_says(&notes, 2),
+            vec![
+                say(
+                    DEBUG_CHANNEL,
+                    b"Script error: llAdjustDamage: only valid inside an on_damage handler",
+                ),
+                say(0, b"after"),
+            ],
+            "the delivered handler's llAdjustDamage did not take the pin's refusal"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A resumed handler keeps the handoff the head that started it published
+    /// (Q474), which is the other half of the same fact
+    /// [`a_parked_handler_keeps_the_array_its_event_published`] states for the
+    /// detect array: the pin's `RunningEvent` is still the parked event's when
+    /// the sleep serves, because `CheckSleepingScripts` puts the script back on
+    /// the run queue with `RunningEvent` untouched
+    /// (`PhloxExecutionScheduler.cs` 1588-1589 at Pin10) and `DoEvent` sets it
+    /// only at the next handler's start (`RuntimeState.cs` 468).
+    ///
+    /// This is the witness for leaving [`drive_held`] alone. The clear the
+    /// self-review asked for went into [`run_delivery`] and not into
+    /// `drive_held`'s head match: publishing `None` unconditionally there would
+    /// drop the handoff out from under a parked `on_damage` handler, and its
+    /// second `llAdjustDamage` — still inside the running event the pin is
+    /// running — would shout where the pin answers. Both halves are read: the
+    /// handoff still standing after the resume, and the handler's own words,
+    /// which carry no refusal.
+    #[test]
+    fn a_parked_damage_handler_keeps_the_handoff_its_head_published() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(782);
+        let source = b"default {\
+            state_entry() { }\
+            on_damage(integer count) {\
+                llAdjustDamage(0, 1.0);\
+                llSleep(0.2);\
+                llAdjustDamage(0, 1.0);\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 7_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        // Before the start, for the reason the test above states.
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(782),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        thread
+            .post_damage(
+                item_id,
+                DamagePost {
+                    kind: DamageEventKind::OnDamage,
+                    count: 1,
+                    hook: Some(Arc::new(Batch)),
+                    done: None,
+                },
+            )
+            .unwrap();
+        // The damage drive, which runs the handler to its sleep. The call
+        // before the park is inside the running event and says nothing; the
+        // session is asleep and the channel is quiet when the drive ends.
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_quiet(&notes);
+        assert_eq!(
+            runtime
+                .damage(SessionId::Item(item_id))
+                .map(|handoff| handoff.kind),
+            Some(DamageEventKind::OnDamage),
+            "the on_damage head's drive published no handoff for the resume to \
+             keep"
+        );
+        // The resume drive, which has no head: the queue is empty behind the
+        // parked handler, so `drive_held`'s match is skipped and the handoff
+        // above is still what the session answers.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(
+            runtime
+                .damage(SessionId::Item(item_id))
+                .map(|handoff| handoff.kind),
+            Some(DamageEventKind::OnDamage),
+            "the resume drive dropped the handoff out from under the parked handler"
+        );
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"done")],
+            "the resumed handler's second llAdjustDamage took the pin's refusal"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();
