@@ -76,7 +76,13 @@
 // Health is written from C# with `F` (the "R" round-trip form) and the script's
 // own reads are cast to an integer in LSL, so no line of this recording depends
 // on either engine's float-to-text formatting; the exact value has its own
-// witness beside the cast.
+// witness beside the cast. The cast is parenthesised, `(string)((integer)…)`,
+// because the pin's front end takes a cast applied straight to another cast and
+// Ferroan's does not — `(string)(integer)llGetHealth(…)` refuses to compile
+// here with "syntax error, unexpected INTEGER", which
+// [docs/found/Q474.md](../../../docs/found/Q474.md) records. The parentheses
+// are redundant in both grammars, so the recorded values are the same either
+// way and no case is weakened by them.
 //
 // The scripts are the fixtures' own, named by role rather than by section: the
 // damager and the adjusting hud are the same source in three sections, and a
@@ -556,13 +562,13 @@ internal static partial class Program
             "default\n{\n" +
             "    state_entry()\n" +
             "    {\n" +
-            "        llSay(0, \"target \" + (string)(integer)llGetHealth(\"" + TargetText + "\"));\n" +
-            "        llSay(0, \"bad \" + (string)(integer)llGetHealth(\"not-a-key\"));\n" +
-            "        llSay(0, \"absent \" + (string)(integer)llGetHealth(\"" + AbsentText + "\"));\n" +
+            "        llSay(0, \"target \" + (string)((integer)llGetHealth(\"" + TargetText + "\")));\n" +
+            "        llSay(0, \"bad \" + (string)((integer)llGetHealth(\"not-a-key\")));\n" +
+            "        llSay(0, \"absent \" + (string)((integer)llGetHealth(\"" + AbsentText + "\")));\n" +
             "    }\n" +
             "    touch_start(integer number)\n" +
             "    {\n" +
-            "        llSay(0, \"touch \" + (string)(integer)llGetHealth(\"" + TargetText + "\"));\n" +
+            "        llSay(0, \"touch \" + (string)((integer)llGetHealth(\"" + TargetText + "\")));\n" +
             "    }\n" +
             "}\n";
 
