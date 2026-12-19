@@ -69,21 +69,29 @@
 //!   flags. The shipped default is reuse off
 //!   (`RegionServerDefaults.ini`), and with reuse off every call takes the
 //!   279-294 path this module runs.
-//! * The URL request's fetch is Q605's `LoadImageURLModule`: the pin answers
-//!   the updater's `newTextureID` (205), still the zero the field started
-//!   with, because the vector plugin's `AsyncConvertUrl`
-//!   (VectorRenderModule.cs 140-143) does nothing and never assigns it. A
-//!   URL request leaves its updater registered, as the pin's does.
+//! * The URL request's fetch is Q605's `LoadImageURLModule`
+//!   (`crates/ferroan-modules/src/url_image.rs`): the pin answers the updater's
+//!   `newTextureID` (205), still the zero the field started with, because the
+//!   vector plugin's `AsyncConvertUrl` (VectorRenderModule.cs 140-143) does
+//!   nothing and never assigns it. A vector URL request leaves its updater
+//!   registered, as the pin's does; an image URL request's updater leaves the
+//!   dictionary when its fetch answers, because `ReturnData` removes it at
+//!   133-139 whatever the fetch produced.
 //! * The draw list itself is a later row: `GDIDraw` (VectorRenderModule.cs
 //!   558-933) consumes it, and Ferroan's draw API stops at the parameter
 //!   walk, the cleared bitmap and the encode. The codestream a "vector"
 //!   request answers with therefore carries the clear alone.
 //!
 //! `DataReceived`'s null-part arm (477-484) dereferences `part.ParentGroup`
-//! and throws; the vector path resolves the part before the updater
-//! registers, so nothing reaches that arm with a null part in practice, and
-//! Ferroan answers the zero instead of throwing. The pin's throw is
-//! unreachable from a script call, so no viewer depends on it.
+//! and throws — TB228. The vector path resolves the part before the updater
+//! registers, so nothing reaches that arm from it. The URL path does reach it:
+//! Q605's `LoadImageURLModule` registers its fetch after the updater
+//! (`DynamicTextureModule.cs` 204) and calls `ReturnData` on every arm
+//! including the failures (298-301), so a prim deleted while the image is in
+//! flight arrives with its part gone. Ferroan sends nothing there and logs an
+//! operator diagnostic instead of throwing, as the 27 November 2026 decision
+//! records; the pin's throw is unreachable from the vector path, so no viewer
+//! depended on it before Q605 made the URL path live.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
