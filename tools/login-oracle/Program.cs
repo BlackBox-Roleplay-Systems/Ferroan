@@ -2498,12 +2498,13 @@ static class Program
         string[] readers = { "1e20", "-0.0", "0.00001", "3" };
 
         // The parse table: every text the two grammar tests carry, through
-        // both of the pin's parses — the package's AsReal, which answers the
-        // Infinity words and zeroes every refusal, and the version branch's
-        // float.Parse under the connector's fixed en-US provider, which
-        // answers the NaN word, throws on the Infinity words and overflows
-        // to infinity. The float is recorded widened to the double it
-        // fills, losslessly.
+        // both of the pin's parses — the package's AsReal, which answers
+        // the NaN word and zeroes every refusal under the culture the pin
+        // installs, the well-spelled Infinity words included (the recording's
+        // own note names why), and the version branch's float.Parse under
+        // the connector's fixed en-US provider, which answers the NaN word,
+        // throws on the Infinity words and overflows to infinity. The float
+        // is recorded widened to the double it fills, losslessly.
         string[] texts =
         {
             // The grammar both parses share, the test's accepted table.
