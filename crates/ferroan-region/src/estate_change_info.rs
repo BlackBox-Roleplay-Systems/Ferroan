@@ -725,11 +725,14 @@ mod tests {
     /// driven here and compared against the recorded status. The thirty-one
     /// write rows are compared against the two things every one of them carries:
     /// a 200 and a stored write. So a regenerated fixture that turned a write row
-    /// into a refusal, or that dropped the store, reddens here; and the flags a
-    /// write row stores are `cap_write`'s own claim, measured by
+    /// into a refusal, or that dropped the store, reddens here. The nine flags
+    /// those rows record are **not** compared here:
+    /// `every_recorded_cap_row_stores_the_nine_the_pin_stored` below replays all
+    /// 79 of them through the handler and compares the nine the pin stored.
     /// `every_element_coerces_as_the_recorded_table_says` and
-    /// `the_two_overrides_are_optional_and_only_one_is_negated` against the
-    /// `coerce`, `missing` and `override-*` rows' shapes.
+    /// `the_two_overrides_are_optional_and_only_one_is_negated` carry
+    /// `cap_write`'s own claim over the `coerce`, `missing` and `override-*`
+    /// rows' shapes, and neither reads the fixture.
     #[tokio::test]
     async fn every_recorded_status_answers_as_the_pin_does() {
         let path = concat!(
@@ -1053,5 +1056,430 @@ mod tests {
             estate.allow_environment_override,
             "184 stores the key itself and not its negation"
         );
+    }
+    /// The ten leg rows, which answer before a write and are driven by
+    /// `every_recorded_status_answers_as_the_pin_does` for their statuses.
+    /// `no-estate-settings` and `no-estate-settings-get` are not replayable
+    /// here at all: the pin's null estate is gone by the time 146-150 reads
+    /// it, because `RegionInfo.EstateSettings`'s getter (RegionInfo.cs
+    /// 213-221) creates one, and Ferroan's estate model is built once at
+    /// startup and is never null.
+    const LEG_ROWS: [&str; 10] = [
+        "get",
+        "put",
+        "head",
+        "no-presence",
+        "stranger",
+        "nil",
+        "no-estate-settings",
+        "no-estate-settings-get",
+        "empty-body",
+        "array-body",
+    ];
+
+    /// The nine flags one recorded row stores, under the names the recording
+    /// uses.
+    struct Nine {
+        public: bool,
+        taxfree: bool,
+        env: bool,
+        teleport: bool,
+        anon: bool,
+        ident: bool,
+        transacted: bool,
+        voice: bool,
+        minors: bool,
+    }
+
+    /// The row's `flags=` field, parsed. Every one of the 79 replayed rows
+    /// carries all nine, so a row that lost one reddens here rather than
+    /// comparing seven and passing.
+    fn recorded_nine(label: &str, detail: &str) -> Nine {
+        let at = detail
+            .find("flags=")
+            .unwrap_or_else(|| panic!("{label}: the row carries no flags"));
+        let rest = &detail[at + "flags=".len()..];
+        let mut found = std::collections::BTreeMap::new();
+        for pair in rest.split(' ') {
+            if let Some((key, value)) = pair.split_once('=') {
+                found.insert(key.to_owned(), value == "True");
+            }
+        }
+        let flag = |key: &str| -> bool {
+            *found
+                .get(key)
+                .unwrap_or_else(|| panic!("{label}: the row records no `{key}`"))
+        };
+        Nine {
+            public: flag("public"),
+            taxfree: flag("taxfree"),
+            env: flag("env"),
+            teleport: flag("teleport"),
+            anon: flag("anon"),
+            ident: flag("ident"),
+            transacted: flag("transacted"),
+            voice: flag("voice"),
+            minors: flag("minors"),
+        }
+    }
+
+    /// The 48 `coerce` rows' elements, in the oracle's own order
+    /// (`EstateChange.cs` 834-889): the key, the shape's name and the element.
+    /// Two shapes carry a different value per key in the oracle — `Integer`,
+    /// `Real`, `Binary`, `Array` and `Map` are 1/2.5/`{1}`/`{1}` for the
+    /// visible key and 7/1.5/`{1,2}`/`{1,2}` for the two discarded ones — so
+    /// the table is keyed by the pair and not by the shape alone.
+    ///
+    /// The element's exact bytes never reach a stored flag for `estate_name`
+    /// and `invoice`, which 167 and 168 read and throw away; that is the
+    /// claim those 24 rows carry, and the recorded nine is what witnesses it.
+    fn coerce_elements() -> Vec<(&'static str, &'static str, Llsd)> {
+        // 833: `new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)`, which is
+        // 1577836800 s after the Unix epoch and `Llsd::Date` counts
+        // 100-nanosecond ticks from there. A closure and not a binding: three
+        // rows carry the date and `Llsd` is not `Copy`.
+        let date = || Llsd::Date(15_778_368_000_000_000);
+        let one = |value: i32| {
+            let mut map = Map::new();
+            map.insert("a".to_owned(), Llsd::Integer(value));
+            Llsd::Map(map)
+        };
+        vec![
+            ("is_externally_visible", "Boolean", Llsd::Boolean(true)),
+            ("is_externally_visible", "Integer0", Llsd::Integer(0)),
+            ("is_externally_visible", "Integer", Llsd::Integer(1)),
+            (
+                "is_externally_visible",
+                "String-true",
+                Llsd::String("true".to_owned()),
+            ),
+            (
+                "is_externally_visible",
+                "String-False-space",
+                Llsd::String("False ".to_owned()),
+            ),
+            (
+                "is_externally_visible",
+                "String-empty",
+                Llsd::String(String::new()),
+            ),
+            (
+                "is_externally_visible",
+                "String-zero",
+                Llsd::String("0".to_owned()),
+            ),
+            ("is_externally_visible", "Real-zero", Llsd::Real(0.0)),
+            ("is_externally_visible", "Real", Llsd::Real(2.5)),
+            ("is_externally_visible", "Binary", Llsd::Binary(vec![1])),
+            (
+                "is_externally_visible",
+                "Binary-empty",
+                Llsd::Binary(Vec::new()),
+            ),
+            (
+                "is_externally_visible",
+                "Uri",
+                Llsd::Uri("http://x/".to_owned()),
+            ),
+            ("is_externally_visible", "Date", date()),
+            (
+                "is_externally_visible",
+                "Array-empty",
+                Llsd::Array(Vec::new()),
+            ),
+            (
+                "is_externally_visible",
+                "Array-one",
+                Llsd::Array(vec![Llsd::Integer(0)]),
+            ),
+            ("is_externally_visible", "Map-empty", Llsd::Map(Map::new())),
+            ("is_externally_visible", "Map-one", one(0)),
+            ("deny_age_unverified", "Integer0", Llsd::Integer(0)),
+            (
+                "deny_age_unverified",
+                "String-no",
+                Llsd::String("no".to_owned()),
+            ),
+            ("deny_age_unverified", "Binary", Llsd::Binary(vec![1])),
+            (
+                "allow_voice_chat",
+                "String-one",
+                Llsd::String("1".to_owned()),
+            ),
+            ("allow_voice_chat", "Integer0", Llsd::Integer(0)),
+            (
+                "allow_direct_teleport",
+                "String-false",
+                Llsd::String("false".to_owned()),
+            ),
+            ("deny_anonymous", "Real-one", Llsd::Real(1.0)),
+            ("estate_name", "String", Llsd::String("x".to_owned())),
+            ("estate_name", "Integer", Llsd::Integer(7)),
+            ("estate_name", "Real", Llsd::Real(1.5)),
+            ("estate_name", "Binary", Llsd::Binary(vec![1, 2])),
+            ("estate_name", "Binary-empty", Llsd::Binary(Vec::new())),
+            ("estate_name", "Date", date()),
+            ("estate_name", "Uri", Llsd::Uri("http://x/".to_owned())),
+            ("estate_name", "Array", Llsd::Array(vec![Llsd::Integer(1)])),
+            ("estate_name", "Map", one(1)),
+            ("invoice", "Uuid", Llsd::Uuid(INVOICE)),
+            ("invoice", "Uuid-nil", Llsd::Uuid(Uuid::nil())),
+            ("invoice", "String-uuid", Llsd::String(INVOICE.to_string())),
+            (
+                "invoice",
+                "String-not-a-uuid",
+                Llsd::String("not-a-uuid".to_owned()),
+            ),
+            ("invoice", "String-empty", Llsd::String(String::new())),
+            ("invoice", "String-spaces", Llsd::String("   ".to_owned())),
+            (
+                "invoice",
+                "Binary16",
+                // `ChangeInvoice.GetBytes()` at 875. The value is read at 168
+                // and thrown away, so the byte order this side's UUID gives is
+                // not observable here; the row witnesses that nothing reads it.
+                Llsd::Binary(INVOICE.as_bytes().to_vec()),
+            ),
+            ("invoice", "Binary4", Llsd::Binary(vec![1, 2, 3, 4])),
+            ("invoice", "Binary-empty", Llsd::Binary(Vec::new())),
+            ("invoice", "Integer", Llsd::Integer(7)),
+            ("invoice", "Real", Llsd::Real(1.5)),
+            ("invoice", "Date", date()),
+            ("invoice", "Uri", Llsd::Uri("http://x/".to_owned())),
+            ("invoice", "Array", Llsd::Array(vec![Llsd::Integer(1)])),
+            ("invoice", "Map", one(1)),
+        ]
+    }
+
+    /// One row's body and the two seeds its row carries, rebuilt from the
+    /// label the way the oracle rebuilds them.
+    fn cap_body_for(label: &str) -> (Map, bool, bool) {
+        // 736-738: the full body with one of the seven keys removed.
+        if let Some(key) = label.strip_prefix("missing ") {
+            let mut map = full_body();
+            if map.shift_remove(key).is_none() {
+                panic!("`{label}`: the body carries no `{key}` to remove");
+            }
+            return (map, false, false);
+        }
+        // 704 and 740 and 779: the full body, posted three times under three
+        // names, and the three rows' nine are the same nine.
+        if matches!(label, "owner" | "all-true" | "invoice uuid-object") {
+            return (full_body(), false, false);
+        }
+        // 780-784: all five false.
+        if label == "all-false" {
+            return (all_five(false), false, false);
+        }
+        // 785-789: one of the five false, the other four true.
+        let false_key = match label {
+            "externally-visible-false" => Some("is_externally_visible"),
+            "direct-teleport-false" => Some("allow_direct_teleport"),
+            "deny-anonymous-false" => Some("deny_anonymous"),
+            "deny-age-unverified-false" => Some("deny_age_unverified"),
+            "voice-chat-false" => Some("allow_voice_chat"),
+            _ => None,
+        };
+        if let Some(key) = false_key {
+            let mut map = full_body();
+            let element = map
+                .get_mut(key)
+                .unwrap_or_else(|| panic!("`{label}`: no `{key}` in the body"));
+            *element = Llsd::Boolean(false);
+            return (map, false, false);
+        }
+        // 741-776: the three invoice shapes, each on a seven-key map whose
+        // estate name is "x" rather than the full body's.
+        if let Some(shape) = label
+            .strip_prefix("invoice ")
+            .filter(|shape| *shape != "uuid-object")
+        {
+            let element = match shape {
+                "string" => Llsd::String(INVOICE.to_string()),
+                "binary" => Llsd::Binary(INVOICE.as_bytes().to_vec()),
+                "not-a-uuid" => Llsd::String("not-a-uuid".to_owned()),
+                other => panic!("`{label}`: no body rebuilt for `{other}`"),
+            };
+            let mut map = Map::new();
+            map.insert("estate_name".to_owned(), Llsd::String("x".to_owned()));
+            map.insert("invoice".to_owned(), element);
+            for key in [
+                "is_externally_visible",
+                "allow_direct_teleport",
+                "deny_anonymous",
+                "deny_age_unverified",
+                "allow_voice_chat",
+            ] {
+                map.insert(key.to_owned(), Llsd::Boolean(true));
+            }
+            return (map, false, false);
+        }
+        // 796-821: the two override families, each over the two seeds and the
+        // three `present` shapes.
+        if let Some(rest) = label.strip_prefix("override-public ") {
+            let (before, present) = override_pair(label, rest, "taxfree-before");
+            let mut map = full_body();
+            if let Some(value) = present {
+                map.insert("override_public_access".to_owned(), Llsd::Boolean(value));
+            }
+            return (map, before, false);
+        }
+        if let Some(rest) = label.strip_prefix("override-environment ") {
+            let (before, present) = override_pair(label, rest, "before");
+            let mut map = full_body();
+            if let Some(value) = present {
+                map.insert("override_environment".to_owned(), Llsd::Boolean(value));
+            }
+            return (map, false, before);
+        }
+        // 834-889: the full body with one key replaced by the row's shape.
+        if let Some(rest) = label.strip_prefix("coerce ") {
+            let (key, shape) = rest
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("`{label}`: no shape in the label"));
+            let element = coerce_elements()
+                .into_iter()
+                .find(|(row_key, row_shape, _)| *row_key == key && *row_shape == shape)
+                .unwrap_or_else(|| panic!("`{label}`: the table carries no such shape"))
+                .2;
+            let mut map = full_body();
+            map.insert(key.to_owned(), element);
+            return (map, false, false);
+        }
+        panic!("`{label}`: no body rebuilt for this row");
+    }
+
+    /// `Full` at 780-789's five-boolean shape: all five the same.
+    fn all_five(value: bool) -> Map {
+        let mut map = full_body();
+        for key in [
+            "is_externally_visible",
+            "allow_direct_teleport",
+            "deny_anonymous",
+            "deny_age_unverified",
+            "allow_voice_chat",
+        ] {
+            map.insert(key.to_owned(), Llsd::Boolean(value));
+        }
+        map
+    }
+
+    /// One override family's two readings: the seed the row runs against and
+    /// the key's value, `None` for the `present=absent` row.
+    fn override_pair(label: &str, rest: &str, before_key: &str) -> (bool, Option<bool>) {
+        let before = rest
+            .split(' ')
+            .find_map(|part| part.strip_prefix(&format!("{before_key}=")))
+            .unwrap_or_else(|| panic!("`{label}`: no `{before_key}`"));
+        let present = rest
+            .split(' ')
+            .find_map(|part| part.strip_prefix("present="))
+            .unwrap_or_else(|| panic!("`{label}`: no `present`"));
+        let before = match before {
+            "False" => false,
+            "True" => true,
+            other => panic!("`{label}`: `{other}` is not a seed"),
+        };
+        let present = match present {
+            "absent" => None,
+            "False" => Some(false),
+            "True" => Some(true),
+            other => panic!("`{label}`: `{other}` is not a present"),
+        };
+        (before, present)
+    }
+
+    /// The cap group's rows replayed through the handler: every recorded row
+    /// that carries a write, driven through `caps.handle` as the estate owner,
+    /// with all nine recorded `flags=` values compared against the estate read
+    /// back through `region_info_state`.
+    ///
+    /// `every_recorded_status_answers_as_the_pin_does` compares those rows'
+    /// recorded status, `stores` and `order` and drives the handler for the
+    /// eight leg rows, but never compares a stored flag against the recording,
+    /// so the port's cap values were witnessed only by expectations this change
+    /// wrote. This is the cap group's answer to the UDP group's
+    /// `every_admitted_estatechange_row_stores_the_nine_the_pin_stored`, and
+    /// with it the 48 `coerce` rows are replayed too — which is what
+    /// `every_element_coerces_as_the_recorded_table_says`'s hand-written table
+    /// cannot be: that one reads no fixture.
+    ///
+    /// The bodies come from `cap_body_for`, which rebuilds each the way the
+    /// oracle builds it; the outcome compared is the recording's, so an
+    /// element built wrong here reddens on the row rather than passing. The
+    /// seeds follow `Post` (610-665), and Ferroan's `EstateInfo` default agrees
+    /// with the pin's fresh `EstateSettings` on all four fields no body writes.
+    /// The five booleans a body always carries are seeded to the **opposite**
+    /// of what the row recorded, which the oracle's fresh settings leave to
+    /// chance: a write that assigned nothing would then have to agree with the
+    /// seed as well as with the pin.
+    #[tokio::test]
+    async fn every_recorded_cap_row_stores_the_nine_the_pin_stored() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/region-write/cases/estatechangecap.txt"
+        );
+        let recorded =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("the fixture: {error}"));
+        let frame = frame_with(Some(OWNER)).await;
+        let caps = cap_set(Some(Arc::clone(&frame)), OWNER);
+        let mut rows = 0;
+        for line in recorded.lines() {
+            let Some(rest) = line.strip_prefix("estatechangecap ") else {
+                continue;
+            };
+            let Some((label, detail)) = rest.split_once(" -> ") else {
+                continue;
+            };
+            if label == "granted" || label.starts_with("registration ") || LEG_ROWS.contains(&label)
+            {
+                continue;
+            }
+            let want = recorded_nine(label, detail);
+            let (map, tax_free, allow_environment_override) = cap_body_for(label);
+            let mut model = frame.region_info_state().unwrap().wait().await.unwrap().0;
+            model.estate.public_access = !want.public;
+            model.estate.allow_direct_teleport = !want.teleport;
+            model.estate.deny_anonymous = !want.anon;
+            model.estate.allow_voice = !want.voice;
+            model.estate.deny_minors = !want.minors;
+            // The two the body may not carry, seeded as the row seeds them.
+            model.estate.tax_free = tax_free;
+            model.estate.allow_environment_override = allow_environment_override;
+            // The two no body names, which the recording holds at the seed.
+            model.estate.deny_identified = false;
+            model.estate.deny_transacted = false;
+            frame
+                .set_region_info_model(model)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+
+            let answer = caps.handle(exchange(OWNER, "POST", body(&map))).await;
+            assert!(answer.handled, "{label}: the cap took the request");
+            assert_eq!(answer.status.as_u16(), 200, "{label}");
+            assert!(answer.body.is_empty(), "{label}: the 200 carries no body");
+
+            let estate = estate_of(&frame).await;
+            for (name, stored, recorded_value) in [
+                ("public", estate.public_access, want.public),
+                ("taxfree", estate.tax_free, want.taxfree),
+                ("env", estate.allow_environment_override, want.env),
+                ("teleport", estate.allow_direct_teleport, want.teleport),
+                ("anon", estate.deny_anonymous, want.anon),
+                ("ident", estate.deny_identified, want.ident),
+                ("transacted", estate.deny_transacted, want.transacted),
+                ("voice", estate.allow_voice, want.voice),
+                ("minors", estate.deny_minors, want.minors),
+            ] {
+                assert_eq!(
+                    stored, recorded_value,
+                    "{label}: the pin stored {name}={recorded_value} and the port stored {stored}"
+                );
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 79, "every recorded write row replays");
     }
 }
