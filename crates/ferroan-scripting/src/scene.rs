@@ -673,6 +673,19 @@ pub(crate) fn note_call_memory(session: SessionId, used_memory: i32) {
     }
 }
 
+/// The drive's session and the thread's runtime (Q474): what the
+/// hand-written `llAdjustDamage` entry reads to reach the running damage
+/// event's handoff, the pin's body reading the same two off
+/// `m_thisScript?.ScriptState` and its `RunningEvent`
+/// (`LSLSystemAPI.cs` 20143-20155). `None` when the thread runs no drive or
+/// installed no runtime — a call outside any handler, where the pin's
+/// `RunningEvent` is null and `llAdjustDamage` shouts.
+pub(crate) fn drive_session_runtime() -> Option<(SessionId, Arc<SharedRuntime>)> {
+    let session = CONTEXT.with(|cell| cell.borrow().as_ref().map(|context| context.session))?;
+    let runtime = ACCOUNTING.with(|cell| cell.borrow().clone())?;
+    Some((session, runtime))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

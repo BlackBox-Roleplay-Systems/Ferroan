@@ -624,13 +624,164 @@ pub struct LinkMessagePost {
 /// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 
+/// The two damage events one posted damage post carries (Q474): the pin's
+/// `PhloxEngine` raises `on_damage` before the amounts land and
+/// `final_damage` after them, to every script on every worn attachment
+/// (`PhloxEngine.cs` 1871-1897 and 1899-1911 at Pin10 `7dbaf74dd6`), each
+/// with the batch's entry count as its one integer argument
+/// (`new object[] { batch.Count }`, 1882 and 1905).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageEventKind {
+    /// `on_damage`: the handler may adjust the batch through
+    /// [`DamagePost::hook`] (`PhloxEngine.cs` 1932's adjustable detect
+    /// records), and the region's wait bounds it.
+    OnDamage,
+    /// `final_damage`: what landed, not waited on, and its detect records
+    /// carry no adjust hook (1932's `adjustable: false`).
+    FinalDamage,
+}
+
+impl DamageEventKind {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 —
+    /// `OnDamage` 42, `FinalDamage` 43). The C boundary refuses an index
+    /// outside the two.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::OnDamage => 42,
+            Self::FinalDamage => 43,
+        }
+    }
+
+    /// The event's name as the settled queue phrase and the trace spell it:
+    /// the pin's `SupportedEventList.Events` members
+    /// (`SupportedEventList.cs` 67-68, `ON_DAMAGE` and `FINAL_DAMAGE`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnDamage => "ON_DAMAGE",
+            Self::FinalDamage => "FINAL_DAMAGE",
+        }
+    }
+
+    /// Whether the pin's post of this kind carries the adjust hook
+    /// (`PhloxEngine.cs` 1882's `adjustable: true` and 1905's `false`).
+    pub const fn adjustable(self) -> bool {
+        matches!(self, Self::OnDamage)
+    }
+}
+
+/// The write an `llAdjustDamage` inside an `on_damage` handler performs on
+/// the batch (Q474): the pin's `AdjustDamage` hook, `v => entry.Amount = v`
+/// (`PhloxEngine.cs` 1932), which `LSLSystemAPI.llAdjustDamage` invokes
+/// through the running event's detect record (`LSLSystemAPI.cs`
+/// 20143-20155). The scene side implements it over its own damage batch;
+/// the scripting side holds it as the handoff the handler's `llAdjustDamage`
+/// reads, so the adjustment lands before the amounts do.
+///
+/// `Send + Sync`: the post crosses from the frame thread to the script
+/// thread's queue and the handler calls back through it while the frame
+/// thread waits.
+// No `is_empty` beside the `len`: the trait is the two-method seam the pin's
+// own pair is — `DetectVars.Length` for the bound (20149) and the record's
+// `AdjustDamage` callback for the write — and nothing on the scripting side
+// asks whether a batch is empty. The one implementor, the scene's
+// `DamageBatch`, carries an `is_empty` of its own for the door's.
+#[allow(clippy::len_without_is_empty)]
+pub trait DamageAdjust: Send + Sync {
+    /// How many entries the batch holds: the bound `llAdjustDamage`'s
+    /// number is checked against, as the pin's detect array length is
+    /// (20149's `number >= vars.Length`).
+    fn len(&self) -> usize;
+
+    /// Rewrite entry `index`'s amount. An index past the end writes nothing,
+    /// as the pin's null-conditional does.
+    fn adjust(&self, index: usize, amount: f32);
+}
+
+/// One posted damage event (Q474): the kind, the batch's entry count the
+/// handler reads, the adjust hook the `on_damage` kind carries and the
+/// completion the region's bounded wait counts.
+///
+/// The pin posts `on_damage` per worn script item with one detect record per
+/// batch entry and a `Completed` callback that signals the door's
+/// `CountdownEvent` (`PhloxEngine.cs` 1880-1888); `final_damage` goes to the
+/// same items with no callback and no hook (1899-1911). The detect records
+/// themselves stay on the scene side until the `llDetectedDamage` row lands
+/// them (`docs/found/Q493.md` names the getters); what crosses here is the
+/// count the handler reads, the hook the adjust writes through and the
+/// completion the wait bounds.
+///
+/// The manual impls keep the queue's derives: the hook and the completion
+/// are trait objects with no value equality, so `PartialEq` compares the
+/// kind and the count and the presence of the two, and `Debug` names them
+/// without their contents.
+pub struct DamagePost {
+    /// Which of the two events this is.
+    pub kind: DamageEventKind,
+    /// The batch's entry count: the one integer argument the handler reads
+    /// (`new object[] { batch.Count }`, `PhloxEngine.cs` 1882 and 1905).
+    /// The batch is capped upstream at the region's damage bound, so the
+    /// count is a scalar the boundary checks, not a length to bound.
+    pub count: i32,
+    /// The adjust hook, `Some` for `on_damage` and `None` for
+    /// `final_damage` (`PhloxEngine.cs` 1932's adjustable flag).
+    pub hook: Option<Arc<dyn DamageAdjust>>,
+    /// The completion the door's wait counts: the frame's delivery signals
+    /// it once per post that finished or was dropped, as the pin's
+    /// `Completed` callback and its drop signals do (1885-1886 and
+    /// `PhloxExecutionScheduler.cs` 1751-1864). `final_damage` carries none
+    /// (the pin passes no callback, 1906).
+    pub done: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Clone for DamagePost {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            count: self.count,
+            hook: self.hook.clone(),
+            done: self.done.clone(),
+        }
+    }
+}
+
+impl core::fmt::Debug for DamagePost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DamagePost")
+            .field("kind", &self.kind)
+            .field("count", &self.count)
+            .field("hook", &self.hook.as_ref().map(|_| ".."))
+            .field("done", &self.done.as_ref().map(|_| ".."))
+            .finish()
+    }
+}
+
+impl PartialEq for DamagePost {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.count == other.count
+            && self.hook.is_some() == other.hook.is_some()
+            && self.done.is_some() == other.done.is_some()
+    }
+}
+
+impl DamagePost {
+    /// Takes the completion out, leaving the post without one: the queue's
+    /// admission drop and the session's teardown paths signal it there, as
+    /// the pin signals a post that was not made (`PhloxEngine.cs` 1886).
+    pub(crate) fn take_done(&mut self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.done.take()
+    }
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
-/// (Q243), or an `email` event with the mail's five (Q273a).
+/// (Q243), an `email` event with the mail's five (Q273a), or a damage event
+/// with the batch's count and the adjust handoff (Q474).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -677,6 +828,13 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// A damage event, with the batch's count and the adjust handoff (Q474):
+    /// the region's damage delivery posts one to every script on every worn
+    /// attachment, as `PhloxEngine.OnAvatarDamage` and
+    /// `OnAvatarDamageApplied` post them (`PhloxEngine.cs` 1871-1911). The
+    /// detect array is the empty one the delivery carries until the
+    /// `llDetectedDamage` row lands the records.
+    Damage(DamagePost),
 }
 
 impl SessionPost {
@@ -698,7 +856,8 @@ impl SessionPost {
             | Self::Changed(_)
             | Self::Control(_)
             | Self::LinkMessage(_)
-            | Self::Email(_) => Posted::Ordinary,
+            | Self::Email(_)
+            | Self::Damage(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -730,6 +889,8 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// A damage event's kind, count and handoff (Q474).
+    Damage(DamagePost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -754,6 +915,8 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// A damage event, with its kind, count and handoff (Q474).
+    Damage(&'a DamagePost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -813,6 +976,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
             None => None,
         }
     }
@@ -849,6 +1013,7 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
         };
         self.payloads.push_back(payload);
         true
@@ -868,6 +1033,39 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+        }
+    }
+
+    /// Queue a damage post, answering the post back when the admission rules
+    /// drop it (Q474): the pin's damage delivery signals the door's
+    /// completion for every post that was not made
+    /// (`PhloxEngine.cs` 1884-1886, `AddCount` then `Signal` on a false
+    /// answer), so the drop must reach the caller's callback instead of
+    /// dying inside the push. The kind queues ordinary, as
+    /// [`SessionPost::posted`] rules it.
+    pub fn push_damage(&mut self, post: DamagePost) -> Result<(), DamagePost> {
+        if !self.kinds.push(PostedEvent::new(Posted::Ordinary)) {
+            return Err(post);
+        }
+        self.payloads.push_back(Some(PostPayload::Damage(post)));
+        Ok(())
+    }
+
+    /// Signal every queued damage post's completion and leave the posts
+    /// queued (Q474): the session teardown paths run this where the pin's
+    /// delivery sweep signals every event of a script that is not here
+    /// (`PhloxExecutionScheduler.cs` 1751-1752, "A waiter must not wait for
+    /// a script that is not here"), so the door's waiter is never left
+    /// counting a handler that cannot finish. A post whose handler already
+    /// ran or dropped is no longer queued, so each completion signals once.
+    pub fn take_damage_dones(&mut self) {
+        for payload in self.payloads.iter_mut() {
+            if let Some(PostPayload::Damage(post)) = payload
+                && let Some(done) = post.take_done()
+            {
+                done();
+            }
         }
     }
 
@@ -926,6 +1124,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::Damage(damage)) => damage.kind.name(),
         })
     }
 }
@@ -1698,6 +1897,7 @@ mod tests {
             .map(|arg| match arg {
                 LaneArg::String(bytes) | LaneArg::Key(bytes) => bytes.clone(),
                 LaneArg::Int(value) => value.to_le_bytes().to_vec(),
+                LaneArg::Float(value) => value.to_le_bytes().to_vec(),
             })
             .unwrap_or_default()
     }

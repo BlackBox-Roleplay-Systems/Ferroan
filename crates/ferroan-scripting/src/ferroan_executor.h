@@ -147,8 +147,8 @@ extern "C" {
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
  * Q375; the object-event kind, Q272; the changed and control kinds, Q432d
  * (the frame posts a part's changed mask to its scripts and the viewer's
- * control flags to the scripts holding the controls), the email kind, Q273a
- * and the link_message kind, Q243). */
+ * control flags to the scripts holding the controls), the email kind, Q273a,
+ * the link_message kind, Q243, and the damage kind, Q474). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -188,6 +188,18 @@ extern "C" {
  * message on this merge. */
 #define FERROAN_HEAD_CHANGED 8
 #define FERROAN_HEAD_CONTROL 9
+/* The damage events (Q474): one kind carrying the engine's event index in
+ * head_event (the slua LSLEvent numbers 42 `on_damage` and 43
+ * `final_damage`, `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1)
+ * and the batch's entry count in head_count (every damage handler reads the
+ * one count, `PhloxEngine.cs` 1882 and 1905's `new object[] { batch.Count }`
+ * at Pin10 `7dbaf74dd6`). The engine's builtins.txt declares the two handler
+ * shapes (`event on_damage( integer num_detected )` 1654 and
+ * `event final_damage( integer num_detected )` 1655). Code 10 — main's Q272
+ * object-event, Q375 dataserver, Q273a email, Q243 link-message, Q507
+ * changed, Q475 control and P4.6 timer/listen/remote-data kinds took 0
+ * through 9 first, so this row takes the next free code. */
+#define FERROAN_HEAD_DAMAGE 10
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -264,6 +276,11 @@ extern "C" {
  * reason: main's is the published one each time, so Q432d's CONTROL moves
  * off the 19 it held to the next free code, 20. */
 #define FERROAN_RAN_CONTROL 20
+/* The two damage events (Q474) take the codes after the control event's,
+ * for the same reason: main's is the published one each time, so the chase
+ * leaves them 21 `ON_DAMAGE` and 22 `FINAL_DAMAGE`. */
+#define FERROAN_RAN_ON_DAMAGE 21
+#define FERROAN_RAN_FINAL_DAMAGE 22
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an

@@ -76,8 +76,10 @@ const PATCH_DIFFS: &[&str] = &[
     "state-import.patch",
 ];
 
-/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "a384d3645220b6d23e314bc1f1027d795f4f253491d9d0746630c6fc51d42df6";
+/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this. Q474 moved it
+/// off `a384d3645220b6d23e314bc1f1027d795f4f253491d9d0746630c6fc51d42df6`
+/// by declaring `llSetHealth` in `ll-builtins.txt`.
+const PATCH_FINGERPRINT: &str = "5c8962716f9aa23c76e2435989f67cc47eceb1567ed0138e8c837d5003191c32";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
