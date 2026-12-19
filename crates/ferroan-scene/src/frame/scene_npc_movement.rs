@@ -36,12 +36,12 @@ impl Scene {
     /// and nothing else); it reads the **NPC** record's owner, and an id the
     /// module does not hold answers false whatever the session holds.
     ///
-    /// [`Self::bot_door_gate`] (`frame.rs` 11747-11752) is the pin's
+    /// [`Self::bot_door_gate`] (`frame.rs` 11749-11754) is the pin's
     /// `GetBotWithPermission` (276-282) — this predicate **plus** the session's
     /// own record — and is what the four bot doors of this row run, the two
     /// move calls one level down inside the navigation door
     /// ([`Self::set_bot_navigation_points`], `frame/scene_bot_nav.rs` 47-55) and
-    /// `osNpcSetRot` inside [`Self::set_bot_rotation`] (`frame.rs` 12001-12004).
+    /// `osNpcSetRot` inside [`Self::set_bot_rotation`] (`frame.rs` 12003-12006).
     /// The two pose getters run the module's predicate alone and so cannot use
     /// it: the pin's bodies call `CheckPermission`, not `GetBotWithPermission`,
     /// and a bot the session dropped while the NPC record stands would answer
@@ -70,7 +70,7 @@ impl Scene {
     /// `m_host.OwnerID` for one call: the calling part's owner, or the zero id
     /// for a part the store no longer holds. The same read
     /// [`Self::scene_ossl_check`] makes for the gate's caller
-    /// (`frame.rs` 22560-22562), and the value every one of the six bodies
+    /// (`frame.rs` 23179-23182), and the value every one of the six bodies
     /// hands the module as its caller.
     fn npc_host_owner(&self, call: &SceneCall) -> Uuid {
         self.scene_owner_local(&call.owner)
@@ -249,7 +249,7 @@ impl Scene {
     /// `GetBotWithPermission` (`BotManager.cs` 1399-1400) and whose write is
     /// `sp.Rotation = rotation` (1403).
     ///
-    /// [`Self::set_bot_rotation`] (`frame.rs` 12001-12011) is that port: the
+    /// [`Self::set_bot_rotation`] (`frame.rs` 12003-12013) is that port: the
     /// session's gate and then the presence's own `IsUsableRotation` guard
     /// (`ScenePresence.cs` 958-968, 987-991 — every component finite and a
     /// squared length of at least 1e-6), which keeps the previous rotation for
@@ -280,7 +280,7 @@ impl Scene {
     /// `StopAllMovement` (329-343), and the name says less than the body does:
     /// it ends the whole navigation, the follow and the wander with it, not
     /// only a move to a target. [`Self::bot_door_gate`] (`frame.rs`
-    /// 11747-11752) is the pin's `GetBotWithPermission` (276-282), which
+    /// 11749-11754) is the pin's `GetBotWithPermission` (276-282), which
     /// `StopMovement` runs at 1265-1266, and [`Self::stop_all_movement`]
     /// (`frame/scene_bot_nav.rs` 152-165) is the body under it — the clears at
     /// 331-339 and the module's `StopMoveToTarget` (340-342, `NPCModule.cs`

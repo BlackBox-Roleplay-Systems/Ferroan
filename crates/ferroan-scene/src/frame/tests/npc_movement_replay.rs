@@ -48,7 +48,7 @@
 //! passes a caller-chosen agent id into `CreateNPC`, which honours it at
 //! 181-189. Ferroan's public door for the same create is `TerrainFrame::create_bot`
 //! (Q631), and `BotCreate` carries no agent id: `create_bot` hands `create_npc`
-//! the zero id and the module draws one (`frame.rs` 11650-11661). This replay
+//! the zero id and the module draws one (`frame.rs` 11652-11663). This replay
 //! therefore creates the bot through the public door and **substitutes the drawn
 //! id for the recording's literal key** in the source it runs, which is the one
 //! difference between the source it runs and the source the recording hashed.
