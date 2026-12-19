@@ -2718,8 +2718,12 @@ mod tests {
         let login = service_with(stores.clone(), sender(), launch.clone());
         let mut request = login_request();
         request.start_location = "home".into();
-        let Admission::Admitted(admitted) = login.admit(&request).await else {
-            panic!("the relaunch lands: {:?}", login.admit(&request).await);
+        // The run binds once: a second `admit` in the failure arm would
+        // spend the recorder's scripted answers again and print a different
+        // run's result than the one that failed.
+        let outcome = login.admit(&request).await;
+        let Admission::Admitted(admitted) = &outcome else {
+            panic!("the relaunch lands: {outcome:?}");
         };
         assert_eq!(admitted.decision.where_, "safe");
         assert_eq!(admitted.decision.destination.as_ref(), Some(&landed));
