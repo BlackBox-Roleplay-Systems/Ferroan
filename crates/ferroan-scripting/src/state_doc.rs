@@ -140,6 +140,7 @@
 //! the rest), and the base64 text is counted before it is decoded. XML
 //! nesting is bounded by the shared reader (`llsd.xml-depth`).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -1864,32 +1865,41 @@ fn render_with(parsed: &format_crate::Parsed, args: &[FormatValue]) -> Result<St
 /// for a scalar, under the server culture. The six-decimal texts go through
 /// [`render_with`] with the pin's own patterns; the defaults through the
 /// `"{0}"` hole; the integers and the boolean in their plain decimal and word
-/// forms; the UUID in its canonical text.
-fn value_text(value: &StateValue, patterns: &Patterns) -> Result<String, Failure> {
+/// forms; the UUID in its canonical text. A stored string's own bytes are
+/// borrowed, never cloned: the caller's `StateValue` outlives the write, and
+/// the only copy of a text is the escaped one [`write_value`] charges for
+/// before it builds.
+fn value_text<'a>(value: &'a StateValue, patterns: &Patterns) -> Result<Cow<'a, str>, Failure> {
     let text = match value {
         StateValue::Bool(flag) => {
             if *flag {
-                "True".to_owned()
+                Cow::Borrowed("True")
             } else {
-                "False".to_owned()
+                Cow::Borrowed("False")
             }
         }
-        StateValue::Int(v) => v.to_string(),
-        StateValue::LslInt(v) => v.to_string(),
-        StateValue::Long(v) => v.to_string(),
-        StateValue::Float(v) => render_with(&patterns.default, &[FormatValue::Single(*v)])?,
-        StateValue::Double(v) => render_with(&patterns.default, &[FormatValue::Float(*v)])?,
-        StateValue::Text(v) | StateValue::LslText(v) => v.clone(),
-        StateValue::LslFloat(v) => render_with(&patterns.lsl_float, &[FormatValue::Float(*v)])?,
-        StateValue::Vector(c) => render_with(
+        StateValue::Int(v) => Cow::Owned(v.to_string()),
+        StateValue::LslInt(v) => Cow::Owned(v.to_string()),
+        StateValue::Long(v) => Cow::Owned(v.to_string()),
+        StateValue::Float(v) => {
+            Cow::Owned(render_with(&patterns.default, &[FormatValue::Single(*v)])?)
+        }
+        StateValue::Double(v) => {
+            Cow::Owned(render_with(&patterns.default, &[FormatValue::Float(*v)])?)
+        }
+        StateValue::Text(v) | StateValue::LslText(v) => Cow::Borrowed(v.as_str()),
+        StateValue::LslFloat(v) => {
+            Cow::Owned(render_with(&patterns.lsl_float, &[FormatValue::Float(*v)])?)
+        }
+        StateValue::Vector(c) => Cow::Owned(render_with(
             &patterns.vector,
             &[
                 FormatValue::Float(c[0]),
                 FormatValue::Float(c[1]),
                 FormatValue::Float(c[2]),
             ],
-        )?,
-        StateValue::Rotation(c) => render_with(
+        )?),
+        StateValue::Rotation(c) => Cow::Owned(render_with(
             &patterns.rotation,
             &[
                 FormatValue::Float(c[0]),
@@ -1897,8 +1907,8 @@ fn value_text(value: &StateValue, patterns: &Patterns) -> Result<String, Failure
                 FormatValue::Float(c[2]),
                 FormatValue::Float(c[3]),
             ],
-        )?,
-        StateValue::Uuid(v) => v.to_string(),
+        )?),
+        StateValue::Uuid(v) => Cow::Owned(v.to_string()),
         // `write_value` matches the list variant before it reaches here; a
         // list carries its `<item>` children, not text.
         StateValue::List(_) => {
@@ -1954,17 +1964,76 @@ fn escape_attr(text: &str, out: &mut String) {
     }
 }
 
+/// The bytes [`escape_text`] writes for one character, counted without
+/// writing it: the entity lengths, the control references' lengths by the
+/// width of their hex — `&#x0;` is five bytes, `&#x1F;` six, `&#xFFFE;`
+/// nine — and the character's own UTF-8 length for everything kept raw.
+/// `the_escaped_lengths_mirror_the_escapers` proves the count against the
+/// escaper for every BMP character and astral samples, so the charge and the
+/// text it charges cannot drift apart silently.
+fn escape_char_len(c: char) -> usize {
+    match c {
+        '&' => "&amp;".len(),
+        '<' => "&lt;".len(),
+        '>' => "&gt;".len(),
+        '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+            3 + hex_ref_len(c as u32) + 1
+        }
+        other => other.len_utf8(),
+    }
+}
+
+/// The bytes [`escape_attr`] writes for one character: the text rules, plus
+/// the quote entity and the two XML white spaces' fixed references.
+fn escape_attr_char_len(c: char) -> usize {
+    match c {
+        '&' => "&amp;".len(),
+        '<' => "&lt;".len(),
+        '>' => "&gt;".len(),
+        '"' => "&quot;".len(),
+        '\n' => "&#xA;".len(),
+        '\r' => "&#xD;".len(),
+        '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+            3 + hex_ref_len(c as u32) + 1
+        }
+        other => other.len_utf8(),
+    }
+}
+
+/// The digits `{:X}` writes for one value, the width the control references'
+/// hex carries.
+fn hex_ref_len(value: u32) -> usize {
+    if value == 0 {
+        1
+    } else {
+        ((32 - value.leading_zeros()) as usize).div_ceil(4)
+    }
+}
+
+/// The exact length [`escape_text`] writes for `text`, counted in a pass
+/// over its characters that allocates nothing.
+fn escaped_len(text: &str) -> usize {
+    text.chars().map(escape_char_len).sum()
+}
+
+/// The exact length [`escape_attr`] writes for `text`, counted without
+/// building it.
+fn attr_escaped_len(text: &str) -> usize {
+    text.chars().map(escape_attr_char_len).sum()
+}
+
 /// The document under construction: the text, the bytes charged against
 /// [`STATE_DOC_BYTES`] and the typed values charged against [`STATE_VALUES`].
 /// Every push is charged with the exact length it appends, so a document the
-/// writer returns is one the bound accepts. The charge follows the text
-/// instead of reserving for it: `attribute` and the value's text build their
-/// escaped copy and charge what they built, so a refusal can leave one
-/// escaped copy of the overflowing text allocated. That copy is bounded by
-/// the input it came from — the writer's own bounds reach every string that
-/// enters it — and not by [`STATE_DOC_BYTES`], which is why the claim here is
-/// that a returned document fits the bound, not that nothing is allocated
-/// along the way.
+/// writer returns is one the bound accepts. The charge precedes the text:
+/// `attribute`, `text_element` and the value's escaped text count their exact
+/// escaped length — a pass over the characters through [`escaped_len`] and
+/// [`attr_escaped_len`], which allocate nothing — and refuse under
+/// [`STATE_DOC_BYTES`] before any buffer is built, and a stored string's own
+/// bytes are borrowed, never cloned. A refusal therefore materialises nothing
+/// past the bound; the counting functions sit beside the escapers they mirror
+/// and `the_escaped_lengths_mirror_the_escapers` proves the two against every
+/// BMP character, so the charge cannot drift from the text it charges.
 struct Doc {
     out: String,
     bytes: u64,
@@ -2004,9 +2073,11 @@ impl Doc {
     /// Append text a preceding [`Doc::charge`] already accounted for: the
     /// Snapshot's base64 is charged for its exact length before the encoding
     /// runs — standard base64 answers `(n + 2) / 3 * 4` characters for `n`
-    /// bytes — so a refusal allocates nothing past the bound and the document
-    /// carries the text once against `yengine.state-doc-bytes`. `charged` is
-    /// the length the caller charged for this text; it must be `text.len()`.
+    /// bytes — and the escaped texts are charged for their counted length
+    /// before their buffers are built, so a refusal allocates nothing past
+    /// the bound and the document carries the text once against
+    /// `yengine.state-doc-bytes`. `charged` is the length the caller charged
+    /// for this text; it must be `text.len()`.
     fn push_charged(&mut self, text: &str, charged: usize) {
         debug_assert_eq!(
             text.len(),
@@ -2034,15 +2105,21 @@ impl Doc {
         self.push(name)
     }
 
-    /// ` key="value"`, the value escaped as an attribute value.
+    /// ` key="value"`, the value escaped as an attribute value. The exact
+    /// length — the space, the key, `="`, the counted escaped value and the
+    /// closing quote — is charged before the buffer is built, so a value past
+    /// the remaining bound refuses with nothing of it allocated.
     fn attribute(&mut self, key: &str, value: &str) -> Result<(), Failure> {
-        let mut attr = String::with_capacity(key.len() + value.len() + 4);
+        let len = key.len() + attr_escaped_len(value) + 4;
+        self.charge(len)?;
+        let mut attr = String::with_capacity(len);
         attr.push(' ');
         attr.push_str(key);
         attr.push_str("=\"");
         escape_attr(value, &mut attr);
         attr.push('"');
-        self.push(&attr)
+        self.push_charged(&attr, len);
+        Ok(())
     }
 
     /// ` />`, the empty element's closing, `XmlDocument`'s own shape
@@ -2063,13 +2140,17 @@ impl Doc {
         self.push(">")
     }
 
-    /// `<name>escaped text</name>`, an element holding one text node.
+    /// `<name>escaped text</name>`, an element holding one text node. The
+    /// escaped text's counted length is charged before its buffer is built,
+    /// the way [`Doc::attribute`] charges its value.
     fn text_element(&mut self, name: &str, text: &str) -> Result<(), Failure> {
         self.open(name)?;
         self.open_children()?;
-        let mut escaped = String::with_capacity(text.len());
+        let len = escaped_len(text);
+        self.charge(len)?;
+        let mut escaped = String::with_capacity(len);
         escape_text(text, &mut escaped);
-        self.push(&escaped)?;
+        self.push_charged(&escaped, len);
         self.close(name)
     }
 }
@@ -2127,10 +2208,17 @@ fn write_value(
             write_value(doc, "item", item, depth.saturating_add(1), patterns)?;
         }
     } else {
+        // The text is borrowed from the value where it is a stored string,
+        // and its escaped form's exact length is counted and charged before
+        // the buffer is built, so a text past the remaining bound refuses
+        // with nothing of it allocated — the charge precedes the growth the
+        // way the Snapshot's base64 charge precedes its encoding.
         let text = value_text(value, patterns)?;
-        let mut escaped = String::with_capacity(text.len());
+        let len = escaped_len(&text);
+        doc.charge(len)?;
+        let mut escaped = String::with_capacity(len);
         escape_text(&text, &mut escaped);
-        doc.push(&escaped)?;
+        doc.push_charged(&escaped, len);
     }
     doc.close(tag)
 }
@@ -3897,8 +3985,9 @@ mod write_tests {
         MigrateWriter, NEW_STATE_CODE_MARKER, ParamValue, Patterns, STATE_DETECT_RECORDS,
         STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
         STATE_QUEUE_EVENTS, STATE_VALUES, StatePermissions, StateValue, WriteEvent, XmlState,
-        build_globals_signature, decode, parse, parse_i64, render_with, rotation_text, value_text,
-        vector_text, write_detect, write_migrate_out_blob, write_xml_state,
+        attr_escaped_len, build_globals_signature, decode, escape_attr, escape_text, escaped_len,
+        parse, parse_i64, render_with, rotation_text, value_text, vector_text, write_detect,
+        write_migrate_out_blob, write_xml_state,
     };
     use crate::codec::{MIGRATE_STRING, Value as CodecValue};
     use base64::Engine as _;
@@ -4344,7 +4433,7 @@ mod write_tests {
         ];
         for (value, want) in cases {
             assert_eq!(
-                value_text(&value, &patterns).unwrap(),
+                value_text(&value, &patterns).unwrap().as_ref(),
                 want,
                 "the text of {value:?}"
             );
@@ -4352,6 +4441,72 @@ mod write_tests {
         // A list carries its items, not a text.
         let err = value_text(&StateValue::List(vec![StateValue::Int(1)]), &patterns).unwrap_err();
         assert!(matches!(err, Failure::Object(_)), "{err:?}");
+    }
+
+    /// The counting functions mirror the escapers exactly: for every
+    /// character of the BMP — the whole range the escapers' special arms
+    /// reach into, plus every character they keep raw — and astral samples,
+    /// the counted length equals the length the escaper writes, in the text
+    /// form and the attribute form. The charge precedes the copy, so a drift
+    /// between the two would mis-charge every document: too low and
+    /// `push_charged`'s own assertion catches it in a debug build, too high
+    /// and a text inside the bound refuses. This test is what catches a
+    /// drift in every profile.
+    #[test]
+    fn the_escaped_lengths_mirror_the_escapers() {
+        for code in 0x0..=0xFFFFu32 {
+            let Some(c) = char::from_u32(code) else {
+                continue; // the surrogates are not characters
+            };
+            let mut buf = [0u8; 4];
+            let text = c.encode_utf8(&mut buf);
+            let mut t = String::new();
+            escape_text(text, &mut t);
+            assert_eq!(escaped_len(text), t.len(), "the text count of {c:?}");
+            let mut a = String::new();
+            escape_attr(text, &mut a);
+            assert_eq!(
+                attr_escaped_len(text),
+                a.len(),
+                "the attribute count of {c:?}"
+            );
+        }
+        for code in [0x2FFFFu32, 0x1F600, 0xE0000, 0x10FFFE, 0x10FFFF] {
+            let c = char::from_u32(code).expect("an astral code point");
+            let mut buf = [0u8; 4];
+            let text = c.encode_utf8(&mut buf);
+            let mut t = String::new();
+            escape_text(text, &mut t);
+            assert_eq!(escaped_len(text), t.len(), "the text count of {c:?}");
+            let mut a = String::new();
+            escape_attr(text, &mut a);
+            assert_eq!(
+                attr_escaped_len(text),
+                a.len(),
+                "the attribute count of {c:?}"
+            );
+        }
+        // Mixed strings over both arms, the recording's own values included.
+        for text in [
+            "",
+            "a",
+            "testfirstname testlastname",
+            "<12.500000, 45.000000, 23.000000>",
+            "am&b<c>d\"e\nf\rg",
+            "\u{0}\u{7}\u{8}\u{b}\u{c}\u{e}\u{1b}\u{1f}\u{7f}\u{80}\u{85}\u{a0}\u{fffd}\u{fffe}\u{ffff}",
+            "世é\u{1F600}",
+        ] {
+            let mut t = String::new();
+            escape_text(text, &mut t);
+            assert_eq!(escaped_len(text), t.len(), "the mixed text {text:?}");
+            let mut a = String::new();
+            escape_attr(text, &mut a);
+            assert_eq!(
+                attr_escaped_len(text),
+                a.len(),
+                "the mixed attribute {text:?}"
+            );
+        }
     }
 
     /// `BuildGlobalsSignature` (XMRInstMain.cs 250-298) against the two
