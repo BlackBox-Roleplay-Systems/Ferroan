@@ -86,7 +86,7 @@ box w-box gone
 queue 0
 section mix
 engine InWorldz.Phlox
-script 9d18e9099fda958fb809a2d4ec3fb7fd55a4c7324d299348cc5a171bac2fa69c
+script 104480a1ab6cf0c18daa38e9d4daaebc02df79f439198b93d1df83efb5dad357
 said 0 6d69785f73656c665f62795f69643d31
 box self-box gone
 queue 0

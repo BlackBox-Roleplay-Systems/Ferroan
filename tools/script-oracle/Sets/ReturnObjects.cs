@@ -79,9 +79,10 @@
 // is the same pinned constant. Each pinned key is required to resolve through
 // `Scene.GetSceneObjectPart` and to answer the group it was seeded as, so a key the
 // scene cannot resolve fails the run instead of recording a null. The scripted
-// prim's own key is pinned the same way; the `mix` self-return case reaches it
-// through `llGetKey()` rather than a literal, so the script text carries no uuid
-// that could drift from the scene.
+// prim's own key is pinned the same way, and the `mix` self-return case names it
+// as that literal and not as `llGetKey()`, which the pin answers with the host
+// part's own uuid (`LSLSystemAPI.cs` 1792) but Ferroan's host does not bind, so a
+// replay of a script calling it faults (docs/found/Q496.md).
 //
 // What the recording deliberately does NOT carry: the returned objects go to their
 // owners' Lost and Found through the core's own parcel-return call (14700-14707,
@@ -317,11 +318,22 @@ internal static partial class Program
 
     // mix, second block: the calling object returns itself. 14853 lifts the
     // exemption for `sog == m_host.ParentGroup`, so the script's own owner's box on
-    // the script's own owner's parcel is returned anyway. `llGetKey()` is the
-    // scripted prim's own key, so the script text carries no uuid to drift.
+    // the script's own owner's parcel is returned anyway.
+    //
+    // The key is the literal `ReturnHostPart` and not `llGetKey()`. The pin answers
+    // that call with the host part's own uuid — `LSLSystemAPI.cs` 1792,
+    // `m_host?.UUID.ToString() ?? UUID.Zero.ToString()` — so both spellings record
+    // the same value and the block answers 1 either way. Ferroan's host binds no
+    // `llGetKey`, the engine declaring the name and Ferroan carrying no body for it
+    // (docs/found/Q496.md), so a script that calls it compiles here and then faults
+    // with `attempt to call a nil value`. The literal is the pinned key the scripted
+    // prim enters the scene under, so nothing drifts that was not already pinned —
+    // `ReturnHostPart` is a set constant and every other key this recording names
+    // is one too — and the replay runs these bytes verbatim, which is what makes
+    // 14853's lifted exemption a capture and not an inference.
     private static readonly (string Name, string Expr)[] MixSelfCases =
     {
-        ("mix_self_by_id", "llReturnObjectsByID([llGetKey()])"),
+        ("mix_self_by_id", "llReturnObjectsByID([" + Q(ReturnHostPart) + "])"),
     };
 
     // attach: an attachment is not an object either function will return.

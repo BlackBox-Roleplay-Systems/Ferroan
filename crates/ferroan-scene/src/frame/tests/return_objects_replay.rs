@@ -149,8 +149,10 @@ const KEY_WORN_BOX: u128 = 0x4577;
 const KEY_LINK_ROOT: u128 = 0x4578;
 const KEY_LINK_CHILD: u128 = 0x4579;
 const KEY_LINK_CHILD_TWO: u128 = 0x457a;
-/// The scripted prim, whose own key the `mix` self-return block returns through
-/// `llGetKey()` rather than a literal.
+/// The scripted prim, whose own key the `mix` self-return block returns. The set
+/// spells it as this literal and not as `llGetKey()`, which the pin answers with
+/// the host part's own uuid (`LSLSystemAPI.cs` 1792) but Ferroan's host does not
+/// bind, so a replay of a script calling it faults (`docs/found/Q496.md`).
 const KEY_HOST_PART: u128 = 0x4580;
 
 /// The name the recording prints for the linked three-prim box's root, the one
@@ -1005,78 +1007,23 @@ fn return_frame(rig: &ReturnRig) -> TerrainFrame {
 // ── The run ──────────────────────────────────────────────────────────────────
 
 /// One block's run through the region-start path, as the production start runs
-/// it: the outcome and the sink's notes.
-/// The source the engine runs for a block, which is the recorded script except
-/// where the engine environment carries no binding the block's script needs.
+/// it: the recorded script **verbatim**, the outcome and the sink's notes.
+/// Nothing between the fixture and the engine substitutes a byte.
 ///
-/// One block needs it today. `mix`'s self-return names the calling object with
-/// `llGetKey()` (14853 lifts the exemption for `sog == m_host.ParentGroup`, and
-/// the script text carries no uuid to drift), and the host binds no `llGetKey`:
-/// the engine compiles the name and calls nil, so the block would refuse before
-/// it said anything. The stand-in swaps that one call for the value it returns —
-/// the scripted prim's own key, `KEY_HOST_PART`, which the rig already seeds as
-/// the part the region-start drive runs in — and leaves every other byte of the
-/// body alone, so the say the run makes is the recording's own and the swap is
-/// visible in one `replace` rather than in a second script kept beside the
-/// first. The recorded script and its hash are untouched: the compare above
-/// still ties the block to `rig.source`, and only the run reads this. A row that
-/// binds `llGetKey` retires the stand-in by deleting this function's body.
-fn return_engine_source(source: &str) -> String {
-    if !source.contains("llGetKey()") {
-        return source.to_owned();
-    }
-    let host = Uuid::from_u128(KEY_HOST_PART).to_string();
-    source.replace("llGetKey()", &format!("\"{host}\""))
-}
-
-/// The gap the `mix` self-return's stand-in stands in for, observed rather than
-/// assumed. The recorded script the fixture holds names `llGetKey()`, and the
-/// host binds no such function: the engine compiles the name and calls nil, so
-/// the block refuses before it says anything and the recording's one line has no
-/// run behind it. `return_engine_source` swaps that one call for the value it
-/// returns so the block's recording can be matched at all; this test runs the
-/// recorded bytes instead and requires the refusal, so a row that binds
-/// `llGetKey` turns this red and retires the stand-in with it rather than
-/// leaving a substitution nothing needs.
-#[test]
-fn the_recorded_self_return_script_refuses_on_the_unbound_ll_get_key() {
-    let rig = &RETURN_BLOCKS[9];
-    let frame = return_frame(rig);
-    let source = rig.source.expect("the rig describes the recorded script");
-    assert!(
-        source.contains("llGetKey()"),
-        "the recorded self-return script no longer names llGetKey(), so the \
-         stand-in and this guard are both retired"
-    );
-    let (outcome, _notes) = return_start_source(&frame, source);
-    match outcome {
-        RegionScriptOutcome::Refused(reason) => assert!(
-            reason.contains("attempt to call a nil value"),
-            "the recorded script refused for another reason, so the stand-in \
-             stands in for a different gap: {reason:?}"
-        ),
-        other => panic!(
-            "the recorded self-return script ran, so the engine binds llGetKey \
-             and return_engine_source's stand-in must be retired: {other:?}"
-        ),
-    }
-}
-
+/// The `mix` self-return used to need one. Its recorded script named the calling
+/// object with `llGetKey()`, which the pin answers with the host part's own uuid
+/// (`LSLSystemAPI.cs` 1792) and Ferroan's host does not bind — the engine declares
+/// the name and carries no body for it (`docs/found/Q496.md`) — so the block
+/// compiled here and then faulted with `attempt to call a nil value`, and a
+/// stand-in ran in its place with that one call swapped for the literal key. The
+/// set now spells the key itself, which it already pins as `ReturnHostPart`, so
+/// the block whose recording proves 14853's lifted exemption runs the bytes the
+/// recording holds, and the stand-in and the guard that watched the gap are both
+/// retired.
 fn return_start(frame: &TerrainFrame, rig: &ReturnRig) -> (RegionScriptOutcome, Vec<HostSay>) {
     let source = rig
         .source
         .expect("a block the rig table describes no script for");
-    return_start_source(frame, &return_engine_source(source))
-}
-
-/// One block's script through the region-start path, verbatim. `return_start`
-/// reaches this with the stand-in's source; the guard below reaches it with the
-/// recorded bytes, which is the only place the gap the stand-in stands in for is
-/// observed rather than assumed.
-fn return_start_source(
-    frame: &TerrainFrame,
-    engine_source: &str,
-) -> (RegionScriptOutcome, Vec<HostSay>) {
     let (tx, rx) = mpsc::channel();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
@@ -1088,7 +1035,7 @@ fn return_start_source(
                 part_id: Uuid::from_u128(KEY_HOST_PART),
                 asset_id: Uuid::nil(),
             },
-            engine_source.as_bytes(),
+            source.as_bytes(),
             true,
             sink,
             shipped_layout(),
