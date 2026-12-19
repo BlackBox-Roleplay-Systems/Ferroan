@@ -6,7 +6,7 @@
 //! from a real Phlox engine on the Tranquillity pin, replayed here on the
 //! Ferroan frame through the door the region's own rez placement uses —
 //! [`TerrainFrame::post_object_rez`], which resolves the named prim and hands
-//! it to [`TerrainFrame::offer_object_rez`], the walk that posts the rezzed
+//! it to `Scene::offer_object_rez`, the walk that posts the rezzed
 //! root's key to every LSL item of that prim.
 //!
 //! That walk is the pin's, twice over. `PostObjectRez` posts the key to the
@@ -70,9 +70,13 @@
 //! and the says match the recording line for line, and `replay_section` asserts
 //! that the trace carries no `ON_REZ` rather than sweeping the difference.
 //!
-//! The last two tests leave the recording. One posts to a part the scene does
+//! The last three tests leave the recording. One posts to a part the scene does
 //! not hold, which the pin's `PostObjectEvent` answers false for
-//! (`PhloxEngine.cs` 1970-1971). The other is the row's end to end: a script's
+//! (`PhloxEngine.cs` 1970-1971). One posts through a region with no script
+//! thread open, the state the pin's gone engine puts it in: `PostScriptEvent`
+//! answers false for a gone scheduler (1779) and the lane ignores the answer
+//! (2043), so the walk makes no post and answers 0 rather than the prim's item
+//! count. The third is the row's end to end: a script's
 //! `llRezObject` through [`TerrainFrame::script_rez`], the object asset the
 //! pin's own oracle recorded back from the region's worker, and the placement's
 //! post to the calling prim. There the key cannot be pinned — `ResetIDs`
@@ -1253,6 +1257,72 @@ fn a_post_to_a_prim_the_scene_does_not_hold_offers_nothing() {
         "the post to a part the scene does not hold was handed to a session"
     );
     assert_eq!(got.trace, ["STATE_ENTRY"]);
+}
+
+#[test]
+fn a_region_with_no_script_thread_open_offers_nothing() {
+    // The pin posts nothing at all when its engine cannot take the event:
+    // `PostScriptEvent` answers false for a gone scheduler (`PhloxEngine.cs`
+    // 1779) and `DrainPrimLane` ignores the answer (2043). Ferroan's
+    // counterpart of the gone engine is a frame whose script thread never
+    // opened — the worker's start is the only writer of
+    // `script_clock.thread`, and a `ScriptThread::start` failure leaves it at
+    // `None` (the frame's worker start, `frame.rs`) — so the walk's reply counts
+    // the posts the region made and not the prim's items.
+    //
+    // The case needs a scene rather than a frame, because no frame reaches the
+    // branch from outside: the worker installs the thread at its start and no
+    // door takes it back. A hand-built scene holds the state directly —
+    // `object_scene` gives the scene `FrameScriptClock::idle()`, whose thread is
+    // `None` — and drives the same `Scene::offer_object_rez` the frame's
+    // request handler and the rez placement both call.
+    //
+    // The prim holds LSL items, so the count a walk answering `items.len()` on
+    // both branches gives here is not zero: that walk passes every other test in
+    // this module and fails this one. The second half pins the other side, so a
+    // walk answering `0` always fails here too — and the count is the posts made
+    // and not the events delivered, no session holding the item, which is the
+    // pin's `PostScriptEvent` answering true after enqueuing it (1795-1797) and
+    // its lane ignoring the answer.
+    let sections = objrez_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "posting")
+        .expect("the posting section");
+    let scene = object_scene(
+        objrez_groups(section),
+        crate::culling::settings(true, true, 5000.0, 32.0),
+    );
+    assert!(
+        scene.script_clock.thread.is_none(),
+        "the hand-built scene installed a script thread, so the first half proves nothing"
+    );
+    let prim = section.posted_prim();
+    let local_id = scene
+        .objects
+        .local_of_uuid(prim)
+        .expect("the admitted scene holds the posted prim");
+    let held = section.posted_casts().len();
+    assert!(
+        held > 0,
+        "the posting section's prim holds no LSL item, so neither half has a count to answer"
+    );
+
+    let offered = scene.offer_object_rez(local_id, section.post.1);
+    assert_eq!(
+        offered, 0,
+        "a region with no script thread open answered {offered} posts, the prim holds {held} LSL items and the pin posted none of them"
+    );
+
+    let mut scene = scene;
+    scene.script_clock.thread = Some(Arc::new(
+        ScriptThread::start().expect("the script thread started"),
+    ));
+    let offered = scene.offer_object_rez(local_id, section.post.1);
+    assert_eq!(
+        offered, held,
+        "an open script thread answered {offered} posts, the prim holds {held} LSL items"
+    );
 }
 
 // ── The row's end to end: a script's rez, the pin's asset, the placement's post ──

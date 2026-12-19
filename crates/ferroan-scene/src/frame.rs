@@ -2191,9 +2191,11 @@ pub(crate) enum Request {
     /// the same walk `DrainPrimLane` makes over the prim the pin's
     /// `PostObjectEvent` named (`PhloxEngine.cs` 2036-2044), each item offered
     /// the rezzed root's key on the script thread. The reply is the number of
-    /// items the walk offered, and `0` when the scene holds no such part,
-    /// which is the pin's `PostObjectEvent` answering false for a part the
-    /// world does not have (`PhloxEngine.cs` 1970-1971).
+    /// posts the walk made, and `0` when the scene holds no such part, which is
+    /// the pin's `PostObjectEvent` answering false for a part the world does not
+    /// have (`PhloxEngine.cs` 1970-1971), and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (1779).
     PostObjectRez {
         part: Uuid,
         root: Uuid,
@@ -7539,16 +7541,18 @@ impl TerrainFrame {
     /// object's root key to the calling prim and lets the engine's lane offer
     /// it to every LSL item of that prim
     /// (`LSLSystemAPI.cs` 6418-6423 and `PhloxEngine.cs` 1968-2059 at Pin10).
-    /// The walk is [`Self::offer_object_rez`]'s, and its second half —
+    /// The walk is `Scene::offer_object_rez`'s, and its second half —
     /// `OfferToOtherEngines` — has no counterpart here, a Ferroan region
     /// starting no script of another engine (D125).
     ///
-    /// The reply is the number of the prim's LSL items the walk offered, and
-    /// `0` when the scene holds no such part, which is the pin's
-    /// `PostObjectEvent` answering false for a part the world does not have.
+    /// The reply is the number of posts the walk made, and `0` when the scene
+    /// holds no such part, which is the pin's `PostObjectEvent` answering false
+    /// for a part the world does not have, and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (`PhloxEngine.cs` 1779).
     ///
     /// The production caller is the script-rez flow's own placement
-    /// ([`Self::script_rez_place`]), which runs on this thread and calls the
+    /// (`Scene::script_rez_place`), which runs on this thread and calls the
     /// walk directly; this door is the same walk behind a request, for a caller
     /// outside the frame thread and for the row's replay.
     pub fn post_object_rez(&self, part: Uuid, root: Uuid) -> Result<Pending<usize>, TerrainError> {
@@ -9435,13 +9439,15 @@ fn answer(
             // local id (`LSLSystemAPI.cs` 6420 at Pin10), and the engine's lane
             // walks that prim's task inventory to offer it to every LSL item
             // (`PhloxEngine.cs` 2036-2044). The walk is
-            // `TerrainFrame::offer_object_rez`, the one the rez's own call
+            // `Scene::offer_object_rez`, the one the rez's own call
             // runs; this door names the prim by uuid and resolves it through
             // the live layers, the way a scene call's owner does, so a prim
             // rezzed in this session answers as an admitted one does
             // (`local_of_uuid`: the stored map first, the runtime layer
             // second). A part the scene does not hold answers the pin's
-            // `PostObjectEvent` false, which is the walk's zero.
+            // `PostObjectEvent` false, which is the walk's zero, and so does a
+            // region with no script thread open, which is the pin's
+            // `PostScriptEvent` false for a gone engine (1779).
             let offered = match scene.objects.local_of_uuid(part) {
                 Some(local_id) => scene.offer_object_rez(local_id, root),
                 None => 0,
@@ -19478,10 +19484,15 @@ impl Scene {
     /// script thread does not hold loses the post with no readout, as the pin's
     /// `PostScriptEvent` answers false and its lane ignores the answer.
     ///
-    /// The answer is the number of items the walk offered. A script whose state
-    /// has no `object_rez()` handler drops the event at delivery, as the pin's
+    /// The answer is the number of posts the walk made, and `0` when the region
+    /// has no script thread open: the pin posts nothing at all when its engine
+    /// cannot take the event — `PostScriptEvent` answers false for a gone
+    /// scheduler (`PhloxEngine.cs` 1779) and `DrainPrimLane` ignores the answer
+    /// (2043) — so a reply that counted the prim's items there would report
+    /// posts the region never made. A script whose state has no `object_rez()`
+    /// handler does count: it drops the event at delivery, as the pin's
     /// `FindEventHandler` null does (`PhloxExecutionScheduler.cs` 1811-1813), so
-    /// the count is the prim's scripts and not the number that ran.
+    /// the count is the posts made and not the number that ran.
     fn offer_object_rez(&self, local_id: u32, root: Uuid) -> usize {
         let Some(part) = self.objects.script_part(local_id) else {
             // The part is gone or hidden between the caller's read and this
@@ -19494,23 +19505,27 @@ impl Scene {
             .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
             .map(|item| item.item_id)
             .collect();
-        let offered = items.len();
+        let mut offered = 0;
         match self.script_clock.thread.as_ref() {
             Some(thread) => {
                 let key = *root.as_bytes();
                 for item in &items {
-                    if let Err(error) = thread.post_object_rez(*item, key) {
-                        log::warn!(
-                            "ferroan-scene: the object_rez event did not reach {item}: {error}"
-                        );
+                    match thread.post_object_rez(*item, key) {
+                        Ok(()) => offered += 1,
+                        Err(error) => {
+                            log::warn!(
+                                "ferroan-scene: the object_rez event did not reach {item}: {error}"
+                            );
+                        }
                     }
                 }
             }
             None => {
-                if offered > 0 {
+                if !items.is_empty() {
                     log::warn!(
                         "ferroan-scene: the region's script thread is not open, so the object_rez \
-                         event reached none of the {offered} scripts of {}",
+                         event reached none of the {} scripts of {}",
+                        items.len(),
                         part.uuid
                     );
                 }
