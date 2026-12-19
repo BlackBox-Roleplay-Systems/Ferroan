@@ -756,6 +756,14 @@ pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 /// hold, as TB298 records for `RegionInfo.SimName`; Ferroan cuts at the same
 /// 255 and reports it here.
 pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
+/// The inbound body of a `POST /estate` (Q663). The pin's
+/// `EstateRequestHandler.ProcessRequest` reads the stream whole
+/// (`EstateRequestHandler.cs` 73-74 at Pin10 `7dbaf74dd6`) with no cap;
+/// Ferroan bounds the read at the same 16,384 bytes the sibling form surface
+/// `xmlrpc.body-bytes` uses and answers 413, which the pin has no equivalent
+/// of. The parse's own field cap sits above any body the bound admits, so the
+/// byte bound is the reachable one.
+pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -933,6 +941,16 @@ pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
 /// The bytes one scene-call key argument may carry (Q432c).
 pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
+/// The rule × prim applications one prim-params setter walk runs (Q501):
+/// the pin bounds no walk's workload, and the frame thread answers the scene
+/// call, so the walk counts its applications and a rule whose applications
+/// would carry it past the cap does not run.
+pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule × prim reads one prim-params getter walk performs (Q501): a rule
+/// the frame's reader does not answer contributes no entry for the answer's
+/// byte charge to trip on, so the walk counts its reads and a rule whose reads
+/// would carry it past the cap does not run.
+pub const SCRIPT_PRIM_PARAMS_GET_READS: &str = "script.prim-params-get-reads";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
@@ -1092,6 +1110,9 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
+/// Bytes in one body the URL image fetch buffers.
+pub const URL_IMAGE_FETCHED_BYTES: &str = "modules.url-image-fetched-bytes";
 
 /// Local dynamic-texture assets one region keeps for its viewers' texture
 /// reads.

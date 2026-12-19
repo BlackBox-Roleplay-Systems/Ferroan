@@ -16,6 +16,7 @@ pub mod config;
 pub mod create_region;
 pub mod currency;
 pub mod email;
+pub mod estate;
 pub mod estate_access;
 pub mod estate_console;
 pub mod experience;

@@ -722,6 +722,11 @@ mod tests {
     /// the bound is not off by one in the other direction.
     #[test]
     fn a_url_past_the_bound_is_refused_before_it_is_parsed_or_fetched() {
+        // `url_image::fetch` reports this same id from the other module in this
+        // test binary, and its counter assertion is exact only while the two
+        // probes do not overlap; nothing below changes, and the assertions here
+        // read the return value rather than the counter.
+        let _url_bytes_serial = crate::serialise_url_byte_probes();
         let dns = Dns::default();
         let prefix = "http://127.0.0.1/";
         let mut fetched = 0;

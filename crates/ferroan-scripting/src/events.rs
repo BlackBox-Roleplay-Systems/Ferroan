@@ -73,7 +73,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::detect::DetectVars;
+use crate::detect::{DetectVars, RestoredDetectRecord};
+use crate::state_doc::ParamValue;
 
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
@@ -986,6 +987,61 @@ impl PostedQueue {
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
         })
     }
+}
+
+/// One event of a restored `<Queue>` element (P4.13b, Q248): what the pin's
+/// `processXstate` Queue case appends to the item's event queue — one
+/// `EventParams` per `<event>` element (`XMRInstCtor.cs` 1045-1048 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a), the event's name, its typed
+/// parameters and its detect records, each in the document's order.
+///
+/// The name rides as the document writes it: the reader never maps it to an
+/// event code (`m_eventCodeMap` is the run loop's lookup, not the reader's),
+/// and an event the state has no handler for is queued the same as one it
+/// has — the filter is the delivery's, and the recording's `timer` is the
+/// case that tells a reader that filtered the queue apart
+/// (`tools/script-oracle/Sets/RestoredQueue.cs` 73-83). A delivery row maps
+/// the name through the engine's own event table when it runs the queue;
+/// nothing here does yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoredEvent {
+    /// The `event` attribute, verbatim (`XMRInstCtor.cs` 966): a missing one
+    /// is the null dereference the reader's bare catch turns into the whole
+    /// document's `Xstate fail decode` (1087-1090), so a [`RestoredEvent`]
+    /// always carries the attribute's text.
+    pub name: String,
+    /// The `<Params>` items, in the document's order (972-978): each read by
+    /// the same `ReadXTypedValue` walk the `<Variables>` entries take
+    /// (1188-1229), including the null a type outside the allow-list answers
+    /// — the pin adds that null to the parameter list like any other answer.
+    pub params: Vec<RestoredParam>,
+    /// The `<Detected>` records, in the document's order (979-1043). An
+    /// empty `<Detected/>` element and no `<Detected>` element at all both
+    /// leave this empty: the row's "an empty detect array stays empty", and
+    /// the recording's two zero-detect events are those two shapes.
+    pub detect: Vec<RestoredDetectRecord>,
+}
+
+/// One `<Params>` item of a restored queue event (P4.13b, Q248): the value
+/// `ReadXTypedValue` answered and the `type` attribute the answer came from.
+///
+/// The pin's queue holds the parsed object alone; the attribute text rides
+/// here because the P4.19j recording's `qparam` lines carry it — the tool
+/// reads the type back off the instance's queue and asserts it against the
+/// document's attribute (`RestoredQueue.cs`'s `qparam` writer) — so the plan
+/// stage of the match compares the pair without re-reading the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoredParam {
+    /// The item's `type` attribute, as written (`XMRInstCtor.cs` 1189-1195):
+    /// a missing one is the null dereference that fails the whole document.
+    pub type_attr: String,
+    /// The value the walk answered: the six `LSL_Types` members, the
+    /// `OpenMetaverse.UUID` parse, the boxed CLR primitives and the null an
+    /// unallow-listed type answers, in [`ParamValue`]'s vocabulary — the same
+    /// value space the internal-format reader's `ExtractXMLObjectValue`
+    /// fills (`state_doc.rs`), which the pin's two readers share
+    /// (`XMRInstCtor.cs` 1188-1229 and 1332-1364).
+    pub value: ParamValue,
 }
 
 #[cfg(test)]
