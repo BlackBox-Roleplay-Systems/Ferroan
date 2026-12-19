@@ -930,4 +930,128 @@ mod tests {
         assert!(!estate.allow_direct_teleport);
         assert!(!estate.allow_voice);
     }
+
+    /// A frame whose estate starts away from every value the cap's body
+    /// stores. A write that assigned nothing would then agree with the
+    /// initialiser and pass, which is the vacuity the scene's own write tests
+    /// were rewritten to avoid. The two seeds each caller passes are the ones
+    /// its own assertions need: see `an_admitted_post_answers_200_and_stores_
+    /// the_seven` for what the pair of them rules out.
+    async fn seeded_frame(tax_free: bool, allow_environment_override: bool) -> Arc<TerrainFrame> {
+        let frame = frame_with(Some(OWNER)).await;
+        let mut model = frame.region_info_state().unwrap().wait().await.unwrap().0;
+        model.estate.public_access = false;
+        model.estate.allow_direct_teleport = false;
+        model.estate.deny_anonymous = false;
+        model.estate.allow_voice = false;
+        model.estate.deny_minors = false;
+        // The two keys the handler reads and throws away, and the two the
+        // seven do not name: all four keep whatever the seed put here. The
+        // five booleans above are seeded false because `full_body` stores true
+        // into every one of them.
+        model.estate.deny_identified = true;
+        model.estate.deny_transacted = true;
+        model.estate.tax_free = tax_free;
+        model.estate.allow_environment_override = allow_environment_override;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// The live estate, read back through the frame: the cap's answer carries
+    /// no body, so nothing else can say what the write stored.
+    async fn estate_of(frame: &TerrainFrame) -> ferroan_scene::region_info::EstateInfo {
+        frame
+            .region_info_state()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .0
+            .estate
+    }
+
+    /// An admitted POST end to end: the gate says yes, the body parses, the
+    /// seven keys are stored, and the answer is 200 with an empty body and the
+    /// layer's own content type.
+    ///
+    /// `every_recorded_status_answers_as_the_pin_does` drives the handler for
+    /// the eight leg rows and compares the recording's thirty-one write rows
+    /// against a 200 and a stored write; this drives the handler for a write,
+    /// which is the row's own criterion.
+    ///
+    /// Neither override is in the body, and an absent key is not a refusal:
+    /// 179-180 and 183-184 go through `TryGetValue` and each has its own
+    /// default. `TaxFree`'s is `!EstateSettings.TaxFree`, so the seeded true is
+    /// stored **false** — the flip the recording measures at
+    /// `override-public taxfree-before=True present=absent`. `AllowEnvironment-
+    /// Override`'s is the live value, so the seeded true stands, at
+    /// `override-environment before=True present=absent`. Between the two rows
+    /// of this test and the one below, all three candidate rules — negate the
+    /// key, keep the estate, flip the estate — are told apart for both fields.
+    #[tokio::test]
+    async fn an_admitted_post_answers_200_and_stores_the_seven() {
+        let frame = seeded_frame(true, true).await;
+        let caps = cap_set(Some(Arc::clone(&frame)), OWNER);
+        let answer = caps
+            .handle(exchange(OWNER, "POST", body(&full_body())))
+            .await;
+        assert!(answer.handled, "the cap took the request");
+        assert_eq!(answer.status.as_u16(), 200, "195's 200");
+        assert!(answer.body.is_empty(), "the 200 carries no body");
+        assert_eq!(answer.content_type, DEFAULT_MIME, "the layer's own default");
+
+        let estate = estate_of(&frame).await;
+        assert!(estate.public_access, "is_externally_visible");
+        assert!(estate.allow_direct_teleport, "allow_direct_teleport");
+        assert!(estate.deny_anonymous, "deny_anonymous");
+        assert!(estate.allow_voice, "allow_voice_chat");
+        assert!(estate.deny_minors, "deny_age_unverified");
+        assert!(
+            !estate.tax_free,
+            "176-180's default is !TaxFree, so the absent key flipped the seeded true"
+        );
+        assert!(
+            estate.allow_environment_override,
+            "182-184's default is the live value, so the absent key kept the seeded true"
+        );
+        assert!(estate.deny_identified, "not one of the seven");
+        assert!(estate.deny_transacted, "and not one of the seven");
+    }
+
+    /// The same handler on a body that carries both overrides: 179-180 stores
+    /// `!AsBoolean()` into `TaxFree` and 183-184 stores `AsBoolean()` into
+    /// `AllowEnvironmentOverride` with no negation. `cap_write`'s own table is
+    /// `the_two_overrides_are_optional_and_only_one_is_negated`; this is that
+    /// table run through the handler, the gate and the frame.
+    ///
+    /// Both keys are true against a seed of false for each field, which is the
+    /// combination that tells the two rules apart: a flip would store `true`
+    /// into `TaxFree` and a negation would store `false` into
+    /// `AllowEnvironmentOverride`. The recording's other four rows are
+    /// `override-public taxfree-before=False present=True` and
+    /// `override-environment before=True present=False`.
+    #[tokio::test]
+    async fn the_two_overrides_land_negated_and_plain_through_the_handler() {
+        let frame = seeded_frame(false, false).await;
+        let caps = cap_set(Some(Arc::clone(&frame)), OWNER);
+        let mut map = full_body();
+        map.insert("override_public_access".to_owned(), Llsd::Boolean(true));
+        map.insert("override_environment".to_owned(), Llsd::Boolean(true));
+        let answer = caps.handle(exchange(OWNER, "POST", body(&map))).await;
+        assert_eq!(answer.status.as_u16(), 200);
+        let estate = estate_of(&frame).await;
+        assert!(
+            !estate.tax_free,
+            "180 stores the negation of a true key, and a flip of the seeded false would be true"
+        );
+        assert!(
+            estate.allow_environment_override,
+            "184 stores the key itself and not its negation"
+        );
+    }
 }
