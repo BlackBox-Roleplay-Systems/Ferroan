@@ -87,6 +87,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use axum::http::HeaderName;
 use axum::http::header;
 use axum::routing::post;
 use axum::Router;
@@ -587,7 +588,7 @@ impl Stub {
 fn handle(
     state: Arc<Stub>,
     body: String,
-) -> (StatusCode, [(header::CONTENT_TYPE, &'static str)], Vec<u8>) {
+) -> (StatusCode, [(HeaderName, &'static str); 1], Vec<u8>) {
     let fail = |status: StatusCode| {
         (
             status,
@@ -774,7 +775,8 @@ fn replay_frame(part: ObjectPart) -> Arc<TerrainFrame> {
                 from_item_id: Uuid::nil(),
                 rez_parameter: None,
                 parts: vec![part],
-            }], None),
+            }]),
+            None,
         )
         .unwrap(),
     )
@@ -859,13 +861,11 @@ fn replay(name: &str) -> Run {
         .enable_all()
         .build()
         .unwrap();
-    let stub = Arc::new(Stub::new(
-        section.knobs.unwrap_or(Knobs {
-            extra: 0,
-            quota: i64::from(i32::MAX),
-            throwing: false,
-        }),
-    ));
+    let stub = Stub::new(section.knobs.unwrap_or(Knobs {
+        extra: 0,
+        quota: i64::from(i32::MAX),
+        throwing: false,
+    }));
     // The no-store section's `store none` line: the region holds no
     // connector at all, as the pin's module system leaves the interface
     // unregistered. Every other section's client opens over the stub.
@@ -917,7 +917,7 @@ fn replay(name: &str) -> Run {
                 part_id: Uuid::from_u128(part_id),
                 asset_id: asset,
             },
-            script_source(name),
+            script_source(name).as_bytes(),
             true,
             sink,
             EngineLayout::new("InWorldz.Phlox"),
