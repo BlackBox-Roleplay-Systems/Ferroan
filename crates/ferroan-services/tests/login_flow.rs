@@ -863,8 +863,10 @@ fn grid_region(region_id: Uuid, name: &str, server_uri: &str) -> String {
 
 /// A vector member as the stub renders it: `Render(Vector3)` writes
 /// `(x, y, z)` and the body carries `Vector3.ToString()`'s `<x, y, z>`
-/// (316's `position.ToString()`); the components' spellings are the same
-/// shortest round-trip form on both sides.
+/// (316's `position.ToString()`); the components' spellings are the raw
+/// float rule the recording's `float_to_string` rows carry — fixed notation
+/// through exponent 8, the upper-case `E` form past it and below -4 — which
+/// the uri case's exponent coordinates tell apart from Rust's `Display`.
 fn parenthesised(member: Option<&serde_json::Value>, name: &str) -> String {
     let text = member
         .and_then(|value| value.as_str())
@@ -2321,7 +2323,7 @@ fn unmask_port(case: &serde_json::Value, port: u16) -> serde_json::Value {
 #[tokio::test]
 async fn the_launch_wire_matches_the_recording() {
     let cases = cases("launch.json");
-    assert_eq!(cases.len(), 2, "the launch recording carries two cases");
+    assert_eq!(cases.len(), 3, "the launch recording carries three cases");
     for case in &cases {
         let id = text_of(case, "id");
         let script: Vec<ScriptedAnswer> = case["stubs"]["sim"]["script"]

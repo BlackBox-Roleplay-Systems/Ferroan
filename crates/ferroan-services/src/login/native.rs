@@ -2993,8 +2993,11 @@ mod tests {
     /// `SetServiceURLs` (1096–1151): the stored URL overridden by the config
     /// key, the write-back (1147–1148) with the merged account URLs, and the
     /// circuit carrying the override in both pack forms (233–255). The
-    /// write-back precedes the launch sends in the code's order; the flow
-    /// comparison pins the order against the recording's call sequence.
+    /// write-back precedes the launch sends in the code's order; this test
+    /// verifies the call and the merged URLs it carries, not the order —
+    /// no recording case runs the write-back, so nothing pins its place
+    /// against the sends (`docs/found/Q36d.md`'s write-back bullet records
+    /// the gap).
     #[tokio::test]
     async fn the_service_urls_write_back_and_the_circuit_carries_the_override() {
         let mut config = Config::default();
