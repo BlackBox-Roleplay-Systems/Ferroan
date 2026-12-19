@@ -803,7 +803,15 @@ fn rewrite_iar_object(
     // run, so the success path holds no second copy of the document either.
     let mut parsed = {
         let xml = sanitized_object_text(data);
-        match read_object_asset_text(&xml, IAR_XML_ROUTE) {
+        let read = read_object_asset_text(&xml, IAR_XML_ROUTE);
+        // `TryFromXml`'s reader throws in three shapes, and the question is
+        // whether its catch (173–178) ran: no readable root, a NUL inside
+        // one, or a body its `LoadXml` refuses — the last answered by the
+        // reader's own result, because the text cannot say what .NET's
+        // parser would have thrown on.
+        let reader_threw =
+            coalesced_reader_threw(&xml) || matches!(read, ObjectRead::CoalescedRejected);
+        match read {
             ObjectRead::Parsed(parsed) => parsed,
             ObjectRead::EmptyCoalesced => {
                 notices.push(Notice::warning(format!(
@@ -812,15 +820,16 @@ fn rewrite_iar_object(
                 )));
                 return None;
             }
-            ObjectRead::Unreadable => {
+            ObjectRead::Unreadable | ObjectRead::CoalescedRejected => {
                 // `TryFromXml` runs first and logs a pair of its own when its
                 // reader throws (`CoalescedSceneObjectsSerializer.cs` 173–178),
                 // before `FromOriginalXmlFormat(string)`'s catch (63–72) logs
                 // this pair and answers null, and `ModifySerializedObject` then
                 // logs the abort at 410. The order is the pin's, and the first
-                // pair is conditional on the text failing before either reader
-                // chooses a format.
-                if coalesced_reader_threw(&xml) {
+                // pair is conditional on the reader having thrown — the text
+                // answers two of the three shapes, and the reader's result
+                // answers the third.
+                if reader_threw {
                     notices.push(Notice::error(
                         "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed ",
                     ));

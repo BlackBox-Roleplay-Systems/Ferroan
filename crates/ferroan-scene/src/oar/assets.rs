@@ -260,6 +260,13 @@ pub(crate) enum ObjectRead {
     /// `TryFromXml` accepted the document and it held zero components
     /// (`SceneObjectSerializer.cs` 392–396).
     EmptyCoalesced,
+    /// `TryFromXml`'s `LoadXml` threw on a readable `CoalescedObject` root's
+    /// body (`CoalescedSceneObjectsSerializer.cs` 143–144, inside the try at
+    /// 125), so its catch (173–178) logged the pair before
+    /// `FromOriginalXmlFormat` threw too. The reader's own answer stands in
+    /// for `LoadXml`'s; the shapes where .NET rejects a body this parser
+    /// accepts are recorded in `docs/found/Q686.md`, not answered here.
+    CoalescedRejected,
     /// Neither reader could finish the document (400–413): `TryFromXml` was
     /// false and `FromOriginalXmlFormat` answered null, which for that method
     /// happens only through the catch at 63–72.
@@ -291,8 +298,11 @@ pub(crate) fn sanitized_object_text(data: &[u8]) -> String {
 /// for a well-formed root whose body a reader cannot finish: `TryFromXml`
 /// answers false at the root-name check (133–140) without reading the body, so
 /// a caller logging the pair has to ask this rather than infer it from a failed
-/// read. A `CoalescedObject` root whose body `LoadXml` rejects (143–147) is the
-/// one shape this does not answer, and no fixture carries one.
+/// read. The shape a text question cannot answer — a `CoalescedObject` root
+/// whose body `LoadXml` rejects (143–144) — is answered beside this function,
+/// by the reader's own result ([`ObjectRead::CoalescedRejected`]): the port's
+/// parser is the port's oracle for `LoadXml`'s, and the shapes where .NET
+/// rejects a body this parser accepts are recorded in `docs/found/Q686.md`.
 ///
 /// The OAR load logs neither pair, so this is the IAR load's question alone,
 /// and it takes the sanitized text the load already holds: the pin's catch
@@ -346,16 +356,26 @@ pub(crate) fn read_object_asset_text(xml: &str, limits: XmlRoute) -> ObjectRead 
         let Some(slice) = xml.get(..root_at) else {
             return ObjectRead::Unreadable;
         };
-        let Some(groups) = crate::xml::from_coalesced_xml(slice) else {
-            return ObjectRead::Unreadable;
+        return match crate::xml::read_coalesced(slice) {
+            // The body will not parse: `TryFromXml`'s `LoadXml` threw inside
+            // its try, so its catch logged the pair before this reader's
+            // fall-through logs its own. The reader's answer is the port's
+            // oracle for `LoadXml`'s.
+            crate::xml::CoalescedRead::Unparseable => ObjectRead::CoalescedRejected,
+            // A root that is not a plain `CoalescedObject` answers false
+            // silently (133–140, 145–147), and the two limits report
+            // themselves: none of the three logs.
+            crate::xml::CoalescedRead::Groups(groups) if groups.is_empty() => {
+                ObjectRead::EmptyCoalesced
+            }
+            crate::xml::CoalescedRead::Groups(groups) => ObjectRead::Parsed(ParsedObject {
+                groups,
+                coalesced: true,
+            }),
+            crate::xml::CoalescedRead::NoCoalescedRoot
+            | crate::xml::CoalescedRead::TooManyParts
+            | crate::xml::CoalescedRead::TooLarge => ObjectRead::Unreadable,
         };
-        if groups.is_empty() {
-            return ObjectRead::EmptyCoalesced;
-        }
-        return ObjectRead::Parsed(ParsedObject {
-            groups,
-            coalesced: true,
-        });
     }
     if matches!(tail_kind, Tail::Rejected) {
         return ObjectRead::Unreadable;

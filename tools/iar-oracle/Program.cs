@@ -3133,6 +3133,36 @@ static class CaseList
                     ("Holder", objectAsset, creator),
                 ],
                 MemberText: BinaryProbeMember()),
+            // TryFromXml's reader throwing on a readable coalesced root's
+            // body: `LoadXml` (143–144) sits inside the try at 125, so its
+            // catch (173–178) logs the [COALESCED SCENE OBJECTS SERIALIZER]
+            // pair beside the [SERIALIZER] one and the member records five
+            // rewrite lines. The body is an attribute without its `=` — a
+            // well-formedness error .NET refuses and the port's parser
+            // refuses — inside a properly closed root, so the root end is
+            // readable and the tail empty and the pair's presence is the
+            // reader's answer and not the text's. `object-coalesced`'s
+            // zero-component sibling records the warning-only abort; this
+            // records the pair.
+            new("object-coalesced-malformed", 13, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<CoalescedObject x=\"0\" y=\"0\" z=\"0\"><a b></a></CoalescedObject>"),
+            // The namespaced root, which is TryFromXml's other silent false:
+            // its reader's root-name check passes, `LoadXml` accepts the
+            // document, and `SelectSingleNode("/CoalescedObject")` answers
+            // null (145–147), so the pin logs no coalesced pair and records
+            // three lines. The port has to tell this shape from the
+            // body-refused one above, and the two recordings are what tell
+            // them apart.
+            new("object-coalesced-namespaced", 14, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<CoalescedObject xmlns=\"urn:ferroan:coalesced\" x=\"0\" y=\"0\" z=\"0\"></CoalescedObject>"),
         ];
     }
 
