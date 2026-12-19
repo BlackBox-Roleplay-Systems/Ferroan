@@ -865,6 +865,11 @@ pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
 /// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
 /// is silent.
 pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
+/// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
+/// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
+/// `string.Length`) and not bytes. Ferroan reports the truncate; the pin
+/// cuts silently.
+pub const SCRIPT_TEXT_BOX_CHARS: &str = "script.text-box-chars";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
