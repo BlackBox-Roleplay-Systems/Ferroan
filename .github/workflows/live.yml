@@ -153,6 +153,7 @@ jobs:
           cargo xtask terrain-image verify
           cargo xtask terrain-terragen verify
           cargo xtask llraw verify
+          cargo xtask terrain-formats verify
           cargo xtask object-media verify
           cargo xtask wind verify
           cargo xtask region-write verify
