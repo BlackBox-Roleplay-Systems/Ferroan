@@ -63,7 +63,7 @@ public static class Program
         if (args.Length < 2 || (args[0] != "generate" && args[0] != "verify"))
         {
             Console.Error.WriteLine(
-                "usage: ExperienceCapsOracle generate|verify <fixtures/experience> --revision <sha> [--doc caps|preferences]");
+                "usage: ExperienceCapsOracle generate|verify <fixtures/experience> --revision <sha> [--doc caps|preferences|write]");
             return 2;
         }
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
@@ -116,6 +116,56 @@ public static class Program
                 return 1;
             }
             Console.WriteLine($"experience preferences: {preferences.Count} rows "
+                + $"match at {revision}");
+            return 0;
+        }
+
+        // The Q669 document: the four write caps, in `write.json`. It is a
+        // third capture and not more rows in the other two for the same reason
+        // Q644's is a second document: each file's case count and byte size are
+        // quoted in documents of its own, and regenerating one would make those
+        // quotes stale.
+        if (Doc(args) == "write")
+        {
+            JsonArray write;
+            try
+            {
+                write = WriteRunner.Run(service, served, connector);
+            }
+            finally
+            {
+                server.Stop(true);
+            }
+            JsonObject writeDocument = new()
+            {
+                ["pin"] = revision,
+                // Not the Q643 and Q644 documents' `in-process`: the two POST
+                // caps are served over a loopback `BaseHttpServer` and posted to
+                // over HTTP, because `BaseStreamHandler.Handle` 54-76 catches
+                // nothing and the 500 of a throw is `BaseHttpServer`'s own. The
+                // two `RegisterSimpleHandler` names still run in process, whose
+                // catch is the pin's own.
+                ["backend"] = "in-process-and-loopback",
+                // The two coercions the write handlers make and Q616's table
+                // does not cover, measured on the assemblies the pin links.
+                ["coercions"] = WriteCoercions.Rows(),
+                ["cases"] = write,
+            };
+            string writeText = writeDocument.ToJsonString(Json) + "\n";
+            string writePath = Path.Combine(directory, "write.json");
+            if (args[0] == "generate")
+            {
+                File.WriteAllText(writePath, writeText);
+                Console.WriteLine($"experience write: {write.Count} rows, "
+                    + $"{writeText.Length} bytes");
+                return 0;
+            }
+            if (!File.Exists(writePath) || File.ReadAllText(writePath) != writeText)
+            {
+                Console.Error.WriteLine("experience write: fixture does not match this revision");
+                return 1;
+            }
+            Console.WriteLine($"experience write: {write.Count} rows "
                 + $"match at {revision}");
             return 0;
         }
