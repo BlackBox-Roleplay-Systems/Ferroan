@@ -103,8 +103,8 @@
 //! * **A `.jpg` load is save-only.** `JPEG.LoadStream` (52–55) throws
 //!   `NotImplementedException`, which `TerrainModule.LoadFromStream` catches at
 //!   465 and turns into the `TerrainException` at 468, after logging 467.
-//!   [`load_terrain_jpeg`] is that refusal, and the loader table's row that
-//!   waits on it is P5.18i (Q733).
+//!   [`load_terrain_jpeg`] is that refusal, and the loader table's `.jpg` and
+//!   `.jpeg` rows dispatch it into the module's wrap (P5.18i, Q733).
 //! * **The three loaders at 741–743 are the save side of this module's second
 //!   row** (Q729, P5.18m), and all three inherit the load path above unchanged:
 //!   [`is_bmp_name`], [`is_png_name`] and [`is_gif_name`] are the table's three
@@ -512,12 +512,19 @@ fn jpeg_palette() -> Result<Vec<[u8; 4]>, TerrainError> {
 /// before the colours clamp, and `pallete` is the stripe's 512 rows, so one row
 /// is one metre.
 ///
-/// Both infinities clamp as the pin's do, to the upper and the lower end. A NaN
-/// cell does not: C#'s `Math.Min` and `Math.Max` both answer NaN when either
-/// argument is, so NaN reaches `(int)`, `cvttsd2si` answers `int.MinValue` and
-/// `colours[int.MinValue]` throws `IndexOutOfRangeException`. Ferroan refuses
-/// that cell instead of indexing with it, which is the documented divergence
-/// (TB391, D263).
+/// Both infinities clamp as the pin's do, to the upper and the lower end —
+/// and so does a finite overflow, the clamp running on the ratio before the
+/// cast (measured for Q733: 3e9 answers 511, −3e9 answers 0). A NaN cell does
+/// not clamp: C#'s `Math.Min` and `Math.Max` both answer NaN when either
+/// argument is, so NaN reaches `(int)` — and the pinned runtime casts a NaN
+/// to 0, not to `int.MinValue` (docs/found/Q570.md's measured cast table, the
+/// whole expression re-measured for Q733). The pin therefore writes
+/// `colours[0]`, the stripe's first row, and throws nothing: TB391's narrower
+/// case and the D263 sentence beside it read the folklore `int.MinValue` rule
+/// into this line and are falsified; docs/found/Q733.md records the
+/// correction. Ferroan refuses the cell instead of indexing with it — the
+/// documented divergence (TB391, D263), now from a measured `colours[0]`
+/// rather than a guessed throw.
 fn stripe_index(height: f32, palette: usize) -> Result<usize, TerrainError> {
     if height.is_nan() {
         return Err(TerrainError::Image);
@@ -602,23 +609,17 @@ fn cell(cells: &[f32], width: usize, x: usize, y: usize) -> f32 {
 /// `CreateGrayscaleBitmapFromMap` 292–298: `int colorindex = (int)map[x, y] * 2`
 /// then the clamp.
 ///
-/// The cast is C#'s, not Rust's. `(int)` on a float compiles to `cvttsd2si`,
-/// which answers the integer indefinite value for a value the destination
-/// cannot hold, NaN and both infinities included, and the `* 2` that follows is
-/// unchecked, so it wraps. Rust's `as` saturates instead and would send an
-/// infinity to the upper clamp where the pin sends it to the lower one, so the
-/// two are written out here rather than left to the language.
+/// The cast is the pin's measured rule: the runtime's `(int)` saturates at both
+/// ends and answers 0 for a NaN (docs/found/Q570.md's table, re-measured for
+/// Q733), which is exactly Rust's `as i32` — the one rule `wind.rs`'s
+/// `cast_int` already carries. The `* 2` is unchecked and wraps, and the clamp
+/// takes every wrapped result to an end, so each out-of-range cell answers
+/// black: a NaN (0 × 2), a positive overflow (`int.MaxValue` × 2, which wraps
+/// to −2) and a negative overflow (`int.MinValue` × 2, which wraps to 0) all
+/// land on the lower clamp (measured for Q733). In-range cells truncate toward
+/// zero and double.
 fn grayscale_index(height: f32) -> u8 {
-    let truncated = if height.is_nan()
-        || height.is_infinite()
-        || height >= 2_147_483_648.0
-        || height <= -2_147_483_649.0
-    {
-        i32::MIN
-    } else {
-        height.trunc() as i32
-    };
-    let doubled = truncated.wrapping_mul(2);
+    let doubled = (height as i32).wrapping_mul(2);
     if doubled < 0 {
         0
     } else if doubled >= GRAY_PALETTE {
@@ -910,8 +911,9 @@ mod tests {
         assert_eq!(grayscale_index(1000.0), 255, "clamped above");
         assert_eq!(grayscale_index(-1.0), 0, "clamped below");
         assert_eq!(grayscale_index(-100.0), 0);
-        // `cvttsd2si` answers the indefinite value, and the unchecked `* 2`
-        // wraps it to zero, so every non-finite cell lands on the lower clamp.
+        // The cast saturates and a NaN casts to 0 (Q570's measured rule), and
+        // the unchecked `* 2` wraps every out-of-range result to 0 or −2, so
+        // every non-finite cell lands on the lower clamp.
         assert_eq!(grayscale_index(f32::NAN), 0);
         assert_eq!(grayscale_index(f32::INFINITY), 0);
         assert_eq!(grayscale_index(f32::NEG_INFINITY), 0);
@@ -1598,8 +1600,10 @@ mod tests {
         assert_eq!(stripe_index(1000.0, palette).unwrap(), 511, "clamped above");
         assert_eq!(stripe_index(f32::INFINITY, palette).unwrap(), 511);
         assert_eq!(stripe_index(f32::NEG_INFINITY, palette).unwrap(), 0);
-        // A NaN cell is where the pin indexes with `int.MinValue` and throws
-        // `IndexOutOfRangeException`; Ferroan refuses it instead (TB391).
+        // A NaN cell is where the pin indexes with 0 — the runtime casts a NaN
+        // to 0, not to `int.MinValue` (Q570's measured rule, the whole
+        // expression re-measured for Q733) — and writes `colours[0]`; Ferroan
+        // refuses it instead (TB391, docs/found/Q733.md).
         assert!(matches!(
             stripe_index(f32::NAN, palette),
             Err(TerrainError::Image)
@@ -1607,15 +1611,19 @@ mod tests {
     }
 
     #[test]
-    fn a_nan_cell_is_refused_where_the_pin_indexes_out_of_range() {
+    fn a_nan_cell_is_refused_on_the_jpeg_path_where_the_pin_writes_its_first_row() {
         let mut cells = vec![0.0f32; 16 * 16];
         cells[0] = f32::NAN;
         let map = Heightmap::from_cells(16, 16, cells);
         let error = save_terrain_jpeg(&map).unwrap_err();
         assert!(matches!(error, TerrainError::Image), "{error}");
-        // The grayscale save has no such case: `(int)` on NaN answers
-        // `int.MinValue`, the unchecked `* 2` wraps it to zero and the lower
-        // clamp takes it, so the pin writes a black pixel and so does this.
+        // The grayscale save has no such case: `(int)` on NaN answers 0 on the
+        // pinned runtime (Q570's measured rule, re-measured for Q733), the
+        // unchecked `* 2` leaves it at zero and the clamp takes it, so the pin
+        // writes a black pixel and so does this. The JPEG refusal above
+        // diverges from the pin's measured `colours[0]`, not from the guessed
+        // throw the test's old name carried (docs/found/Q733.md records the
+        // correction; D263 and Q730's found doc cite the old name).
         assert_eq!(grayscale_index(f32::NAN), 0);
         let gray = save_terrain_image(&map).unwrap_or_else(|e| panic!("the grayscale save: {e}"));
         assert!(!gray.is_empty(), "the grayscale save writes a body");
