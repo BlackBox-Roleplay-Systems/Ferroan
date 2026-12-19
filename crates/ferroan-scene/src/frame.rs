@@ -25740,6 +25740,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
+    mod return_objects_replay;
     mod save_appearance_replay;
     mod scale_replay;
     mod script_accounting_replay;

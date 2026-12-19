@@ -275,22 +275,34 @@ impl Scene {
         };
         SceneAnswer::ValueDelayed {
             value: SceneValue::Int(rc),
-            // The pin's `LSLError` reaches `ShoutError` (658-662), which cuts
-            // the line and shouts it with no `ChatSleep`: the plain shout, not
-            // `ScriptShoutError`'s 15 ms.
+            // `LSLError` is `ScriptShoutError("LSL Runtime Error: " + msg)`
+            // (277), so the line carries that leg and `ShoutError`'s own
+            // `Script error: ` in front of it (658-663). The pause
+            // `ScriptShoutError` adds through `ChatSleep` (269-273, gated at
+            // 258-261) is left at zero: Q367's dialog family states the same
+            // reach and books the pause to P4.23's throttle
+            // (`frame.rs` 19606-19614), and this row does not reopen a
+            // contest a merged row settled the other way. Q558's
+            // `search_inventory_refusal` carries the prefix
+            // (`frame.rs` 18960) and the pause; the two readings are recorded
+            // in `docs/found/Q456.md`.
             sleep_ms: 0,
-            shout: Some(crate::notecard::script_error_shout(body)),
+            shout: Some(crate::notecard::script_error_shout(&format!(
+                "LSL Runtime Error: {body}"
+            ))),
         }
     }
 
     /// The shout and the code of the pin's null item (14745, 14824):
-    /// "No item found from which to run script", answered `ERR_GENERIC`.
+    /// `LSLError("No item found from which to run script")` answered
+    /// `ERR_GENERIC`, so the same prefix and the same unpaused `sleep_ms` as
+    /// `return_objects_error`'s four.
     fn return_no_item(&self) -> SceneAnswer {
         SceneAnswer::ValueDelayed {
             value: SceneValue::Int(ERR_GENERIC),
             sleep_ms: 0,
             shout: Some(crate::notecard::script_error_shout(
-                "No item found from which to run script",
+                "LSL Runtime Error: No item found from which to run script",
             )),
         }
     }
