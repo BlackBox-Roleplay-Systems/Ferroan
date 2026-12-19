@@ -244,28 +244,44 @@ fn the_duplicate_alerts_and_still_answers() {
 /// The cap (1074-1081): `EstateBansCount() >= 500` alerts once and answers
 /// no reply, and the boundary below it commits. The pin's batch deduplicates
 /// the alert across its run; one delta answers one alert here
-/// (docs/found/Q618.md records the divergence).
+/// (docs/found/Q618.md records the divergence). The refusal reports under
+/// `estate.max-bans` — the reproduced pin cap's readout (AGENTS §6) — and
+/// the committing add below the cap reports nothing.
 #[test]
 fn the_cap_alerts_at_the_fiftieth_and_stores_nothing() {
+    // Held for the whole test: `ferroan_limit_hits_total` is
+    // process-global and cargo runs one binary's tests in parallel, so the
+    // counts below are only this test's while the lock held is.
+    let _limits = crate::parcels::limits_lock();
     let (mut scene, seen) = ban_scene();
     let ids: Vec<Uuid> = (0..ESTATE_BAN_LIMIT)
         .map(|index| Uuid::from_u128(0x10_000 + index as u128))
         .collect();
     scene.region_info.estate.bans = seeded_bans(&ids);
     seat(&mut scene, STRANGER, false);
+    let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let after = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     assert_eq!(sends.alerts, vec![BAN_FULL_ALERT]);
     assert!(sends.replies.is_empty(), "the cap answers no reply");
     assert_eq!(scene.region_info.estate.bans.len(), ESTATE_BAN_LIMIT);
     assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(
+        after,
+        before + 1,
+        "the cap refusal reports estate.max-bans once"
+    );
 
     // One below the cap: the add commits and the list answers — as the
     // pin's batches, 63 ids a packet (6509-6513), so the 500-id list is
     // seven full packets and a last one of 59.
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.bans = seeded_bans(&ids[..ESTATE_BAN_LIMIT - 1]);
+    let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let after = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     assert!(sends.alerts.is_empty());
+    assert_eq!(after, before, "the committing add reports nothing");
     assert_eq!(scene.region_info.estate.bans.len(), ESTATE_BAN_LIMIT);
     assert_eq!(
         sends.replies.len(),

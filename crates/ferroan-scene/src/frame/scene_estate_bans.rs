@@ -74,7 +74,8 @@
 //!   500 (`Constants.cs` 103) — alerting `Estate Ban list is full` once per
 //!   delta where the pin's batch alerts once per run (the divergence
 //!   docs/found/Q617.md records for the manager cap, and docs/found/Q618.md
-//!   for this one), then the duplicate — `User is already on the region ban
+//!   for this one) and reporting the refusal under `estate.max-bans`, then
+//!   the duplicate — `User is already on the region ban
 //!   list` (1084–1092, 1152). A new ban builds the row the pin builds at
 //!   1126–1133: the target, the requesting agent as banner, the host columns
 //!   the pin pins to `0.0.0.0` (which the Ferroan row does not carry at all —
@@ -172,7 +173,18 @@ impl Scene {
                     // `sentBansFull` deduplicates across a batch; Ferroan
                     // answers one delta, so every full delta alerts — the
                     // divergence docs/found/Q617.md records for the manager
-                    // cap, docs/found/Q618.md for this one.
+                    // cap, docs/found/Q618.md for this one. The refusal is
+                    // the reproduced pin cap's, and reports under
+                    // `estate.max-bans` as that cap reports (AGENTS §6),
+                    // the observed value the count the list would have
+                    // reached, as `groups.max-bans` carries it.
+                    ferroan_diag::refuse(
+                        ferroan_diag::ESTATE_MAX_BANS,
+                        ferroan_diag::Kind::Hard,
+                        ESTATE_BAN_LIMIT as u64,
+                        (estate.bans.len() + 1) as u64,
+                        "estate",
+                    );
                     alerts.push(BAN_FULL_ALERT.to_owned());
                 } else if estate.bans.iter().any(|ban| ban.banned == delta.target) {
                     // 1084–1092, 1150–1153: already on the list. The reply
