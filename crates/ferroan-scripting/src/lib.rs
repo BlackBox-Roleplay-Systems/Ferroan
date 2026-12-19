@@ -127,7 +127,9 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_text;
 mod functions;
+mod halcyon;
 mod json;
 mod lane;
 mod link_message;
@@ -200,6 +202,7 @@ pub use executor::{
     EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
     RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
@@ -269,12 +272,13 @@ pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
 // snapshot blob and the refusal of a snapshot that carries stack frames.
+// P4.25b (Q283): the write side — `write_xml_state` and its inputs.
 pub use state_doc::{
     DecodeFailure, DetectParam, FrameRefusal, HandlerState, LoadFailure, LoadedState,
     MIGRATION_VERSION, ParamValue, QueuedEvent, SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS,
-    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES,
-    StateDocument, StatePermissions, decode as decode_snapshot, load_snapshot,
-    parse as parse_state_doc,
+    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
+    STATE_QUEUE_EVENTS, STATE_VALUES, StateDocument, StatePermissions, StateValue, WriteEvent,
+    XmlState, decode as decode_snapshot, load_snapshot, parse as parse_state_doc, write_xml_state,
 };
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
