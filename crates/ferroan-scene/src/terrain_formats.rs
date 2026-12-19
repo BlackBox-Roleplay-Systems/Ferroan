@@ -1329,8 +1329,15 @@ mod tests {
         }
         // The five image rows are one operation at the pin: the recorded low
         // and 3e9 scenes' five image saves each carry one sha between them
-        // (Q729, and the `.gsd` row joins the group), and Ferroan's five
-        // savers answer one body for the same reason.
+        // (Q729, and the `.gsd` row joins the group). The identity is mirrored
+        // on Ferroan's side below, through the same production dispatch the
+        // pin's gate runs: the per-row `direct_save` check above is a copy of
+        // `save_to_stream`'s own match, so it only proves the routing and the
+        // pin's shas only prove the recording — neither sees a divergence
+        // among the three savers the table reaches (`save_terrain_png`,
+        // `save_terrain_gif` and `save_terrain_image`), which the pin writes as
+        // one grayscale PNG body. A saver that stopped falling back to the
+        // shared encoder reddens here.
         for tag in ["low", "3e9"] {
             let shas: Vec<String> = IMAGE_GROUP
                 .iter()
@@ -1339,6 +1346,25 @@ mod tests {
             assert!(
                 shas.windows(2).all(|pair| pair[0] == pair[1]),
                 "the pin's image saves are not one body on {tag}: {shas:?}"
+            );
+        }
+        for (tag, map) in &scenes {
+            // Only the two scenes whose five image saves the recording carries
+            // as written; in the others the gate is closed for some rows.
+            if *tag != "low" && *tag != "3e9" {
+                continue;
+            }
+            let mut bodies: Vec<Vec<u8>> = Vec::new();
+            for ext in IMAGE_GROUP {
+                bodies.push(
+                    save_to_stream(&format!("terrain{ext}"), map)
+                        .unwrap_or_else(|error| panic!("{tag} {ext}: {error}"))
+                        .expect("the gate selected no loader"),
+                );
+            }
+            assert!(
+                bodies.windows(2).all(|pair| pair[0] == pair[1]),
+                "Ferroan's five image saves are not one body on {tag}"
             );
         }
     }
