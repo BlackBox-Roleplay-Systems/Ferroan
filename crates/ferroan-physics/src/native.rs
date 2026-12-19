@@ -15806,9 +15806,18 @@ impl RegionScene {
             JPH_BodyInterface_ActivateBody(self.bodies, body);
         }
         // 2764: the mirror of the write above, inside the guard as the pin
-        // keeps it — the early returns above stand where 2757 stands, so a
-        // non-physical registration leaves the mirror as it is — and the
-        // drive's transition compares against false from the registration on.
+        // keeps it. 2757 is `if (_vehicle == null || !_vehicle.IsActive ||
+        // !_isPhysical || !_body.IsValid) return;`: its first two arms are
+        // the caller's `registered` flag, `!_isPhysical` the
+        // `!held.prim.physical` return above and `!_body.IsValid` the
+        // `INVALID_BODY` return (the `prims.get` return answers a prim the
+        // scene no longer holds, which the pin's own `this` cannot meet).
+        // The reset stands behind all of them, so a non-physical
+        // registration leaves the mirror as it is —
+        // `a_registration_on_a_non_physical_prim_leaves_its_body_alone`
+        // reads that across its toggle leg, and dropping the
+        // `!held.prim.physical` return reddens it. The drive's transition
+        // compares against false from the registration on.
         if let Some(host) = self.vehicles.iter_mut().find(|host| host.local == local) {
             host.may_sleep = false;
         }
