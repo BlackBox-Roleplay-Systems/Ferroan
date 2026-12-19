@@ -99,7 +99,7 @@ pub const TERRAIN_QUALITY: u8 = 100;
 pub const OVERLAY_QUALITY: u8 = 95;
 
 /// The overlay's sale colour: `new SKColor(249, 223, 9, 192)` at
-/// `WorldMapModule.cs` 1755.
+/// `WorldMapModule.cs` 1751.
 const SALE_COLOUR: Rgba = Rgba {
     red: 249,
     green: 223,
@@ -108,12 +108,12 @@ const SALE_COLOUR: Rgba = Rgba {
 };
 
 /// `ParcelFlags.ForSale`, the bit [`GenerateOverlay`] tests at
-/// `WorldMapModule.cs` 1727. `crates/ferroan-scene`'s `parcels::edit::flags`
+/// `WorldMapModule.cs` 1723. `crates/ferroan-scene`'s `parcels::edit::flags`
 /// carries the same value.
 const PARCEL_FOR_SALE: u32 = 4;
 
 /// One stored asset, as far as `GenerateMaptile` fills it: the `AssetBase`
-/// the pin constructs at 1611-1619 and 1643-1651, then `Store`s.
+/// the pin constructs at 1612-1621 and 1644-1653, then `Store`s.
 ///
 /// `creator_id` is the fourth constructor argument, `RegionID.ToString()` —
 /// the region's id in the creator field, which is what the pin passes and not
@@ -122,16 +122,16 @@ const PARCEL_FOR_SALE: u32 = 4;
 pub struct StoredAsset {
     pub id: Uuid,
     /// `"terrainImage_" + RegionID` or `"parcelImage_" + RegionID`
-    /// (1613, 1645).
+    /// (1614, 1646).
     pub name: String,
-    /// `m_regionName`, the region's name (1617, 1649).
+    /// `m_regionName`, the region's name (1618, 1650).
     pub description: String,
     pub asset_type: i8,
     pub flags: i32,
     /// `m_localV1MapAssets`, the `[Map]`/`[Startup]` `LocalV1MapAssets` key
-    /// (1618, 1650 and 152-153).
+    /// (1619, 1652 and 152-153).
     pub local: bool,
-    /// `Temporary = false` (1616, 1648).
+    /// `Temporary = false` (1620, 1651).
     pub temporary: bool,
     pub creator_id: String,
     pub data: Vec<u8>,
@@ -139,7 +139,7 @@ pub struct StoredAsset {
 
 /// Which of the four `IAssetService` calls the pin makes, as
 /// [`AssetFailure`] names it. The two deletes sit outside every `catch`
-/// (1561-1580), the terrain store inside the terrain's (1631), and the parcel
+/// (1561-1575), the terrain store inside the terrain's `catch` (1632-1635), and the parcel
 /// store outside one (1655).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetOperation {
@@ -193,7 +193,7 @@ impl std::error::Error for AssetFailure {}
 /// `delete` is `AssetService.Delete(id.ToString())`; `Err` is the pin's throw,
 /// and the module places it where the pin's does — a delete or the parcel
 /// store leaves [`generate_map_tile`] in `Err`, the terrain store is caught at
-/// 1633 and recorded in [`GeneratedTiles::terrain_failure`].
+/// 1632 and recorded in [`GeneratedTiles::terrain_failure`].
 pub type AssetStore<'a> = &'a dyn Fn(&StoredAsset) -> Result<(), String>;
 pub type AssetDelete<'a> = &'a dyn Fn(Uuid) -> Result<(), String>;
 
@@ -215,7 +215,7 @@ pub struct TileRegion<'a> {
 }
 
 /// The settings row's two ids as the call finds them:
-/// `RegionSettings.TerrainImageID` and `ParcelImageID` (1562, 1571).
+/// `RegionSettings.TerrainImageID` and `ParcelImageID` (1562, 1570).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredTileIds {
     pub terrain_image_id: Uuid,
@@ -223,11 +223,11 @@ pub struct StoredTileIds {
 }
 
 /// Why the terrain tile was not stored, where the pin's `catch (Exception)` at
-/// 1633-1635 swallows the throw into one `LogError` line, leaves
+/// 1632-1635 swallows the throw into one `LogError` line, leaves
 /// `TerrainImageID` at the zero the delete wrote or found, and carries on with
 /// the overlay. The pin has no bitmap-null path here: its public
-/// `GenerateMaptile()` returns at 1543 before the private method when
-/// `CreateMapTile` answers null, so the `if (mapbmp != null)` at 1582 skips
+/// `GenerateMaptile()` returns at 1542 before the private method when
+/// `CreateMapTile` answers null, so the `if (mapbmp != null)` at 1577 skips
 /// the block without a failure and [`GeneratedTiles::terrain_failure`] stays
 /// `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,7 +237,7 @@ pub enum TerrainFailure {
     /// encode answered empty. `data != null && data.Length > 0` at 1608 skips
     /// the store either way.
     Encode,
-    /// `AssetService.Store` threw; the catch at 1633 swallows it and the
+    /// `AssetService.Store` threw; the catch at 1632 swallows it and the
     /// overlay still runs.
     Store(AssetFailure),
 }
@@ -257,10 +257,10 @@ impl std::error::Error for TerrainFailure {}
 
 /// Why [`generate_map_tile`] stopped. Every variant is a throw the pin lets
 /// leave `GenerateMaptile`: the two deletes sit outside every `catch`
-/// (1561-1580), the overlay bitmap's construction sits outside
+/// (1561-1575), the overlay bitmap's construction sits outside
 /// `GenerateOverlay`'s encode-only `catch` (1741 against 1769-1777), and the
 /// parcel store sits outside one (1655). The terrain's own encode and store
-/// are not here — the pin catches those at 1633 and they are recorded in
+/// are not here — the pin catches those at 1632 and they are recorded in
 /// [`GeneratedTiles::terrain_failure`] instead.
 ///
 /// A delete or a parcel-store failure leaves the settings row unwritten: the
@@ -300,27 +300,27 @@ impl std::error::Error for MapTileFailure {}
 /// What `GenerateMaptile` left behind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratedTiles {
-    /// The terrain id the call deleted (1562-1569), when the row held one.
+    /// The terrain id the call deleted (1562-1568), when the row held one.
     pub deleted_terrain: Option<Uuid>,
-    /// The parcel id the call deleted (1571-1577), when the row held one.
+    /// The parcel id the call deleted (1570-1575), when the row held one.
     pub deleted_parcel: Option<Uuid>,
     /// The terrain asset stored, `None` when
     /// [`terrain_failure`](Self::terrain_failure) says why or the pin had no
     /// bitmap.
     pub terrain: Option<StoredAsset>,
     /// The parcel asset stored, `None` when no parcel is for sale
-    /// (`GenerateOverlay` answering null at 1737) or the overlay's encode
+    /// (`GenerateOverlay` answering null at 1736) or the overlay's encode
     /// failed inside its own `catch` (1769-1777). The pin stores nothing
     /// either way, so the two are not told apart here.
     pub parcel: Option<StoredAsset>,
     /// `RegionSettings.TerrainImageID` after the call: the stored asset's id,
     /// or nil — the value the delete wrote at 1565, or the zero it found.
     pub terrain_image_id: Uuid,
-    /// `RegionSettings.ParcelImageID` after the call, same rule (1574, 1657).
+    /// `RegionSettings.ParcelImageID` after the call, same rule (1573, 1657).
     pub parcel_image_id: Uuid,
     /// Why the terrain was not stored, where the pin catches and logs.
     pub terrain_failure: Option<TerrainFailure>,
-    /// `myMapImageJPEG = []` (1567): the cached tile the region's map page
+    /// `myMapImageJPEG = []` (1566): the cached tile the region's map page
     /// serves is cleared when the previous terrain asset was deleted. The
     /// wiring clears its own cache on this flag.
     pub cached_image_cleared: bool,
@@ -332,10 +332,10 @@ pub struct GeneratedTiles {
 /// `GenerateMaptile(SKBitmap)` 1557-1662.
 ///
 /// `bitmap` is what `CreateMapTile` answered — `None` is the pin's
-/// `if (mapbmp != null)` at 1582, which its own public entry point never
-/// reaches (1543 returns first); the deletes and the overlay run either way.
+/// `if (mapbmp != null)` at 1577, which its own public entry point never
+/// reaches (1542 returns first); the deletes and the overlay run either way.
 /// `land_flags` is `GenerateOverlay`'s `m_scene.LandChannel.GetLandObject(xx,
-/// yy)` at 1726: the parcel's `LandData.Flags` at a four-metre cell, `None`
+/// yy)` at 1722: the parcel's `LandData.Flags` at a four-metre cell, `None`
 /// for the null the pin's empty land list answers, and called with metre
 /// coordinates `xx = x * LAND_UNIT`, `yy = y * LAND_UNIT`. `store` and
 /// `delete` are the asset service.
@@ -362,7 +362,7 @@ pub fn generate_map_tile(
     let mut need_region_save = false;
     let mut cached_image_cleared = false;
 
-    // 1561-1569: remove the old terrain asset, and the cached tile with it.
+    // 1561-1568: remove the old terrain asset, and the cached tile with it.
     if !stored.terrain_image_id.is_nil() {
         delete(stored.terrain_image_id).map_err(|reason| {
             MapTileFailure::Asset(AssetFailure {
@@ -375,7 +375,7 @@ pub fn generate_map_tile(
         cached_image_cleared = true;
         need_region_save = true;
     }
-    // 1571-1577: remove the old parcel asset.
+    // 1570-1575: remove the old parcel asset.
     if !stored.parcel_image_id.is_nil() {
         delete(stored.parcel_image_id).map_err(|reason| {
             MapTileFailure::Asset(AssetFailure {
@@ -391,8 +391,8 @@ pub fn generate_map_tile(
     let mut terrain = None;
     let mut terrain_failure = None;
 
-    // 1582-1636: the terrain tile. The whole block sits inside the pin's
-    // `try`, and its `catch` (1633-1635) turns any throw into one log line and
+    // 1577-1636: the terrain tile. The whole block sits inside the pin's
+    // `try`, and its `catch` (1632-1635) turns any throw into one log line and
     // a tile that was not stored.
     if let Some(bitmap) = bitmap {
         match encode_terrain(bitmap, region.region_size, TERRAIN_QUALITY) {
@@ -411,7 +411,7 @@ pub fn generate_map_tile(
                 };
                 match store(&asset) {
                     Ok(()) => {
-                        // 1629-1630: the settings row carries the new id.
+                        // 1628-1629: the settings row carries the new id.
                         terrain_image_id = id;
                         need_region_save = true;
                         terrain = Some(asset);
@@ -431,7 +431,7 @@ pub fn generate_map_tile(
         }
     }
 
-    // 1638-1660: the parcel overlay. "V2/3 still seem to need this, or we are
+    // 1638-1659: the parcel overlay. "V2/3 still seem to need this, or we are
     // missing something somewhere" is the pin's comment; the block runs
     // whatever the terrain did, and its store is not caught.
     let overlay = generate_overlay(region.region_size, land_flags)?;
@@ -484,16 +484,16 @@ pub fn generate_map_tile(
 }
 
 /// `GenerateOverlay` 1699-1780's pre-encode bitmap, the side section 5 item 1
-/// compares. `None` is the pin's null at 1737: no parcel in the region is for
+/// compares. `None` is the pin's null at 1736: no parcel in the region is for
 /// sale, and the pin logs and stores nothing.
 ///
 /// The scan is the pin's: every `LAND_UNIT`-metre cell of the region, in land
 /// units with `x` outer and `y` inner, `GetLandObject(xx, yy)` at each, and
-/// the `ForSale` bit at 1727. The draw is the pin's too — a `LAND_UNIT` square
+/// the `ForSale` bit at 1723. The draw is the pin's too — a `LAND_UNIT` square
 /// per sale cell at `x * LAND_UNIT`, `regionSizeY - LAND_UNIT - (y *
-/// LAND_UNIT)` (1761-1767), the Y flip that puts land row 0, the south, at the
+/// LAND_UNIT)` (1758-1763), the Y flip that puts land row 0, the south, at the
 /// bitmap's bottom — in [`SALE_COLOUR`], hard-edged because the pin's paint
-/// carries no antialias (1754-1758). The bitmap is the region's two sizes, not
+/// carries no antialias (1749-1763). The bitmap is the region's two sizes, not
 /// the terrain bitmap's (1741), and it is never scaled: the scale at
 /// 1585-1604 belongs to the terrain tile alone.
 ///
@@ -502,7 +502,7 @@ pub fn generate_map_tile(
 /// the pin's `new SKBitmap` throws there, outside the encode-only `catch`, and
 /// the throw leaves `GenerateMaptile`. The check runs before the sale scan so
 /// the scan's `Vec<bool>` cannot be allocated for a size the bitmap would
-/// refuse — the pin allocates its `saleBitmap` (1719) before the throw and
+/// refuse — the pin allocates its `saleBitmap` (1717) before the throw and
 /// Ferroan does not reproduce the allocation of a bitmap that cannot exist.
 pub fn generate_overlay(
     region_size: [u32; 2],
@@ -522,15 +522,17 @@ pub fn generate_overlay(
     let tiles_x = (width / LAND_UNIT) as usize;
     let tiles_y = (height / LAND_UNIT) as usize;
 
-    // 1719-1734: the scan. `land_flags` is `GetLandObject(xx, yy)`'s answer —
-    // `None` for the null an empty land list answers (1740-1741 of
-    // LandManagementModule's int overload returns null on an empty list), and
-    // the parcel's flags otherwise. The pin stores every cell's bit and
-    // tracks `landForSale` in the same pass.
+    // 1717-1731: the scan. `land_flags` is `GetLandObject(xx, yy)`'s answer —
+    // `None` for the null an empty land list answers — `LandManagementModule.cs`
+    // 1041-1042, reached through `LandChannel.cs` 127-130 — and the parcel's
+    // flags otherwise. The pin stores every cell's bit and
+    // tracks `landForSale` in the same pass, and its nesting is `x` outer and
+    // `y` inner (1718 and 1720), so the lookups run in that order here too: the
+    // cells are independent, but the callback's call order is the pin's.
     let mut sale = vec![false; tiles_x * tiles_y];
     let mut land_for_sale = false;
-    for y in 0..tiles_y {
-        for x in 0..tiles_x {
+    for x in 0..tiles_x {
+        for y in 0..tiles_y {
             let flags = land_flags((x as i32) * LAND_UNIT, (y as i32) * LAND_UNIT);
             let is_sale = flags.is_some_and(|flags| flags & PARCEL_FOR_SALE != 0);
             sale[y * tiles_x + x] = is_sale;
@@ -538,17 +540,17 @@ pub fn generate_overlay(
         }
     }
 
-    // 1736-1740: no parcel for sale, no overlay.
+    // 1733-1737: no parcel for sale, no overlay.
     if !land_for_sale {
         return Ok(None);
     }
 
-    // 1753-1768: the draw. The paint carries no antialias, so each rect lands
-    // on whole pixels and `set_pixel` reproduces it exactly; the colour is
-    // straight, as `SKColor` is and as the bitmap reads back through
-    // `GetPixel`, which unpremultiplies.
-    for y in 0..tiles_y {
-        for x in 0..tiles_x {
+    // 1753-1765: the draw, `x` outer and `y` inner as the pin's is (1753 and 1755).
+    // The paint carries no antialias, so each rect lands on whole pixels and
+    // `set_pixel` reproduces it exactly; the colour is straight, as `SKColor` is
+    // and as the bitmap reads back through `GetPixel`, which unpremultiplies.
+    for x in 0..tiles_x {
+        for y in 0..tiles_y {
             if sale[y * tiles_x + x] {
                 let left = (x as i32) * LAND_UNIT;
                 let top = height - LAND_UNIT - ((y as i32) * LAND_UNIT);
@@ -565,7 +567,7 @@ pub fn generate_overlay(
 
 /// The terrain tile's bytes: the scale at 1585-1604 when the region outruns
 /// the legacy edge, then `EncodeSkBitmapToJpeg(bitmap, true)` at quality
-/// [`TERRAIN_QUALITY`]. `Err` is what the pin's `catch (Exception)` at 1633
+/// [`TERRAIN_QUALITY`]. `Err` is what the pin's `catch (Exception)` at 1632
 /// swallows — a resize or encode throw, folded with the encode's own null
 /// answer (1798-1800) into [`TerrainFailure::Encode`]'s skip.
 fn encode_terrain(
@@ -580,7 +582,7 @@ fn encode_terrain(
         let by = bitmap.height();
         let mb = bx.max(by);
         if mb > REGION_SIZE as i32 && mb > 0 {
-            // 1596-1599: `float scale = (float)Constants.RegionSize /
+            // 1595-1599: `float scale = (float)Constants.RegionSize /
             // (float)mb`, and the two `(int)` casts of the products. C#'s
             // `(int)` truncates toward zero as Rust's `as` does; the float
             // product is computed in `f32` as the pin's is, so a scale that
@@ -652,7 +654,7 @@ pub fn encode_jpeg(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, TerrainFailu
 /// whose centre is `(o + 0.5) * scale`, the weights are normalised over the
 /// window the edge clamps to, and the two axes run separately. `None` is the
 /// pin's `new SKBitmap(width, height)` throwing on a side that is not positive
-/// — reachable only through the 1596-1599 casts, whose `f32` product can
+/// — reachable only through the 1595-1597 casts, whose `f32` product can
 /// truncate a thin bitmap's short edge to 0 — and the caller folds it into the
 /// terrain's caught failure.
 fn resize_solid(bitmap: &Bitmap, width: i32, height: i32) -> Result<Bitmap, TerrainFailure> {
@@ -796,7 +798,7 @@ mod tests {
     /// deleted, and which call refuses. The refusals stand in for the pin's
     /// throws, and each sits where the pin's throw sits — a delete or the
     /// parcel store leaves [`generate_map_tile`] in `Err`, the terrain store is
-    /// caught at 1633.
+    /// caught at 1632.
     struct TestAssets {
         stored: RefCell<Vec<StoredAsset>>,
         deleted: RefCell<Vec<Uuid>>,
@@ -878,7 +880,7 @@ mod tests {
     }
 
     /// No parcel for sale: the pin's empty land list answers null at every
-    /// cell (LandManagementModule.cs 1740-1741).
+    /// cell (LandManagementModule.cs 1041-1042).
     fn no_land(_: i32, _: i32) -> Option<u32> {
         None
     }
@@ -924,13 +926,13 @@ mod tests {
         )
         .expect("nothing refuses");
 
-        // 1562-1577: both previous assets deleted, in the pin's order.
+        // 1562-1575: both previous assets deleted, in the pin's order.
         assert_eq!(generated.deleted_terrain, Some(old_terrain));
         assert_eq!(generated.deleted_parcel, Some(old_parcel));
         assert_eq!(*assets.deleted.borrow(), vec![old_terrain, old_parcel]);
-        // 1567: the cached tile the map page serves goes with the terrain.
+        // 1566: the cached tile the map page serves goes with the terrain.
         assert!(generated.cached_image_cleared);
-        // 1629-1630, 1657-1658: the new ids are the stored assets' own, and
+        // 1628-1629, 1657-1658: the new ids are the stored assets' own, and
         // the old ones are gone from the row.
         let stored = assets.stored();
         let terrain = stored
@@ -973,7 +975,7 @@ mod tests {
         )
         .expect("nothing refuses");
 
-        // 1611-1619: the name, the type, the description, the local flag, the
+        // 1612-1621: the name, the type, the description, the local flag, the
         // temporary flag, the Maptile bit and the region id as the creator.
         let asset = generated.terrain.as_ref().expect("the terrain stored");
         assert_eq!(asset.name, format!("terrainImage_{}", region_id()));
@@ -983,7 +985,7 @@ mod tests {
         assert!(asset.local, "LocalV1MapAssets true reaches the asset");
         assert!(!asset.temporary);
         assert_eq!(asset.creator_id, region_id().to_string());
-        // 1643-1651 carries the same fields for the parcel asset, under the
+        // 1644-1653 carries the same fields for the parcel asset, under the
         // parcel's own name.
         let land = one_sale_cell(1, 1);
         let generated = generate_map_tile(
@@ -1011,7 +1013,7 @@ mod tests {
 
     #[test]
     fn a_refused_terrain_store_is_recorded_and_the_overlay_still_runs() {
-        // 1633-1635: the catch swallows the store's throw into one log line,
+        // 1632-1635: the catch swallows the store's throw into one log line,
         // the terrain id stays the zero the delete wrote or found, and the
         // overlay at 1639 runs whatever the terrain did.
         let assets = TestAssets::new();
@@ -1048,7 +1050,7 @@ mod tests {
 
     #[test]
     fn a_refused_delete_or_parcel_store_leaves_the_call() {
-        // The two deletes (1563, 1573) and the parcel store (1655) sit outside
+        // The two deletes (1564, 1572) and the parcel store (1655) sit outside
         // every catch: the pin's throw leaves GenerateMaptile and the row is
         // never saved.
         let assets = TestAssets::new();
@@ -1155,7 +1157,7 @@ mod tests {
     fn a_thin_bitmap_whose_short_edge_casts_to_zero_is_the_caught_failure() {
         // 1597-1598's `(int)` casts can truncate a thin bitmap's short edge to
         // 0 — 1024 by 1 at scale 0.25 casts to 256 by 0 — and the pin's
-        // `new SKBitmap` throws there into the catch at 1633. Ferroan folds the
+        // `new SKBitmap` throws there into the catch at 1632. Ferroan folds the
         // refusal into the same caught failure: no terrain, one log line's
         // worth of report, no error out of the call.
         let assets = TestAssets::new();
@@ -1181,7 +1183,7 @@ mod tests {
 
     #[test]
     fn the_overlay_paints_the_sale_cell_at_the_pins_flipped_place() {
-        // 1704-1708 and 1761-1767: the bitmap is the region's two sizes, and
+        // 1704-1708 and 1758-1763: the bitmap is the region's two sizes, and
         // land cell (x, y) paints at `x * 4`, `regionSizeY - 4 - (y * 4)` —
         // the flip that puts land row 0, the south, at the bitmap's bottom.
         // The colour is `SKColor(249, 223, 9, 192)` straight, hard-edged.
@@ -1212,8 +1214,39 @@ mod tests {
     }
 
     #[test]
+    fn the_land_lookup_runs_in_the_pins_x_outer_order() {
+        // 1717-1731: the pin's scan nests `x` outer and `y` inner (1718 and
+        // 1720), so its `GetLandObject(xx, yy)` calls run x-major in metres.
+        // The cells are independent and the overlay is the same either way, but
+        // the callback's call order is the pin's, and this is the only thing
+        // that observes it: swapping the two loops back would leave every other
+        // test passing and leave `generate_overlay`'s comment false.
+        let calls = std::cell::RefCell::new(Vec::new());
+        let overlay = generate_overlay([16, 16], &|x: i32, y: i32| -> Option<u32> {
+            calls.borrow_mut().push((x, y));
+            None
+        })
+        .expect("a valid region");
+        assert!(
+            overlay.is_none(),
+            "no cell carries the ForSale bit, so the pin answers null at 1736"
+        );
+        let mut want = Vec::new();
+        for x in 0..4i32 {
+            for y in 0..4i32 {
+                want.push((x * LAND_UNIT, y * LAND_UNIT));
+            }
+        }
+        assert_eq!(
+            *calls.borrow(),
+            want,
+            "the scan's call order is not the pin's x-outer one"
+        );
+    }
+
+    #[test]
     fn no_sale_cell_no_null_and_no_bit_all_answer_no_overlay() {
-        // 1727's test is `land != null && (flags & ForSale) != 0`: the null an
+        // 1723's test is `land != null && (flags & ForSale) != 0`: the null an
         // empty land list answers, and a parcel without the bit, both skip.
         assert!(generate_overlay([16, 16], &no_land).unwrap().is_none());
         let not_sale = |_: i32, _: i32| Some(0);
@@ -1330,16 +1363,17 @@ mod tests {
     fn the_jpeg_carries_the_sale_colour_premultiplied() {
         // Skia stores premultiplied and `EncodeSkBitmapToJpeg` writes those
         // stored bytes with the alpha dropped, so the overlay's sale rect —
-        // `SKColor(249, 223, 9, 192)` at WorldMapModule.cs 1755 — reaches the
+        // `SKColor(249, 223, 9, 192)` at WorldMapModule.cs 1751 — reaches the
         // JPEG as (187, 168, 7), not as the (249, 223, 9) the paint names. The
         // measurement is docs/found/Q674.md. This runs at quality 100 because a
         // flat bitmap is lossless there, as the test above shows, so the decode
         // is the premultiplied colour exactly; the premultiply runs before the
         // encode and is the same at the overlay's 95. An encode that skipped it
-        // answers (249, 223, 9) and fails here, which neither the whole
-        // overlay's MAE nor the sale case's centroid catches: 16 pixels of 65536
-        // move the MAE by about 0.01, and the centroid reads the rect's place,
-        // not its colour.
+        // answers (248, 223, 9) and fails here, and the recorded sale overlay
+        // fails too: `every_recorded_asset_case_matches_the_pin` reads the rect's
+        // colour off the pin's own decode, whose red mean is 179.6 against 247.1
+        // for a straight encode and 187.1 for this one, so a dropped premultiply
+        // moves it 67.5 against the 7.5 the bound admits.
         let bitmap = solid(8, 8, SALE_COLOUR);
         let decoded = decode(&encode_jpeg(&bitmap, TERRAIN_QUALITY).expect("the encode"));
         let pixel = decoded.get_pixel(3, 3);
@@ -1364,8 +1398,8 @@ mod tests {
 
     #[test]
     fn a_null_bitmap_runs_the_deletes_and_the_overlay_without_a_terrain() {
-        // 1582's `if (mapbmp != null)`: the pin's own public entry never
-        // reaches it with null (1543 returns first), but the private method
+        // 1577's `if (mapbmp != null)`: the pin's own public entry never
+        // reaches it with null (1542 returns first), but the private method
         // skips the terrain block and still deletes and still generates the
         // overlay. The skip is not a failure.
         let assets = TestAssets::new();

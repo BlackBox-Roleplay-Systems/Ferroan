@@ -940,7 +940,7 @@ impl AssetCaseRecord {
 }
 
 /// One stored asset as the pin stored it: the JPEG's bytes and the metadata
-/// around them (`WorldMapModule.cs` 1611-1619, 1643-1651).
+/// around them (`WorldMapModule.cs` 1612-1621, 1644-1653).
 struct RecordedAsset {
     jpeg: Vec<u8>,
     name: String,
@@ -1172,25 +1172,51 @@ fn decode_jpeg(bytes: &[u8], case: &str, side: &str) -> image::RgbaImage {
         .to_rgba8()
 }
 
-/// The mean position of a decoded image's bright pixels, JPEG luma over 50.
-/// The parcel overlay is black except for the sale rect, whose premultiplied
-/// yellow reads luma ~155 and whose ringing stays under 50, so the centroid is
-/// the rect's own centre. A rect painted at the pin's flipped place answers the
-/// same centroid from both sides; the mean absolute error over the whole
-/// overlay does not tell the two apart, because the rect is 16 pixels of 65536
-/// and a rect painted anywhere else moves the MAE by hundredths.
-fn bright_centroid(bytes: &[u8], width: usize) -> Option<(f64, f64)> {
-    let (mut sum_x, mut sum_y, mut count) = (0f64, 0f64, 0f64);
+/// How far this side's mean rect colour may sit from the pin's, on the two
+/// channels that carry the discovery. Measured on the recorded sale overlay:
+/// the pin's rect averages `(179.6, 164.3, 43.8)` and a premultiplied encode
+/// answers `(187.1, 166.9, 5.6)`, while a straight one answers about
+/// `(248, 223, 9)` — red and green separate the two hypotheses by 62 and 55
+/// against an encoder disagreement of 8 and 3. Blue is not one of them: the two
+/// hypotheses differ by 2 there, and the pin's own decode bleeds to 75 at the
+/// rect's edge pixels, a four-metre rect being smaller than the 8x8 block its
+/// chroma is sampled in.
+const RECT_MEAN_TOLERANCE: f64 = 20.0;
+
+/// The bright pixels of a decoded image — JPEG luma over 50 — as their position
+/// and their colour, in row-major order. The parcel overlay is black except for
+/// the sale rect, whose premultiplied yellow reads luma ~155 and whose ringing
+/// stays under 50, so these are the rect's own pixels and nothing else.
+///
+/// The rect is 16 pixels of 65536, so neither the mean absolute error over the
+/// whole overlay nor a centroid can carry the row's two discoveries: a rect
+/// painted at the pin's flipped place (`WorldMapModule.cs` 1760) answers the
+/// same whole-image MAE to hundredths, and an encode that dropped the
+/// premultiply differs at exactly these sixteen pixels while moving it by about
+/// 0.007 (`docs/found/Q674.md`). Reading position and colour off the pin's own
+/// decode separates both.
+fn bright_pixels(bytes: &[u8], width: usize) -> Vec<(u32, u32, [u8; 3])> {
+    let mut out = Vec::new();
     let (pixels, _) = bytes.as_chunks::<4>();
     for (index, pixel) in pixels.iter().enumerate() {
         let luma = 0.299 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.114 * pixel[2] as f64;
         if luma > 50.0 {
-            sum_x += (index % width) as f64;
-            sum_y += (index / width) as f64;
-            count += 1.0;
+            out.push((
+                (index % width) as u32,
+                (index / width) as u32,
+                [pixel[0], pixel[1], pixel[2]],
+            ));
         }
     }
-    (count > 0.0).then_some((sum_x / count, sum_y / count))
+    out
+}
+
+/// The mean of one colour channel over a list of bright pixels.
+fn channel_mean(rect: &[(u32, u32, [u8; 3])], channel: usize) -> f64 {
+    rect.iter()
+        .map(|(_, _, colour)| f64::from(colour[channel]))
+        .sum::<f64>()
+        / rect.len() as f64
 }
 
 /// Every recorded asset case, end to end (Q674, P5.58): the pre-encode bitmap
@@ -1288,8 +1314,8 @@ fn every_recorded_asset_case_matches_the_pin() {
         )
         .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
 
-        // The deletes (1562-1577): the old ids the call deleted, in the pin's
-        // order, and the cached tile cleared with the terrain's (1567). The
+        // The deletes (1562-1575): the old ids the call deleted, in the pin's
+        // order, and the cached tile cleared with the terrain's (1566). The
         // recording's confirmations are the pin's asset service answering null
         // for a deleted id.
         assert_eq!(
@@ -1348,7 +1374,7 @@ fn every_recorded_asset_case_matches_the_pin() {
             case.name
         );
 
-        // The settings row (1629-1630, 1657-1658): each id set as recorded,
+        // The settings row (1628-1629, 1657-1658): each id set as recorded,
         // and the stored asset's own id.
         assert_eq!(
             generated.terrain_image_id.is_nil(),
@@ -1456,26 +1482,51 @@ fn compare_stored_asset(
                 side
             );
             if side == "parcel" {
-                // The overlay's rect is 16 pixels of 65536, so the MAE above
-                // would not tell a rect painted at the pin's flipped place
-                // (1761, `regionSizeY - landTileSize - (y * landTileSize)`) from
-                // one painted anywhere else. Where the bright pixels are does:
-                // a port that dropped the flip answers a centroid a region
-                // height away, and a port that ignored the region's sizes one a
-                // tile off.
-                let pin = bright_centroid(pin.as_raw(), pin.width() as usize)
-                    .expect("the pin's overlay carries no sale rect");
-                let ours = bright_centroid(ours.as_raw(), ours.width() as usize)
-                    .expect("this side's overlay carries no sale rect");
+                // The rect is 16 pixels of 65536, so neither MAE above carries
+                // the row's two discoveries: a rect painted at the pin's flipped
+                // place (`WorldMapModule.cs` 1760, `regionSizeY - landTileSize -
+                // (y * landTileSize)`) answers the same whole-image MAE to
+                // hundredths, and an encode that dropped the premultiply differs
+                // at exactly those sixteen pixels while moving it by ~0.007
+                // (`docs/found/Q674.md`). So take both where the rect is and what
+                // colour it carries from the pin's own decode — the expectation
+                // is the recorded bytes, not this crate's premultiply and not a
+                // literal written from its output.
+                let pin_rect = bright_pixels(pin.as_raw(), pin.width() as usize);
+                let ours_rect = bright_pixels(ours.as_raw(), ours.width() as usize);
                 assert!(
-                    (pin.0 - ours.0).abs() <= 3.0 && (pin.1 - ours.1).abs() <= 3.0,
-                    "case {}: the overlay's rect is at ({}, {}) here and ({}, {}) at the pin",
-                    case.name,
-                    ours.0,
-                    ours.1,
-                    pin.0,
-                    pin.1
+                    !pin_rect.is_empty(),
+                    "case {}: the pin's overlay carries no sale rect",
+                    case.name
                 );
+                let pin_points: Vec<(u32, u32)> =
+                    pin_rect.iter().map(|(x, y, _)| (*x, *y)).collect();
+                let ours_points: Vec<(u32, u32)> =
+                    ours_rect.iter().map(|(x, y, _)| (*x, *y)).collect();
+                assert_eq!(
+                    pin_points,
+                    ours_points,
+                    "case {}: the overlay's sale rect is not where the pin's is — {} bright pixels here, {} at the pin",
+                    case.name,
+                    ours_points.len(),
+                    pin_points.len()
+                );
+                // The mean over the rect, not the worst pixel: the pin's own
+                // decode bleeds at the rect's edge pixels, so a per-pixel bound
+                // would have to admit 72 and would then admit the straight
+                // colour too. Averaged over all sixteen, the bleed falls to 8 on
+                // red and 3 on green, and those two channels are where the two
+                // hypotheses are 62 and 55 apart.
+                for (channel, name) in [(0usize, "red"), (1, "green")] {
+                    let pin_mean = channel_mean(&pin_rect, channel);
+                    let ours_mean = channel_mean(&ours_rect, channel);
+                    let delta = (pin_mean - ours_mean).abs();
+                    assert!(
+                        delta <= RECT_MEAN_TOLERANCE,
+                        "case {}: the overlay's rect {name} mean is {ours_mean:.1} and the pin's {pin_mean:.1}, {delta:.1} apart, past {RECT_MEAN_TOLERANCE} — the pin's rect carries the premultiplied (187, 168, 7) and a straight encode answers (248, 223, 9)",
+                        case.name
+                    );
+                }
             }
         }
         (recorded, generated) => panic!(
