@@ -421,7 +421,7 @@ pub fn load_from_stream_displaced(
 /// download caller reports for it is Q737's.
 ///
 /// The savers are the rows' own ports: [`raw32::save_raw32`] (the OAR writer's
-/// `terrain_body` carries the same bytes),
+/// `terrain_body` calls it),
 /// [`terrain_terragen::save_terrain_terragen`], [`llraw::save_llraw`] and the
 /// image family — `save_terrain_image` is the body of the TIFF, PNG, GIF and
 /// `.gsd` saves (the pin's `GenericSystemDrawing.SaveStream` 156-165 encodes
@@ -1109,14 +1109,19 @@ mod tests {
         }
     }
 
-    /// The rotation branch: the double-precision rotation about the recorded
-    /// centre, the smoothing window, and the final write without the Z the
-    /// smoothing carried — the `rot90-z` case holds that quirk beside the
-    /// `rot90` case it differs from only by the Z.
+    /// The rotation branch: the rotation about the recorded centre at the
+    /// pin's own promotions — the offset terms in single precision, the
+    /// products and sums in double — the smoothing window, and the final
+    /// write without the Z the smoothing carried. The `rot90-z` case holds
+    /// that quirk beside the `rot90` case it differs from only by the Z;
+    /// `rot90-tenth` differs from `rot90` only by the centre, and holds the
+    /// single-precision step a representable centre hides — with the offset
+    /// terms computed in double instead, this test reddens on that case
+    /// alone.
     #[test]
     fn a_merge_rotates_and_smooths() {
         let cases = cases();
-        for tag in ["rot90", "rot45", "rot90-z"] {
+        for tag in ["rot90", "rot45", "rot90-z", "rot90-tenth"] {
             let (displacement, radians, rotation_displacement) = merge_case(&cases, tag);
             assert_ne!(radians, 0.0, "{tag} is not a rotation case");
             assert_eq!(

@@ -85,10 +85,10 @@ pub fn load_raw32(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
 /// no dimensions; the square guess above is what reads the bytes back, so a
 /// save of a non-square map loads as a square of the same cell count.
 /// `TerrainModule.SaveToStream` (562-580) selects this loader for a `.r32` or
-/// `.f32` name once its gate passes; the OAR writer carries the same bytes as
-/// a `terrains/` member body (`crate::oar`'s `terrain_body` — that path's D180
-/// note is about the archive skipping the gate this dispatcher applies, not
-/// about different bytes).
+/// `.f32` name once its gate passes; the OAR writer's `terrains/` member body
+/// is this same function under the archive's name (`crate::oar`'s
+/// `terrain_body` calls it — that path's D180 note is about the archive
+/// skipping the gate this dispatcher applies, not about different bytes).
 pub fn save_raw32(map: &Heightmap) -> Vec<u8> {
     let mut body = Vec::with_capacity(map.cells().len() * 4);
     for value in map.cells() {

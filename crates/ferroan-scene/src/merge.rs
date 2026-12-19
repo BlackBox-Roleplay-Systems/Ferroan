@@ -92,9 +92,14 @@ pub fn clip_bounding_size(region_x: i32, region_y: i32, size_x: f32, size_y: f32
 /// again.
 ///
 /// A non-zero rotation takes the pin's other branch (244-290): the position
-/// rotates about `rotation_displacement` in double arithmetic
-/// (`Math.Cos`/`Math.Sin` of the float angle widened), each `(int)` cast is
-/// [`double_to_i32`], and a cell that lands in range first smooths — the
+/// rotates about `rotation_displacement` with the pin's own promotions —
+/// `Math.Cos`/`Math.Sin` of the float angle widened, the products and sums in
+/// double, but the two offset terms `(float)xx - rotationDisplacement.X` and
+/// `(float)yy - rotationDisplacement.Y` (249-255) in single precision, each
+/// rounding before the widening, so a centre that is not exactly representable
+/// can move a cell's `(int)` cast where double arithmetic would leave it; each
+/// `(int)` cast is [`double_to_i32`], and a cell that lands in range first
+/// smooths — the
 /// exact point takes `newHeight`, and each of the 4×4 window's other in-range
 /// neighbours takes `newHeight` too when its own height is more than 1 m
 /// away — before the final write of the cell's own value **without**
@@ -135,11 +140,20 @@ pub fn merge(
         for yy in 0..incoming.height() {
             let raw = incoming.cell_height(xx, yy);
             let new_height = raw + disp_z;
+            // The pin's two offset terms are `float` subtractions (249-255):
+            // `(float)xx - rotationDisplacement.X` rounds to single precision
+            // before the double products and sums widen it. An exactly
+            // representable centre hides the rounding — the recorded (8, 8)
+            // and (0, 0) cases subtract integers — but 0.1 is not exactly
+            // representable, and the recording's `rot90-tenth` case holds the
+            // cells the rounding moves a step.
+            let term_x = xx as f32 - rotation_displacement[0];
+            let term_y = yy as f32 - rotation_displacement[1];
             let dx = disp_x.wrapping_add(double_to_i32(
-                centre_x + (f64::from(xx) - centre_x) * cos_r - (f64::from(yy) - centre_y) * sin_r,
+                centre_x + f64::from(term_x) * cos_r - f64::from(term_y) * sin_r,
             ));
             let dy = disp_y.wrapping_add(double_to_i32(
-                centre_y + (f64::from(xx) - centre_x) * sin_r + (f64::from(yy) - centre_y) * cos_r,
+                centre_y + f64::from(term_x) * sin_r + f64::from(term_y) * cos_r,
             ));
             if in_bounds(dx, dy) {
                 // Smooth the heights around the rotated point: the exact
