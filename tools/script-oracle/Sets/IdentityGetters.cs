@@ -21,6 +21,15 @@
 //           and LINK_SET, each of those selecting exactly one prim, and the
 //           zero key for 2 and for LINK_ALL_CHILDREN, which in a one-prim
 //           group selects no prim but the root.
+//           The three key-addressing reads' miss arms are here too, because this
+//           is the one section whose keys are not all parts of the scene:
+//           llGetObjectPrimCount at the stranger, at the zero key and at a text
+//           that is not a UUID — 11371's TryParse arm answering 0 and the part
+//           lookup answering the same for a key no scene holds — and
+//           llGetOwnerKey and llGetObjectLinkKey at the same text, 4297 and 9422
+//           both answering the zero key. The `objectdetails` set records the same
+//           `(key)"not-a-key"` cast for two of its own reads, so the script
+//           compiles at the pin and whatever the three answer is the pin's.
 //   linkset the same two-prim linkset with the script in the ROOT. The root's
 //           half of llGetLinkName's Halcyon table (9456-9460): LINK_THIS and
 //           LINK_ROOT name the root, 0 answers the zero key's text and every
@@ -151,6 +160,9 @@ internal static partial class Program
         ("linknumber", "", "(string)llGetLinkNumber()"),
         ("prims", "", "(string)llGetNumberOfPrims()"),
         ("primcount", "", "(string)llGetObjectPrimCount(llGetKey())"),
+        ("primcount_stranger", "", $"(string)llGetObjectPrimCount((key)\"{StrangerId}\")"),
+        ("primcount_zero", "", $"(string)llGetObjectPrimCount((key)\"{IdentityZeroKey}\")"),
+        ("primcount_unparseable", "", "(string)llGetObjectPrimCount((key)\"not-a-key\")"),
         ("linkkey_this", "", "(string)llGetLinkKey(LINK_THIS)"),
         ("linkkey_0", "", "(string)llGetLinkKey(0)"),
         ("linkkey_1", "", "(string)llGetLinkKey(1)"),
@@ -168,10 +180,12 @@ internal static partial class Program
         ("objlinkkey_2", "", $"(string)llGetObjectLinkKey((key)\"{SoloId}\", 2)"),
         ("objlinkkey_stranger", "", $"(string)llGetObjectLinkKey((key)\"{StrangerId}\", 1)"),
         ("objlinkkey_zero", "", $"(string)llGetObjectLinkKey((key)\"{IdentityZeroKey}\", 1)"),
+        ("objlinkkey_unparseable", "", "(string)llGetObjectLinkKey((key)\"not-a-key\", 1)"),
         ("ownerkey_self", "", $"(string)llGetOwnerKey((key)\"{SoloId}\")"),
         ("ownerkey_stranger", "", $"(string)llGetOwnerKey((key)\"{StrangerId}\")"),
         ("ownerkey_zero", "", $"(string)llGetOwnerKey((key)\"{IdentityZeroKey}\")"),
         ("ownerkey_sitter", "", $"(string)llGetOwnerKey((key)\"{SitterId}\")"),
+        ("ownerkey_unparseable", "", "(string)llGetOwnerKey((key)\"not-a-key\")"),
     };
 
     private static readonly (string Name, string Write, string Expr)[] IdentityLinksetCases =
