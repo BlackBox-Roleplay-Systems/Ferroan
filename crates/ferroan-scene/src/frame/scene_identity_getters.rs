@@ -475,11 +475,13 @@ impl Scene {
     /// key's **text**, not the empty string, because the SL wiki's "if link is
     /// out of bounds, NULL_KEY is returned" is the pin's wording for a string
     /// answer. Second, it does **not** consult `GetLinkParts`: it has Halcyon's
-    /// own table, so from the root every negative number — `LINK_SET`,
-    /// `LINK_ALL_OTHERS`, `LINK_ALL_CHILDREN` and an unknown one alike — names
-    /// link 2 through `GetLinkNumPart(2)`, and 0 names nothing; from a child,
-    /// 0, `LINK_ROOT` and every negative name the root; and in a single-prim
-    /// group only 0 and `LINK_THIS` name the prim. Only `linknumber >
+    /// own table, so `LINK_THIS` names the host in both linkset legs, the test
+    /// preceding the negative branch at 9457 and 9462; from the root the other
+    /// negatives — `LINK_SET`, `LINK_ALL_OTHERS`, `LINK_ALL_CHILDREN` and an
+    /// unknown one alike — name link 2 through `GetLinkNumPart(2)`, and 0 names
+    /// nothing; from a child, 0, `LINK_ROOT` and those same negatives name the
+    /// root; and in a single-prim group only 0 and `LINK_THIS` name the prim.
+    /// Only `linknumber >
     /// PrimCount` reaches the sitters, and there the answer is the one sitter's
     /// own name — `ScenePresence.Name`, "firstname lastname"
     /// (`ScenePresence.cs` 1200-1202) — or `nullKey`.
