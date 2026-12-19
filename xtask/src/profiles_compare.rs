@@ -389,7 +389,7 @@ async fn verify_seed(store: &ferroan_services::profiles::ProfilesStore) -> Resul
         .map_err(|error| format!("could not read back the seed picks: {error}"))?;
     if !picks
         .iter()
-        .any(|pick| pick.pick_uuid == SEED_PICK && pick.name == SEED_PICK_NAME)
+        .any(|pick| pick.pick_uuid.as_deref() == Some(SEED_PICK) && pick.name == SEED_PICK_NAME)
     {
         return Err("the seeded pick did not read back".to_string());
     }
