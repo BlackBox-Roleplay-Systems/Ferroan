@@ -59,9 +59,11 @@ pub(crate) fn release_camera() -> Outcome {
 
 /// `llGetCameraAspect` (`LSLSystemAPI.cs` 2187-2192): `return 1.7778f;`, the
 /// pin's standard widescreen 16:9 default. The body reads no host and no scene
-/// state, so the answer is the same constant for a gone part and for a
-/// non-region session's host context alike — the frame's relay carries it
-/// without resolving the owner.
+/// state, so the frame's relay carries the constant without resolving the
+/// owner and the answer is the same for a gone part — but only where a region
+/// host is installed: the entries that install none
+/// (`crates/ferroan-scripting/tests/camera_entries.rs`) are refused upstream
+/// at Q432c's no-host check before the relay sees them.
 pub fn camera_aspect() -> f32 {
     1.7778
 }
