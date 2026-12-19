@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The Q440 linkset data bindings: the five `llLinksetData*` scene calls
+//! and the `linkset_data` fan-out the write and the reset post.
+//!
+//! The row's busy-file rule puts these `impl Scene` methods here and not in
+//! `frame.rs`: frame.rs's only edits for them are the `mod` line beside
+//! `mod scene_state;`, the five `SCENE_*` imports, and the five dispatch
+//! arms in `scene_call`. The store's rules — the pin's answer codes, the
+//! lazy store creation, the stamps and the link merge — are the Q440 block
+//! in `crate::stored_scene`, over [`LinksetStore`](crate::linkset_store::LinksetStore);
+//! the event's shape is `ferroan_scripting`'s [`LinksetDataPost`].
+//!
+//! The pin's bodies are the Phlox shim's `LSLSystemAPI.cs` 17112-17117
+//! (`llLinksetDataAvailable`), 17119-17124 (`llLinksetDataCountKeys`),
+//! 17126-17131 (`llLinksetDataRead`), 17156-17183
+//! (`llLinksetDataWrite`) and 17244-17255 (`llLinksetDataReset`) at Pin10
+//! 7dbaf74dd6, with the fan-out at `PostLinksetData` 17147-17154 and
+//! `PhloxEngine.cs` 2070-2088 (`PostObjectLinksetDataEvent`) and
+//! 2022-2058 (`DrainPrimLane`). Nothing on this row is viewer-visible: the
+//! stage-2 plan's section 3 says so, and no handler here offers a script
+//! effect or schedules an update.
+
+use crate::stored_scene::{LinksetPost, LinksetWriteAnswer};
+use ferroan_diag::SCRIPT_LINKSET_DATA_POST;
+use ferroan_scripting::{LinksetDataPost, POST_LINKSET_BYTES};
+
+use super::*;
+
+impl Scene {
+    /// `llLinksetDataAvailable` (Q440): the pin's body at
+    /// `LSLSystemAPI.cs` 17112-17117 — a null host answers
+    /// `LinksetDataLimit` (17110), `LinksetData.LINKSETDATA_MAX`
+    /// (131072, `LinksetData.cs` 15), and a live store answers the Phlox
+    /// `Free` extension over `BytesFree`. The store's rules are the Q440
+    /// block in `crate::stored_scene`; the null host is the missing part
+    /// the bridge's owner resolves to nothing.
+    pub(super) fn scene_linksetdata_available(&self, call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Int(
+            self.objects
+                .linkset_available(self.scene_owner_local(&call.owner)),
+        ))
+    }
+
+    /// `llLinksetDataCountKeys` (Q440): the pin's body at 17119-17124 — a
+    /// null host answers 0, and a live store the store's own `Count`
+    /// (`LinksetData.cs` 52-58).
+    pub(super) fn scene_linksetdata_count_keys(&self, call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Int(
+            self.objects
+                .linkset_count_keys(self.scene_owner_local(&call.owner)),
+        ))
+    }
+
+    /// `llLinksetDataRead` (Q440): the pin's body at 17126-17131 — a null
+    /// host, a null store or a null/empty name answers the empty text, and
+    /// a live store the stored value, the empty text for a key it does not
+    /// hold.
+    pub(super) fn scene_linksetdata_read(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its name is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llLinksetDataRead arrived without its name".into());
+        };
+        let name = String::from_utf8_lossy(name);
+        SceneAnswer::Value(SceneValue::Text(
+            self.objects
+                .linkset_read(self.scene_owner_local(&call.owner), &name)
+                .into_bytes(),
+        ))
+    }
+
+    /// `llLinksetDataWrite` (Q440): the pin's body at 17156-17183 — the
+    /// empty name's `ENOKEY`, the empty value's delete, the lazy store and
+    /// the `AddOrUpdate` under the Phlox extension's SL code map are all
+    /// the Q440 block in `crate::stored_scene`; a 0 posts `linkset_data`
+    /// and the fan-out below carries it.
+    pub(super) fn scene_linksetdata_write(&self, call: &SceneCall) -> SceneAnswer {
+        let (Some(name), Some(value)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its texts is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed(
+                "llLinksetDataWrite arrived without its name or value".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let value = String::from_utf8_lossy(value);
+        let answer: LinksetWriteAnswer =
+            self.objects
+                .linkset_write(self.scene_owner_local(&call.owner), &name, &value);
+        if let Some(post) = answer.posted {
+            self.fan_out_linkset_data(post, &name, &value);
+        }
+        SceneAnswer::Value(SceneValue::Int(answer.code))
+    }
+
+    /// `llLinksetDataReset` (Q440): the pin's body at 17244-17255 — a null
+    /// store returns without posting and without changing the group; a
+    /// store that held keys is dropped and posts `linkset_data` RESET with
+    /// both texts empty; an empty store's reset is silent.
+    pub(super) fn scene_linksetdata_reset(&self, call: &SceneCall) -> SceneAnswer {
+        if let Some(post) = self
+            .objects
+            .linkset_reset(self.scene_owner_local(&call.owner))
+        {
+            self.fan_out_linkset_data(post, "", "");
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The pin's `PostLinksetData` fan-out (17147-17154 →
+    /// `PhloxEngine.cs` 2070-2088 → `DrainPrimLane` 2022-2058): every LSL
+    /// item of every part of the group hears the event, the writing
+    /// script's own included — "SL fires linkset_data in EVERY script in
+    /// the linkset, not only the prim that changed the store"
+    /// (`PhloxEngine.cs` 2076-2078). The pin dispatches one thread-pool
+    /// lane per prim and the lanes run concurrently, so the order across
+    /// prims is the pin's race and the order within a prim its inventory's;
+    /// Ferroan posts the parts in the group's order, root first, on each
+    /// item's own queue, and a script whose state holds no `linkset_data`
+    /// handler drops the event at delivery as the pin's `FindEventHandler`
+    /// does. The post does not wait: the writing script sits inside this
+    /// scene call, and its thread's command loop runs only between
+    /// executes (`ScriptThread::post_linkset_data`).
+    ///
+    /// The cap lands before the copies, as the dataserver fan-out's does
+    /// (`notecard_fanout`): one refusal for the post, not one per item, on
+    /// `script.linkset-data-bytes` — Ferroan's own bound, above every text
+    /// the scene-call bridge can hand a handler, and the second line
+    /// `ScriptThread::post_linkset_data` carries for a post that reaches
+    /// the thread from elsewhere. A gone or hidden part posts nothing, as
+    /// the pin's clone of a part that no longer exists posts nothing.
+    fn fan_out_linkset_data(&self, post: LinksetPost, name: &str, value: &str) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        let name_len = name.len();
+        let value_len = value.len();
+        if name_len > POST_LINKSET_BYTES || value_len > POST_LINKSET_BYTES {
+            refuse(
+                SCRIPT_LINKSET_DATA_POST,
+                Kind::Hard,
+                POST_LINKSET_BYTES as u64,
+                name_len.max(value_len) as u64,
+                "linkset-data-post",
+            );
+            log::warn!(
+                "ferroan-scene: a linkset_data text over the post cap was refused before the fan-out; no script of the linkset hears it"
+            );
+            return;
+        }
+        // The texts are shared, not copied per item: the fan-out holds each
+        // text once and every item's post carries a reference count
+        // (`LinksetDataPost`'s fields).
+        let event = LinksetDataPost {
+            action: post.action,
+            name: Arc::from(name.as_bytes()),
+            value: Arc::from(value.as_bytes()),
+        };
+        let Some(ids) = self.objects.group_locals(post.root) else {
+            return;
+        };
+        for id in ids {
+            let Some(part) = self.objects.script_part(id) else {
+                continue;
+            };
+            for item in part
+                .items
+                .iter()
+                .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            {
+                if let Err(error) = thread.post_linkset_data(item.item_id, event.clone()) {
+                    log::warn!(
+                        "ferroan-scene: a linkset_data event did not reach the script thread: {error}"
+                    );
+                }
+            }
+        }
+    }
+}
