@@ -57,7 +57,7 @@
 //! different script, or a source that drifted from the one a section ran, fails
 //! here by name.
 //!
-//! # Two rigs, and why
+//! # Three rigs, and why
 //!
 //! The sections split on one fact: **no public `Request` wears a prim.**
 //! `Scene::add_attachment` is the only writer of a presence's attachment list
