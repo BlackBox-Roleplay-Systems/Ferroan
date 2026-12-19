@@ -1,0 +1,8 @@
+q-after-write-url	        llSay(0, "q-after-write-url " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL]), ","));;
+q-after-write-size	        llSay(0, "q-after-write-size " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_SIZE]), ","));;
+q-after-write-texture	        llSay(0, "q-after-write-texture " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TEXTURE]), ","));;
+q-after-write-type	        llSay(0, "q-after-write-type " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TYPE]), ","));;
+q-after-write-desc	        llSay(0, "q-after-write-desc " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_DESC]), ","));;
+q-order	        llSay(0, "q-order " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_SIZE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_TEXTURE]), ","));;
+q-unsupported-mixed	        llSay(0, "q-unsupported-mixed " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, 99]), ","));;
+q-empty	        llSay(0, "q-empty " + llDumpList2String(llParcelMediaQuery([]), ","));;
