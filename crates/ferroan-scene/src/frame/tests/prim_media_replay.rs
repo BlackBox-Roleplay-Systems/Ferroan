@@ -90,10 +90,11 @@ const PM_WAIT: Duration = Duration::from_secs(90);
 /// collects what the sink was handed between two readings of the session.
 const PM_TICK: Duration = Duration::from_millis(5);
 
-/// How long the sink is given after the session rests to prove nothing else
-/// was coming: a late say would fail the compare below, and the compare is
-/// only a compare if the run's whole sequence is in hand before it reads.
-const PM_QUIET: Duration = Duration::from_millis(500);
+/// How long the sink must stay silent, unbroken, before a reading of `Waiting`
+/// with no wake counts as the run's end rather than a pause inside it. A say
+/// that arrived after the compare began would fail the compare, and the compare
+/// is only a compare if the run's whole sequence is in hand before it reads.
+const PM_QUIET: Duration = Duration::from_millis(1000);
 
 /// The two prims of the recording (the oracle's PmRoot/PmChild).
 const PM_ROOT_UUID: u128 = 0x4900_0001;
@@ -459,10 +460,11 @@ fn pm_drain(rx: &mpsc::Receiver<RegionNote>, says: &mut Vec<HostSay>, ran: &mut 
 /// against its own clock, so nothing here pumps the thread; this waits on the
 /// real clock for the session to rest and collects what it said on the way.
 ///
-/// Rest is `RunState::Waiting` with no wake in the heap, and the sink is then
-/// given [`PM_QUIET`] to prove nothing else was coming: a run that stopped
-/// early says fewer lines than the recording holds, and the compare below is
-/// what fails on it.
+/// Rest is `RunState::Waiting` with no wake in the heap **and** [`PM_QUIET`] of
+/// unbroken silence on the sink, because a session put back on the run queue
+/// after a spent slice reads at rest while its next drive is still owed. A run
+/// that stopped early says fewer lines than the recording holds, and the compare
+/// below is what fails on it.
 fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun {
     let script_item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
@@ -491,13 +493,27 @@ fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun
     let mut says = Vec::new();
     let mut ran = Vec::new();
     let deadline = Instant::now() + PM_WAIT;
+    // Rest is two readings agreeing and not one. A drive that spends its slice
+    // is put back on the run queue rather than onto the sleep heap, and such a
+    // session reads `Waiting` with no wake while its next drive is still owed —
+    // which is what the release profile's first run of this file caught: the
+    // child section's last say and its `STATE_ENTRY` completion arrived after a
+    // reading that looked like the end. So the run rests only when the session
+    // reads at rest **and** the sink has then been silent for [`PM_QUIET`]
+    // without a break; any note restarts the silence.
+    let mut quiet_from = Instant::now();
     let state = loop {
+        let before = says.len() + ran.len();
         pm_drain(&rx, &mut says, &mut ran);
+        if says.len() + ran.len() != before {
+            quiet_from = Instant::now();
+        }
         let state = thread
             .session_state(script_item.item_id)
             .expect("the session state reads")
             .expect("the session is held");
-        if state.runstate == RunState::Waiting && state.wake.is_none() {
+        let at_rest = state.runstate == RunState::Waiting && state.wake.is_none();
+        if at_rest && quiet_from.elapsed() >= PM_QUIET {
             break state;
         }
         assert!(
@@ -512,21 +528,6 @@ fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun
         // queue behind the readings this one takes.
         std::thread::sleep(PM_TICK);
     };
-    // The rest is the run's end and not a pause between drives: nothing more
-    // reaches the sink once the session holds no wake.
-    let mut late_says = Vec::new();
-    let mut late_ran = Vec::new();
-    let quiet = Instant::now() + PM_QUIET;
-    while Instant::now() < quiet {
-        pm_drain(&rx, &mut late_says, &mut late_ran);
-        std::thread::sleep(PM_TICK);
-    }
-    assert!(
-        late_says.is_empty() && late_ran.is_empty(),
-        "the run rested with no wake and then still spoke: {} says, events {:?}",
-        late_says.len(),
-        late_ran,
-    );
     assert!(
         says.starts_with(&first_says),
         "the sink's sequence does not begin with the first drive's {} says: the sink is not carrying every drive",
