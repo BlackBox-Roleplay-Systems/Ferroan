@@ -16,9 +16,11 @@
 //   owns with both agents seated, and runs three scripts over that one state
 //   in order — `owned-music`, then `owned-commands`, whose writes are
 //   `owned-query`'s starting state — so the query battery reads a parcel the
-//   command walk wrote. The other three differ from it in one state each:
+//   command walk wrote. The other four differ from it in one state each:
 //   `other-owner` puts the part's band under somebody else, `group-owned`
-//   makes it group-owned by the part's owner and `no-agent` seats nobody.
+//   makes it group-owned by the part's owner, `group-id` makes the part's own
+//   owner the band's group so the gate's group leg at 11156 is what admits it,
+//   and `no-agent` seats nobody.
 //   There is no parcel-less section: `PhloxEngine.ParcelAllowsScripts`
 //   (1487-1494) answers false for no parcel, so the engine never starts a
 //   script on one and the four bodies' nil-land branches cannot be recorded.
@@ -497,6 +499,18 @@ internal static partial class Program
         // The agent arm with no next element skips its test entirely (10931),
         // so the walk runs and writes.
         Then("cmd-agent-alone", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_AGENT])" }, ReadBack),
+        // The time arm's float at a magnitude .NET renders in exponent form:
+        // `F(float)` is `ToString("R")` and writes `1E+20`, where Rust's
+        // `Display` writes the expanded decimal. `1.0e20` is one
+        // `FLOAT_LITERAL` in the pin's grammar (`LSL.g4` 277-286) and the `v:`
+        // element carries the literal as written, so both sides read the same
+        // number and the comparison is over the rendering and not the value.
+        // It stands before the whole walk so the walk stays the section's last
+        // case and its two sends stay the section's last two.
+        Then("cmd-time-exponent", new[]
+        {
+            "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TIME, 1.0e20, PARCEL_MEDIA_COMMAND_STOP])",
+        }, ReadBack),
         // The whole walk in one list: every argument arm but the agent's, in
         // the order the enum names them, with the time arm's `update` left
         // false and the loop arm's byte the last to set it.
@@ -628,7 +642,7 @@ internal static partial class Program
 
     // ── The run ───────────────────────────────────────────────────────────────
 
-    /// <summary>Q491's recording: the `owned` group over one state and the four
+    /// <summary>Q491's recording: the `owned` group over one state and the five
     /// sections that differ from it in one.</summary>
     private static string RunParcelMediaMusic(string revision, bool yengine)
     {
@@ -659,6 +673,8 @@ internal static partial class Program
                 new[] { ("other-owner", MusicCases, PmmStateOther) }, ref now, sb);
             RunGroup(yengine, "group-owned",
                 new[] { ("group-owned", MusicCases, PmmGroup) }, ref now, sb);
+            RunGroup(yengine, "group-id",
+                new[] { ("group-id", MusicCases, PmmGroupId) }, ref now, sb);
             RunGroup(yengine, "no-agent",
                 new[] { ("no-agent", CommandCases, PmmNoAgent) }, ref now, sb);
             return sb.ToString();
@@ -672,20 +688,37 @@ internal static partial class Program
     /// <summary>
     /// One state's sections. `RunGroup` builds one harness per group, so the
     /// three `owned` sections run in order over one scene and each of the other
-    /// three states runs its single section on a harness of its own. Every
+    /// four states runs its single section on a harness of its own. Every
     /// state carries the two bands, because a script only runs where
     /// `PhloxEngine.ParcelAllowsScripts` (1487-1494) allows one and that
     /// answers false for no parcel: a parcel-less region could never start the
     /// battery the four bodies' nil-land branches read. docs/found/Q491.md
     /// records what follows from that.
+    ///
+    /// `PartOwner` is the owner the part the script runs in carries, which is
+    /// the `user` every gate asks about. It is `PmmOwner` in four states and
+    /// `PmmHostGroup` in the fifth, and that one difference is what puts a call
+    /// past the owner test at 11153 and onto the group leg at 11156.
     /// </summary>
     private readonly record struct SectionState(
-        string Name, bool OtherOwner, bool GroupOwned, bool SeatAgents);
+        string Name, bool OtherOwner, bool GroupOwned, bool SeatAgents, UUID PartOwner);
 
-    private static SectionState PmmOwned => new("owned", false, false, true);
-    private static SectionState PmmStateOther => new("other-owner", true, false, true);
-    private static SectionState PmmGroup => new("group-owned", false, true, true);
-    private static SectionState PmmNoAgent => new("no-agent", false, false, false);
+    private static SectionState PmmOwned => new("owned", false, false, true, PmmOwner);
+    private static SectionState PmmStateOther => new("other-owner", true, false, true, PmmOwner);
+    private static SectionState PmmGroup => new("group-owned", false, true, true, PmmOwner);
+    private static SectionState PmmNoAgent => new("no-agent", false, false, false, PmmOwner);
+
+    /// <summary>
+    /// The state that reaches `HasParcelPowers`'s group leg. Band A is group-owned
+    /// by <see cref="PmmHostGroup"/> and owned by <see cref="PmmOther"/>, and the
+    /// part is owned by <see cref="PmmHostGroup"/> too, so `land.OwnerID == user`
+    /// at 11153 is false and `land.GroupID == user` at 11156 is what admits the
+    /// call. The membership leg at 11157 stays unreachable here: it asks
+    /// `World.RequestModuleInterface<IGroupsModule>()` (11169), and the harness
+    /// registers no groups module, so the `?.` answers null and
+    /// `HasGroupPower` returns false at 11170. docs/found/Q491.md records both.
+    /// </summary>
+    private static SectionState PmmGroupId => new("group-id", true, true, true, PmmHostGroup);
 
     /// <summary>
     /// One group: the harness its sections share, the state installed on it,
@@ -703,7 +736,7 @@ internal static partial class Program
         var channel = Install(h, state);
         var sent = new List<string>();
         if (state.SeatAgents) SeatAgents(h, channel, sent);
-        var part = PmmAddScriptPart(h);
+        var part = PmmAddScriptPart(h, state.PartOwner);
         foreach (var (section, cases, _) in runs)
         {
             // The sends and the says are one list over the group, so each
@@ -921,13 +954,13 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The part the region scripts run in, owned by <see cref="PmmOwner"/> and
+    /// The part the region scripts run in, owned by the state's `PartOwner` and
     /// rezzed inside band A, built the way every recording set's is so the
     /// answers carry the owner the pin's `m_host.OwnerID` reads.
     /// </summary>
-    private static SceneObjectPart PmmAddScriptPart(SchedulerHarness h)
+    private static SceneObjectPart PmmAddScriptPart(SchedulerHarness h, UUID owner)
     {
-        var part = new SceneObjectPart(PmmOwner, PrimitiveBaseShape.Default, Vector3.Zero,
+        var part = new SceneObjectPart(owner, PrimitiveBaseShape.Default, Vector3.Zero,
             Quaternion.Identity, Vector3.Zero)
         {
             Name = PmmPrimName,

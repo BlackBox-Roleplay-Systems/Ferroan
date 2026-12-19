@@ -16,7 +16,7 @@
 //! Every writing body ends in `ScriptSleep(2000)`, and Ferroan's engine serves
 //! that sleep for real (`executor.cpp` 3201-3206 sets the script's sleep from
 //! the answer's `sleep_ms`). A region start of a whole battery would therefore
-//! park at its first case and the other fifty-two would never run, so this
+//! park at its first case and never reach the second, so this
 //! replay drives the four calls the way the bridge's shim does —
 //! `Request::ScriptScene` on the frame thread, which is the request the shim
 //! posts and the frame answers (D39) — one case at a time, off the recording's
@@ -653,6 +653,7 @@ fn pmm_recording() -> PmmRecording {
             "owned-query",
             "other-owner",
             "group-owned",
+            "group-id",
             "no-agent",
         ],
         "the recording is not the shape the oracle runs"
@@ -1156,10 +1157,23 @@ fn pmm_sent_lines(agent: Uuid, feed: &ViewerFeed) -> Vec<String> {
                     .copied()
                     .unwrap_or("unknown"),
                 command.command_block.command,
-                // `F(float)` is `ToString("R")` (`Program.cs` 254), and Rust's
-                // `Display` for an `f32` is the same shortest round-tripping
-                // text, so 1.5 and 2.25 read alike on both sides.
-                command.command_block.time,
+                // `F(float)` is `ToString("R", InvariantCulture)` (`Program.cs`
+                // 254), which is .NET's general format and not Rust's `Display`:
+                // both write the shortest round-trippable digits, but .NET
+                // switches to exponent form from exponent 9 and at -5 — `1E+20`,
+                // `1E-07` — where `Display` writes the expanded decimal
+                // `100000000000000000000`. So the time goes through the crate's
+                // one verified renderer, `crate::wind_volumes::dotnet_general_text`,
+                // which is `ferroan_format`'s port of
+                // .NET 10's number formatting that `tools/format-oracle` records
+                // and `dotnet_general_text_matches_the_strings_measured_on_net_10`
+                // pins against the measured capture (docs/found/Q570.md). The
+                // two agree on the plain decimals this row's other cases carry
+                // and not on an exponent form, which is what `cmd-time-exponent`
+                // is for: its `sent command` line's time is `1E+20`, and a port
+                // rendering it with `Display` reads `100000000000000000000`
+                // against the same recording line.
+                crate::wind_volumes::dotnet_general_text(command.command_block.time),
             )),
             _ => None,
         })
@@ -1552,6 +1566,64 @@ fn the_other_owner_section_matches_the_pin() {
 #[test]
 fn the_group_owned_section_matches_the_pin() {
     pmm_run_section("group-owned");
+}
+
+/// The other half of the gate. Here the band is group-owned and owned by
+/// somebody else, and the part's own owner **is** the band's group, so
+/// `land.OwnerID == user` at 11153 is false and `land.GroupID == user` at 11156
+/// is the only leg left that can admit the call.
+///
+/// `group-owned` cannot carry that reading: it makes the band group-owned by the
+/// part's owner, so 11153 returns true and the group branch at 11154-11158 is
+/// never reached. A port that dropped 11156, that read the membership leg at
+/// 11157 first, or that gated on the band's group equalling its own owner writes
+/// nothing in this section and fails every one of the music battery's five write
+/// cases and their read-backs.
+///
+/// The membership leg stays unrecorded, and this section is the proof of how far
+/// the recording reaches: 11157 asks
+/// `World.RequestModuleInterface<IGroupsModule>()?.GetMembershipData(group, user)`
+/// (11169), and the oracle harness registers no groups module — only
+/// `IPermissionsModule` (ParcelMediaMusic.cs 877) — so the `?.` answers null and
+/// `HasGroupPower` returns false at 11170 for every agent it could ask about.
+/// docs/found/Q491.md records that gap beside the three mutations that leave it
+/// open.
+#[test]
+fn the_group_id_section_matches_the_pin() {
+    let recording = pmm_recording();
+    let section = recording.section("group-id");
+    let owner = section
+        .part_owner
+        .expect("every section records its part's owner");
+    let position = section
+        .part_position
+        .expect("every section records its part's position");
+    let band = section
+        .bands
+        .iter()
+        .find(|band| position[0] >= band.min_x as f32 && (position[0] as i32) < band.max_x)
+        .expect("the part stands in no recorded band");
+    // The shape the reading turns on, asserted before a single answer is
+    // compared. A band that moved back onto its owner's leg, or a part that
+    // moved onto the group's, would leave 11153 admitting every call and this
+    // test passing with 11156 never run.
+    assert!(
+        band.group_owned,
+        "the {} section's band is not group-owned, so 11154 refuses the group branch",
+        section.name
+    );
+    assert_ne!(
+        band.owner, owner,
+        "the {} section's part owns its own band, so 11153 admits and 11156 never runs",
+        section.name
+    );
+    assert_eq!(
+        band.group, owner,
+        "the {} section's band group is not the part's owner, so 11156 cannot admit",
+        section.name
+    );
+    let (frame, viewers) = pmm_frame(section);
+    pmm_run(&frame, &viewers, section);
 }
 
 /// No agent seated: the receiver filter answers nobody, the walk still writes
