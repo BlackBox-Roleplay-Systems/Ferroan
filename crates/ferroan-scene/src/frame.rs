@@ -27225,6 +27225,7 @@ mod tests {
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod parcel_experience_entries;
     mod position_replay;
     mod prim_params_replay;
     mod probes;
