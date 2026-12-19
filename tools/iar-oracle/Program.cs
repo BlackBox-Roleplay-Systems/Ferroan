@@ -1042,18 +1042,20 @@ sealed class Oracle
     /// the end are text counts, not parses: `SaveScriptedState` writes the
     /// wrapper only when the live engines answer something, and a deserialized
     /// group's engines never do, so the drop TB164 describes shows here as a
-    /// zero count over a member that carried the block.
+    /// zero count over a member that carried the block. A coalesced member
+    /// adds the flag, and its parts are every group's under
+    /// `<CoalescedObject>`, in document order: the wrapper elements carry the
+    /// geometry and their inner `SceneObjectGroup` child is each group's own
+    /// XML, which is the slice the port's coalesced reader hands its model.
     static JsonObject DecodeObject(byte[] data)
     {
         string text = Encoding.UTF8.GetString(data);
         if (text.EndsWith('\0'))
             text = text[..^1];
         var row = new JsonObject();
-        if (text.Contains("<CoalescedObject", StringComparison.Ordinal))
-        {
+        bool coalesced = text.Contains("<CoalescedObject", StringComparison.Ordinal);
+        if (coalesced)
             row["coalesced"] = true;
-            return row;
-        }
         XDocument doc;
         try
         {
@@ -1066,7 +1068,28 @@ sealed class Oracle
             return row;
         }
         var parts = new JsonArray();
-        foreach (XElement part in doc.Descendants("SceneObjectPart"))
+        if (coalesced)
+        {
+            foreach (XElement wrapper in doc.Root!.Elements("SceneObjectGroup"))
+                AddParts(parts, wrapper.Element("SceneObjectGroup") ?? wrapper);
+        }
+        else
+        {
+            AddParts(parts, doc);
+        }
+        row["parts"] = parts;
+        row["group_script_states"] = Count(text, "<GroupScriptStates");
+        row["saved_script_states"] = Count(text, "<SavedScriptState");
+        return row;
+    }
+
+    /// The parts in `scope`, in document order, each with its task inventory's
+    /// items — the fields the port's reader fills and the rewrite moves. The
+    /// scope is the whole document for a single-group member and one group's
+    /// wrapper for a coalesced one, so it takes the common container type.
+    static void AddParts(JsonArray parts, XContainer scope)
+    {
+        foreach (XElement part in scope.Descendants("SceneObjectPart"))
         {
             var items = new JsonArray();
             XElement inventory = part.Element("TaskInventory");
@@ -1095,10 +1118,6 @@ sealed class Oracle
                 ["items"] = items,
             });
         }
-        row["parts"] = parts;
-        row["group_script_states"] = Count(text, "<GroupScriptStates");
-        row["saved_script_states"] = Count(text, "<SavedScriptState");
-        return row;
     }
 
     /// An element's text, or the empty string when it is absent or empty — the
@@ -2870,7 +2889,12 @@ static class CaseList
         // group and last owner are four different ids and its task item carries
         // an asset id of its own, so a rewrite that took the wrong key, rewrote
         // the group, touched the last owner or called a user-management service
-        // cannot hide behind an equal default.
+        // cannot hide behind an equal default. The last shape's member is a
+        // coalesced document — two groups through the pin's own coalesced
+        // serializer — which is the IAR path's coalesced branch measured end
+        // to end: the modifier must visit every group, and the stored document
+        // is `ModifySerializedObject`'s `ToXml(coa)` re-serialization (422-428,
+        // the coalesced branch at 425) rather than one group's original form.
         foreach (ObjectShape shape in ObjectShapes())
         {
             string name = shape.Label;
@@ -2902,7 +2926,9 @@ static class CaseList
                         Archive.ItemXml(Ids.OldItem(c, shape.Slot), itemName, assetId, creator, shape.ItemExtra));
                 }
                 string xml = shape.MemberText
-                    ?? ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape);
+                    ?? (shape.Coalesced
+                        ? CoalescedXml(c, partId, itemId, taskAsset, stranger, lastOwner, group, shape)
+                        : ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape));
                 if (shape.ScriptState)
                     xml = WithScriptStates(xml, itemId);
                 w.WriteFile(
@@ -2956,8 +2982,12 @@ static class CaseList
         string ItemExtra,
         Func<UUID, UUID, UUID, string, (string, UUID, string)[]> Items,
         // The member text for the shapes whose member is not a document the
-        // pin's writer produces, and null for the five that are.
-        string MemberText = null);
+        // pin's writer produces, and null for the ones that are.
+        string MemberText = null,
+        // The member is a coalesced document — two groups through the pin's
+        // own `CoalescedSceneObjectsSerializer.ToXml` — rather than one
+        // group's `ToOriginalXmlFormat` document.
+        bool Coalesced = false);
 
     static List<ObjectShape> ObjectShapes()
     {
@@ -3064,6 +3094,29 @@ static class CaseList
                     ("Holder", objectAsset, creator),
                 ],
                 MemberText: AfterRootMember()),
+            // The IAR path's coalesced branch, measured end to end. The member
+            // is two groups through the pin's own coalesced serializer, and
+            // the stored row is the pin's `ToXml(coa)` re-serialization of the
+            // rewritten coalescence. The two groups' parts and items start from
+            // two different strangers, so a modifier that visited only the
+            // first group leaves the second one's owners behind and the stored
+            // row shows it; the map holds the object's own asset id and the
+            // first group's item asset id, so the hoisted part guard (542)
+            // rewrites both groups' part creators, the per-item guard (548)
+            // rewrites the first group's item creator, and the second group's
+            // item creator survives as its stranger's — the two guards and the
+            // two groups cannot hide behind one value. The groups sit at
+            // different positions and the second part carries a non-zero scale,
+            // so the stored document's `<CoalescedObject>` size and each
+            // wrapper's offset attributes are computed geometry rather than
+            // the zeros a single centered group gives.
+            new("object-coalesced", 8, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                    ("Script", taskAsset, creator),
+                ],
+                Coalesced: true),
         ];
     }
 
@@ -3102,50 +3155,93 @@ static class CaseList
         UUID partId, UUID itemId, UUID taskAsset, UUID stranger, UUID lastOwner, UUID group,
         ObjectShape shape)
     {
-        var part = new SceneObjectPart(
-                stranger, PrimitiveBaseShape.CreateBox(), new Vector3(64, 64, 22),
-                Quaternion.Identity, Vector3.Zero)
+        var sog = ArchivedGroup(
+            partId, itemId, taskAsset, stranger, lastOwner, group, shape,
+            new Vector3(64, 64, 22), Vector3.Zero, "archived", "carried");
+        return SceneObjectSerializer.ToOriginalXmlFormat(sog);
+    }
+
+    /// The member `object-coalesced` carries: two groups through the pin's own
+    /// coalesced serializer, so the member is a document
+    /// `CoalescedSceneObjectsSerializer.ToXml` produces and the stored document
+    /// is the pin's re-serialization of the rewritten `coa`
+    /// (`ModifySerializedObject` 422-428, the coalesced branch at 425). The
+    /// second group's ids take the case's free slots, its part sits at a
+    /// different position and carries a non-zero scale, so the wrapper offsets
+    /// and the `<CoalescedObject>` size are computed geometry rather than the
+    /// zeros a single centered group gives: with the first group a zero-extent
+    /// point at (64, 64, 22) and the second a (2, 4, 6) box at (66, 64, 22),
+    /// `GetSizeAndOffsets` writes size (3, 4, 6) and offsets (0, 2, 3) and
+    /// (2, 2, 3), which is what the port's `to_coalesced_xml` has to recompute
+    /// to the same bytes.
+    static string CoalescedXml(
+        int c, UUID partId, UUID itemId, UUID taskAsset,
+        UUID stranger, UUID lastOwner, UUID group, ObjectShape shape)
+    {
+        var first = ArchivedGroup(
+            partId, itemId, taskAsset, stranger, lastOwner, group, shape,
+            new Vector3(64, 64, 22), Vector3.Zero, "archived", "carried");
+        var second = ArchivedGroup(
+            Ids.OldItem(c, 12), Ids.OldItem(c, 13), Ids.Asset(c, 12),
+            Ids.Account(c, 15), Ids.Account(c, 16), Ids.Account(c, 17), shape,
+            new Vector3(66, 64, 22), new Vector3(2, 4, 6), "archived-two", "carried-two");
+        var coa = new CoalescedSceneObjects(UUID.Zero);
+        coa.Add(first);
+        coa.Add(second);
+        return CoalescedSceneObjectsSerializer.ToXml(coa);
+    }
+
+    /// One archived group: a part and its task inventory item, built the way
+    /// the pin's own deserializer hands them over. The group is built before
+    /// the item goes in, because the part's parent group is what
+    /// `SceneObjectPartInventory` reaches for: `AddInventoryItem` writes
+    /// `m_part.ParentGroup.HasGroupChanged` (1107) and a standalone part has
+    /// none. `RestoreInventoryItems` (1119-1142) is the collection the
+    /// deserializer hands the part's inventory — the items already carry every
+    /// field — and it touches `ParentGroup` only through the null-conditional
+    /// `AggregateInnerPerms`, so it needs no scene. The item's own asset id is
+    /// the key the per-item guard (548) tests: `object-rewrite` puts
+    /// `objectAsset` in the map and this id is not in it, `object-item-key`
+    /// puts this id in it and `objectAsset` is not.
+    static SceneObjectGroup ArchivedGroup(
+        UUID partId, UUID itemId, UUID taskAsset,
+        UUID owner, UUID lastOwner, UUID group, ObjectShape shape,
+        Vector3 position, Vector3 scale, string partName, string itemName)
+    {
+        var box = PrimitiveBaseShape.CreateBox();
+        box.Scale = scale;
+        var part = new SceneObjectPart(owner, box, position, Quaternion.Identity, Vector3.Zero)
         {
             UUID = partId,
-            Name = "archived",
-            CreatorID = stranger,
+            Name = partName,
+            CreatorID = owner,
             CreatorData = shape.PartCreatorData
                 ? "http://identity.imservice.com/abc123/;Stranger Name"
                 : string.Empty,
-            OwnerID = stranger,
+            OwnerID = owner,
             LastOwnerID = lastOwner,
             GroupID = group,
             CreationDate = 1700000000,
         };
-        // The item's own asset id is `taskAsset`, which is the key 548 tests:
-        // `object-rewrite` puts `objectAsset` in the map and this id is not in
-        // it, `object-item-key` puts this id in it and `objectAsset` is not.
         var item = new TaskInventoryItem
         {
             ItemID = itemId,
             AssetID = taskAsset,
-            Name = "carried",
+            Name = itemName,
             Description = "carried task inventory",
             InvType = 13,
             Type = (int)AssetType.LSLText,
-            CreatorID = stranger,
+            CreatorID = owner,
             CreatorData = shape.ItemCreatorData
                 ? "http://identity.imservice.com/def456/;Other Name"
                 : string.Empty,
-            OwnerID = stranger,
+            OwnerID = owner,
             GroupID = group,
             CreationDate = 1700000000,
         };
-        // The group is built before the item goes in, because the part's parent
-        // group is what `SceneObjectPartInventory` reaches for: `AddInventoryItem`
-        // writes `m_part.ParentGroup.HasGroupChanged` (1107) and a standalone part
-        // has none. `RestoreInventoryItems` (1119-1142) is the collection the
-        // deserializer hands the part's inventory — the items already carry every
-        // field — and it touches `ParentGroup` only through the null-conditional
-        // `AggregateInnerPerms`, so it needs no scene.
         var sog = new SceneObjectGroup(part);
         part.Inventory.RestoreInventoryItems([item]);
-        return SceneObjectSerializer.ToOriginalXmlFormat(sog);
+        return sog;
     }
 
     /// The `GroupScriptStates` wrapper `SceneObjectGroup.SaveScriptedState`

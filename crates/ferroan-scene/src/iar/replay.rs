@@ -837,49 +837,63 @@ fn store_json(asset: &IarStoredAsset) -> Value {
 /// carries, which is the drop [TB164] describes.
 fn object_rows(data: &[u8]) -> Value {
     let text = String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data));
-    // The coalesced form nests its groups under `<CoalescedObject>`. The
-    // fixture's object cases carry the original form, which is what an IAR's
-    // `assets/` member is; a coalesced member compares as the flag alone rather
-    // than as a part list this reader would have to slice the document to reach.
+    // The coalesced form nests its groups under `<CoalescedObject>`, and the
+    // stored document is the pin's `ToXml(coa)` re-serialization of the whole
+    // rewritten coalescence. This side decodes every group's parts in document
+    // order through the port's own coalesced reader, under the flag that says
+    // the shape: a modifier that visited only the first group, or a writer that
+    // stored one group's original form, shows here as a value or a count that
+    // differs from the pin's record.
     if text.contains("<CoalescedObject") {
-        return json!({ "coalesced": true });
+        let Some(groups) = crate::xml::from_coalesced_xml(&text) else {
+            return json!({ "coalesced": true, "unreadable": true });
+        };
+        let parts: Vec<Value> = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .map(part_row)
+            .collect();
+        return json!({
+            "coalesced": true,
+            "parts": parts,
+            "group_script_states": text.matches("<GroupScriptStates").count(),
+            "saved_script_states": text.matches("<SavedScriptState").count(),
+        });
     }
     let Some(group) = crate::xml::first_stored_group(&text) else {
         return json!({ "unreadable": true });
     };
-    let parts: Vec<Value> = group
-        .parts
-        .iter()
-        .map(|part| {
-            json!({
-                "uuid": part.uuid.to_string(),
-                "owner_id": part.owner_id.to_string(),
-                // The port's model carries a part's or an item's creator as one
-                // identification string, `"id"` or `"id;home;name"`
-                // (`xml_read.rs` 729-743), and the writer emits its first half
-                // as the document's `<CreatorID>` (`xml.rs` 378-383). The row
-                // reports the element the pin's reader sees, so it reports that
-                // half and not the model's whole string: the two agree exactly
-                // when the document carried no `<CreatorData>`, and only the
-                // element is what the rewrite's guard tests.
-                "creator_id": crate::xml::part_creator(&part.creator_id).0.to_string(),
-                "creator_data": part.xml_creator_data.clone().unwrap_or_default(),
-                "group_id": part.group_id.to_string(),
-                "last_owner_id": part.last_owner_id.to_string(),
-                "items": part.items.iter().map(|item| json!({
-                    "asset_id": item.asset_id.to_string(),
-                    "owner_id": item.owner_id.to_string(),
-                    "creator_id": crate::xml::item_creator(&item.creator_id).0.to_string(),
-                    "creator_data": item.xml_creator_data.clone().unwrap_or_default(),
-                    "group_id": item.group_id.to_string(),
-                })).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
+    let parts: Vec<Value> = group.parts.iter().map(part_row).collect();
     json!({
         "parts": parts,
         "group_script_states": text.matches("<GroupScriptStates").count(),
         "saved_script_states": text.matches("<SavedScriptState").count(),
+    })
+}
+
+/// One stored document's part and its task items: the owner, creator and group
+/// the rewrite moves, beside the part's own identity. The port's model carries
+/// a part's or an item's creator as one identification string, `"id"` or
+/// `"id;home;name"` (`xml_read.rs` 729-743), and the writer emits its first
+/// half as the document's `<CreatorID>` (`xml.rs` 378-383). The row reports
+/// the element the pin's reader sees, so it reports that half and not the
+/// model's whole string: the two agree exactly when the document carried no
+/// `<CreatorData>`, and only the element is what the rewrite's guard tests.
+fn part_row(part: &crate::ObjectPart) -> Value {
+    json!({
+        "uuid": part.uuid.to_string(),
+        "owner_id": part.owner_id.to_string(),
+        "creator_id": crate::xml::part_creator(&part.creator_id).0.to_string(),
+        "creator_data": part.xml_creator_data.clone().unwrap_or_default(),
+        "group_id": part.group_id.to_string(),
+        "last_owner_id": part.last_owner_id.to_string(),
+        "items": part.items.iter().map(|item| json!({
+            "asset_id": item.asset_id.to_string(),
+            "owner_id": item.owner_id.to_string(),
+            "creator_id": crate::xml::item_creator(&item.creator_id).0.to_string(),
+            "creator_data": item.xml_creator_data.clone().unwrap_or_default(),
+            "group_id": item.group_id.to_string(),
+        })).collect::<Vec<_>>(),
     })
 }
 
