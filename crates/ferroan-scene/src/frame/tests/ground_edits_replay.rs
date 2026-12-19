@@ -1065,9 +1065,13 @@ fn the_gate_and_the_setter_fold_on_manual_calls() {
     assert_eq!(
         answer,
         SceneAnswer::Value(SceneValue::Text(
-            Uuid::from_u128(crate::settings::DEFAULT_TEXTURES[1])
-                .to_string()
-                .into_bytes()
+            // The pin's own corner-1 default, `DEFAULT_TERRAIN_TEXTURE_2`
+            // (`RegionSettings.cs` 110), hardcoded so this assertion fails
+            // independently of `DEFAULT_TEXTURES`: the recording's `set_zero`
+            // and `settings.rs`'s writer test pin corner 0, and nothing else
+            // pins corner 1, so the literal-not-constant discipline the writer
+            // test uses for corner 0 is what lets this one diverge and fail.
+            b"abb783e6-3e93-26c0-248a-247666855da3".to_vec()
         )),
         "the parsed zero did not store the corner's default"
     );
