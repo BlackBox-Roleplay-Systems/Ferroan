@@ -5084,8 +5084,8 @@ mod tests {
     /// clamp stays. The fourth case pins the no-semicolon branch with a window
     /// that is not the remainder — a `;` beyond 33 bytes answers the text, as
     /// the pin leaves an undecodable entity standing — and answers the same
-    /// under either scan, which is why the edge cases above are the witness
-    /// and not this one.
+    /// under either scan, which is why the edge cases above witness the clamp
+    /// and not this case; the test below witnesses the width.
     #[test]
     fn html_decode_answers_a_bare_ampersand_at_the_end_of_the_body() {
         assert_eq!(html_decode("a&"), "a&");
@@ -5093,6 +5093,33 @@ mod tests {
         assert_eq!(html_decode("&"), "&");
         let past_the_window = format!("&{};", "x".repeat(40));
         assert_eq!(html_decode(&past_the_window), past_the_window);
+    }
+
+    /// The window's width, witnessed through the pin's own answers. Measured
+    /// against the .NET 10 shared framework's `System.Web.HttpUtility` — the
+    /// assembly the oracle resolves `HttpUtility` from at runtime, it is not
+    /// bundled in its output — a `&` + a run of fillers + `&amp;` answers the
+    /// run as text and the nested entity decoded at every filler from 1 to 40,
+    /// and the probe reproduced all twelve recorded `HtmlDecode` rows before
+    /// any unmeasured shape was asked ([docs/found/Q669.md](../../../docs/found/Q669.md)
+    /// names the command and carries the shapes). The fillers below are the
+    /// ones the wider window reddens: their `;` falls beyond the 33-byte
+    /// window, so the whole-remainder scan swallows the nested `&amp;` into
+    /// the refused span and answers the whole span as text where the pin — and
+    /// the clamped scan — answer the run plus the decoded `&`. At fillers of
+    /// 28 and below the `;` falls inside the window and every scan swallows
+    /// alike, diverging from the pin together; the found doc's bounds section
+    /// records that divergence and its Open questions ask it.
+    #[test]
+    fn html_decode_witnesses_its_window_with_an_entity_beyond_it() {
+        for n in [32usize, 40] {
+            let body = format!("&{}&amp;", "x".repeat(n));
+            assert_eq!(
+                html_decode(&body),
+                format!("&{}&", "x".repeat(n)),
+                "filler {n}: the pin answers the run as text and the nested entity decoded"
+            );
+        }
     }
 
     /// The rows this replay does not serve, and why each one is not.
