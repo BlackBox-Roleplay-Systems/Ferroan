@@ -504,8 +504,12 @@ impl Default for EstateInfo {
 }
 
 impl EstateInfo {
-    /// The stored estate row's values.
-    fn from_stored(estate: &StoredEstate) -> Self {
+    /// The stored estate row's values. Public for the estate handler's
+    /// `update_estate` (Q663): `Scene.ReloadEstateData`
+    /// (`Scene.cs` 6319-6332 at Pin10 `7dbaf74dd6`) replaces
+    /// `RegionInfo.EstateSettings` with the row the store answers, and the
+    /// region's transport builds that half from the row it read.
+    pub fn from_stored(estate: &StoredEstate) -> Self {
         Self {
             estate_id: estate.estate_id,
             estate_name: estate.name.clone(),
