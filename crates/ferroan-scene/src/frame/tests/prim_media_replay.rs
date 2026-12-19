@@ -91,9 +91,12 @@ const PM_WAIT: Duration = Duration::from_secs(90);
 const PM_TICK: Duration = Duration::from_millis(5);
 
 /// How long the sink must stay silent, unbroken, before a reading of `Waiting`
-/// with no wake counts as the run's end rather than a pause inside it. A say
-/// that arrived after the compare began would fail the compare, and the compare
-/// is only a compare if the run's whole sequence is in hand before it reads.
+/// with no wake is one of the readings that count the run's end rather than a
+/// pause inside it. It guards the note that is in flight and not the drive
+/// that is still owed — the recording's say count is the second of those — but
+/// a say that arrived after the compare began would fail the compare, and the
+/// compare is only a compare if the run's whole sequence is in hand before it
+/// reads.
 const PM_QUIET: Duration = Duration::from_millis(1000);
 
 /// The two prims of the recording (the oracle's PmRoot/PmChild).
@@ -460,12 +463,18 @@ fn pm_drain(rx: &mpsc::Receiver<RegionNote>, says: &mut Vec<HostSay>, ran: &mut 
 /// against its own clock, so nothing here pumps the thread; this waits on the
 /// real clock for the session to rest and collects what it said on the way.
 ///
-/// Rest is `RunState::Waiting` with no wake in the heap **and** [`PM_QUIET`] of
-/// unbroken silence on the sink, because a session put back on the run queue
-/// after a spent slice reads at rest while its next drive is still owed. A run
-/// that stopped early says fewer lines than the recording holds, and the compare
-/// below is what fails on it.
-fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun {
+/// Rest is three readings agreeing: `RunState::Waiting` with no wake in the
+/// heap, [`PM_QUIET`] of unbroken silence on the sink, and `want` said lines —
+/// the recording's own count of them. The first two cannot see an owed drive on
+/// their own. A session put back on the run queue after a spent slice reads at
+/// rest while its next drive is still outstanding, and that queue is the script
+/// thread's own: `Command::SessionState` answers the timer, the sleep heap, the
+/// posted queue and the run state, and carries no run-queue depth
+/// (`thread.rs` 607-640 is the whole of what it answers). The count is the pin's
+/// number of lines and is what "the run is over" means here, so it is the third
+/// reading and not a compare: a run that stopped early is waited for, and a run
+/// that never reaches the count fails the deadline below with both numbers.
+fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str, want: usize) -> PmRun {
     let script_item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
         part_id: Uuid::from_u128(host),
@@ -493,14 +502,20 @@ fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun
     let mut says = Vec::new();
     let mut ran = Vec::new();
     let deadline = Instant::now() + PM_WAIT;
-    // Rest is two readings agreeing and not one. A drive that spends its slice
-    // is put back on the run queue rather than onto the sleep heap, and such a
-    // session reads `Waiting` with no wake while its next drive is still owed —
-    // which is what the release profile's first run of this file caught: the
-    // child section's last say and its `STATE_ENTRY` completion arrived after a
-    // reading that looked like the end. So the run rests only when the session
-    // reads at rest **and** the sink has then been silent for [`PM_QUIET`]
-    // without a break; any note restarts the silence.
+    // Rest is three readings agreeing and not two. A drive that spends its
+    // slice is put back on the run queue rather than onto the sleep heap, and
+    // such a session reads `Waiting` with no wake while its next drive is still
+    // owed — which is what the release profile's first run of this file caught:
+    // the child section's last say and its `STATE_ENTRY` completion arrived
+    // after a reading that looked like the end. The silence bound was the guard
+    // against that, and it is too weak on its own: both runs of the solo section
+    // at the reported tip broke out with twenty-two of the pin's twenty-three
+    // lines while the host carried five other lanes' builds and tests, so the
+    // gap between the reading and the next drive outlasted a full second. The
+    // run queue's depth is not in the answer above, so the count is: the run
+    // rests only when the session reads at rest, the sink has then been silent
+    // for [`PM_QUIET`] without a break, and every line the pin recorded has been
+    // said. Any note restarts the silence.
     let mut quiet_from = Instant::now();
     let state = loop {
         let before = says.len() + ran.len();
@@ -513,14 +528,16 @@ fn pm_start(frame: &TerrainFrame, host: u128, item: u128, source: &str) -> PmRun
             .expect("the session state reads")
             .expect("the session is held");
         let at_rest = state.runstate == RunState::Waiting && state.wake.is_none();
-        if at_rest && quiet_from.elapsed() >= PM_QUIET {
+        if at_rest && says.len() >= want && quiet_from.elapsed() >= PM_QUIET {
             break state;
         }
         assert!(
             Instant::now() < deadline,
-            "the section's run did not rest inside {}: {} says, last event {:?}, {state:?}",
+            "the section's run did not come to rest inside {}: {} of {} said \
+             lines, last event {:?}, {state:?}",
             PM_WAIT.as_secs(),
             says.len(),
+            want,
             ran.last(),
         );
         // The session is parked on a sleep wake the thread's own scheduler is
@@ -625,7 +642,7 @@ fn pm_run_section(name: &str) {
         PM_ROOT_UUID
     };
     let frame = pm_frame(host, pm_item(name));
-    let run = pm_start(&frame, host, pm_item(name), source);
+    let run = pm_start(&frame, host, pm_item(name), source, section.says.len());
     pm_assert_said(&format!("{name} section"), &section.says, &run.says);
     pm_assert_part(
         &format!("{name} section"),
