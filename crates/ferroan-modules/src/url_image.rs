@@ -518,7 +518,8 @@ fn nearest_index(dst: u32, src_len: u32, dst_len: u32) -> Option<u32> {
         return None;
     }
     // Both edges are inside the decode bound, so the `u32` to `f32` cast is
-    // exact and `f32` is wide enough for the quotient.
+    // exact and `f32` is wide enough for the quotient and for the reciprocal
+    // the product below takes instead of dividing by the quotient.
     let forward = dst_len as f32 / src_len as f32;
     let mapped = (dst as f32 + 0.5) * (1.0 / forward);
     if !mapped.is_finite() {
