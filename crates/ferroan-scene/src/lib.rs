@@ -96,6 +96,7 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+mod controls;
 pub mod create_update;
 pub mod crossing;
 mod culling;
