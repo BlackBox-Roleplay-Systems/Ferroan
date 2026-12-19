@@ -252,6 +252,24 @@ const DH_LANE_REFUSED_SRC: &str = r#"default
     }
 }"#;
 
+/// This replay's own second lane source, and not a recording line: the set's
+/// ten scripts carry in-range amounts, so nothing in `damage-health.txt`
+/// witnesses what a script number past the f32 range does on the way across the
+/// wire. `1e300` is outside `f32`'s range as an `LSL` literal, and the pin
+/// narrows a script number through `Convert.ToSingle` — the fall-through arm of
+/// `ConvToFloat` (`InWorldz.Phlox/Glue/SyscallShim.cs` 65-72, measured to answer
+/// `Infinity` for `1e300` on .NET 10.0.15 by
+/// [the Q432d probe](../../../../../docs/found/Q432d.md), whose witness
+/// `crates/ferroan-scripting/tests/pen_color_replay.rs`
+/// `an_alpha_past_the_float_range_answers_the_clamps_byte` carries). Ferroan's
+/// lane narrows through `narrow_to_float` (`executor.cpp`), which answers the
+/// same infinity, and the door floors the health at zero.
+fn dh_lane_huge_src() -> String {
+    format!(
+        "default\n{{\n    touch_start(integer number)\n    {{\n        llDamage(\"{DH_TARGET_TEXT}\", 1e300, 0);\n    }}\n}}\n"
+    )
+}
+
 /// The set's ten sources, named by role as `DamageHealth.cs`'s `Inputs` name
 /// them, read beside the recording.
 const DH_SRC_LINK_CHILD: &str =
@@ -2278,5 +2296,87 @@ fn the_lane_carries_the_damagers_call_and_lands_the_unadjusted_amount() {
     assert!(
         dh_takes(&log, 0).is_empty(),
         "the damager said something, and the set's damager source says nothing"
+    );
+}
+
+/// A script number past the f32 range crosses the lane as the pin's infinity,
+/// and the door floors the health on it.
+///
+/// No line of `damage-health.txt` witnesses this: the set's ten scripts carry
+/// in-range amounts, so the source is [`dh_lane_huge_src`], this replay's own,
+/// and it is disclosed as such rather than passed off as a recording. The pin
+/// narrows a script number through `Convert.ToSingle`, whose fall-through arm
+/// answers `Infinity` for `1e300`; Ferroan's lane narrows through
+/// `narrow_to_float` (`executor.cpp`), which answers the same infinity, and the
+/// door saturates the health at zero rather than past it.
+///
+/// What the test is for is the rule, and the wrong implementations it separates:
+/// a lane that refused an out-of-range number would send no packet at all, and
+/// one that narrowed it to a NaN would announce a NaN, so both redden the two
+/// assertions below. Mutating `narrow_to_float`'s two saturation arms to answer
+/// `0.0` instead reddens the first as well, because an amount of zero lands
+/// nothing and announces the default. What no test on x86-64 or ARM64 can show
+/// is the plain `static_cast<float>` the lane's float arm took before this row's
+/// review: on both targets that cast saturates to the same infinity, so the
+/// undefined cast and the defined helper agree everywhere the CI runs. The
+/// change the review asked for is the removal of the undefined cast and the one
+/// rule the two damage floats now cross by, and this test is the guard that
+/// keeps it.
+#[test]
+fn the_lane_carries_a_number_past_the_float_range_as_the_pins_infinity() {
+    let frame = dh_frame(vec![dh_group(vec![dh_part(
+        DH_DAMAGER_PART,
+        Some(DH_DAMAGER_ITEM),
+    )])]);
+    let feed = dh_rooted(&frame, dh_target(), false);
+    frame
+        .set_invulnerable(dh_target(), false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .allow_damage(Some(true))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let (log, sink) = dh_sink("the lane past the range");
+    let thread = dh_start(
+        &frame,
+        DH_DAMAGER_PART,
+        DH_DAMAGER_ITEM,
+        &dh_lane_huge_src(),
+        "the lane past the range",
+        sink,
+    );
+    dh_touch(
+        &thread,
+        DH_DAMAGER_ITEM,
+        DH_BASE_MS,
+        "the lane past the range",
+    );
+    let sent = dh_await_sent(&feed, "the lane past the range");
+
+    assert_eq!(
+        sent.len(),
+        1,
+        "the out-of-range amount announced {} healths; a lane that refused it \
+         announces none, and one that narrowed it to a NaN announces a NaN",
+        sent.len()
+    );
+    assert_eq!(
+        sent[0], 0.0,
+        "the infinity did not floor the health: the door announced {:?}",
+        sent[0]
+    );
+    assert_eq!(
+        dh_runstate(&thread, DH_DAMAGER_ITEM, "the lane past the range"),
+        RunState::Waiting.name(),
+        "the caller's session did not come back to Waiting after the \
+         out-of-range call"
+    );
+    assert!(
+        dh_takes(&log, 0).is_empty(),
+        "the caller said something, and this replay's source says nothing"
     );
 }

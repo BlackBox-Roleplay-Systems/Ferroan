@@ -10860,11 +10860,17 @@ static int ferroan_lane_call(lua_State *L) {
         } else if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
             lane_wire_arg_int(&wire, LANE_ARG_INT, lua_tointegerx(L, i, nullptr));
         } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
-            // The VM stores an LSL float as one f32 widened to a lua_Number;
-            // narrowing back is exact (the same reading the JSON getter's
-            // float arm takes), and the wire carries those four bits (Q474).
+            // The VM stores an LSL float as one f32 widened to a lua_Number, so
+            // narrowing back is exact for every value the VM itself produces and
+            // the wire carries those four bits (Q474). The cast is still taken
+            // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
+            // float arm and the bridge's two number readers take: a plain
+            // `static_cast<float>` of a double outside f32 range is undefined,
+            // and a script's number is outside input whatever put it there. For
+            // an in-range value the helper is the cast unchanged, so the bits a
+            // recording carries do not move.
             double value = lua_tonumberx(L, i, nullptr);
-            lane_wire_arg_float(&wire, LANE_ARG_FLOAT, static_cast<float>(value));
+            lane_wire_arg_float(&wire, LANE_ARG_FLOAT, narrow_to_float(value));
         } else {
             // The declared signature types the argument; a kind the wire does
             // not carry is the wiring's bug, not the script's.
