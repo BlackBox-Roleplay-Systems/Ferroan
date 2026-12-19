@@ -5637,10 +5637,11 @@ impl Scene {
         // hold, or matched no banner reddens the suite instead of shipping a
         // partial move; and for every area that has, the child module must exist
         // and declare exactly the members its row names, in the row's order,
-        // while `frame.rs` declares the banner and none of those members. It
-        // asserts no historical count, so it holds before the move lands and
-        // after, and a merge resolution that moved a member into or out of a run
-        // reddens it instead of moving the run under the wrong banner.
+        // while `frame.rs` holds neither that banner nor those members, carrying
+        // only the `mod` declaration. It asserts no historical count, so it holds
+        // before the move lands and after, and a merge resolution that moved a
+        // member into or out of a run reddens it instead of moving the run under
+        // the wrong banner.
         //
         // The shipped state reads the two files' member declarations rather than
         // searching them for the row's names: a substring search passes a row
