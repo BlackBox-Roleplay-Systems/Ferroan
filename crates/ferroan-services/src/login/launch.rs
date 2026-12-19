@@ -133,8 +133,13 @@
 //! members). The one exception is `my_version`: 319's `String.Format`
 //! formats the float itself, so its text is the f32's own shortest
 //! spelling, `SIMULATION/0.3`. A float outside the launch's range (versions
-//! 0.3–0.8, heights 0.1–32, hover Z zero) would spell an exponent the way
-//! Rust writes it and .NET does not; nothing on this wire carries one.
+//! 0.3–0.8, heights 0.1–32, hover Z zero) is reachable — the version members
+//! arrive with the region's `QueryAccess` answer, so an answer carrying
+//! `1e39` narrows to `f32::INFINITY` — and there the writer's rule is not
+//! Rust's `Display` either: it answers the upper-case `E` form, a `.0` on a
+//! bare integer, and the specials as `Infinity.0` and `NaN.0`, all of it
+//! carried by `dotnet_json_real_string` and recorded by the `json_writer`
+//! rows of `fixtures/login/osd-numbers.json`.
 //!
 //! The circuit's appearance is the pin's `AvatarAppearance.Pack` (781–869)
 //! over what the avatar service fetched. The fetch path's appearance never
@@ -565,11 +570,17 @@ fn write_json(out: &mut Vec<u8>, value: &Osd) {
         Osd::Bool(flag) => out.extend_from_slice(if *flag { b"true" } else { b"false" }),
         Osd::Int(number) => out.extend_from_slice(number.to_string().as_bytes()),
         // The pin's writer sees every float member widened to a double —
-        // C# widens at the `OSD.FromReal` call site — and spells it as the
-        // double's shortest round-trip text: `0.8f` answers
-        // `0.800000011920929`, and the recording carries that form
-        // (`fixtures/login/flow/launch.json`'s version members).
-        Osd::Real(number) => out.extend_from_slice(format!("{}", f64::from(*number)).as_bytes()),
+        // C# widens at the `OSD.FromReal` call site — and spells it with the
+        // package's own number rule: fixed notation for decimal exponents -4
+        // through 16, the upper-case `E` form past it, and a `.0` appended
+        // to a text carrying neither. For the versions the negotiation
+        // answers that rule is Rust's `Display` (`0.8f` answers
+        // `0.800000011920929`, the form `fixtures/login/flow/launch.json`
+        // carries); for an answer member outside the launch's range it is
+        // not, and the writer follows the pin.
+        Osd::Real(number) => {
+            out.extend_from_slice(dotnet_json_real_string(f64::from(*number)).as_bytes())
+        }
         Osd::Str(text) => write_json_string(out, text),
         Osd::Uuid(id) => write_json_string(out, &id.to_string()),
         Osd::Bytes(bytes) => {
@@ -1919,6 +1930,71 @@ fn dotnet_real_string(number: f64) -> String {
     format!("{sign}{mantissa}e{mark}{:02}", exponent.abs())
 }
 
+/// The pin's JSON writer's spelling of a Real member: the package's
+/// `SerializeJsonString` (`WebUtil.cs` 609/614 — the writer the launch's
+/// bodies go through) answers the shortest round-trip digits in fixed
+/// notation for decimal exponents -4 through 16 and .NET's upper-case `E`
+/// form past it, with a `.0` appended to any text carrying neither a dot
+/// nor an `E`. The rule is neither neighbour's: `AsString`'s fixed form
+/// carries no `.0` — `10000000000000000` where the writer answers
+/// `10000000000000000.0` — and its exponent form is lower-case (`1e+17`
+/// where the writer answers `1E+17`), and Rust's `Display` answers `inf`
+/// where the writer answers `Infinity.0`.
+/// `fixtures/login/osd-numbers.json`'s `json_writer` rows carry the
+/// serializer's own member text for every class the reachable domain spans,
+/// and the two special words are the pin's spelling all the way down: not
+/// valid JSON on either side of the wire, and matched here so a negotiated
+/// version outside the launch's range — an answer member is external input
+/// — rides with the text the pin writes for it.
+fn dotnet_json_real_string(number: f64) -> String {
+    if number.is_nan() {
+        return dot_if_bare("NaN");
+    }
+    if number.is_infinite() {
+        return dot_if_bare(if number.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
+        });
+    }
+    // The digits both spellings answer are the shortest round-trip ones and
+    // the boundary the two cross is the exponent `AsString` settled, so the
+    // fixed side is Rust's own Display — the digits the recording's version
+    // members carry — and the exponent side is .NET's upper-case form.
+    let form = format!("{:e}", number);
+    let (mantissa, exponent) = match form.split_once('e') {
+        Some(pair) => pair,
+        None => return dot_if_bare(&form),
+    };
+    let exponent: i32 = match exponent.parse() {
+        Ok(value) => value,
+        Err(_) => return number.to_string(),
+    };
+    let text = if (-4..=16).contains(&exponent) {
+        number.to_string()
+    } else {
+        format!(
+            "{mantissa}E{}{:02}",
+            if exponent < 0 { '-' } else { '+' },
+            exponent.abs()
+        )
+    };
+    dot_if_bare(&text)
+}
+
+/// The writer's `.0` rule: a text carrying neither a dot nor an `E` gets
+/// one — `5` and `10000000000000000` ride as `5.0` and
+/// `10000000000000000.0`, and the special words as `Infinity.0` and
+/// `NaN.0` — while every text that already carries a dot or an exponent
+/// goes as written.
+fn dot_if_bare(text: &str) -> String {
+    if text.contains('.') || text.contains('E') {
+        text.to_string()
+    } else {
+        format!("{text}.0")
+    }
+}
+
 /// `OSD.AsReal` over one answer member: the number; a boolean member `1` or
 /// `0`; a string member the number its text parses to under the package's
 /// probed rules ([`dotnet_number_parse`]) and `0` for everything the parse
@@ -2344,7 +2420,7 @@ mod tests {
     /// The connector's number recording: `fixtures/login/osd-numbers.json`,
     /// which `cargo xtask login generate` writes from the pin's shipped OSD
     /// package and `cargo xtask login verify` re-derives byte for byte. The
-    /// two table tests below take every expected value from this file and
+    /// three table tests below take every expected value from this file and
     /// nowhere else; the tables the review's first pass asked to be made
     /// regenerable are the recording's own rows.
     fn osd_numbers() -> Value {
@@ -2459,6 +2535,40 @@ mod tests {
                 agrees(real as f64, as_real as f32 as f64),
                 "[{text}]: osd_real answered {real} where the recording answers {as_real_text}"
             );
+        }
+    }
+
+    /// The writer's spelling of a Real member, against the recording's
+    /// nineteen `json_writer` rows: every row's expected text is the
+    /// serializer's own member text for the row's own value — fixed notation
+    /// through exponent 16, the upper-case `E` form past it, a `.0` on a bare
+    /// text, and the specials as `Infinity.0` and `NaN.0`. The wiring is
+    /// observed too, at the width the member holds: every row whose value
+    /// survives `Osd::Real`'s float rides the same text through [`write_json`],
+    /// so a writer arm answering anything else — Rust's `Display` above all —
+    /// goes red here and not only at the function.
+    #[test]
+    fn the_writer_spells_reals_with_the_pins_number_rule() {
+        let recording = osd_numbers();
+        let rows = recording["json_writer"]
+            .as_array()
+            .expect("the writer rows");
+        assert_eq!(rows.len(), 19, "the recording's own writer count");
+        for row in rows {
+            let value = recorded(row["value"].as_str().expect("the row's value"));
+            let text = row["text"].as_str().expect("the row's text");
+            assert_eq!(
+                dotnet_json_real_string(value),
+                text,
+                "the writer's spelling of {value}"
+            );
+            // The writer arm at the member's own width.
+            let member = value as f32;
+            if f64::from(member) == value || (value.is_nan() && member.is_nan()) {
+                let mut out = Vec::new();
+                write_json(&mut out, &Osd::Real(member));
+                assert_eq!(out, text.as_bytes(), "the writer's member for {value}");
+            }
         }
     }
 }
