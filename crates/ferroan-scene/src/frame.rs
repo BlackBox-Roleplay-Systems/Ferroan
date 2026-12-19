@@ -92,13 +92,15 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
-    SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
-    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
-    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
-    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_GET_ALPHA,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BOT_CHANGE_OWNER,
+    SCENE_BOT_CREATE_BOT, SCENE_BOT_GET_ALL_BOTS_IN_REGION, SCENE_BOT_GET_ALL_MY_BOTS_IN_REGION,
+    SCENE_BOT_GET_NAME, SCENE_BOT_GET_OWNER, SCENE_BOT_GET_POS, SCENE_BOT_IS_BOT,
+    SCENE_BOT_REMOVE_BOT, SCENE_BREAK_ALL_LINKS, SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE,
+    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
+    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
+    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG,
+    SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
     SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
@@ -261,6 +263,12 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q549's bot create, remove and identity handlers, one `impl Scene` block in
+// its own file beside the Q795c modules rather than inside this file's: the
+// nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
+// Q795 move — nothing left this file — so the map above does not name it, and
+// docs/found/Q549.md records what it holds.
+mod scene_bot_identity;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -16662,6 +16670,25 @@ impl Scene {
                     Err(text) => SceneAnswer::Failed(text.into()),
                 }
             }
+            // Q549's nine `bot*` bodies (P4.G26.1), each one the pin's Phlox
+            // body over the session this crate's `BotSession` port carries.
+            // Two are deferred returns — `SysReturn(m_itemID, retVal, 2000)`
+            // at `LSLSystemAPI.cs` 18581 for the create and the null with
+            // 1000 at 18599 for the remove — and the other seven answer
+            // inline. None runs `scene_gate`: no `OsslCheck` sits in any of
+            // the pin's `bot*` bodies (18558-22470), so the nine entries of
+            // the `bot` table carry no gate key and the frame refuses none of
+            // them on a master switch. The handlers are in
+            // `scene_bot_identity.rs`.
+            SCENE_BOT_CREATE_BOT => self.scene_bot_create_bot(call),
+            SCENE_BOT_REMOVE_BOT => self.scene_bot_remove_bot(call),
+            SCENE_BOT_GET_OWNER => self.scene_bot_get_owner(call),
+            SCENE_BOT_IS_BOT => self.scene_bot_is_bot(call),
+            SCENE_BOT_GET_POS => self.scene_bot_get_pos(call),
+            SCENE_BOT_GET_NAME => self.scene_bot_get_name(call),
+            SCENE_BOT_CHANGE_OWNER => self.scene_bot_change_owner(call),
+            SCENE_BOT_GET_ALL_BOTS_IN_REGION => self.scene_bot_get_all_bots(call),
+            SCENE_BOT_GET_ALL_MY_BOTS_IN_REGION => self.scene_bot_get_all_my_bots(call),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
