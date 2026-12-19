@@ -220,6 +220,7 @@ impl TerrainFrame {
         // Q613's. Tests only: the production build has no field to fill.
         #[cfg(test)]
         let attached_seam = Arc::new(Mutex::new(Vec::new()));
+        let cast_refused_logs = Arc::new(Mutex::new(HashMap::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -283,6 +284,7 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
             region_handle: 0,
@@ -331,9 +333,11 @@ impl TerrainFrame {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -394,7 +398,10 @@ impl TerrainFrame {
             wall_override: Arc::clone(&wall_override),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
+            #[cfg(test)]
+            sale_seam: None,
             wind,
+            cast_refused_logs: Arc::clone(&cast_refused_logs),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -461,6 +468,8 @@ impl TerrainFrame {
             #[cfg(test)]
             attached_seam,
             stats,
+            #[cfg(test)]
+            cast_refused_logs,
         })
     }
 
@@ -544,11 +553,13 @@ impl TerrainFrame {
             .take()
     }
 
-    /// The region's store worker takes this once and drains the tainted
-    /// heightmaps the terrain tick hands off, writing each one's `terrain`
-    /// row (`EventManager_OnTerrainTick`, `TerrainModule.cs` 949–971 at
-    /// Pin10). `None` when it was already taken.
-    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<Heightmap>> {
+    /// The region's store worker takes this once and drains the heightmaps
+    /// the frame hands off: the tainted live map of each due tick, writing
+    /// its `terrain` row (`EventManager_OnTerrainTick`, `TerrainModule.cs`
+    /// 949–971 at Pin10), and the baked copy of each bake, writing its
+    /// `bakedterrain` row (`UpdateBakedMap`, 752–759, Q739). `None` when it
+    /// was already taken.
+    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainSaveJob>> {
         self.terrain_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())

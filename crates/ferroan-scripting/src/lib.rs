@@ -127,7 +127,9 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_text;
 mod functions;
+mod halcyon;
 mod json;
 mod lane;
 mod link_message;
@@ -199,6 +201,7 @@ pub use executor::{
     EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
     RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
@@ -210,11 +213,12 @@ pub use events::{
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
-    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
-    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
-    strict_utf8_text, string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
+    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, dotnet_long_date,
+    dotnet_long_time, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, os_format_string,
+    pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text, string_to_bytes_no_term,
+    try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -226,11 +230,11 @@ pub use lane::{
     SERVICE_THREAD_IDLE_MS,
 };
 pub use listens::{
-    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
-    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
-    ListenManager, ListenRouter, ListenSink,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
+    ListenLimits, ListenManager, ListenRouter, ListenSink,
 };
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
@@ -262,12 +266,13 @@ pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
 // snapshot blob and the refusal of a snapshot that carries stack frames.
+// P4.25b (Q283): the write side — `write_xml_state` and its inputs.
 pub use state_doc::{
     DecodeFailure, DetectParam, FrameRefusal, HandlerState, LoadFailure, LoadedState,
     MIGRATION_VERSION, ParamValue, QueuedEvent, SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS,
-    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES,
-    StateDocument, StatePermissions, decode as decode_snapshot, load_snapshot,
-    parse as parse_state_doc,
+    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
+    STATE_QUEUE_EVENTS, STATE_VALUES, StateDocument, StatePermissions, StateValue, WriteEvent,
+    XmlState, decode as decode_snapshot, load_snapshot, parse as parse_state_doc, write_xml_state,
 };
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
@@ -301,5 +306,5 @@ pub use wallclock::{
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{
     DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, EnvelopeRefusal, Outcome,
-    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Plan, plan_document,
+    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Perms, Plan, plan_document,
 };

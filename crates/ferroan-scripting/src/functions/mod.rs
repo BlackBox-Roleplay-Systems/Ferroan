@@ -90,6 +90,7 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod collation_tables;
 mod dotnet_sort;
 mod dotnet_tables;
 mod formatstrings;
@@ -102,14 +103,22 @@ pub(crate) mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
 mod ossl_aes;
-// The four draw bodies of P4.G16.1's worked example (Q522, via Q432d need
-// 2): both `osDrawLine` forms and the two polygon calls, the pure path's
-// first list-carrying bindings.
+// P4.G16.1's eleven draw bodies (Q522): Q432d's four as its need 2 worked
+// example — both `osDrawLine` forms and the two polygon calls, the pure
+// path's first list-carrying bindings — and Q522's seven: `osMovePen`,
+// `osDrawText`, the four sized shapes and `osDrawImage`.
 mod ossl_draw;
 // The three `osSetPenColor` bodies of P4.G16.2's worked example (Q523, via
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;
+// P4.G16.2's nine state commands (Q523): the four transform calls and the
+// font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
+// `osSetPenColor` forms — the row's remaining twelve-command family.
+mod ossl_pen_font_transforms;
+// The twelve plain string helpers of P4.F1.12 (Q346), and the collation
+// tables their culture-aware `StartsWith` and `EndsWith` read.
+mod ossl_strings;
 // The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
 // and the prim URL pair, all six stubs at the pin.
 mod prim_url;
@@ -143,26 +152,57 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+/// The .NET `int.TryParse` integer grammar, re-exported for the state
+/// document reader's `<Permissions>` mask (P4.13d, Q250), which parses it
+/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064).
+pub(crate) use net::try_parse_integer;
 pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
     ossl_aes_encrypt_to_entry,
 };
-// The four draw bodies, re-exported for the generated dispatch as every
+// The eleven draw bodies, re-exported for the generated dispatch as every
 // binding row's body is.
 pub(crate) use ossl_draw::{
-    os_draw_filled_polygon, os_draw_line, os_draw_line_to, os_draw_polygon,
+    os_draw_ellipse, os_draw_filled_ellipse, os_draw_filled_polygon, os_draw_filled_rectangle,
+    os_draw_image, os_draw_line, os_draw_line_to, os_draw_polygon, os_draw_rectangle, os_draw_text,
+    os_move_pen,
 };
+// The three `GetLSLStringItem` text rules. Not binding bodies: Q349's codec
+// binding reads its `extraParams` items through them rather than keeping a
+// second copy of the float rule, which is why `ossl_draw.rs` keeps them
+// crate-visible.
+pub(crate) use ossl_draw::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
 // The three pen-colour bodies, re-exported for the generated dispatch as
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
     os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The nine state commands of P4.G16.2 (Q523), re-exported for the generated
+// dispatch as every binding row's body is.
+pub(crate) use ossl_pen_font_transforms::{
+    os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
+    os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
+    os_set_pen_colour, os_set_pen_size,
+};
+// The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
+// generated dispatch as every binding row's body is: the ten `*_entry` names
+// and the two that answer a text and an integer directly.
+pub(crate) use ossl_strings::{
+    iw_replace_string_entry, iw_validate_url, os_string_ends_with_entry, os_string_index_of_entry,
+    os_string_index_of_range_entry, os_string_last_index_of_entry,
+    os_string_last_index_of_range_entry, os_string_remove, os_string_replace_entry,
+    os_string_starts_with_entry, os_string_sub_string_entry, os_string_sub_string_len_entry,
 };
 // The six Q492 bodies, re-exported for the generated dispatch as every
 // binding row's body is.
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+// Q349's codec binding entry, re-exported for the generated dispatch as every
+// binding row's body is. The codec itself is `crate::halcyon`; this is the
+// outcome mapping and the host the engine's call answers through.
+pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
@@ -195,10 +235,18 @@ pub use strings::string_to_bytes_no_term;
 // own `strict_utf8_text` is the same rule on the say's side of the boundary.
 pub use strings::strict_utf8_text;
 
-pub(crate) use regex::{
-    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
-    os_regex_is_match, os_replace_string,
-};
+// The pin's `iwMatchString` (P4.F1.13, Q347) is public for the region frame's
+// scene handler, the reason Q546's two long-date renderings and Q537's notecard
+// parser are: Q558's three `iwSearch*` calls match every name the selection
+// holds against the script's pattern *inside* the frame, because the names are
+// the frame's (D39: the frame owns the scene state, D181: the frame answers
+// scene calls). A second copy of the culture comparison, the anchored-regex
+// wrap and the work bound would be a second behaviour to keep in step with
+// this one, and the two would answer a script differently. The three `os*`
+// bodies beside it stay crate-private: no scene handler reads them.
+pub use regex::{RegexCall, RegexListEntry, RegexOutcome, Shout, iw_match_string};
+
+pub(crate) use regex::{ROUTE, os_match_string, os_regex_is_match, os_replace_string};
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is. The two long-date and
@@ -214,6 +262,17 @@ pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
     ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
+
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
 };
 use std::collections::HashSet;
 
