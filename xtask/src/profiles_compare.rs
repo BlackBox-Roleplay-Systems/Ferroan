@@ -52,7 +52,7 @@
 //! connector on the `[UserAccountService]` section's presence while the pin
 //! selects connectors from `[ServiceList]` alone: the C# side writes
 //! `[UserAccountService]` (the section the pin's `UserAccountServiceBase`
-//! reads, `UserAccountServiceBase.cs` 43-62), and the Rust side writes the
+//! reads, `UserAccountServiceBase.cs` 44-62), and the Rust side writes the
 //! `[DatabaseService]` fallback both readers honour instead, so the compare
 //! runs the profiles connector alone on both. The compare needs
 //! `cargo xtask live build` (the pinned GridServer) and the oracle build (the
@@ -610,7 +610,7 @@ fn profiles_section(profiles_db: &Path) -> Result<String, String> {
 
 /// The C# side's `[UserAccountService]` section: the account plugin the
 /// profiles service loads reads `StorageProvider`, `ConnectionString` and
-/// `Realm` here (`UserAccountServiceBase.cs` 43-62) over the side's copy of
+/// `Realm` here (`UserAccountServiceBase.cs` 51-62) over the side's copy of
 /// the account fixture, which carries no account rows, so the preference
 /// steps' email lookups answer the miss on both sides exactly as the recording
 /// answered it. On the pin the section is only the plugin's configuration —
@@ -632,7 +632,7 @@ fn accounts_section(accounts_db: &Path) -> Result<String, String> {
 /// fallback instead: robust selects the account connector on the
 /// `[UserAccountService]` section's presence, and `open_accounts` reads the
 /// very same fallback the pin's base reads before the section's keys
-/// (`profiles/http.rs`, `UserAccountServiceBase.cs` 43-55). The realm
+/// (`profiles/http.rs`, `UserAccountServiceBase.cs` 44-55). The realm
 /// defaults to `UserAccounts` there, the fixture's own, so the section carries
 /// the two storage keys and nothing else.
 #[cfg(target_os = "linux")]
@@ -681,9 +681,9 @@ fn dump_profiles(dll: &Path, database: &Path) -> Result<serde_json::Value, Strin
 /// The raw `Content-Type` header as the recording's pipeline rendered it.
 /// `HttpClient`'s `MediaTypeHeaderValue.ToString()` re-renders the media type
 /// and its parameters joined with `"; "`, and the oracle recorded that form
-/// (`ServiceCases.cs` 229) — while the pin's raw default for the JSON-RPC
+/// (`ServiceCases.cs` 227) — while the pin's raw default for the JSON-RPC
 /// replies is `text/html;charset=UTF-8` without the space
-/// (`OSHttpResponse.cs` 10), and the Rust wire layer answers the recorded
+/// (`OSHttpServer/HttpResponse.cs` 10), and the Rust wire layer answers the recorded
 /// spelling (`profiles/wire/rpc.rs`'s `REPLY_CONTENT_TYPE`). The comparison
 /// therefore normalizes both sides' raw headers into the recorded spelling
 /// before comparing them, which is what demands the same content type the
@@ -710,7 +710,7 @@ fn content_type_header(raw: &str) -> String {
 
 /// The two stamp numbers a reply carries, `CreationDate` then
 /// `ExpirationDate`, both present or both absent. The oracle's own extraction
-/// (`ServiceCases.cs` 248-257) reads the same two keys the same way, and the
+/// (`ServiceCases.cs` 248-258) reads the same two keys the same way, and the
 /// pin's replies are compact, so the numbers start right after the colon.
 #[cfg(any(target_os = "linux", test))]
 fn stamps(body: &str) -> Option<(i64, i64)> {

@@ -19,7 +19,7 @@
 //! in that step's reply; the test pins the store's clock to it before the step
 //! runs, so the stamped bytes compare exactly rather than by the seconds the
 //! two runs took (the oracle records the field for exactly this,
-//! `ServiceCases.cs` 236-238).
+//! `ServiceCases.cs` 252-258).
 //!
 //! The capture's `backend` field picks the store the replay runs over (Q34f):
 //! SQLite over copies of the committed fixtures, MySQL and PostgreSQL over the
