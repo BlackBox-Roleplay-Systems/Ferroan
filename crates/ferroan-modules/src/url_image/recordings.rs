@@ -822,10 +822,17 @@ fn a_transport_failure_returns_the_empty_data_the_pin_returns() {
 }
 
 #[test]
-fn a_body_that_is_not_an_image_returns_the_empty_data_and_logs_nothing_as_an_error() {
+fn a_body_that_is_not_an_image_answers_the_empty_data_and_the_zero_size() {
     // 215: `SKImage.FromEncodedData` answers null and the `if (image != null)`
-    // simply does not run, so the pin logs nothing on this arm and 199-200's
-    // empty array and zero size stand.
+    // simply does not run, so 199-200's empty array and zero size stand.
+    //
+    // The name stops at the data because nothing here observes a log line.
+    // `log`'s logger is process-global and settable once, so a capture installed
+    // by this test would race every other test in the binary and be torn down
+    // under it, and the repository has no capture helper to install instead;
+    // no test in it asserts a log line. The pin's 295 line is the caller's
+    // anyway (`src/url_image.rs`'s module document), so the arm has no line of
+    // the pin's left to assert.
     let fetched = from_body(b"this is not an image at all");
     assert_eq!(fetched.failure, Some(Failure::NotAnImage));
     assert!(fetched.data.is_empty());

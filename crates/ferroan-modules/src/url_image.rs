@@ -66,9 +66,33 @@
 //! 199–203), so the key works for `llHTTPRequest` and not here, while
 //! `RegionServerDefaults.ini` 342 documents it as "for llHTTPRequest and
 //! dynamic texture loading". The defect is
-//! [TB396](../../../docs/tranquillity-bugs/tb398-load-image-url-proxy-never-applied.md);
+//! [TB398](../../../docs/tranquillity-bugs/tb398-load-image-url-proxy-never-applied.md);
 //! applying the proxy in Ferroan would change what an operator's grid sees and
 //! is a decision, not a port.
+//!
+//! # The pin's log lines, three of which this module cannot write
+//!
+//! `HttpRequestReturn` writes four. 279's conversion failure is written verbatim
+//! on every arm that reaches it. 284's `[LOADIMAGEURLMODULE] No data returned`
+//! is written on [`Failure::NoData`], which is Ferroan's arm for both the pin's
+//! null-stream test at 210 and a stream read that fails — the pin's 209
+//! `.Result` would have thrown that one into the catch at 290.
+//!
+//! The other two are not written here, and neither is a truncation of them:
+//!
+//! * **292**, `LogError("[LOADIMAGEURLMODULE]: unexpected exception {0}")`, has
+//!   no analogue. It catches what the outer `try` at 202 lets past the inner one
+//!   at 212, and every one of those is a structured error in Ferroan rather than
+//!   a throw: the task's completion at 204 is [`Failure::NoResponse`], the
+//!   status at 207 is [`Failure::NotSuccess`], and the stream read is
+//!   [`Failure::NoData`]. There is no uncaught exception left to report.
+//! * **295**, `LogDebug("[LOADIMAGEURLMODULE]: Returning {0} bytes of image data
+//!   for request {1}")`, carries `state.RequestID` — the `UUID`
+//!   `AsyncConvertUrl` (85–88) was handed and `RequestState` (306–318) stores.
+//!   This crate holds no UUID type and the id belongs to the caller that owns
+//!   the updater, so writing the line here would mean writing it without the one
+//!   field that makes it useful. The caller writes it; [`Outcome`] hands it
+//!   everything the line needs besides the id, the length and the failure.
 
 use std::io::Read;
 
@@ -106,9 +130,10 @@ const ROUTE: &str = "load-image-url";
 /// Why the fetch answered nothing, and the pin line that produced it.
 ///
 /// Every variant answers the same [`Fetched`]: empty data and a zero size. The
-/// difference is the log line the pin writes beside it and the reason a test
-/// reads back. The caller's behaviour is identical whatever the variant,
-/// because 298–301 calls `ReturnData` on every arm.
+/// caller's behaviour is identical whatever the variant, because 298–301 calls
+/// `ReturnData` on every arm, and the difference between them is the log line
+/// the pin writes beside it — which two of these write none, and one of those
+/// two is Ferroan's own bound — and the reason a test reads back.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
     /// 204: `task.IsCompletedSuccessfully` was false — a transport error, a
@@ -121,12 +146,15 @@ pub enum Failure {
     #[error("the response was not a success status")]
     NotSuccess,
     /// 210 and 284: the response carried no content stream, which the pin logs
-    /// as `[LOADIMAGEURLMODULE] No data returned`.
+    /// as `[LOADIMAGEURLMODULE] No data returned`. Ferroan's arm covers that
+    /// test and a stream read that fails, the latter being what the pin's 209
+    /// `.Result` throws into the catch at 290.
     #[error("the response carried no data")]
     NoData,
     /// 215: `SKImage.FromEncodedData` answered null, a body that is not one of
     /// the formats Skia decodes. 215's `if (image != null)` simply does not
-    /// run, so the pin logs nothing on this arm.
+    /// run, so the pin writes no line of its own here; 295's still runs, and
+    /// that line is the caller's (see the module document).
     #[error("the fetched bytes are not an image")]
     NotAnImage,
     /// 277–280: the conversion threw, which the pin logs as
@@ -137,14 +165,10 @@ pub enum Failure {
     Conversion,
     /// Ferroan's bound on the body length, reported under
     /// `modules.url-image-fetched-bytes`. The pin has no bound here and decodes
-    /// whatever the URL answered.
+    /// whatever the URL answered, so this variant has no log line of the pin's
+    /// and no counterpart in it.
     #[error("the fetched image is {observed} bytes, past the {configured} byte limit")]
     BodyTooLong { configured: usize, observed: usize },
-    /// Ferroan's bound on the URL length, reported under
-    /// `modules.image-url-bytes`, the id the other script-supplied URLs in this
-    /// repository carry. The pin builds a `Uri` over any length (171).
-    #[error("the image URL is {observed} bytes, past the {configured} byte limit")]
-    UrlTooLong { configured: usize, observed: usize },
 }
 
 /// What `HttpRequestReturn` hands `ReturnData` at 298–301: the stored bytes and
@@ -194,7 +218,7 @@ pub enum Outcome {
 /// The proxy `[Startup] HttpProxy` names, with its exceptions (109–122).
 ///
 /// Carried and never applied, as the pin's `m_proxy` is. See the module
-/// document and [TB396](../../../docs/tranquillity-bugs/tb398-load-image-url-proxy-never-applied.md).
+/// document and [TB398](../../../docs/tranquillity-bugs/tb398-load-image-url-proxy-never-applied.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proxy {
     /// `proxyurl` (109).
@@ -284,6 +308,10 @@ where
         .read_to_end(&mut bytes)
         .is_err()
     {
+        // 284. The pin warns here when `content` at 210 was null; a stream that
+        // fails partway is the same arm in Ferroan, the pin's 209 `.Result`
+        // having thrown into the catch at 290.
+        log::warn!("[LOADIMAGEURLMODULE] No data returned");
         return Outcome::Returned(Fetched {
             data: Vec::new(),
             width: 0,
@@ -329,7 +357,8 @@ pub fn from_body(bytes: &[u8]) -> Fetched {
         // caught throw as far as the pin is concerned, and the bound inside
         // `decode` has already reported its own id.
         Err(ImageError::NotAnImage) => {
-            log::debug!("[LOADIMAGEURLMODULE]: Returning 0 bytes of image data");
+            // No line of the pin's is written here: 215's `if (image != null)`
+            // simply does not run, and 295's belongs to the caller.
             return Fetched {
                 data: Vec::new(),
                 width: 0,
@@ -381,19 +410,15 @@ fn stored(decoded: &Decoded) -> Fetched {
         decoded.data().to_vec()
     };
     match encode_jpeg(&pixels, width, height) {
-        Ok(data) => {
-            // 295-296: the pin logs the length it is about to return.
-            log::debug!(
-                "[LOADIMAGEURLMODULE]: Returning {0} bytes of image data",
-                data.len()
-            );
-            Fetched {
-                data,
-                width,
-                height,
-                failure: None,
-            }
-        }
+        Ok(data) => Fetched {
+            // 295-296's line is the caller's: it carries `state.RequestID`,
+            // which this crate does not hold. `data.len()` and `failure` are
+            // the two fields it needs besides the id.
+            data,
+            width,
+            height,
+            failure: None,
+        },
         Err(_) => {
             log::error!(
                 "[LOADIMAGEURLMODULE]: Image Conversion Failed.  Empty byte data returned!"
