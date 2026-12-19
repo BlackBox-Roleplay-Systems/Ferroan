@@ -20,7 +20,10 @@
 //! side's own expiration arithmetic compared, the normalization
 //! [`crate::asset_oracle`]'s `compare_captures` applies to the
 //! service-verify recording, applied here to the live pair. A wrong duration
-//! rule still fails: the arithmetic is the rule's observable.
+//! rule still fails: the arithmetic is the rule's observable. The content
+//! types are compared as [`content_type_header`] renders them: the recording
+//! captured the pin's header through `HttpClient`'s re-rendering, and the
+//! pin's raw default differs from that spelling by one space.
 //!
 //! The seed is what keeps the comparison from being vacuous: one master store
 //! carries an AgentB pick and classified and a B-to-A note written through
@@ -675,6 +678,36 @@ fn dump_profiles(dll: &Path, database: &Path) -> Result<serde_json::Value, Strin
 // The comparisons, pure enough to test on any host.
 // ---------------------------------------------------------------------------
 
+/// The raw `Content-Type` header as the recording's pipeline rendered it.
+/// `HttpClient`'s `MediaTypeHeaderValue.ToString()` re-renders the media type
+/// and its parameters joined with `"; "`, and the oracle recorded that form
+/// (`ServiceCases.cs` 229) — while the pin's raw default for the JSON-RPC
+/// replies is `text/html;charset=UTF-8` without the space
+/// (`OSHttpResponse.cs` 10), and the Rust wire layer answers the recorded
+/// spelling (`profiles/wire/rpc.rs`'s `REPLY_CONTENT_TYPE`). The comparison
+/// therefore normalizes both sides' raw headers into the recorded spelling
+/// before comparing them, which is what demands the same content type the
+/// recording demands. The re-render splits on `;`, trims and drops empty
+/// parts; none of the headers these two servers answer carries a quoted
+/// parameter value, so the simple split is the whole normalization.
+#[cfg(any(target_os = "linux", test))]
+fn content_type_header(raw: &str) -> String {
+    let mut parts: Vec<&str> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let Some(head) = parts.first() else {
+        return String::new();
+    };
+    let mut rendered = (*head).to_string();
+    for part in parts.drain(1..) {
+        rendered.push_str("; ");
+        rendered.push_str(part);
+    }
+    rendered
+}
+
 /// The two stamp numbers a reply carries, `CreationDate` then
 /// `ExpirationDate`, both present or both absent. The oracle's own extraction
 /// (`ServiceCases.cs` 248-257) reads the same two keys the same way, and the
@@ -725,8 +758,9 @@ fn mask_stamps(text: &str) -> String {
 }
 
 /// The 61 answers of the two sides against each other: the same status, the
-/// same content type, and the same body beyond the two stamp numbers, whose
-/// arithmetic — the duration rule the store applies — must agree.
+/// same content type as [`content_type_header`] renders it — the spelling the
+/// recording's pipeline captured — and the same body beyond the two stamp
+/// numbers, whose arithmetic, the duration rule the store applies, must agree.
 #[cfg(any(target_os = "linux", test))]
 fn compare_replies(
     forms: &[Form],
@@ -752,7 +786,9 @@ fn compare_replies(
                 left.status, right.status
             ));
         }
-        if left.content_type != right.content_type {
+        let left_type = content_type_header(&left.content_type);
+        let right_type = content_type_header(&right.content_type);
+        if left_type != right_type {
             return Err(format!(
                 "{context}: content type differs, csharp {:?} ferroan {:?}",
                 left.content_type, right.content_type
@@ -958,6 +994,26 @@ mod tests {
     }
 
     #[test]
+    fn the_content_type_normalization_renders_the_recorded_spelling() {
+        // The pin's raw default and the recorded spelling normalize alike.
+        assert_eq!(
+            content_type_header("text/html;charset=UTF-8"),
+            "text/html; charset=UTF-8"
+        );
+        assert_eq!(
+            content_type_header("text/html; charset=UTF-8"),
+            "text/html; charset=UTF-8"
+        );
+        // A genuinely different type stays different.
+        assert_ne!(
+            content_type_header("text/html;charset=UTF-8"),
+            content_type_header("text/plain;charset=UTF-8")
+        );
+        // The empty header stays empty.
+        assert_eq!(content_type_header(""), "");
+    }
+
+    #[test]
     fn the_mask_hides_only_the_two_stamp_numbers() {
         let body = r#"{"CreationDate":1796779901,"Name":"A shop","ExpirationDate":1828315901}"#;
         assert_eq!(
@@ -1056,6 +1112,16 @@ mod tests {
                 &[exchange(404, "text/plain", r#"{"a":1}"#)]
             )
             .is_err()
+        );
+        // The spacing the HttpClient rendering introduced is not a difference:
+        // the pin's raw default and the recorded spelling normalize alike.
+        assert!(
+            compare_replies(
+                &forms,
+                &[exchange(200, "text/html;charset=UTF-8", "{}")],
+                &[exchange(200, "text/html; charset=UTF-8", "{}")]
+            )
+            .is_ok()
         );
         // A different record count.
         assert!(compare_replies(&forms, &[exchange(200, "text/html", "{}")], &[]).is_err());
