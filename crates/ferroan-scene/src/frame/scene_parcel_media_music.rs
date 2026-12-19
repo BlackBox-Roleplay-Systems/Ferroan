@@ -201,8 +201,13 @@ impl Scene {
     }
 
     /// `HasGroupPower(UUID group, UUID user, ulong powers)` (11167-11172): no
-    /// membership answers false, a membership with power 0 asked for is enough,
-    /// and otherwise any requested bit held is.
+    /// membership answers false, a request whose `powers` is 0 is answered by
+    /// any membership at all, and otherwise any requested bit held is. The
+    /// middle arm's power is not a parameter here — both call sites ask for
+    /// [`PARCEL_MEDIA_POWER`], which is the row's one power and never 0 — so
+    /// the comparison is carried as the shape of the port reads and the
+    /// compiler folds it away, the same decision `parcel_has_powers`'s doc
+    /// records for the pin's 11159-11161 arm.
     fn parcel_has_group_power(&self, group: Uuid, user: Uuid) -> bool {
         let groups = self.login_groups(user);
         let Some(held) = groups.get(&group).copied() else {
