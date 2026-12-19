@@ -442,8 +442,10 @@ static class Program
             Member: true,
             Powers: 536870912,
             Updates: [new(8, "t1", [new("agentD", 0, 8)])]),
-        // The block bit asks LandManageBanned, which this member does not
-        // hold: refused (716-717), and the seeded access row stands.
+        // The allow bit asks LandManageAllowed, which this member — holding
+        // the block power only — does not: refused (716-717), the seeded
+        // access row stands and the parcel is never updated (no
+        // LandObjectUpdated event, 723).
         new("experience-allow-member-block-power",
             SeedFlags: BaseFlags,
             Seed: [new("agentA", 0, 1)],
@@ -454,8 +456,8 @@ static class Program
             Member: true,
             Powers: 1073741824,
             Updates: [new(8, "t1", [new("agentD", 0, 8)])]),
-        // The mirror: a member holding LandManageBanned only is refused the
-        // allow bit and stores the block entry under 0x10.
+        // The mirror: a member holding LandManageBanned only stores the block
+        // entry under 0x10, and the parcel's flags stand.
         new("experience-block-member-banned-power",
             SeedFlags: BaseFlags,
             GroupOwned: true,
@@ -465,6 +467,9 @@ static class Program
             Member: true,
             Powers: 1073741824,
             Updates: [new(0x10, "t1", [new("agentE", 0, 0x10)])]),
+        // The mirror's refusal: the block bit asked by a member holding
+        // LandManageAllowed only. It lacks the power the bit asks (710-711),
+        // so 716-717 refuses and the seeded access row stands.
         new("experience-block-member-allowed-power",
             SeedFlags: BaseFlags,
             Seed: [new("agentA", 0, 1)],
@@ -517,9 +522,10 @@ static class Program
             Member: true,
             Powers: 536870912 | 1073741824,
             Updates: [new(0x18, "t1", [new("agentD", 0, 0x18)])]),
-        // The lone zero agent on flag 8 (1141-1151): the experience rows go
-        // and the access and ban rows and both Use bits stand — no Use bit
-        // belongs to 8.
+        // The lone zero agent on flag 8 (1141-1151): the flag-8 row goes and
+        // the 0x10 row stands beside the access and ban rows, with both Use
+        // bits the seed carried — 1145-1148 test only the access and ban
+        // bits, so a flag-8 clear moves neither.
         new("clear-all-experience",
             SeedFlags: BaseFlags | 512 | 1024,
             Seed:
@@ -531,9 +537,10 @@ static class Program
             ],
             Updates: [new(8, "t1", [new("zero", 0, 8)])]),
         // The first packet of a flag-8 transaction clears the rows whose
-        // stored flags touch 8 (1132-1139) and keeps the rest: the access
-        // row, the block row, and the mixed-word row stored under 9 — 9 & 8
-        // is 8, so the mask test takes it and an equality test would not.
+        // stored flags touch 8 (1132-1139) — the flag-8 row and the mixed
+        // word stored under 9 both go, 9 & 8 being 8, where an equality clear
+        // would have left the mixed word — keeps the access row and the block
+        // row, and appends the packet's two entries under 8.
         new("experience-transaction-clear-masks",
             SeedFlags: BaseFlags,
             Seed:
