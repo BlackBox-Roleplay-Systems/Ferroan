@@ -50,17 +50,20 @@
 //!
 //! # What this module carries
 //!
-//! The listener's own auth and the bodies of `admin_alert_user`,
+//! The listener's own auth and the bodies of six methods.
+//! `admin_create_region` is P5.75's (Q689), ported in
+//! [`crate::create_region`], and the listener runs it when a
+//! [`crate::create_region::CreateContext`] is attached; `admin_alert_user`,
 //! `admin_broadcast`, `admin_dialog`, `admin_get_opensim_version` and
-//! `admin_get_agent_count` (Q691, `RemoteAdminPlugin.cs` 401–481 and
-//! 2365–2400). Every other name in [`METHOD_NAMES`] belongs to a later row:
-//! P5.75 creates a region, P5.76 lists agents and teleports, P5.76a manages
-//! users, P5.76b resets land, P5.77 loads and saves an OAR, P5.77b reads the
-//! access list and runs a console command, and P5.77a does the XML and the
-//! heightmap. A registered name whose body has not landed answers what the pin
-//! answers when a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so
-//! `success` false and a message. The message is Ferroan's own and is recorded
-//! in [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
+//! `admin_get_agent_count` are P5.75b's (Q691, `RemoteAdminPlugin.cs`
+//! 401–481 and 2365–2400). Every other name in [`METHOD_NAMES`] belongs to a
+//! later row: P5.76 lists agents and teleports, P5.76a manages users, P5.76b
+//! resets land, P5.77 loads and saves an OAR, P5.77b reads the access list and
+//! runs a console command, and P5.77a does the XML and the heightmap. A
+//! registered name whose body has not landed answers what the pin answers when
+//! a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
+//! false and a message. The message is Ferroan's own and is recorded in
+//! [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
 //! pin's. [docs/found/Q691.md](../../../docs/found/Q691.md) records the
 //! version text Ferroan answers and the readings the five bodies made.
 //!
@@ -174,6 +177,10 @@ pub const SERVER_ERROR_METHOD: i32 = -32601;
 /// The method `RemoteAdminPlugin.cs` 176–177 adds only when `enabled_methods`
 /// is not empty, and P5.77b gives its body.
 pub const CONSOLE_COMMAND_METHOD: &str = "admin_console_command";
+
+/// The method `XmlRpcCreateRegionMethod` (696) answers, whose body P5.75 (Q689)
+/// ports in [`crate::create_region`].
+pub const CREATE_REGION_METHOD: &str = "admin_create_region";
 
 /// The names `RemoteAdminPlugin.Initialise` puts in its `availableMethods`
 /// table, in the order it adds them (124–167), before the conditional
@@ -299,6 +306,10 @@ pub struct RemoteAdmin {
     allowed: HashSet<String>,
     /// The names `AddXmlRPCHandler` registered (185, 192).
     registered: HashSet<String>,
+    /// What `admin_create_region` runs on (P5.75, Q689): the registry, the
+    /// estate store and the regions directory. `None` leaves the method on the
+    /// not-implemented answer above, which is what this module's own tests run.
+    create_context: Option<Arc<crate::create_region::CreateContext>>,
     /// The region the P5.75b bodies read (Q691). `None` on a listener built
     /// without one — a test, or a region whose scene has not loaded — which is
     /// the pin's "no scene matches" case: the root lookup finds nobody, the
@@ -323,8 +334,20 @@ impl RemoteAdmin {
             password: settings.access_password.clone(),
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
+            create_context: None,
             region: None,
         })
+    }
+
+    /// Attach what [`CREATE_REGION_METHOD`] runs on (P5.75, Q689). The listener
+    /// `main.rs` builds for a bound admin always carries one; without it the
+    /// method keeps the not-implemented answer.
+    pub fn with_create_context(
+        mut self,
+        context: Option<Arc<crate::create_region::CreateContext>>,
+    ) -> Self {
+        self.create_context = context;
+        self
     }
 
     /// Attach the region the P5.75b method bodies read (Q691, P5.75b). The
@@ -338,7 +361,6 @@ impl RemoteAdmin {
         self.region = Some(region);
         self
     }
-
     /// What the configuration decides about the listener.
     ///
     /// A [`BindPolicy::Listen`] whose `address` is `None` binds where
@@ -496,10 +518,15 @@ impl RemoteAdmin {
 
     /// `InvokeXmlRpcMethod` (215–242): the password and address checks, then
     /// the method body, with every failure answered as the pin answers it.
+    ///
+    /// The catch at 232–239 is one shape for every throw: log the name and the
+    /// message, then answer `success` false with the message. The pin's log
+    /// line also carries the stack trace (its `{2}` argument); this records the
+    /// message alone, as Q688 recorded it.
     async fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
         let mut data: Vec<(String, Value)> = Vec::new();
         let outcome = match self.check(request, caller, &mut data) {
-            Ok(()) => self.body(name, request_members(request)).await,
+            Ok(members) => self.body(name, members).await,
             Err(message) => Err(Throw::from(message)),
         };
         match outcome {
@@ -539,6 +566,28 @@ impl RemoteAdmin {
         match name {
             ADMIN_ALERT_USER => self.alert_user(members).await,
             ADMIN_BROADCAST => self.broadcast(members).await,
+            // P5.75's (Q689) body, ported in `crate::create_region`. Its
+            // parameter checks push `accepted` false before they throw, and
+            // those members ride the Throw into the reply the way the
+            // P5.75b bodies' own pre-throw members do.
+            CREATE_REGION_METHOD => match &self.create_context {
+                Some(context) => {
+                    let mut thrown = Vec::new();
+                    let rows =
+                        crate::create_region::admin_create_region(context, members, &mut thrown)
+                            .await;
+                    match rows {
+                        Ok(rows) => Ok(rows),
+                        Err(message) => Err(Throw {
+                            members: thrown,
+                            message,
+                        }),
+                    }
+                }
+                None => Err(Throw::new(format!(
+                    "method {name} is not implemented in this build"
+                ))),
+            },
             ADMIN_DIALOG => self.dialog(members).await,
             ADMIN_GET_OPENSIM_VERSION => self.version().await,
             ADMIN_GET_AGENT_COUNT => self.agent_count(members).await,
@@ -548,18 +597,21 @@ impl RemoteAdmin {
         }
     }
 
-    /// The two checks and the body call, in the pin's order.
-    fn check(
+    /// The checks the pin runs before the body, in its order, answering the
+    /// request struct the body reads (224).
+    fn check<'a>(
         &self,
-        request: &MethodCall,
+        request: &'a MethodCall,
         caller: IpAddr,
         data: &mut Vec<(String, Value)>,
-    ) -> Result<(), String> {
+    ) -> Result<&'a [(String, Value)], String> {
         // 224: the first parameter must be the request struct. A parameter that
         // is missing or of another type throws here, before any check runs, and
-        // the reply then carries only `success` and `error`.
-        let endpoint = Value::Endpoint;
-        let first = request.params.first().unwrap_or(&endpoint);
+        // the reply then carries only `success` and `error`. The no-parameters
+        // case reads the appended `IPEndPoint`, which a `const` holds so the
+        // borrow outlives the call whatever the parameters hold.
+        const ENDPOINT: Value = Value::Endpoint;
+        let first = request.params.first().unwrap_or(&ENDPOINT);
         let members = match first {
             Value::Struct(members) => members,
             Value::Nil => {
@@ -624,7 +676,7 @@ impl RemoteAdmin {
             data.push(("accepted".to_owned(), Value::Boolean(false)));
             return Err("wrong password".to_owned());
         }
-        Ok(())
+        Ok(members)
     }
 
     /// `XmlRpcAlertUserMethod` (401–432), registered as [`ADMIN_ALERT_USER`]:
@@ -1383,8 +1435,9 @@ const REMOTE_ADMIN_BASE64: base64::engine::general_purpose::GeneralPurpose =
 
 impl Value {
     /// The .NET type name the pinned deserializer boxes this value as, which is
-    /// what its cast exception names.
-    fn clr_type(&self) -> &'static str {
+    /// what its cast exception names. The create body ([`crate::create_region`])
+    /// names the same types in its recorded cast faults.
+    pub(crate) fn clr_type(&self) -> &'static str {
         match self {
             Self::String(_) => "System.String",
             Self::Integer(_) => "System.Int32",
@@ -1705,18 +1758,6 @@ impl Throw {
 impl From<String> for Throw {
     fn from(message: String) -> Self {
         Self::new(message)
-    }
-}
-
-/// The request struct a passed check admitted, for the body to read.
-///
-/// [`RemoteAdmin::check`] has already answered 224's cast, so `Params[0]` is a
-/// struct here; the empty slice is the internal invariant's answer and no
-/// outside request reaches it.
-fn request_members(request: &MethodCall) -> &[(String, Value)] {
-    match request.params.first() {
-        Some(Value::Struct(members)) => members,
-        _ => &[],
     }
 }
 
@@ -2101,6 +2142,10 @@ mod p575b_rules {
             access_password: "s3cret-pass".to_owned(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         })
         .expect("a listener")
     }
