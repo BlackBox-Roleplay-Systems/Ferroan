@@ -630,6 +630,70 @@ mod tests {
         assert_eq!(outcome.removed, vec![1, 2], "in first-appearance order");
     }
 
+    /// The fixture's 2x2 block, `the_axis_order_shows_in_the_two_by_two_block`:
+    /// the layout where the pin's x-outer walk and a transposed y-outer one
+    /// first-sample the parcels differently. Every other case lays its parcels
+    /// out as full-height bands, where both orders sample alike, so this is
+    /// the case that tells them apart: x outer walks the west column (c1 then
+    /// c3) before the east column (c2 then c4), so the slaves join as c3, c2,
+    /// c4, while a y-outer walk takes c2, c3, c4. The dwell sum at 915 makes
+    /// the orders visible in bits — the master carries 2^24 (ulp 2.0) and the
+    /// slaves 2.0, 1.0 and 4.0, where the pin's order stores 16777224 and the
+    /// transposed one 16777222 — and the equal quadrants tie the master's
+    /// selection: the first sample, the southwest quadrant, is the master
+    /// under either order.
+    #[test]
+    fn the_two_axis_orders_show_in_the_block() {
+        let map = rect_map(&[
+            Rect {
+                dwell: 16777216.0,
+                ..rect(0, 0, 128, 128, OWNER)
+            },
+            Rect {
+                dwell: 1.0,
+                ..rect(128, 0, 256, 128, OWNER)
+            },
+            Rect {
+                dwell: 2.0,
+                ..rect(0, 128, 128, 256, OWNER)
+            },
+            Rect {
+                dwell: 4.0,
+                ..rect(128, 128, 256, 256, OWNER)
+            },
+        ]);
+        // The two orders' sums, computed the way the store sums them: the
+        // master first, then the slaves in first-appearance order. The guard
+        // is the test's own proof that its values discriminate the axis
+        // order, and the figure is the one the fixture records.
+        let pin_order = {
+            let mut sum = 16777216.0f32;
+            sum += 2.0;
+            sum += 1.0;
+            sum += 4.0;
+            sum
+        };
+        let transposed = {
+            let mut sum = 16777216.0f32;
+            sum += 1.0;
+            sum += 2.0;
+            sum += 4.0;
+            sum
+        };
+        assert_ne!(
+            pin_order, transposed,
+            "the block's values discriminate the axis order"
+        );
+        assert_eq!(pin_order, 16777224.0, "the figure the fixture records");
+        let outcome = join(&map, &open(OWNER), (0, 0, 256, 256)).expect("they join");
+        // The tie on area keeps the first sample: the southwest quadrant.
+        assert_eq!(outcome.master.local_id, 1);
+        assert_eq!(outcome.master.dwell, pin_order);
+        // The x-outer slave list: the west column's c3 before the east
+        // column's c2. A y-outer walk removes 2 before 3.
+        assert_eq!(outcome.removed, vec![3, 2, 4]);
+    }
+
     /// 1349-1350 and 1384-1389: the two gates. With `AllowLandJoinDivide` off
     /// only an estate manager or an administrator passes the first; TB233
     /// drops `allowManager` at PermissionsModule.cs 1410, so the second gate
