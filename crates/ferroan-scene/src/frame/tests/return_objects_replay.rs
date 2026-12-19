@@ -510,8 +510,7 @@ const RETURN_ATTACHMENT_RIG: ReturnRig = ReturnRig {
 /// them: the five rigs the row asks for, `scope` four times, `grant` three,
 /// `exempt` once, `mix` twice and `attach` once.
 const RETURN_SECTIONS: [&str; 11] = [
-    "scope", "scope", "scope", "scope", "grant", "grant", "grant", "exempt", "mix", "mix",
-    "attach",
+    "scope", "scope", "scope", "scope", "grant", "grant", "grant", "exempt", "mix", "mix", "attach",
 ];
 
 /// How many of the engine's own error shouts each block's run carries. The
@@ -655,8 +654,9 @@ fn return_recording() -> ReturnRecording {
             }
             Some("box") => {
                 let name = words.next().expect("a box line names its box");
-                let state =
-                    words.next().expect("a box line carries neither gone nor here");
+                let state = words
+                    .next()
+                    .expect("a box line carries neither gone nor here");
                 assert!(words.next().is_none(), "a box line has extra words");
                 let gone = match state {
                     "gone" => true,
@@ -705,10 +705,7 @@ fn return_recording() -> ReturnRecording {
         let source = rig
             .source
             .unwrap_or_else(|| panic!("the rig table describes no script for {where_}"));
-        assert!(
-            !block.script.is_empty(),
-            "{where_} records no script hash"
-        );
+        assert!(!block.script.is_empty(), "{where_} records no script hash");
         assert_eq!(
             block.script,
             return_sha256(source.as_bytes()),
@@ -724,8 +721,10 @@ fn return_recording() -> ReturnRecording {
                 continue;
             }
             let key = Uuid::parse_str(quoted).unwrap_or_else(|error| {
-                panic!("{where_} quotes {quoted:?}, which is neither a pinned key nor the \
-                        malformed literal: {error}")
+                panic!(
+                    "{where_} quotes {quoted:?}, which is neither a pinned key nor the \
+                        malformed literal: {error}"
+                )
             });
             assert!(
                 RETURN_KEYS
@@ -734,15 +733,8 @@ fn return_recording() -> ReturnRecording {
                 "{where_} names the key {key}, which the pinned table does not hold"
             );
         }
-        assert_eq!(
-            block.queue,
-            Some(0),
-            "{where_} left events in the queue"
-        );
-        assert!(
-            !block.boxes.is_empty(),
-            "{where_} recorded no box line"
-        );
+        assert_eq!(block.queue, Some(0), "{where_} left events in the queue");
+        assert!(!block.boxes.is_empty(), "{where_} recorded no box line");
         let mut sorted = block.boxes.clone();
         sorted.sort_by(|left, right| left.0.cmp(&right.0));
         assert_eq!(
@@ -770,13 +762,15 @@ fn return_recording() -> ReturnRecording {
         block.case_offset = offset;
         for (position, say) in block.says.iter().enumerate() {
             let (name, expr) = &cases[offset + position];
-            let message = String::from_utf8(say.clone())
-                .unwrap_or_else(|error| panic!("the case {name} said bytes that are not text: {error}"));
-            let (said, answer) = message
-                .split_once('=')
-                .unwrap_or_else(|| panic!("the case {name} said {message:?}, which is not name=answer"));
+            let message = String::from_utf8(say.clone()).unwrap_or_else(|error| {
+                panic!("the case {name} said bytes that are not text: {error}")
+            });
+            let (said, answer) = message.split_once('=').unwrap_or_else(|| {
+                panic!("the case {name} said {message:?}, which is not name=answer")
+            });
             assert_eq!(
-                said, name,
+                said,
+                name,
                 "the case at offset {} is {name} ({expr}), and the block said {message:?}",
                 offset + position
             );
@@ -831,7 +825,10 @@ fn return_parcels(rig: &ReturnRig) -> crate::parcels::ParcelMap {
             min_x: 0,
             max_x: RETURN_WEST_BOUND,
             owner: Uuid::from_u128(KEY_SCRIPT_OWNER),
-            group: rig.west_group.map(Uuid::from_u128).unwrap_or_else(Uuid::nil),
+            group: rig
+                .west_group
+                .map(Uuid::from_u128)
+                .unwrap_or_else(Uuid::nil),
             flags: RETURN_PARCEL_FLAGS,
             name: "return-west".to_owned(),
         },
@@ -876,7 +873,12 @@ fn return_part(uuid: u128, owner: u128, name: &str, at: [f32; 3]) -> ObjectPart 
 /// `CheckReturnPermission` reads (`LSLSystemAPI.cs` 14614) — seeded, not asked
 /// for, because the replay has no viewer to answer a permission question.
 fn return_host_part(rig: &ReturnRig) -> ObjectPart {
-    let mut part = return_part(KEY_HOST_PART, KEY_SCRIPT_OWNER, "return-host", RETURN_AT_HOST);
+    let mut part = return_part(
+        KEY_HOST_PART,
+        KEY_SCRIPT_OWNER,
+        "return-host",
+        RETURN_AT_HOST,
+    );
     let mut row = crate::xml::blank_item(1);
     row.item_id = Uuid::from_u128(RETURN_ITEM);
     // A stored script row carries both type columns at 10, as the pin's own rigs
@@ -897,7 +899,12 @@ fn return_host_part(rig: &ReturnRig) -> ObjectPart {
 /// by its root's: the parts in link order, root first, as the set links them
 /// before the group enters the scene, and at the middle strip's position.
 fn return_linkset() -> ObjectGroup {
-    let mut root = return_part(KEY_LINK_ROOT, KEY_TARGET, LINKSET_BOX_NAME, RETURN_AT_MIDDLE);
+    let mut root = return_part(
+        KEY_LINK_ROOT,
+        KEY_TARGET,
+        LINKSET_BOX_NAME,
+        RETURN_AT_MIDDLE,
+    );
     root.link_num = 1;
     let mut child = return_part(KEY_LINK_CHILD, KEY_TARGET, "link-boxPart2", [0.0; 3]);
     child.link_num = 2;
@@ -948,10 +955,11 @@ fn return_frame(rig: &ReturnRig) -> TerrainFrame {
         // `set_estate` replaces the manager list, so the owner goes first and
         // the delta second, as the pin's `EstateOwner =` then
         // `AddEstateManager` run.
-        frame
-            .parcels()
-            .expect("the rig's land")
-            .set_estate(Some(Uuid::from_u128(owner)), Vec::new(), false);
+        frame.parcels().expect("the rig's land").set_estate(
+            Some(Uuid::from_u128(owner)),
+            Vec::new(),
+            false,
+        );
         assert!(
             frame
                 .parcels()
@@ -986,11 +994,7 @@ fn return_frame(rig: &ReturnRig) -> TerrainFrame {
         // is involved: the pin's wearer lookup is not one the return body makes.
         frame.objects.set_attachment(local, 4);
         assert!(
-            frame
-                .objects
-                .describe(local)
-                .expect("facts")
-                .attachment,
+            frame.objects.describe(local).expect("facts").attachment,
             "the attachment mark did not land on {}",
             box_.name
         );
@@ -1026,7 +1030,9 @@ fn return_engine_source(source: &str) -> String {
 }
 
 fn return_start(frame: &TerrainFrame, rig: &ReturnRig) -> (RegionScriptOutcome, Vec<HostSay>) {
-    let source = rig.source.expect("a block the rig table describes no script for");
+    let source = rig
+        .source
+        .expect("a block the rig table describes no script for");
     let engine_source = return_engine_source(source);
     let (tx, rx) = mpsc::channel();
     let sink: RegionSink = Box::new(move |note| {
@@ -1075,7 +1081,8 @@ fn return_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     frame
         .request(Request::ScriptScene { call, reply: tx })
         .expect("the frame is running");
-    rx.recv_timeout(RETURN_WAIT).expect("the frame did not answer")
+    rx.recv_timeout(RETURN_WAIT)
+        .expect("the frame did not answer")
 }
 
 /// The says split the way the set's `WriteReturnSaid` splits them: the script's
@@ -1130,7 +1137,8 @@ fn return_assert_says(
             "{what}: the case {name} did not say on channel 0"
         );
         assert_eq!(
-            &say.message, want,
+            &say.message,
+            want,
             "{what}: case {name}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.message),
             String::from_utf8_lossy(want)
@@ -1172,7 +1180,12 @@ fn return_seeded(rig: &ReturnRig, frame: &TerrainFrame) -> Vec<SeededBox> {
 /// The block's `box` lines against the frame's own read-back: `gone` is a uuid
 /// the frame no longer resolves *and* a local id it no longer describes, `here`
 /// is both halves still answering.
-fn return_assert_boxes(what: &str, frame: &TerrainFrame, seeded: &[SeededBox], recorded: &[(String, bool)]) {
+fn return_assert_boxes(
+    what: &str,
+    frame: &TerrainFrame,
+    seeded: &[SeededBox],
+    recorded: &[(String, bool)],
+) {
     assert_eq!(
         seeded.len(),
         recorded.len(),
@@ -1230,10 +1243,7 @@ fn return_run_block(index: usize) {
             ran_state_entry,
             ..
         } => {
-            assert!(
-                !says_truncated,
-                "{what}: the start's says were truncated"
-            );
+            assert!(!says_truncated, "{what}: the start's says were truncated");
             assert!(
                 *finished,
                 "{what}: the start did not run to its end: {outcome:?}"
