@@ -274,6 +274,22 @@ impl Heightmap {
         }
     }
 
+    /// `ITerrainModule.TaintTerrain`'s half (`TerrainModule.cs` 584-594,
+    /// Q519): every 16 m patch marked tainted, so the frame's next terrain
+    /// check sends the whole map to every open viewer — the `LayerData`
+    /// `osTerrainFlush`'s live clause names. The pin sets the per-client
+    /// patch-update flags; Ferroan's viewer-visible taint is the map's own
+    /// bits, which `terrain_check` walks. The save flag is left alone: the
+    /// pin's `TaintTerrain` does not set `m_tainted`, and
+    /// [`Self::check_terrain_updates`] raises it when the check walks these
+    /// bits — the save the pin's flush does not make is recorded in
+    /// docs/found/Q519.md.
+    pub(crate) fn taint_all_patches(&mut self) {
+        for patch in self.patch_tainted.iter_mut() {
+            *patch = true;
+        }
+    }
+
     /// `EventManager_TerrainCheckUpdatesAsync`'s taint walk (Q624): the
     /// pin's walk loops on `terrData.GetAndClearNextTaint(nextChanged)` until
     /// it answers -1 (`while((nextChanged = ...) >= 0)`), answering each
