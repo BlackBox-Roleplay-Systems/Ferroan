@@ -385,6 +385,7 @@ fn start(
             grid_uri: None,
             griduser_uri: None,
             agentprefs_uri: None,
+            profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
             metrics_port: None,

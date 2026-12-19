@@ -73,7 +73,10 @@ use super::value::{Osd, serialize_json_string};
 /// The content type `BaseHttpServer` matches exactly.
 const JSON_RPC_CONTENT_TYPE: &str = "application/json-rpc";
 
-/// The content type the pin leaves every reply at, recorded for each step.
+/// The content type the pin leaves every reply at, recorded for each step —
+/// the capture pipeline's `HttpClient` re-rendering of the pin's raw default,
+/// which differs from it by one space; the divergence and its reasons are
+/// recorded in D-Q34f-the-profiles-reply-keeps-the-recorded-content-type.
 const REPLY_CONTENT_TYPE: &str = "text/html; charset=UTF-8";
 
 /// `ErrorCode.InternalError`. Tranquillity numbers it `-32604`, not the
@@ -207,8 +210,10 @@ pub fn handler_error(response: &mut JsonRpcResponse, method: &str, message: &str
 
 /// The method names the connector registers: P1.11e's
 /// `JsonRpcProfileHandlers::into_registry` fills it with the eighteen names, and
-/// a section that is not enabled leaves it empty.
-#[derive(Default)]
+/// a section that is not enabled leaves it empty. The handlers are `Arc`s, so
+/// the registry is `Clone`: the process's pool table holds a clone of the
+/// connector to keep its pool alive while the router serves (Q34f).
+#[derive(Clone, Default)]
 pub struct JsonRpcRegistry {
     handlers: HashMap<String, JsonRpcHandler>,
 }

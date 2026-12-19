@@ -133,3 +133,21 @@ fn the_login_section_without_a_module_is_refused() {
         "the validation error main wrote: {stderr}"
     );
 }
+
+/// Q34f: `[UserProfilesService]` and `[GridInfoService]` both serve the root
+/// path. The pin's one server answers it by content type
+/// (`BaseHttpServer.cs` 659-680) and serves the two there together; this
+/// build's per-service routers cannot merge two root routes, so the start
+/// refuses the pair, naming it, before any bind or database open.
+#[test]
+fn the_profiles_and_grid_info_root_pair_is_refused() {
+    let (code, stderr) = refuse_with(
+        "[Network]\nport = 9003\n\n[UserProfilesService]\nEnabled = true\n\n\
+         [GridInfoService]\nlogin = http://127.0.0.1:9/\n",
+    );
+    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
+    assert!(
+        stderr.contains("UserProfilesService and GridInfoService both serve the root path"),
+        "the refusal main wrote: {stderr}"
+    );
+}

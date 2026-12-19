@@ -36,7 +36,7 @@ use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
     ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
-    OfflineImHttp, PresenceHttp,
+    OfflineImHttp, PresenceHttp, ProfilesHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -96,6 +96,7 @@ pub struct Pools {
     experience: Option<ExperienceHttp>,
     grid: Option<GridHttp>,
     groups: Option<GroupsHttp>,
+    profiles: Option<ProfilesHttp>,
 }
 
 impl Pools {
@@ -176,6 +177,11 @@ impl Pools {
 
     pub fn groups(mut self, http: GroupsHttp) -> Self {
         self.groups = Some(http);
+        self
+    }
+
+    pub fn profiles(mut self, http: ProfilesHttp) -> Self {
+        self.profiles = Some(http);
         self
     }
 }
@@ -283,6 +289,13 @@ impl RobustMeters {
             (
                 "groups",
                 self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
+            ),
+            (
+                "profiles",
+                self.pools
+                    .profiles
+                    .as_ref()
+                    .map(ProfilesHttp::pool_occupancy),
             ),
         ] {
             match http {

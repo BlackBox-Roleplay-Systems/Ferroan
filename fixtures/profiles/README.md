@@ -77,10 +77,17 @@ the same six, so the two records cannot drift. No step of this file carries a
 wall-clock stamp, so `cargo xtask profiles trust-verify` compares the replies as
 recorded and masks nothing.
 
-`service-mysql.json` and `service-postgres.json` do not exist yet. The
-`service-mysql` and `service-postgres` modes of the oracle write them, and the
-per-backend differences they would record are listed in
-[docs/found/Q34.md](../../docs/found/Q34.md).
+`service-mysql.json` and `service-postgres.json` are the same 61 steps
+recorded over the MySQL and PostgreSQL backends, by the `service-mysql` and
+`service-postgres` modes of the oracle (Q34f). Their replies differ from
+`service.json` where the backends do — the differences
+[docs/found/Q34.md](../../docs/found/Q34.md) lists — and each is re-recorded
+from the pin, replayed through the Rust service over the same dedicated
+database and compared with the wall-clock stamps normalised by
+`cargo xtask profiles service-verify mysql` and `... postgres` — the stamped
+arithmetic compared exactly on PostgreSQL and within the two runs' recorded
+write intervals on MySQL, whose upsert leaves `creationdate` at the row's first
+write.
 
 `conv.json` is a different kind of record: 65 strings and what .NET 10 makes of
 each, written by `ProfilesOracle.dll conv` at the same revision and checked in
