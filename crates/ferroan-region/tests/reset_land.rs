@@ -54,6 +54,10 @@ fn settings(password: &str) -> RemoteAdminSettings {
         access_password: password.to_owned(),
         access_ip_addresses: Vec::new(),
         enabled_methods: "all".to_owned(),
+        region_limit: None,
+        create_region_enable_voice: None,
+        create_region_public: None,
+        region_file_template: None,
     }
 }
 
