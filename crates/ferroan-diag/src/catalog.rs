@@ -717,6 +717,7 @@ pub const YENGINE_STATE_DETECTS: &str = "yengine.state-detects";
 pub const YENGINE_STATE_PARAMS: &str = "yengine.state-params";
 pub const YENGINE_STATE_PLUGINS: &str = "yengine.state-plugins";
 pub const YENGINE_STATE_VALUES: &str = "yengine.state-values";
+pub const YENGINE_STATE_LIST_DEPTH: &str = "yengine.state-list-depth";
 pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
