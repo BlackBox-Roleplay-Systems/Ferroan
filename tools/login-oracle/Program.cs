@@ -2566,6 +2566,40 @@ static class Program
                 json.WriteEndObject();
             }
             json.WriteEndArray();
+
+            // The writer table: the launch's bodies go through the package's
+            // own JSON serializer (WebUtil.cs 609/614), and its Real spelling
+            // is not AsString's — the fixed form carries a ".0" the bare text
+            // lacks, the exponent form is .NET's upper-case E, and the two
+            // special words answer "Infinity.0" and "NaN.0", which is not
+            // valid JSON on either side of the wire. Each row records the
+            // member text the serializer answers for the value, so the
+            // writer's port rests on this and not on a reading of .NET's
+            // formatter. The values are the reachable domain: the floats the
+            // launch widens at the OSD.FromReal call site, the boundaries the
+            // shortest-round-trip digits cross, and the three specials.
+            double[] written =
+            {
+                (double)0.3f, (double)0.8f, (double)0.55f, (double)1.85f,
+                5, -2.5, 1e16, 1e-4, (double)1e-4f, 9.999999999999999e-5,
+                1e17, (double)1e20f, -1e20, (double)float.MaxValue, (double)1e-5f,
+                1e39, double.PositiveInfinity, double.NegativeInfinity, double.NaN,
+            };
+            const string memberPrefix = "{\"InboundVersion\":";
+            json.WriteStartArray("json_writer");
+            foreach (var value in written)
+            {
+                var map = new OSDMap { ["InboundVersion"] = OSD.FromReal(value) };
+                var serialized = OSDParser.SerializeJsonString(map);
+                if (!serialized.StartsWith(memberPrefix, StringComparison.Ordinal)
+                    || !serialized.EndsWith("}", StringComparison.Ordinal))
+                    throw new InvalidOperationException("writer row shape: " + serialized);
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("text", serialized[memberPrefix.Length..^1]);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
             json.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
