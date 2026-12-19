@@ -35,7 +35,9 @@
 //   (StepInfo 28-41, StepBody 47-91, IStepForceProvider 104-107)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (AddForce 2185-2197, AddAngularForce 2199-2208, LimitTorque 1759-1775,
-//    CreateBodyInternal 569-640,
+//    CreateBodyInternal 569-640, IsPhysical 1168-1187 and RecreateBody
+//    1196-1221 — the toggle's route to that create, and the re-apply of 648
+//    Q164's review round adds to it,
 //    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf
 //    and LinksetMass 1320-1352, WakeBody 1370-1374, Friction, Restitution
 //    and SetContactMaterial 1382-1432, ScriptGravityFactor 1813-1820,
@@ -3132,16 +3134,20 @@ impl RegionScene {
     /// held pair is given to the new body after it, before any step consumes
     /// it. The release runs here and not inside [`Self::rebuild`] because that
     /// function holds `system_lock`, which is not reentrant, while the release
-    /// applies through [`Self::apply_force`], which takes it.
+    /// applies through [`Self::apply_force`], which takes it; the create's two
+    /// re-applies run between them for the same reason.
     fn rebuild_root(&mut self, root: u32, weld: &[u32]) {
         let marks_at_start = self.held_forces.get(&root).map_or(0, |entry| entry.marks);
         self.rebuild(root, weld);
-        // The create's re-apply (`JoltPrim.cs` 650–651): the new body takes
-        // the root's stored byte — the rebuild updates the entry in place, so
-        // the byte survives the swap the record's reset does not. It runs
-        // here, between the rebuild and the release, for the reason the
-        // release runs here: `rebuild` holds `system_lock` to its end and
-        // the lock is not reentrant.
+        // The create's re-applies, in the pin's order (`JoltPrim.cs` 648-651,
+        // reached through `RebuildCompoundNow`'s `CreateBodyInternal` at
+        // 2131). The vehicle's gives a registered root's fresh body its params
+        // — the never-sleep allowance among them — and is a no-op for a root
+        // that is not one, or whose rebuild left it static.
+        self.reapply_vehicle_body_params(root);
+        // The stored byte (`JoltPrim.cs` 650–651): the new body takes the
+        // root's stored byte — the rebuild updates the entry in place, so the
+        // byte survives the swap the record's reset does not.
         self.reapply_rotation_locks(root);
         self.release_held_forces(root, marks_at_start);
     }
@@ -5873,13 +5879,14 @@ impl RegionScene {
 
     /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1187, Pin9) through the
     /// scene: the toggle of [`Self::recreate_prim_body`], followed by the
-    /// create's stored-byte re-apply (`if (_rotationLocks != 0)
-    /// ApplyRotationLocks();`, 650–651) — the byte a part stored before it
-    /// went non-physical, and gives the body the toggle back makes. The
-    /// re-apply runs here and not inside the recreate because the recreate
-    /// holds `system_lock` to its end and the lock is not reentrant; the
-    /// pin's `CheckComplexity` tail reads the cook's hull count, which the
-    /// re-apply does not touch, so the order of the two is not observable.
+    /// create's two re-applies — [`Self::reapply_vehicle_body_params`] at 648
+    /// and the stored byte (`if (_rotationLocks != 0) ApplyRotationLocks();`,
+    /// 650–651), the byte a part stored before it went non-physical, which
+    /// gives the body the toggle back makes. The re-applies run here and not
+    /// inside the recreate because the recreate holds `system_lock` to its end
+    /// and the lock is not reentrant; the pin's `CheckComplexity` tail reads
+    /// the cook's hull count, which neither re-apply touches, so the order of
+    /// the re-applies and that check is not observable.
     ///
     /// # Errors
     /// As [`Self::recreate_prim_body`].
@@ -5891,6 +5898,13 @@ impl RegionScene {
     ) -> Result<PrimToggle, NativeError> {
         let toggle = self.recreate_prim_body(local, physical, dynamics)?;
         if toggle.applied {
+            // The create's re-apply, in the pin's order (`JoltPrim.cs`
+            // 648-651): a registered vehicle's body params first, then the
+            // stored rotation byte. The vehicle's is a no-op for a part that
+            // is not a registered active vehicle, and for a toggle to
+            // non-physical, whose new body is static — the guards stand where
+            // 2757 stands.
+            self.reapply_vehicle_body_params(local);
             self.reapply_rotation_locks(local);
         }
         Ok(toggle)
@@ -15613,6 +15627,71 @@ impl RegionScene {
             self.restore_vehicle_body_params(local);
         }
         true
+    }
+
+    /// `JoltPrim.CreateBodyInternal`'s 648 on the two routes that leave a
+    /// registered vehicle's body fresh while the vehicle itself stays: the
+    /// `IsPhysical` toggle (1168-1187), which recreates through
+    /// `RecreateBody` (1196-1221) and its `CreateBodyInternal` at 1216, and
+    /// `RebuildCompoundNow` (2070-2131), whose `CreateBodyInternal` is 2131.
+    /// Both therefore run [`Self::apply_vehicle_body_params`], whose comment
+    /// names the case (2754): "Re-applied after every body recreate
+    /// (reposition/reshape/weld) while the vehicle is active."
+    ///
+    /// The re-apply is what the fresh body needs and nothing else here gives
+    /// it. [`add_dynamic_posed`] (12448-12494) writes no
+    /// `mAllowSleeping`, so a created body carries the engine's own true, and
+    /// a created body also carries Discrete motion quality and the actor's
+    /// gravity factor where the vehicle holds LinearCast and zero. The mirror
+    /// `_vehicleMaySleep` is untouched by either recreate, so it stays false
+    /// from the registration while the body allows sleeping, and the drive's
+    /// transition compares `idle != may_sleep` (2632-2636) and so never fires
+    /// for a vehicle that never goes idle. That is the InWorldz balloon of the
+    /// attract recording, which carries `REACT_TO_WIND` and stays non-idle for
+    /// the whole run (`vehicle_step.rs` 1660-1682): the fresh body auto-sleeps
+    /// where the pin holds it awake — the sample-95 divergence
+    /// `docs/found/Q164.md` records, on the recreate the pin's comment names.
+    ///
+    /// The two routes that re-apply the rotation locks and are **not** here:
+    /// `sync_prims` (3722) and `recook_prims` (4782) remove the part first,
+    /// and [`Self::remove_prim`] takes the vehicle host with it (7032), so the
+    /// pin's `_vehicle == null` arm (2757) answers there as the guard below
+    /// does. The pin's `Rebuild` (962-984) swaps the shape on the body it
+    /// keeps (`SetBodyShape`, 974) and builds one only where the part has none
+    /// (968, through `Build` 478-486 and its `CreateBodyInternal` at 483) —
+    /// the case this crate's `recook_prims` reaches through `remove_prim` and
+    /// `place_prim` (4775-4776), which takes the host with it, so no controller
+    /// is left to re-apply. The pin's `ReleaseSelected` (1987) and `Unpark`
+    /// (893) call the apply on bodies that already hold the flag, and the
+    /// re-assert window (2592-2613) repeats it for the same reason; neither
+    /// makes a fresh body.
+    fn reapply_vehicle_body_params(&mut self, local: u32) {
+        // 2757's first arm, `_vehicle == null`: no host, no controller, nothing
+        // to re-apply.
+        let Some(index) = self.vehicles.iter().position(|host| host.local == local) else {
+            return;
+        };
+        let hub = self.step_hub;
+        // 2757's second arm, `!_vehicle.IsActive`, and the type the apply reads
+        // off the controller as the pin reads `_vehicle.Type` (2784): the
+        // controller's live type as a `Kind` and back to its code, which is
+        // the same number `set_type` stored, `kind_of` being its inverse on
+        // every code that store can hold. The provider is with the host after
+        // a recreate — destroying the old body handed it back
+        // (`drop_providers_of_body`) — so this needs no hub entry.
+        let Some(code) = with_controller(hub, &mut self.vehicles, index, |controller| {
+            controller
+                .is_active()
+                .then(|| crate::vehicle_params::code_of(controller.vehicle_type()))
+        })
+        .flatten() else {
+            return;
+        };
+        // The rest of 2757 — `!_isPhysical || !_body.IsValid` — is the apply's
+        // own early returns, so a toggle to non-physical leaves the body and
+        // the mirror as they are, and a part whose body failed to be created
+        // is left alone.
+        self.apply_vehicle_body_params(local, code);
     }
 
     /// `JoltPrim.ApplyVehicleBodyParams` (2755-2767, Pin9), the portable part
@@ -51674,6 +51753,211 @@ mod tests {
             "the allowance read refuses the static body the delivery boundary \
              makes for a non-physical part, as the write path skips one \
              (2945-2947)"
+        );
+    }
+
+    /// Q164 (P3.21b), the independent review's finding on the recreate: the
+    /// `IsPhysical` toggle reaches `CreateBodyInternal` through `RecreateBody`
+    /// (`JoltPrim.cs` 1168-1187, 1196-1221, the call at 1216), and that create
+    /// re-applies the vehicle's body params at 648 — "Re-applied after every
+    /// body recreate (reposition/reshape/weld) while the vehicle is active"
+    /// (2754). This crate's toggle re-applied the rotation locks and not the
+    /// vehicle's, so a registered vehicle toggled off and back on got a fresh
+    /// dynamic body carrying the engine's own `AllowSleeping=true` —
+    /// `add_dynamic_posed` (12448-12494) writes no such setting — beside a
+    /// mirror that stayed false from the registration, and the drive's
+    /// `idle != may_sleep` transition (2632-2636) then never fires for a
+    /// vehicle that never goes idle. The balloon is that vehicle: under
+    /// InWorldz it carries `REACT_TO_WIND`, so `is_idle` stays false for the
+    /// whole run (`vehicle_step.rs` 1660-1682), the state the attract recording
+    /// holds at all 330 samples and the one whose replay auto-slept at sample
+    /// 95 before the allowance was ported.
+    ///
+    /// The four reads are the witness, each taken with no step between the
+    /// toggle and the read, as the params test above takes them. The gravity
+    /// factor is also the freshness witness: the fresh body is born with the
+    /// actor's 1.0, so reading 0.0 is the apply's own write (2761) and not a
+    /// body that kept the registration's. The toggle off is what proves the
+    /// old body is gone — a static body carries no allowance to read — and the
+    /// mirror is read because the recreate leaves it and only the apply's
+    /// 2764 writes it.
+    #[test]
+    fn a_physics_toggle_back_on_re_asserts_a_registered_vehicle_body() {
+        let _hold = hold_jolt();
+        let (placed_allowance, registered, static_allowance, toggled) = run_scene(|scene| {
+            let prim = ScenePrim {
+                local: 9206,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.5, 0.5],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9206,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let placed_allowance = scene.body_allow_sleeping(9206).expect("the allowance");
+            // The balloon type registers (code 5, `VEHICLE_TYPE_BALLOON`), and
+            // the registration is the apply's own (2762, 2764).
+            assert!(scene.set_prim_vehicle_type(9206, 5));
+            let registered = (
+                scene.body_allow_sleeping(9206).expect("the allowance"),
+                scene.body_motion_quality(9206).expect("the quality"),
+                scene.prim_read(9206).expect("the read").gravity_factor,
+            );
+            // Off: a static body, which the allowance read refuses and the
+            // apply's guard leaves alone (2757's `!_isPhysical` arm).
+            let off = scene
+                .set_prim_physical(9206, false, None)
+                .expect("the toggle");
+            assert!(off.applied, "the flag changed, so the recreate applied");
+            let static_allowance = scene.body_allow_sleeping(9206);
+            // Back on: a fresh dynamic body, which is the witness.
+            let on = scene
+                .set_prim_physical(9206, true, None)
+                .expect("the toggle");
+            assert!(on.applied, "the flag changed, so the recreate applied");
+            let toggled = (
+                scene.body_allow_sleeping(9206).expect("the allowance"),
+                scene.body_motion_quality(9206).expect("the quality"),
+                scene.prim_read(9206).expect("the read").gravity_factor,
+                scene
+                    .vehicles
+                    .iter()
+                    .find(|host| host.local == 9206)
+                    .map(|host| host.may_sleep)
+                    .expect("the host survives the toggle"),
+            );
+            Ok((placed_allowance, registered, static_allowance, toggled))
+        });
+        assert!(
+            placed_allowance,
+            "the placed body carries the engine's allowance, as every created \
+             body does"
+        );
+        assert_eq!(
+            registered,
+            (false, 1, 0.0),
+            "the registration writes the allowance false (2762), LinearCast \
+             (2763) and the zeroed gravity factor (2761)"
+        );
+        assert_eq!(
+            static_allowance, None,
+            "the toggle off made a static body, which carries no allowance to \
+             read, as the write path skips one (2945-2947)"
+        );
+        assert_eq!(
+            toggled,
+            (false, 1, 0.0, false),
+            "the toggle back on makes a fresh dynamic body and the create's 648 \
+             re-asserts the vehicle's params on it: the allowance false (2762), \
+             LinearCast (2763), the zeroed factor (2761), and the mirror the \
+             recreate leaves at the registration's false (2764). Without the \
+             re-apply these read (true, 0, 1.0, false) — the engine's own \
+             defaults beside a mirror no transition can move"
+        );
+    }
+
+    /// Q164 (P3.21b), the review's finding on the second recreate route:
+    /// `RebuildCompoundNow` makes its fresh body through `CreateBodyInternal`
+    /// (`JoltPrim.cs` 2070-2131, the call at 2131), so the compound rebuild of
+    /// a registered vehicle root re-applies the vehicle's body params on the
+    /// new body, and this crate's rebuild re-applied the rotation locks and not
+    /// the vehicle's. The root keeps its vehicle host through the rebuild —
+    /// only `remove_prim` (7032) drops one — so the same hole opens there, and
+    /// the same never-idle balloon auto-sleeps on it.
+    ///
+    /// The route is the production one: `link_prim` marks the root and
+    /// `drain_dirty_links` is what the simulate's drain runs, so the rebuild
+    /// below is the one a linked vehicle gets at the top of a heartbeat. The
+    /// reads are the toggle test's, and the gravity factor is the freshness
+    /// witness there too: the compound's fresh body is born with the root's
+    /// actor factor 1.0, so reading 0.0 is the apply's write (2761) on a body
+    /// that did not carry the registration's.
+    #[test]
+    fn a_compound_rebuild_re_asserts_a_registered_vehicle_body() {
+        let _hold = hold_jolt();
+        let (registered, rebuilt) = run_scene(|scene| {
+            let part = |local: u32, at: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.5, 0.5],
+                }),
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        part(9207, [128.0, 128.0, 40.0]),
+                        part(9208, [129.0, 128.0, 40.0])
+                    ]
+                ),
+                2,
+                "the root and its child are placed"
+            );
+            // The balloon registers on the root while it still stands alone.
+            assert!(scene.set_prim_vehicle_type(9207, 5));
+            let registered = (
+                scene.body_allow_sleeping(9207).expect("the allowance"),
+                scene.body_motion_quality(9207).expect("the quality"),
+                scene.prim_read(9207).expect("the read").gravity_factor,
+            );
+            assert!(scene.link_prim(9208, 9207), "the linkset takes the child");
+            scene.drain_dirty_links();
+            let rebuilt = (
+                scene.body_allow_sleeping(9207).expect("the allowance"),
+                scene.body_motion_quality(9207).expect("the quality"),
+                scene.prim_read(9207).expect("the read").gravity_factor,
+                scene
+                    .vehicles
+                    .iter()
+                    .find(|host| host.local == 9207)
+                    .map(|host| host.may_sleep)
+                    .expect("the host survives the rebuild"),
+            );
+            Ok((registered, rebuilt))
+        });
+        assert_eq!(
+            registered,
+            (false, 1, 0.0),
+            "the registration writes the allowance false (2762), LinearCast \
+             (2763) and the zeroed gravity factor (2761)"
+        );
+        assert_eq!(
+            rebuilt,
+            (false, 1, 0.0, false),
+            "the rebuild's fresh compound body takes the create's 648 re-apply: \
+             the allowance false (2762), LinearCast (2763), the zeroed factor \
+             (2761), and the mirror the rebuild leaves at the registration's \
+             false (2764). Without it these read (true, 0, 1.0, false)"
         );
     }
 
