@@ -541,9 +541,16 @@ impl ParcelMap {
     /// The answer is the cleared map and the local ids whose version **moved**,
     /// because 2163-2167 runs `UpdateLandObject` and
     /// `SendLandUpdateToAvatarsOverMe` only when
-    /// `lastVersion != LandData.EnvironmentVersion`. A parcel that held no
-    /// environment already carries `-1` — the store load writes `-1` with a null
-    /// cell (`SQLiteSimulationData.cs` 2077-2081) — so it is stored like every
+    /// `lastVersion != LandData.EnvironmentVersion`. The returned map is
+    /// `UpdateLandObject`'s in-memory half —
+    /// `LandManagementModule.UpdateLandObject` (252-275) swapping
+    /// `land.LandData` (265) — and the ids drive the frame's send walk; the
+    /// event half, `TriggerLandObjectUpdated` (274), which at the pin
+    /// persists the cleared environment through
+    /// `simDataService.StoreLandObject` (`Scene.cs` 953), has no arm here and
+    /// is recorded in docs/found/Q716.md. A parcel that held no environment
+    /// already carries `-1` — the store load writes `-1` with a null cell
+    /// (`SQLiteSimulationData.cs` 2077-2081) — so it is stored like every
     /// other and counted in neither list. The cell grid, the width, the text
     /// bound and the shared estate row
     /// carry over as [`Self::replaced`] carries them: an environment is a stored

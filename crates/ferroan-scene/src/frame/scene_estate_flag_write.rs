@@ -65,8 +65,8 @@
 //! 6. the UDP path alone sends `SendDetailedEstateData` (2277), the one
 //!    `estateupdateinfo` packet and none of the four `setaccess` lists.
 //!
-//! Two halves of step 4 and all of step 5 have no Ferroan counterpart, and
-//! both are recorded in [docs/found/Q716.md](../../../../docs/found/Q716.md)
+//! Three parts of steps 4 and 5 have no Ferroan counterpart, and all three
+//! are recorded in [docs/found/Q716.md](../../../../docs/found/Q716.md)
 //! rather than papered over:
 //!
 //! - `Scene.ClearAllParcelEnvironments` (`Scene.cs` 6334-6342) is
@@ -82,6 +82,23 @@
 //!   The `envM is not null` term has no arm either, the environment module
 //!   being a value the region holds and not a registered module interface this
 //!   crate can ask for.
+//! - `StoreEnvironment`'s per-parcel pair (2163-2167) is `UpdateLandObject`
+//!   and `SendLandUpdateToAvatarsOverMe`, run only where the version moved.
+//!   The send is the walk the frame carries; `UpdateLandObject`'s in-memory
+//!   half — `LandManagementModule.UpdateLandObject` (`LandManagementModule.cs`
+//!   252-275) swapping `land.LandData` (265) — is the `ParcelMap`
+//!   replacement the clear returns. Its event half has no arm:
+//!   `TriggerLandObjectUpdated` (274) forwards to `TriggerLandObjectAdded`
+//!   (`EventManager.cs` 2057-2060), and the scene binds that event to
+//!   `simDataService.StoreLandObject` (`Scene.cs` 953), which writes the
+//!   `land` row with the `environment` column — a null environment as the
+//!   empty string (`SQLiteSimulationData.cs` `fillLandRow` 2439) — so the
+//!   pin persists the clear and this port drops it in memory only. The
+//!   event's other subscribers are unwired with it: `PrimCountModule`'s
+//!   prim-count taint (`PrimCountModule.cs` 90) and the script engine's
+//!   `OnLandObjectChanged` (`PhloxEngine.cs` 479). The writer row is
+//!   P2.0e4.w1 (Q224), which owns the event-to-store wiring, and the
+//!   parcel-store reopens are P5.1c (Q648) and P5.4d (Q702).
 //! - `TriggerEstateInfoChange` (210-213) raises `OnEstateInfoChange`, whose
 //!   one subscriber in the pin is `EstateModule.OnEstateInfoChange`
 //!   (`EstateModule.cs` 206-214) handing the estate to
@@ -162,10 +179,16 @@ impl Scene {
             self.parcels = Some(Arc::new(cleared));
             environments_cleared = true;
             parcels_cleared = moved.len();
-            // `LandObject.StoreEnvironment` 2163-2167: the two calls run
-            // only for a parcel whose version moved, and
-            // `SendLandUpdateToAvatarsOverMe` (1002-1026) is the walk this
-            // crate already carries.
+            // `LandObject.StoreEnvironment` 2163-2167 runs two calls, and
+            // only for a parcel whose version moved: `UpdateLandObject`
+            // (2165) and `SendLandUpdateToAvatarsOverMe` (2166), the walk
+            // the loop below carries. `UpdateLandObject`'s in-memory half —
+            // the `LandManagementModule.cs` 252-275 swap of `land.LandData`
+            // (265) — is the `ParcelMap` replacement above, and its
+            // `TriggerLandObjectUpdated` (274), the pin's persist route to
+            // `simDataService.StoreLandObject` (`Scene.cs` 953), has no arm
+            // here: the cleared environment is dropped in memory only, and
+            // docs/found/Q716.md records the missing half.
             for local_id in moved {
                 self.send_land_update_to_avatars(local_id);
             }
