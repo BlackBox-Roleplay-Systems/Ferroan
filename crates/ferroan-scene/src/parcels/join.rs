@@ -182,6 +182,8 @@ impl ParcelMap {
         let mut max_index: i64 = -1;
         let mut max_area: i32 = 0;
         for x in (west..east).step_by(divide::LAND_UNIT as usize) {
+            #[cfg(test)]
+            walk_steps::record();
             for y in (south..north).step_by(divide::LAND_UNIT as usize) {
                 let Some(position) = sample(self, x, y) else {
                     ferroan_diag::refuse(PARCEL_JOIN_WALK, Kind::Hard, 4, 1, "parcel-join");
@@ -359,6 +361,34 @@ fn sample(map: &ParcelMap, x: i32, y: i32) -> Option<usize> {
         return None;
     }
     Some(position)
+}
+
+/// The walk's outer-step count, compiled only into test builds. The empty-span
+/// guard returns before the loop, so a guarded walk takes no step for a span
+/// the inner range never samples, and removing the guard lets the count run to
+/// the east bound. The test that holds the guard reads this count instead of a
+/// clock: the witness is then structural in every profile — a descheduled
+/// thread no longer reddens it with no behaviour change, and an optimiser's
+/// possible hoist of the loop-invariant inner test at `-O` no longer matters.
+/// Thread-local because the walk runs on the calling thread and libtest reuses
+/// its threads: `take` clears whatever a previous test on the same thread left.
+#[cfg(test)]
+mod walk_steps {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Records one outer step of the walk.
+    pub(super) fn record() {
+        STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    /// The steps since the last call, resetting the count to zero.
+    pub(super) fn take() -> u64 {
+        STEPS.with(|steps| steps.replace(0))
+    }
 }
 
 #[cfg(test)]
@@ -845,14 +875,15 @@ mod tests {
     /// refuse at: with the guard removed this call took 19.167 s in a debug
     /// test build, and the same loop shape standalone at `rustc -O` on this host
     /// took 162.7 ms for west 0 / east `i32::MAX` / south == north and 326.4 ms
-    /// for the full range, against this path's microseconds. The 50 ms bound
-    /// sits 383x under the witnessed run and far above the guarded one, so the
-    /// test goes red on the missing guard — that 19.167 s being the witness's
-    /// own number — and green with it. At `-O` the optimiser may hoist the
-    /// loop-invariant inner test, so the witness is the debug build's and the
-    /// release and overflow legs pin the outcome rather than the clock.
-    /// The pin stores nothing and raises no alert for the class either way,
-    /// which is why the guard reports nothing.
+    /// for the full range. The witness is structural and identical in every
+    /// profile: the walk counts its outer steps through the test-only probe,
+    /// the guard makes that count zero for the class, and removing the guard
+    /// runs it to the east bound — 536,870,912 steps for these bounds — so the
+    /// test reddens on the missing guard without a clock a descheduled thread
+    /// could stretch past its bound, and the optimiser's possible hoist of the
+    /// loop-invariant inner test at `-O` no longer matters. The pin stores
+    /// nothing and raises no alert for the class either way, which is why the
+    /// guard reports nothing.
     #[test]
     fn a_selection_that_samples_nothing_returns_at_once() {
         // Serialises the counter delta against the readout test's.
@@ -861,12 +892,12 @@ mod tests {
         let before = crate::parcels::limit_hits("parcel.join-walk", "refuse");
         // south == north empties the inner range; east is what a packet's +Inf
         // saturates to through `divide_bound`.
-        let started = std::time::Instant::now();
+        walk_steps::take(); // clears any step a reused test thread left behind
         assert!(join(&map, &open(OWNER), (0, 0, i32::MAX, 0)).is_none());
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_millis(50),
-            "the walk counted to the east bound: {elapsed:?}"
+        assert_eq!(
+            walk_steps::take(),
+            0,
+            "the guard must return before the walk counts to the east bound"
         );
         assert_eq!(
             crate::parcels::limit_hits("parcel.join-walk", "refuse"),
