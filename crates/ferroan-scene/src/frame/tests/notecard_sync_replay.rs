@@ -739,6 +739,59 @@ fn a_second_read_arriving_while_one_is_parked_is_answered_and_queues_no_job() {
     );
 }
 
+/// A fetch that brings no card answers the call it was queued for with the
+/// fetch's own failure shape — the EOF value `llGetNotecardLineSync`'s body
+/// answers when its fetch fails (`AnswerNotecardRead` 420-428, 433-438 at
+/// Pin10) — and takes the park with it, so the next read defers as if the
+/// failure had never happened. This is the only shape a fetch can fail in:
+/// `notecard_drive::run` answers every job the worker receives and
+/// `fetch_card` yields `Card` or `Failed`, never nothing, so a stranded park
+/// would need the worker task itself to die — a property of the worker and
+/// not of this row, which `docs/found/Q376.md` records.
+#[test]
+fn a_failed_fetch_answers_the_parked_sync_read_and_frees_the_park() {
+    let frame = notecard_frame(notecard_config(""), vec![sync_frame_part()]);
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+
+    let rx = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("card", 0));
+    let job = poll_job(&mut inbox);
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::Line(0)),
+        "the job's read is not the call's own"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "the parked call was answered before its fetch"
+    );
+
+    // The fetch comes back with no card: the failure posts, the parked call
+    // is answered with the fetch's failure shape, and the park is taken with
+    // it.
+    frame
+        .notecard_fetched(job, NotecardFetch::Failed)
+        .expect("the failure posts");
+    assert_eq!(
+        value_text(rx.recv_timeout(NC_WAIT), "the parked call"),
+        NOTECARD_EOF.as_bytes().to_vec(),
+        "the parked call is not answered the fetch's failure shape"
+    );
+
+    // And the park is free: the next read of another card defers as usual.
+    let rx2 = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("long", 0));
+    let job2 = poll_job(&mut inbox);
+    assert!(
+        rx2.try_recv().is_err(),
+        "the second call was answered before its fetch"
+    );
+    answer_with_run_card(&frame, job2);
+    assert_eq!(
+        value_text(rx2.recv_timeout(NC_WAIT), "the second call"),
+        b"head".to_vec(),
+        "the second call's value is not the long card's line 0"
+    );
+}
+
 /// The three `os` arms' VeryHigh gate, in both stances the recording's two
 /// `os` sections hold. The shipped stance refuses all three at the gate with
 /// the pin's thrown text — two spaces after "denied" as `OsslGate.cs`
@@ -843,7 +896,13 @@ fn the_remaining_synchronous_arms_answer_through_the_frame() {
     }
 
     // The list find: the strided matches of the pattern over the seventy-line
-    // card, compared with the walk the recording's section pins.
+    // card, compared with the walk both sides share — the recording holds no
+    // say for this walk's contents at this start, so the pin's own anchor for
+    // it is its length: `cap=`, 192 integers, the sixty-four matches three
+    // each, below. The stride's shape rides the recording twice more: the
+    // crlf arm further down pins it against the `dollar=` say, and the
+    // section's `skip=` say holds the start-68 contents in
+    // `the_list_find_is_the_strided_matches_the_pin_recorded`.
     let rx = scene_call_send(
         &frame,
         SCENE_FIND_NOTECARD_TEXT_SYNC_LIST,
@@ -876,6 +935,15 @@ fn the_remaining_synchronous_arms_answer_through_the_frame() {
                 })
                 .collect();
             assert_eq!(got, want, "the list find's stride");
+            // The recording's own `cap=` say for this exact walk — 192
+            // integers, the sixty-four matches three each — anchored beside
+            // the comparison above: both sides of that comparison share the
+            // walk, and only this one is pinned to the pin's bytes.
+            assert_eq!(
+                got.len() as i32,
+                recorded_int("find-list", "cap="),
+                "the list find's length is not the recording's cap="
+            );
         }
         Ok(other) => panic!("the list find answered {other:?}"),
         Err(error) => panic!("the list find was never answered: {error}"),
