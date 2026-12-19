@@ -4574,9 +4574,7 @@ impl StoredScene {
     /// with both texts empty and stamps `HasGroupChanged` (17253). An empty
     /// store's reset is silent.
     pub(crate) fn linkset_reset(&self, calling: Option<u32>) -> Option<LinksetPost> {
-        let Some(root) = self.linkset_root(calling) else {
-            return None;
-        };
+        let root = self.linkset_root(calling)?;
         let window = self.persist_sample();
         let mut runtime = self.runtime();
         let changed = runtime
