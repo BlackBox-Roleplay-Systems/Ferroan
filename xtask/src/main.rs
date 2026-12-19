@@ -660,6 +660,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
        cargo xtask dynamic-texture generate|verify
+       cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
@@ -827,6 +828,12 @@ fn main() -> ExitCode {
         ["dynamic-texture", "verify"] => {
             access_oracle::run("dynamic-texture", "DynamicTextureOracle", false)
         }
+        ["load-image-url", "generate"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", true)
+        }
+        ["load-image-url", "verify"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", false)
+        }
         // Q607's recording lives beside Q602's in the same fixture directory,
         // which is also where the committed font file both sides name.
         ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
@@ -979,6 +986,8 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["http", "estate-generate"] => http_oracle::estate_generate(),
+        ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
             "login",
             "LoginOracle.csproj",
