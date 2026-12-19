@@ -617,7 +617,7 @@ fn lom_group(parts: Vec<ObjectPart>) -> ObjectGroup {
 }
 
 /// The script thread's handle, as the replays drive it: the frozen-clock
-/// drain and the queue read-backs run on the thread.
+/// drain and the session read-backs run on the thread.
 fn lom_thread(frame: &TerrainFrame) -> Arc<ScriptThread> {
     frame
         .script_thread_handle()
@@ -843,21 +843,59 @@ fn assert_no_stops(what: &str, notes: &[RegionNote]) {
     }
 }
 
-/// Every surviving session's queue is empty after the pump: the recording's
-/// `queued=0` figures, read at the queue itself. The killed scripts are not
-/// read back — a refused start holds nothing, and its stop is the outcome
-/// and the kill note above.
-fn assert_queues_drained(frame: &TerrainFrame, held: &[(&str, u128)]) {
+/// The recording's own tail lines read back off Ferroan's script thread, the
+/// way the grid replay reads its sessions back: every surviving session's
+/// held run state answers the recorded `state` line and its queue is empty
+/// as the recorded `queued=0` figures read, and every killed script's
+/// session is gone — Ferroan's answer to the recording's `state Killed`,
+/// `on-run-queue false` and `queued=0` death lines, a stopped script leaving
+/// nothing held, runnable, on the run queue or queued. The `status` line's
+/// `Enabled`, `GeneralEnable` and `LocalDisable` fields and the separate
+/// `on-run-queue` flag have no Ferroan read-back seam — a released session
+/// is off the run queue and holds no events, and a held one is read between
+/// executes, so it rests — and the terminated text is compared at the stop's
+/// outcome and the kill note.
+fn assert_sessions_read_back(
+    frame: &TerrainFrame,
+    section: &LomSection,
+    held: &[(&str, u128)],
+    killed: &[(&str, u128)],
+) {
     let thread = lom_thread(frame);
     for (tag, item) in held {
         let state = thread
             .session_state(Uuid::from_u128(*item))
-            .expect("the queue read")
-            .unwrap_or_else(|| panic!("the {tag} session is gone"));
+            .expect("the session read-back")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {} section's recording holds {} in {} and Ferroan has no session for it",
+                    section.name,
+                    tag,
+                    section.tail(tag).state
+                )
+            });
+        assert_eq!(
+            state.runstate.name(),
+            section.tail(tag).state,
+            "the {} section's recorded state of {} is not what Ferroan's run left",
+            section.name,
+            tag
+        );
         assert!(
             state.queue.is_empty(),
-            "the {tag} script still holds {:?} after the drain",
+            "the {} section's {tag} script still holds {:?} after the drain",
+            section.name,
             state.queue
+        );
+    }
+    for (tag, item) in killed {
+        let session = thread
+            .session_state(Uuid::from_u128(*item))
+            .expect("the session read-back");
+        assert!(
+            session.is_none(),
+            "the {} section's recording says {tag} died and left nothing, and Ferroan still holds it: {session:?}",
+            section.name
         );
     }
 }
@@ -1654,14 +1692,16 @@ fn the_root_sender_section_matches_the_recording() {
     let notes = pump_and_drain(&frame, &rx);
     assert_no_stops("root-sender", &notes);
     assert_said_groups("root-sender", &notes, section);
-    assert_queues_drained(
+    assert_sessions_read_back(
         &frame,
+        section,
         &[
             ("sender", LOM_ITEM_SENDER),
             ("first", LOM_ITEM_FIRST),
             ("second", LOM_ITEM_SECOND),
             ("third", LOM_ITEM_THIRD),
         ],
+        &[],
     );
 }
 
@@ -1751,14 +1791,16 @@ fn the_child_sender_section_matches_the_recording() {
     let notes = pump_and_drain(&frame, &rx);
     assert_no_stops("child-sender", &notes);
     assert_said_groups("child-sender", &notes, section);
-    assert_queues_drained(
+    assert_sessions_read_back(
         &frame,
+        section,
         &[
             ("sender", LOM_C_SENDER),
             ("root", LOM_C_ROOT),
             ("sib", LOM_C_SIB),
             ("third", LOM_C_THIRD),
         ],
+        &[],
     );
 }
 
@@ -1835,13 +1877,15 @@ fn the_walk_section_matches_the_recording() {
     assert_no_stops("walk", &notes);
     assert_said_groups("walk", &notes, section);
     assert_walk_lines("walk", &notes, section);
-    assert_queues_drained(
+    assert_sessions_read_back(
         &frame,
+        section,
         &[
             ("sender", LOM_W_SENDER),
             ("zeta", LOM_W_ZETA),
             ("alpha", LOM_W_ALPHA),
         ],
+        &[],
     );
 }
 
@@ -1929,7 +1973,12 @@ fn the_shipped_stance_refuses_os_message_object() {
     );
     assert_stopped("gated", &gated, &notes, terminated);
     assert_said_groups("os-shipped", &notes, section);
-    assert_queues_drained(&frame, &[("zd", LOM_O_ZD), ("ad", LOM_O_AD)]);
+    assert_sessions_read_back(
+        &frame,
+        section,
+        &[("zd", LOM_O_ZD), ("ad", LOM_O_AD)],
+        &[("gated", LOM_O_GATED)],
+    );
 }
 
 /// The os-body section: the allowed body's three cases in one run — the found
@@ -2007,9 +2056,11 @@ fn the_allowed_body_matches_the_recording() {
     assert_no_stops("os-body", &notes);
     assert_said_groups("os-body", &notes, section);
     assert_walk_lines("os-body", &notes, section);
-    assert_queues_drained(
+    assert_sessions_read_back(
         &frame,
+        section,
         &[("body", LOM_B_BODY), ("zd", LOM_B_ZD), ("ad", LOM_B_AD)],
+        &[],
     );
 }
 
@@ -2111,8 +2162,10 @@ fn the_owner_line_allows_one_owner_and_refuses_the_other() {
     assert_stopped("ob", &ob, &notes, terminated);
     assert_said_groups("os-owner-line", &notes, section);
     assert_walk_lines("os-owner-line", &notes, section);
-    assert_queues_drained(
+    assert_sessions_read_back(
         &frame,
+        section,
         &[("oa", LOM_A_OA), ("zd", LOM_A_ZD), ("ad", LOM_A_AD)],
+        &[("ob", LOM_A_OB)],
     );
 }
