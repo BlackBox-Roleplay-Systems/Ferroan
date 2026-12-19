@@ -292,7 +292,7 @@ fn pmm_sha256(bytes: &[u8]) -> String {
 
 /// The section a line belongs to: every line but `pin` belongs to the section
 /// above it, and a line before any section fails the test.
-fn pmm_current<'a>(sections: &'a mut [PmmSection]) -> &'a mut PmmSection {
+fn pmm_current(sections: &mut [PmmSection]) -> &mut PmmSection {
     sections
         .last_mut()
         .expect("a parcel-media-music.txt line before any section")
@@ -748,7 +748,7 @@ struct PmmViewer {
 }
 
 /// The band a recorded agent is stamped on.
-fn pmm_band<'a>(section: &'a PmmSection, id: Uuid) -> &'a PmmBand {
+fn pmm_band(section: &PmmSection, id: Uuid) -> &PmmBand {
     section
         .bands
         .iter()
@@ -882,7 +882,8 @@ fn pmm_command_code(name: &str) -> i32 {
     let suffix = name
         .strip_prefix("PARCEL_MEDIA_COMMAND_")
         .unwrap_or_else(|| panic!("a call line names {name}, which is not a command constant"));
-    let code = match suffix {
+
+    match suffix {
         "STOP" => 0,
         "PAUSE" => 1,
         "PLAY" => 2,
@@ -901,8 +902,7 @@ fn pmm_command_code(name: &str) -> i32 {
         // `default` arm answers it.
         "LOOP_SET" => 13,
         other => panic!("{other} is not a PARCEL_MEDIA_COMMAND_ constant"),
-    };
-    code
+    }
 }
 
 /// One recorded list element: `n:` a command constant's name, `v:` a numeric
@@ -1063,7 +1063,7 @@ fn pmm_sent_lines(agent: Uuid, feed: &ViewerFeed) -> Vec<String> {
                 // `F(float)` is `ToString("R")` (`Program.cs` 254), and Rust's
                 // `Display` for an `f32` is the same shortest round-tripping
                 // text, so 1.5 and 2.25 read alike on both sides.
-                command.command_block.time.to_string(),
+                command.command_block.time,
             )),
             _ => None,
         })
@@ -1170,7 +1170,7 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
         .find(|band| position[0] >= band.min_x as f32 && (position[0] as i32) < band.max_x)
         .expect("the part stands in no recorded band");
     let music = pmm_answer(
-        &frame,
+        frame,
         pmm_call(&PmmCall {
             func: "llGetParcelMusicURL".to_owned(),
             render: "raw".to_owned(),
@@ -1182,7 +1182,7 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
         other => panic!("llGetParcelMusicURL answered {other:?} after the section"),
     };
     let query = pmm_answer(
-        &frame,
+        frame,
         pmm_call(&PmmCall {
             func: "llParcelMediaQuery".to_owned(),
             render: "dump:|".to_owned(),
@@ -1337,8 +1337,7 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
     let last_update = section
         .sent
         .iter()
-        .filter(|line| line.starts_with("sent update "))
-        .last();
+        .rfind(|line| line.starts_with("sent update "));
     if let Some(line) = last_update {
         let fields: Vec<&str> = line.split(' ').collect();
         assert_eq!(fields.len(), 11, "a sent update line carries eleven words");
