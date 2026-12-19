@@ -53,6 +53,7 @@ pub mod noise;
 pub mod prim_pass;
 pub mod shaded;
 pub mod textured;
+pub mod url_image;
 
 pub use bitmap::Bitmap;
 pub use colour::{Hsv, Rgba, html_to_rgba};

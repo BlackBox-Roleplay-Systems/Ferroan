@@ -645,6 +645,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-outbound",
  "image",
+ "log",
  "owned_ttf_parser",
  "pnj2k",
  "serde_json",

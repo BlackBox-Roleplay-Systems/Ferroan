@@ -10,6 +10,10 @@ publish.workspace = true
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-outbound = { path = "../ferroan-outbound" }
+# The pin's four log lines on the fetch path (279, 284, 292, 295) are part of
+# what the module does, and Q604's render_vector writes the same way through
+# the crate the scene already uses.
+log = "0.4"
 # Default features off, and only the six formats the pin's Skia decodes for
 # `SKImage.FromEncodedData` (`VectorRenderModule.cs` 1020): measured against
 # SkiaSharp 4.157.0's own linux-x64 native asset, which decodes PNG, JPEG,
