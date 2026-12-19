@@ -261,6 +261,12 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q445: this row's own child module — not a Q795 move. It holds the service
+// source's install pair (`TerrainFrame::set_service_source` for the region and
+// `Scene::install_service_source` for the request arm below), the only scene
+// methods the row's lane bodies need; the bodies themselves are the
+// scripting crate's `key_value` module, registered per session at admission.
+mod scene_key_value;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -2693,6 +2699,14 @@ pub(crate) enum Request {
     /// The region's neighbour grid (Q460), installed beside the geometry.
     SimulatorGrid {
         grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's service source (Q445, Q273a's door supply): the region's
+    /// services behind one door per session, handed to the script thread so
+    /// every start after it boxes its session's key-value bodies from it. The
+    /// arm logs a take the thread refused; the answer carries nothing.
+    ServiceSource {
+        source: Arc<dyn ferroan_scripting::ServiceDoorSource>,
         reply: oneshot::Sender<()>,
     },
     /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
@@ -8427,6 +8441,19 @@ fn answer(
         }
         Request::SimulatorGrid { grid, reply } => {
             scene.sim_grid = Some(grid);
+            let _ = reply.send(());
+        }
+        Request::ServiceSource { source, reply } => {
+            // Q445: the region installs the source before its script walk
+            // starts an item, while the script thread is idle and the command
+            // it sends runs at once — a thread mid-drive would wait for a
+            // scene call this loop is to answer (`Scene::install_service_source`
+            // documents the window). A take the thread refuses warns as the
+            // run's own installations warn, and the region starts without the
+            // supply: every session boxes the no-services door.
+            if !scene.install_service_source(source) {
+                log::warn!("ferroan-scene: the service source did not reach the script thread");
+            }
             let _ = reply.send(());
         }
         Request::SimulatorHostname { hostname, reply } => {
