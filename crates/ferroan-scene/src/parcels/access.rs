@@ -494,6 +494,7 @@ mod tests {
     use serde::Deserialize;
     use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Arc;
 
     /// The fixed instant the replay seeds its offsets from. The oracle ran at
     /// its own wall clock; the fixture stores offsets from it, and the replay
@@ -694,7 +695,7 @@ mod tests {
             media_auto_scale: 0,
             media_id: Uuid::nil(),
             media_url: String::new(),
-            music_url: String::new(),
+            music_url: Arc::from(""),
             pass_hours: 0.0,
             pass_price: 0,
             snapshot: Uuid::nil(),

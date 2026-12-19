@@ -7750,6 +7750,25 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
     );
 }
 
+/// Whether the calling thread's session has the host: 1 when the region
+/// frame installed its scene context on this thread, 0 when it did not — an
+/// eval, a quanta session, a restored script until P4.27c wires its routing.
+/// The region start's two reconciled slots read it before answering
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
+/// the one addition the call contract carries beyond the hand-written
+/// entries): a session with the host answers from the frame, one without
+/// from the session's own record, the pin's own order the reconciliation
+/// keeps — the item's grant, then the scene half.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread; it reads this thread's context
+/// slot and keeps nothing: no pointer crosses the boundary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
+    i32::from(crate::scene::scene_context_present())
+}
+
 #[repr(C)]
 struct FerroanQuanta {
     _private: [u8; 0],
