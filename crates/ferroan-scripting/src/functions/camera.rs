@@ -68,6 +68,13 @@ pub fn camera_aspect() -> f32 {
 
 /// `llGetCameraFOV` (`LSLSystemAPI.cs` 2193-2198): `return 1.0472f;`, the
 /// pin's Firestorm-default vertical FOV in radians, as above.
+///
+/// The pin's literal is a rounded decimal: the f32 nearest `1.0472` differs
+/// from `f32::consts::FRAC_PI_3`, and `fixtures/script-oracle/camera.txt`
+/// pins the former's bits, so the lint's suggested constant would change the
+/// observable answer — `ferroan-scene`'s `compress.rs` terrain literals,
+/// written by the pin's C#, carry the same allow for the same reason.
+#[allow(clippy::approx_constant)]
 pub fn camera_fov() -> f32 {
     1.0472
 }
@@ -95,7 +102,10 @@ mod tests {
 
     /// The two constants are the pin's exact bits: `1.7778f32` and
     /// `1.0472f32`, the nearest floats .NET's `1.7778f` and `1.0472f`
-    /// literals name. A one-ulp drift or a swapped pair fails the bits.
+    /// literals name. A one-ulp drift or a swapped pair fails the bits. The
+    /// FOV literal is the pin's rounded decimal and not `FRAC_PI_3`, whose
+    /// bits differ, hence the allow.
+    #[allow(clippy::approx_constant)]
     #[test]
     fn the_two_constants_are_the_pins_exact_bits() {
         assert_eq!(

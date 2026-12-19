@@ -336,7 +336,11 @@ fn the_camera_run_matches_the_phlox_recording() {
 /// 2193-2198) read no host and no scene state, so the relay resolves no
 /// owner either. A handler that resolved the owner and refused the gone part
 /// — or answered a scene reading instead of the constant — fails here while
-/// the run above, whose part exists, stays green.
+/// the run above, whose part exists, stays green. The `1.0472` literal is
+/// the pin's rounded decimal and not `f32::consts::FRAC_PI_3`, whose bits
+/// differ and whose use would change the answer the recording pins, hence
+/// the allow.
+#[allow(clippy::approx_constant)]
 #[test]
 fn the_two_constants_answer_without_a_resolvable_owner() {
     let uuid = Uuid::from_u128(CAMERA_PART_UUID);
