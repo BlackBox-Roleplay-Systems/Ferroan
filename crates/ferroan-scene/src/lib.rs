@@ -100,6 +100,7 @@ pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod descendents;
+mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
@@ -125,6 +126,7 @@ mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+mod llraw;
 mod look_at;
 pub mod map_refresh;
 pub mod media_write;
@@ -269,6 +271,7 @@ pub use frame::{
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
+pub use llraw::{is_llraw_name, load_llraw, save_llraw};
 pub use media_write::{MediaError, MediaWrite};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
@@ -276,12 +279,13 @@ pub use oar::{
     ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
     LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
     OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
-    PermissionClass, SaveError, SaveMember, SaveOarOptions, SaveOarParse, SaveObject, SaveRegion,
-    SaveReport, SavedAsset, ScenesGroup, SimulatorRegion, UuidGatherer, archivable,
-    asset_member_id, asset_member_path, asset_naming, can_archive_object, create_control_file,
-    land_data_path, load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
-    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
-    parse_save_oar, request_assets, save_oar, save_oar_to_file, save_object, terrain_body,
+    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
+    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
+    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
+    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
+    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
+    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
+    save_oar_to_file, save_object, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -311,7 +315,7 @@ pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
 };
-pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, GatheredAssets, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_baked_terrain, store_loaded_baked_terrain, store_terrain,
