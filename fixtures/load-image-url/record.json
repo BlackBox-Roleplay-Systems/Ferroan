@@ -1,0 +1,1003 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Scripting/LoadImageURL/LoadImageURLModule.cs"
+  ],
+  "skia": {
+    "managed": "4.157.0",
+    "managed_informational": "4.157.0\u002Brelease-4.157.0.2a53a3c8641073bc914c63ee158bbf62b8a0bb92.2a53a3c8641073bc914c63ee158bbf62b8a0bb92",
+    "native": "4.157.0",
+    "native_package": "SkiaSharp.NativeAssets.Linux",
+    "sampling_default": {
+      "filter": "Nearest",
+      "mipmap": "None",
+      "use_cubic": false,
+      "is_aniso": false
+    }
+  },
+  "culture": {
+    "current": "",
+    "invariant": ""
+  },
+  "layout": {
+    "order": "inputs and cases are in ordinal file-name order, and the two arrays are the same length in the same order",
+    "raw_rows": "what raw_sha256 covers: row_bytes * height bytes, top row first, in the colour_type named beside it, exactly as Skia laid them out",
+    "padded": "true when row_bytes != width * 4, so the buffer holds padding the digest covers",
+    "rows_base64": "base64 of exactly the bytes raw_sha256 covers; present only for a case whose input decoded with an alpha_type other than Opaque, and absent otherwise",
+    "alpha": "the rows are premultiplied wherever alpha_type says Premul and no un-premultiply is applied, so the layout compared is Skia\u0027s own",
+    "stored": "the JPEG the pin hands DynamicTexture.ReturnData: SKEncodedImageFormat.Jpeg at quality 100"
+  },
+  "inputs": [
+    {
+      "name": "alpha63",
+      "file": "inputs/alpha63.png",
+      "sha256": "e964bad443f9a3e8f7dca7f9795fc24caf6b047c20c897af41bb63a7e283c9dc",
+      "width": 63,
+      "height": 63,
+      "format": "png",
+      "opaque": false,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "row_bytes": 252,
+        "raw_sha256": "801134f6e682c8035629411d0d8a5ed1a08fd4c9903e2d096e2e52f282261a1c"
+      }
+    },
+    {
+      "name": "check100",
+      "file": "inputs/check100.png",
+      "sha256": "7bfe03a9763b6c1f4b23be98d2c10279d7014a968b760d22aa45df9cec2f5ed3",
+      "width": 100,
+      "height": 100,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 400,
+        "raw_sha256": "cfab05f8f1e67c6d07c637ac1218717f04c0dc98c01afb239ed9a8158bcb537f"
+      }
+    },
+    {
+      "name": "edge128",
+      "file": "inputs/edge128.png",
+      "sha256": "ba9527831f5656c506ed6c5add9541980cee9daa3f44c49b0db94ec01f97026c",
+      "width": 128,
+      "height": 128,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 512,
+        "raw_sha256": "5410854112fee2c907d4c9b9eeffb4e0fd7569e8bddb33914362f8a1a6131448"
+      }
+    },
+    {
+      "name": "edge256",
+      "file": "inputs/edge256.png",
+      "sha256": "5b7b383b06e9621d2a23b6b06845c1bfdc1ca6992ecb1061c9b63d5474f5864c",
+      "width": 256,
+      "height": 256,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 1024,
+        "raw_sha256": "e9e48009c2b84d427d692646a8a177afc821eec6da68b4080964828eb7bea029"
+      }
+    },
+    {
+      "name": "edge512",
+      "file": "inputs/edge512.png",
+      "sha256": "b5c461bfb697e338650a881b3f81ec56b609848168ce7e20e3f38624a10c80b5",
+      "width": 512,
+      "height": 512,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 2048,
+        "raw_sha256": "ffff58556537f9992933bdca7b17691cbcfb82518c149eb7bc290894e5ea8336"
+      }
+    },
+    {
+      "name": "edge64",
+      "file": "inputs/edge64.png",
+      "sha256": "07a4b5754e4181219683ce77f9f5826005756d0c768d0a550353ae6b00ed3360",
+      "width": 64,
+      "height": 64,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 256,
+        "raw_sha256": "54ade43570a2421f3ad4c80f7a0216152489f12ec78f76a0c955c089e202693e"
+      }
+    },
+    {
+      "name": "grad100",
+      "file": "inputs/grad100.png",
+      "sha256": "07222883528e760fcd7f599d49a21b2914a4212d81cdc94998529b9848a26696",
+      "width": 100,
+      "height": 100,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 400,
+        "raw_sha256": "01a241c88ac24355fc4f9b3e126d81545a1b3370c02ecedb568166d8e30fc16e"
+      }
+    },
+    {
+      "name": "grad1000",
+      "file": "inputs/grad1000.png",
+      "sha256": "2d374a4893c52ac3f7eb6ee2ac40787b63c8a2f11439e3506abb90e29d4a7ea9",
+      "width": 1000,
+      "height": 1000,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 4000,
+        "raw_sha256": "385a5005d57892fbf71af1438aa3c82cad469cd29da0684139b66ff5edee37ab"
+      }
+    },
+    {
+      "name": "grad1024",
+      "file": "inputs/grad1024.png",
+      "sha256": "feb12f51463a88d9c3aa6b0f1d8c6f3999deb44df3117ca486c65d0fff2f0b6e",
+      "width": 1024,
+      "height": 1024,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 4096,
+        "raw_sha256": "2582ce6d57ef9bebe64c9cc46df2103cbe934fa6f83280aedb97cc2ba63b8b2b"
+      }
+    },
+    {
+      "name": "grad200",
+      "file": "inputs/grad200.png",
+      "sha256": "29140e44b3d7843ba700d793109317ffea95eecb1978a825a17de8d673fba977",
+      "width": 200,
+      "height": 150,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 800,
+        "raw_sha256": "0a5a5d025745c661caa03505a550d51253c3875b0b59b122c4174beeece073c7"
+      }
+    },
+    {
+      "name": "grad300",
+      "file": "inputs/grad300.png",
+      "sha256": "d69a9d8a109c4c963ed85ff4534b2978b231453b28353c6302e59761f807095f",
+      "width": 300,
+      "height": 300,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 1200,
+        "raw_sha256": "8c83a0163b6f414361c4a305fbd3ac4942ad0ca2b493e75064fc640f612ffddf"
+      }
+    },
+    {
+      "name": "grad600",
+      "file": "inputs/grad600.png",
+      "sha256": "57d63581d9115149f2ffb001821890df6ccd172cf1be395703fcb13d0debffce",
+      "width": 600,
+      "height": 400,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 2400,
+        "raw_sha256": "61fe8c1ca79739640045f6932015e6a8e6c7dbfe53f228678680476a46236215"
+      }
+    },
+    {
+      "name": "grad63",
+      "file": "inputs/grad63.png",
+      "sha256": "12ca3749bded32927aeb292ab0c4b8820323dcee43b1542e50547a462982a8d7",
+      "width": 63,
+      "height": 63,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 252,
+        "raw_sha256": "47ed0c36dfdcd9d48e54d00cc4aed34f54f33eceba15acb928509c26b691c0c5"
+      }
+    },
+    {
+      "name": "mixed1023x1024",
+      "file": "inputs/mixed1023x1024.png",
+      "sha256": "669fe2b4d8ceff38b00044b36c9fd4d85899637a219cc6699e90d655143f4c0d",
+      "width": 1023,
+      "height": 1024,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 4092,
+        "raw_sha256": "f10a71fdd8fee17d612a5ac96a63012fe024f8d2decbede542faf6f1c8971032"
+      }
+    },
+    {
+      "name": "mixed127x128",
+      "file": "inputs/mixed127x128.png",
+      "sha256": "0f29e2bbd8014e65bd3bb42fd25b532802141be5bafacbacf6d1bfc20768f932",
+      "width": 127,
+      "height": 128,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 508,
+        "raw_sha256": "11693eeb31dff1ddd8771f93f66609d7212b140a027fbc1050ee099d8b4bf719"
+      }
+    },
+    {
+      "name": "mixed128x127",
+      "file": "inputs/mixed128x127.png",
+      "sha256": "13f2932ceae0fa16a86dbd8e6f42f3f03c8b99ed6cbc485b4ef41f5a0e7304a4",
+      "width": 128,
+      "height": 127,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 512,
+        "raw_sha256": "7990b16e2274ba1039248a353cd4fa2040f170ba1359224f69c8036ed053196b"
+      }
+    },
+    {
+      "name": "mixed255x256",
+      "file": "inputs/mixed255x256.png",
+      "sha256": "0858c3eeea71b0a75adedfdb68e8cf0827d3304de4835efe4cce89a8edb5173e",
+      "width": 255,
+      "height": 256,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 1020,
+        "raw_sha256": "7ee827536bb08c260c68c0b9287891b5388e56b8d01dca266156773dc1a18619"
+      }
+    },
+    {
+      "name": "mixed63x64",
+      "file": "inputs/mixed63x64.png",
+      "sha256": "38a2c750671b491ed24cbef65ca0d4323020940c767f71b3cce38a383d32e063",
+      "width": 63,
+      "height": 64,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 252,
+        "raw_sha256": "7f141129c3426a817396c8270f588a118f31c6246103e1b1b7aa389b33cc6c2d"
+      }
+    },
+    {
+      "name": "mixed64x63",
+      "file": "inputs/mixed64x63.png",
+      "sha256": "7eb3db902e69e656864a8ca962a1f968ff1008de89be43b1f4b1dfab308de0f9",
+      "width": 64,
+      "height": 63,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 256,
+        "raw_sha256": "6c9f9799e77e3d6c6820384a4c84060a0a4095cce50a291c0020daaa84823c64"
+      }
+    },
+    {
+      "name": "radial63",
+      "file": "inputs/radial63.png",
+      "sha256": "34df0617429df475043d9a48797b6eb38f94aa032b68333251d3f2c9d78300c7",
+      "width": 63,
+      "height": 63,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 252,
+        "raw_sha256": "0b8787f9147952ca7d864551731a8a514b433bdee38007069275e6f296f0047a"
+      }
+    },
+    {
+      "name": "tall10x2000",
+      "file": "inputs/tall10x2000.png",
+      "sha256": "ee4ba83533c27e6be9edf15b7e5d65e19de1e8bc30ed1442490755fb46efdb5b",
+      "width": 10,
+      "height": 2000,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 40,
+        "raw_sha256": "d33cc3b869cf4044ed714996a779d6119e77a6057f845f5fd22c0f2cc640ec90"
+      }
+    },
+    {
+      "name": "wide2000",
+      "file": "inputs/wide2000.png",
+      "sha256": "322482394be89e22d89e9df56db40a8aef3c2fc976ae81de76aca8c0cebc5fc7",
+      "width": 2000,
+      "height": 10,
+      "format": "png",
+      "opaque": true,
+      "decoded": {
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "row_bytes": 8000,
+        "raw_sha256": "fa3256269428a498e41b5e5db7b16153540d2955d719815d1301daf2ac1b9cfc"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "alpha63",
+      "input": "alpha63",
+      "source": {
+        "width": 63,
+        "height": 63
+      },
+      "ladder": {
+        "width": 32,
+        "height": 32
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 32,
+        "height": 32,
+        "row_bytes": 128,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "9f64ea5fab8c30c5c863ed90d561596c7ec38695a1aff277aadd28f55d3e192a",
+        "rows_base64": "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\u002B9jL1jxZjFZ82lzWvVstVv3sHec\u002BbP5nfu3u579u32gP///w=="
+      },
+      "stored": {
+        "bytes": 797,
+        "sha256": "ad443075dd8cd954d9086e364725be0b8b6c0f121dff55a8b81610350f0c1c0a",
+        "committed": "pin/alpha63.jpg",
+        "committed_sha256": "ad443075dd8cd954d9086e364725be0b8b6c0f121dff55a8b81610350f0c1c0a",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "check100",
+      "input": "check100",
+      "source": {
+        "width": 100,
+        "height": 100
+      },
+      "ladder": {
+        "width": 64,
+        "height": 64
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 64,
+        "height": 64,
+        "row_bytes": 256,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "be8072af73381a9a9f7b68e981b17da4dd4b98239b46b5dd10a4bcadf4be1156"
+      },
+      "stored": {
+        "bytes": 4199,
+        "sha256": "12cfd1c16895d7741e0136797f076ac3e0fc3cdf5fbd5bbbe93431077b635460",
+        "committed": "pin/check100.jpg",
+        "committed_sha256": "12cfd1c16895d7741e0136797f076ac3e0fc3cdf5fbd5bbbe93431077b635460",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "edge128",
+      "input": "edge128",
+      "source": {
+        "width": 128,
+        "height": 128
+      },
+      "ladder": {
+        "width": 128,
+        "height": 128
+      },
+      "resized": false,
+      "snapshot": {
+        "width": 128,
+        "height": 128,
+        "row_bytes": 512,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "raw_sha256": "5410854112fee2c907d4c9b9eeffb4e0fd7569e8bddb33914362f8a1a6131448"
+      },
+      "stored": {
+        "bytes": 5141,
+        "sha256": "53e9fd38d98a32e963fdecd5caded72e4b78c5716ee879efa04f139b21f88a22",
+        "committed": "pin/edge128.jpg",
+        "committed_sha256": "53e9fd38d98a32e963fdecd5caded72e4b78c5716ee879efa04f139b21f88a22",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "edge256",
+      "input": "edge256",
+      "source": {
+        "width": 256,
+        "height": 256
+      },
+      "ladder": {
+        "width": 256,
+        "height": 256
+      },
+      "resized": false,
+      "snapshot": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "raw_sha256": "e9e48009c2b84d427d692646a8a177afc821eec6da68b4080964828eb7bea029"
+      },
+      "stored": {
+        "bytes": 15435,
+        "sha256": "7a644c9b30b5739cee0f172016c3487dddb98e5c913d22328956f811a4071a41",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "edge512",
+      "input": "edge512",
+      "source": {
+        "width": 512,
+        "height": 512
+      },
+      "ladder": {
+        "width": 512,
+        "height": 512
+      },
+      "resized": false,
+      "snapshot": {
+        "width": 512,
+        "height": 512,
+        "row_bytes": 2048,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "raw_sha256": "ffff58556537f9992933bdca7b17691cbcfb82518c149eb7bc290894e5ea8336"
+      },
+      "stored": {
+        "bytes": 56546,
+        "sha256": "3607ad0d668282c7c5fefc508e3097b19e609e96e7f2c9553f1604d8f42fc4d0",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "edge64",
+      "input": "edge64",
+      "source": {
+        "width": 64,
+        "height": 64
+      },
+      "ladder": {
+        "width": 64,
+        "height": 64
+      },
+      "resized": false,
+      "snapshot": {
+        "width": 64,
+        "height": 64,
+        "row_bytes": 256,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "raw_sha256": "54ade43570a2421f3ad4c80f7a0216152489f12ec78f76a0c955c089e202693e"
+      },
+      "stored": {
+        "bytes": 2156,
+        "sha256": "5c90d65ad28754b67b4cae63d738ab71ed68e0857db0f464969e808b3160c49e",
+        "committed": "pin/edge64.jpg",
+        "committed_sha256": "5c90d65ad28754b67b4cae63d738ab71ed68e0857db0f464969e808b3160c49e",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "grad100",
+      "input": "grad100",
+      "source": {
+        "width": 100,
+        "height": 100
+      },
+      "ladder": {
+        "width": 64,
+        "height": 64
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 64,
+        "height": 64,
+        "row_bytes": 256,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "0f7e1ab0d98d4baa8656ec8fc57d55ac45b5ad80ab28efc7f1603b0386805711"
+      },
+      "stored": {
+        "bytes": 1805,
+        "sha256": "225b5eb162d238e806e1350d087ec9f48171f70ffe15bdc67806a29d6bbd7df3",
+        "committed": "pin/grad100.jpg",
+        "committed_sha256": "225b5eb162d238e806e1350d087ec9f48171f70ffe15bdc67806a29d6bbd7df3",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "grad1000",
+      "input": "grad1000",
+      "source": {
+        "width": 1000,
+        "height": 1000
+      },
+      "ladder": {
+        "width": 512,
+        "height": 512
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 512,
+        "height": 512,
+        "row_bytes": 2048,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "b0372dae02bdbf2aba2a1093f13f0994417502a86243b48eeb9aa0a2cecc47db"
+      },
+      "stored": {
+        "bytes": 58970,
+        "sha256": "b3e0215e579024f4e17ea8b8fd16005b2467a84bd81256a1e8119e723e97138d",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "grad1024",
+      "input": "grad1024",
+      "source": {
+        "width": 1024,
+        "height": 1024
+      },
+      "ladder": {
+        "width": 1024,
+        "height": 1024
+      },
+      "resized": false,
+      "snapshot": {
+        "width": 1024,
+        "height": 1024,
+        "row_bytes": 4096,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Opaque",
+        "raw_sha256": "2582ce6d57ef9bebe64c9cc46df2103cbe934fa6f83280aedb97cc2ba63b8b2b"
+      },
+      "stored": {
+        "bytes": 195949,
+        "sha256": "39a41ef39613b03730b7064890331c87b3f25dedc490f37ed6180ff8fd5d9481",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "grad200",
+      "input": "grad200",
+      "source": {
+        "width": 200,
+        "height": 150
+      },
+      "ladder": {
+        "width": 128,
+        "height": 128
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 128,
+        "height": 128,
+        "row_bytes": 512,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "adf3af5c3178a11907fce1f219f254963660b27083e2fe133f94c0ae207a392c"
+      },
+      "stored": {
+        "bytes": 5104,
+        "sha256": "f256568db1b265f75df2595e301b862075f6c36eeed0f1727a71fdff57ca956f",
+        "committed": "pin/grad200.jpg",
+        "committed_sha256": "f256568db1b265f75df2595e301b862075f6c36eeed0f1727a71fdff57ca956f",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "grad300",
+      "input": "grad300",
+      "source": {
+        "width": 300,
+        "height": 300
+      },
+      "ladder": {
+        "width": 256,
+        "height": 256
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "a52fa148aa7769711eb5fb87bce6c85762390a680ff08b57bbdeddf24259afbb"
+      },
+      "stored": {
+        "bytes": 18155,
+        "sha256": "9d7e695fe16c0a39e01ce0e8e20336a43f9f88fb05f695e77d9bf8961313b899",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "grad600",
+      "input": "grad600",
+      "source": {
+        "width": 600,
+        "height": 400
+      },
+      "ladder": {
+        "width": 512,
+        "height": 512
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 512,
+        "height": 512,
+        "row_bytes": 2048,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "d3a826a057b14d193ea5beefbe63751fea13402c540b7906341ae89ddd64716b"
+      },
+      "stored": {
+        "bytes": 60469,
+        "sha256": "b78527b8b12de0adcd487b8f55f9b461598a4dd09d373b7d5495328a53abebbb",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "grad63",
+      "input": "grad63",
+      "source": {
+        "width": 63,
+        "height": 63
+      },
+      "ladder": {
+        "width": 32,
+        "height": 32
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 32,
+        "height": 32,
+        "row_bytes": 128,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "0b45b3b746bea366639a25f34e72d59ba758f59a581da2705cf4f45a5426ac2e"
+      },
+      "stored": {
+        "bytes": 746,
+        "sha256": "c06375b160a8ff1222655b94e5386ad40bec0e3d64871a3ba245a037ed0bf2de",
+        "committed": "pin/grad63.jpg",
+        "committed_sha256": "c06375b160a8ff1222655b94e5386ad40bec0e3d64871a3ba245a037ed0bf2de",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "mixed1023x1024",
+      "input": "mixed1023x1024",
+      "source": {
+        "width": 1023,
+        "height": 1024
+      },
+      "ladder": {
+        "width": 1024,
+        "height": 1024
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 1024,
+        "height": 1024,
+        "row_bytes": 4096,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "0c0a9ae8791ec7125002c66ee5689eddd7642ea330720dc767fd0f417421169c"
+      },
+      "stored": {
+        "bytes": 195252,
+        "sha256": "54dd249230f2a282b04e3a7e547abba9719a01326e8c2b36c355468420571db7",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "mixed127x128",
+      "input": "mixed127x128",
+      "source": {
+        "width": 127,
+        "height": 128
+      },
+      "ladder": {
+        "width": 128,
+        "height": 128
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 128,
+        "height": 128,
+        "row_bytes": 512,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "7e2edff2c79d2b7c85c6a0815eac36aaa7cc729bec44cde06bde8604f3200a09"
+      },
+      "stored": {
+        "bytes": 4699,
+        "sha256": "f6ebec1761051bdf6235047054785d1f81b4eb0775e04e002d86e0a5494bbe71",
+        "committed": "pin/mixed127x128.jpg",
+        "committed_sha256": "f6ebec1761051bdf6235047054785d1f81b4eb0775e04e002d86e0a5494bbe71",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "mixed128x127",
+      "input": "mixed128x127",
+      "source": {
+        "width": 128,
+        "height": 127
+      },
+      "ladder": {
+        "width": 128,
+        "height": 128
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 128,
+        "height": 128,
+        "row_bytes": 512,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "7e556686fcbccc58802599fce5d9368adc7cbbc802fea2b123e94801e5c690b1"
+      },
+      "stored": {
+        "bytes": 4731,
+        "sha256": "3618cce0e2ab83ebf291267e5b370d0a0307efe7ce670dc2590c34e10a0f4445",
+        "committed": "pin/mixed128x127.jpg",
+        "committed_sha256": "3618cce0e2ab83ebf291267e5b370d0a0307efe7ce670dc2590c34e10a0f4445",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "mixed255x256",
+      "input": "mixed255x256",
+      "source": {
+        "width": 255,
+        "height": 256
+      },
+      "ladder": {
+        "width": 256,
+        "height": 256
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "e33a4668a82d5e731620081c6ebd809bf2fbc7868e162facd87a95604c6d4b6a"
+      },
+      "stored": {
+        "bytes": 14982,
+        "sha256": "92e47830b6e5d5c2799c14eccb40beabbe412e666992aeeda47e8dd508e7654f",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "mixed63x64",
+      "input": "mixed63x64",
+      "source": {
+        "width": 63,
+        "height": 64
+      },
+      "ladder": {
+        "width": 64,
+        "height": 64
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 64,
+        "height": 64,
+        "row_bytes": 256,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "cf849944d67546b89cf3b1e723d7bedb6df720995e4d396bb8814f8cda398c01"
+      },
+      "stored": {
+        "bytes": 1712,
+        "sha256": "5e33c7b7964bb9c4e10bb6f20431554734975e30c1e484363b9e1557946d8c5f",
+        "committed": "pin/mixed63x64.jpg",
+        "committed_sha256": "5e33c7b7964bb9c4e10bb6f20431554734975e30c1e484363b9e1557946d8c5f",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "mixed64x63",
+      "input": "mixed64x63",
+      "source": {
+        "width": 64,
+        "height": 63
+      },
+      "ladder": {
+        "width": 64,
+        "height": 64
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 64,
+        "height": 64,
+        "row_bytes": 256,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "7abca064494ab2ffe7e4b1908ffab491dda7f5228efb4b5475a7cdf2a6478a1e"
+      },
+      "stored": {
+        "bytes": 1709,
+        "sha256": "e8ba62fce188b544e482598e0d924bb55447ae8ac17cd3b23e804d62a3c18039",
+        "committed": "pin/mixed64x63.jpg",
+        "committed_sha256": "e8ba62fce188b544e482598e0d924bb55447ae8ac17cd3b23e804d62a3c18039",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "radial63",
+      "input": "radial63",
+      "source": {
+        "width": 63,
+        "height": 63
+      },
+      "ladder": {
+        "width": 32,
+        "height": 32
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 32,
+        "height": 32,
+        "row_bytes": 128,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "51c5acb09fa9908ac7b13fa893d3144114c74e9df2ff0c50e27fdb565fc7214d"
+      },
+      "stored": {
+        "bytes": 811,
+        "sha256": "7e3f9cc153756aad727442456b7ed6fead4b0332d531fdb0250946b32f302f21",
+        "committed": "pin/radial63.jpg",
+        "committed_sha256": "7e3f9cc153756aad727442456b7ed6fead4b0332d531fdb0250946b32f302f21",
+        "committed_matches": true
+      }
+    },
+    {
+      "name": "tall10x2000",
+      "input": "tall10x2000",
+      "source": {
+        "width": 10,
+        "height": 2000
+      },
+      "ladder": {
+        "width": 1024,
+        "height": 1024
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 1024,
+        "height": 1024,
+        "row_bytes": 4096,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "18d2e818d82dd3444f539709ca30cae82e3e6a9255f83d0f03cd0d497521e91b"
+      },
+      "stored": {
+        "bytes": 136522,
+        "sha256": "605aa85ea790e3c325f033b5e19c3aa94397802ddd14674e3cd0f9c7e6559c11",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    },
+    {
+      "name": "wide2000",
+      "input": "wide2000",
+      "source": {
+        "width": 2000,
+        "height": 10
+      },
+      "ladder": {
+        "width": 1024,
+        "height": 1024
+      },
+      "resized": true,
+      "snapshot": {
+        "width": 1024,
+        "height": 1024,
+        "row_bytes": 4096,
+        "padded": false,
+        "color_type": "Bgra8888",
+        "alpha_type": "Premul",
+        "raw_sha256": "c84000901878b83a0a1d76bd9d8f6469b93552ada8572aac127fbc072a8ad17a"
+      },
+      "stored": {
+        "bytes": 106956,
+        "sha256": "e058aaaab69d3269f611718a4f4ac37fb0603830d5c03357e4c2dc3097b1ac27",
+        "committed": null,
+        "committed_sha256": null,
+        "committed_matches": null
+      }
+    }
+  ]
+}

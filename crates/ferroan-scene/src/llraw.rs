@@ -843,15 +843,16 @@ mod tests {
         // The oracle drives the pin's own `TerrainModule.LoadFromStream` and
         // `SaveToStream` over a real scene (440-448, 562-580): the channel the
         // scene answers after the body load, and the bytes the module's save
-        // writes from that channel. The port has no module and no `Merge` —
-        // those are Q733's — but the lines the module measured are
-        // compositions this row can answer: `load_llraw` over the body against
-        // the channel the viewer received, and `save_llraw` over that channel
-        // against the module's own save, which is the found-case arrangement
-        // over a real region-size map with the body's ties in it. The load's
-        // verdict and the gate's silence are read as the recorded answers they
-        // are; the gate branch itself is Q733's and the port deliberately has
-        // no counterpart.
+        // writes from that channel. The module and its `Merge` are Q733's, as
+        // is the gate branch — `terrain_formats.rs`'s dispatch and
+        // `save_to_stream` compose this loader with both — but the lines the
+        // module measured are compositions this row can answer on their own:
+        // `load_llraw` over the body against the channel the viewer received,
+        // and `save_llraw` over that channel against the module's own save,
+        // which is the found-case arrangement over a real region-size map with
+        // the body's ties in it. The load's verdict and the gate's silence are
+        // read as the recorded answers they are; Q733's fixture holds the
+        // module's side of both.
         let cases = cases();
         let map = load_llraw(&input("body.raw")).unwrap();
 
