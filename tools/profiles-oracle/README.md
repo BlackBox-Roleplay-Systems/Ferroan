@@ -446,7 +446,12 @@ single-threaded, because every server-backed test shares the one database and
 empties the six tables as it opens its store — and compares the fresh capture
 with the committed `fixtures/profiles/service-mysql.json` and
 `service-postgres.json` by the same masked-stamp compare, a span difference
-allowed within the two runs' recorded write intervals. The two backends'
+allowed within the two runs' recorded write intervals on the MySQL leg alone —
+its upsert leaves `creationdate` at the row's first write, so an echo of a
+twice-written row carries the seconds between the two writes — while
+PostgreSQL's UPDATE arm names both columns
+(`PGSQLUserProfilesData.cs` 136-138) and its spans compare exactly, as the
+SQLite capture's do (`SQLiteUserProfilesData.cs` 126, 129-130). The two backends'
 captures differ from the SQLite one where the plugins do: the classifieds
 upserts differ — PostgreSQL's, with no `WHERE` on its UPDATE, re-keys the row
 it finds — the classified delete answers success where SQLite's mistyped
