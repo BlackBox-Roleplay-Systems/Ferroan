@@ -203,7 +203,9 @@ fn section_source(section: &str, tag: &str) -> &'static str {
             include_str!("../../../../../fixtures/script-oracle/link-object-message-cthird.lsl")
         }
         ("walk", "sender") => {
-            include_str!("../../../../../fixtures/script-oracle/link-object-message-walk-sender.lsl")
+            include_str!(
+                "../../../../../fixtures/script-oracle/link-object-message-walk-sender.lsl"
+            )
         }
         ("walk", "zeta") => {
             include_str!("../../../../../fixtures/script-oracle/link-object-message-walk-zeta.lsl")
@@ -385,9 +387,24 @@ fn lom_recording() -> LomRecording {
             return;
         };
         for (tag, state, status, on_run_queue) in tails.drain(..) {
-            let state = state.unwrap_or_else(|| panic!("the {} section's {} tail has no state line", section.name, tag));
-            let status = status.unwrap_or_else(|| panic!("the {} section's {} tail has no status line", section.name, tag));
-            let on_run_queue = on_run_queue.unwrap_or_else(|| panic!("the {} section's {} tail has no on-run-queue line", section.name, tag));
+            let state = state.unwrap_or_else(|| {
+                panic!(
+                    "the {} section's {} tail has no state line",
+                    section.name, tag
+                )
+            });
+            let status = status.unwrap_or_else(|| {
+                panic!(
+                    "the {} section's {} tail has no status line",
+                    section.name, tag
+                )
+            });
+            let on_run_queue = on_run_queue.unwrap_or_else(|| {
+                panic!(
+                    "the {} section's {} tail has no on-run-queue line",
+                    section.name, tag
+                )
+            });
             section.tails.push(LomTail {
                 tag,
                 state,
@@ -477,7 +494,10 @@ fn lom_recording() -> LomRecording {
                     .unwrap_or_else(|error| {
                         panic!("a prim line's link number is malformed: {error}")
                     });
-                assert!(words.next().is_none(), "a prim line has extra words: {line}");
+                assert!(
+                    words.next().is_none(),
+                    "a prim line has extra words: {line}"
+                );
                 current.prims.push(LomPrim {
                     which,
                     uuid,
@@ -506,9 +526,7 @@ fn lom_recording() -> LomRecording {
                 // The position first: an `iter_mut().find()` match would hold
                 // the mutable borrow across the arms, and the `None` arm
                 // pushes.
-                let at = tails
-                    .iter()
-                    .position(|(seen, _, _, _)| seen == tag);
+                let at = tails.iter().position(|(seen, _, _, _)| seen == tag);
                 match at {
                     Some(index) => {
                         let (_, slot_state, slot_status, slot_queue) = &mut tails[index];
@@ -686,11 +704,7 @@ fn said_groups(notes: &[RegionNote]) -> Vec<(i32, Vec<u8>)> {
     channels.dedup();
     let mut grouped = Vec::new();
     for channel in channels {
-        grouped.extend(
-            all.iter()
-                .filter(|(line, _)| *line == channel)
-                .cloned(),
-        );
+        grouped.extend(all.iter().filter(|(line, _)| *line == channel).cloned());
     }
     grouped
 }
@@ -714,7 +728,8 @@ fn assert_said_groups(what: &str, notes: &[RegionNote], section: &LomSection) {
             "the {what} section's line {index} is on channel {got_channel}, the pin recorded {want_channel}"
         );
         assert_eq!(
-            got_message, want_message,
+            got_message,
+            want_message,
             "the {what} section's line {index}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(got_message),
             String::from_utf8_lossy(want_message)
@@ -756,7 +771,8 @@ fn assert_walk_lines(what: &str, notes: &[RegionNote], section: &LomSection) {
             "the {what} walk line {index} is on another channel than the pin recorded"
         );
         assert_eq!(
-            got_message, want_message,
+            got_message,
+            want_message,
             "the {what} walk line {index}: Ferroan says {:?}, the pin recorded {:?} — the walk inside one prim is the stored order, not a sort by name",
             String::from_utf8_lossy(got_message),
             String::from_utf8_lossy(want_message)
@@ -974,7 +990,8 @@ fn check_waiting(section: &LomSection, tag: &str) {
         status_fields(&tail.status),
         LOM_RUNNING_STATUS,
         "the {} section's {tag} status record is not what a running script leaves: {}",
-        section.name, tail.status
+        section.name,
+        tail.status
     );
     assert_eq!(
         tail.on_run_queue, "false",
@@ -1000,7 +1017,8 @@ fn check_killed(section: &LomSection, tag: &str, terminated: &str) {
         status_fields(&tail.status),
         want,
         "the {} section's {tag} status record is not what the gate's stop leaves: {}",
-        section.name, tail.status
+        section.name,
+        tail.status
     );
     assert_eq!(
         tail.on_run_queue, "false",
@@ -1030,7 +1048,12 @@ fn check_prims(section: &LomSection, want: &[(&str, &str, &str, i32)]) {
             )
         })
         .collect();
-    assert_eq!(got.len(), want.len(), "the {} section's prim count moved", section.name);
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "the {} section's prim count moved",
+        section.name
+    );
     for (index, (name, uuid, owner, link)) in want.iter().enumerate() {
         assert_eq!(
             got[index],
@@ -1058,7 +1081,10 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── root-sender ─────────────────────────────────────────────────────────
     let root = recording.section("root-sender");
     assert_eq!(
-        root.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        root.scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["sender", "first", "second", "third"],
         "the root-sender section's script tags moved"
     );
@@ -1071,8 +1097,15 @@ fn the_link_object_message_recording_is_what_the_row_names() {
         ],
     );
     assert_eq!(root.ossl, ["(shipped)".to_owned()]);
-    assert_eq!(root.says.len(), 43, "the root-sender section's said count moved");
-    assert!(root.walks.is_empty(), "the root-sender section carries walk lines");
+    assert_eq!(
+        root.says.len(),
+        43,
+        "the root-sender section's said count moved"
+    );
+    assert!(
+        root.walks.is_empty(),
+        "the root-sender section carries walk lines"
+    );
     assert_eq!(channels_of(&root.says), [0, 101, 102, 103]);
     check_tail_order(root, &["sender", "first", "second", "third"]);
     for tag in ["sender", "first", "second", "third"] {
@@ -1083,7 +1116,12 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // fired marker, then its own four handler lines — the self-selecting
     // cases in fire order, each carrying the root's link number.
     let sender = texts(root.says_on(0));
-    assert_eq!(sender.len(), 20, "the root-sender's sender said {} lines", sender.len());
+    assert_eq!(
+        sender.len(),
+        20,
+        "the root-sender's sender said {} lines",
+        sender.len()
+    );
     assert_eq!(sender[0], "sender entry");
     let markers = [
         "fire this LINK_THIS 101",
@@ -1103,7 +1141,8 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     ];
     for (index, marker) in markers.iter().enumerate() {
         assert_eq!(
-            sender[1 + index], *marker,
+            sender[1 + index],
+            *marker,
             "the sender's case {index} marker is not the table's"
         );
     }
@@ -1174,7 +1213,11 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── child-sender ────────────────────────────────────────────────────────
     let child = recording.section("child-sender");
     assert_eq!(
-        child.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        child
+            .scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["sender", "root", "sib", "third"],
         "the child-sender section's script tags moved"
     );
@@ -1187,8 +1230,15 @@ fn the_link_object_message_recording_is_what_the_row_names() {
         ],
     );
     assert_eq!(child.ossl, ["(shipped)".to_owned()]);
-    assert_eq!(child.says.len(), 20, "the child-sender section's said count moved");
-    assert!(child.walks.is_empty(), "the child-sender section carries walk lines");
+    assert_eq!(
+        child.says.len(),
+        20,
+        "the child-sender section's said count moved"
+    );
+    assert!(
+        child.walks.is_empty(),
+        "the child-sender section carries walk lines"
+    );
     assert_eq!(channels_of(&child.says), [0, 101, 102, 103]);
     check_tail_order(child, &["sender", "root", "sib", "third"]);
     for tag in ["sender", "root", "sib", "third"] {
@@ -1247,7 +1297,10 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── walk ────────────────────────────────────────────────────────────────
     let walk = recording.section("walk");
     assert_eq!(
-        walk.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        walk.scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["sender", "zeta", "alpha"],
         "the walk section's script tags moved"
     );
@@ -1300,7 +1353,11 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── os-shipped ──────────────────────────────────────────────────────────
     let shipped = recording.section("os-shipped");
     assert_eq!(
-        shipped.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        shipped
+            .scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["gated", "zd", "ad"],
         "the os-shipped section's script tags moved"
     );
@@ -1312,8 +1369,15 @@ fn the_link_object_message_recording_is_what_the_row_names() {
         ],
     );
     assert_eq!(shipped.ossl, ["(shipped)".to_owned()]);
-    assert_eq!(shipped.says.len(), 3, "the os-shipped section's said count moved");
-    assert!(shipped.walks.is_empty(), "the os-shipped section carries walk lines");
+    assert_eq!(
+        shipped.says.len(),
+        3,
+        "the os-shipped section's said count moved"
+    );
+    assert!(
+        shipped.walks.is_empty(),
+        "the os-shipped section carries walk lines"
+    );
     assert_eq!(channels_of(&shipped.says), [0, LOM_DEBUG_CHANNEL]);
     check_tail_order(shipped, &["gated", "zd", "ad"]);
     check_killed(shipped, "gated", LOM_SHIPPED_REFUSAL);
@@ -1341,7 +1405,10 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── os-body ─────────────────────────────────────────────────────────────
     let body = recording.section("os-body");
     assert_eq!(
-        body.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        body.scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["body", "zd", "ad"],
         "the os-body section's script tags moved"
     );
@@ -1353,7 +1420,11 @@ fn the_link_object_message_recording_is_what_the_row_names() {
         ],
     );
     assert_eq!(body.ossl, ["Allow_osMessageObject = true".to_owned()]);
-    assert_eq!(body.says.len(), 11, "the os-body section's said count moved");
+    assert_eq!(
+        body.says.len(),
+        11,
+        "the os-body section's said count moved"
+    );
     assert_eq!(channels_of(&body.says), [0, 101, 102, LOM_DEBUG_CHANNEL]);
     check_tail_order(body, &["body", "zd", "ad"]);
     for tag in ["body", "zd", "ad"] {
@@ -1376,19 +1447,21 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     let ad_ds = format!("ad ds {LOM_OS_SENDER_PRIM} hello ds");
     assert_eq!(
         texts(body.says_on(101)),
-        [zd_ds.clone()],
+        [zd_ds.as_str()],
         "the zd dataserver line is not the sender's key and the message"
     );
     assert_eq!(
         texts(body.says_on(102)),
-        [ad_ds.clone()],
+        [ad_ds.as_str()],
         "the ad dataserver line is not the sender's key and the message"
     );
     assert_eq!(
         texts(body.says_on(LOM_DEBUG_CHANNEL)),
         [
             LOM_INVALID_KEY_SHOUT.to_owned(),
-            format!("Script error: osMessageObject() cannot send message to {LOM_MISSING_KEY}, object was not found in scene."),
+            format!(
+                "Script error: osMessageObject() cannot send message to {LOM_MISSING_KEY}, object was not found in scene."
+            ),
         ],
         "the body's two shouts are not the pin's lines"
     );
@@ -1406,7 +1479,11 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     // ── os-owner-line ───────────────────────────────────────────────────────
     let owners = recording.section("os-owner-line");
     assert_eq!(
-        owners.scripts.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+        owners
+            .scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
         ["oa", "ob", "zd", "ad"],
         "the os-owner-line section's script tags moved"
     );
@@ -1423,11 +1500,12 @@ fn the_link_object_message_recording_is_what_the_row_names() {
         [format!("Allow_osMessageObject = {LOM_OWNER_A}")],
         "the os-owner-line section's grant is not owner A's key"
     );
-    assert_eq!(owners.says.len(), 6, "the os-owner-line section's said count moved");
     assert_eq!(
-        channels_of(&owners.says),
-        [0, 101, 102, LOM_DEBUG_CHANNEL]
+        owners.says.len(),
+        6,
+        "the os-owner-line section's said count moved"
     );
+    assert_eq!(channels_of(&owners.says), [0, 101, 102, LOM_DEBUG_CHANNEL]);
     check_tail_order(owners, &["oa", "ob", "zd", "ad"]);
     check_waiting(owners, "oa");
     check_killed(owners, "ob", LOM_OWNER_REFUSAL);
@@ -1435,19 +1513,23 @@ fn the_link_object_message_recording_is_what_the_row_names() {
     check_waiting(owners, "ad");
     assert_eq!(
         texts(owners.says_on(0)),
-        ["oa entry".to_owned(), "oa done".to_owned(), "ob entry".to_owned()],
+        [
+            "oa entry".to_owned(),
+            "oa done".to_owned(),
+            "ob entry".to_owned()
+        ],
         "the owner lines are not owner A's markers and owner B's entry"
     );
     let zd_owner_ds = format!("zd ds {LOM_OWNER_A_PRIM} owner ds");
     let ad_owner_ds = format!("ad ds {LOM_OWNER_A_PRIM} owner ds");
     assert_eq!(
         texts(owners.says_on(101)),
-        [zd_owner_ds.clone()],
+        [zd_owner_ds.as_str()],
         "the allowed call's dataserver does not name owner A's prim"
     );
     assert_eq!(
         texts(owners.says_on(102)),
-        [ad_owner_ds.clone()],
+        [ad_owner_ds.as_str()],
         "the allowed call's dataserver does not name owner A's prim"
     );
     assert_eq!(
@@ -1927,11 +2009,7 @@ fn the_allowed_body_matches_the_recording() {
     assert_walk_lines("os-body", &notes, section);
     assert_queues_drained(
         &frame,
-        &[
-            ("body", LOM_B_BODY),
-            ("zd", LOM_B_ZD),
-            ("ad", LOM_B_AD),
-        ],
+        &[("body", LOM_B_BODY), ("zd", LOM_B_ZD), ("ad", LOM_B_AD)],
     );
 }
 

@@ -57,7 +57,9 @@ impl Scene {
         };
         let (Some(link), Some(num)) = (call.args.ints.first(), call.args.ints.get(1)) else {
             // As above for the two integers.
-            return SceneAnswer::Failed("llMessageLinked arrived without its link number and num".into());
+            return SceneAnswer::Failed(
+                "llMessageLinked arrived without its link number and num".into(),
+            );
         };
         // The pin's first guard: a null host (3078). A part the region no
         // longer holds resolves no owner, and its group with it, so the call
@@ -196,13 +198,14 @@ impl Scene {
         if let Err(error) = self.scene_ossl_check(ThreatLevel::Low, "osMessageObject", call) {
             return SceneAnswer::Failed(error.to_string().into());
         }
-        let (Some(target_text), Some(message)) =
-            (call.args.texts.first(), call.args.texts.get(1))
+        let (Some(target_text), Some(message)) = (call.args.texts.first(), call.args.texts.get(1))
         else {
             // The generated arm checked the marker's counts before the bridge
             // ran; a call without its two texts is the shape that check cannot
             // produce.
-            return SceneAnswer::Failed("osMessageObject arrived without its target and message".into());
+            return SceneAnswer::Failed(
+                "osMessageObject arrived without its target and message".into(),
+            );
         };
         // UUID.TryParse (13050), the pin's own grammar — leading and trailing
         // spaces, hyphenated or not — which `try_parse_uuid` carries.
