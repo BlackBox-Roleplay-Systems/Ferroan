@@ -139,23 +139,43 @@ impl ParcelMap {
             return None;
         }
 
+        // 1378-1380 taken before the loops: a selection whose x or y span is
+        // empty samples nothing, and the pin answers that class by returning
+        // with no alert at 1378-1380, storing nothing — the fixture records it
+        // as `empty_selection_returns` (west 64, east 32: `stored` false,
+        // `threw` null). The early return is that same observable, and it is
+        // what bounds the walk: without it the outer loop still counts for a
+        // span the inner loop never samples, so an east bound no sample can
+        // reach (`divide_bound` saturates a packet's +Inf at `i32::MAX`) would
+        // spin the frame thread over an empty inner range: with the guard
+        // removed one call took 19.167 s in a debug test build, and the same
+        // loop shape standalone at `rustc -O` on this host took 162.7 ms for
+        // west 0 / east `i32::MAX` / south == north and 326.4 ms for the full
+        // range, before reaching the same answer. The divide resolves the
+        // region's shape once for this reason (Q649); this guard stays
+        // narrower on purpose, because the rectangle check would be wrong
+        // here: the pin samples only `west + 4k < east` by `south + 4k <
+        // north` (1357-1360), so a selection whose bounds run past the edge
+        // but whose samples do not (west 2, east 257 in a 256 m region
+        // samples 2..254) joins like an in-range selection does, and
+        // `off_grid_bounds_still_join` pins that admission.
+        if west >= east || south >= north {
+            return None;
+        }
+
         // 1352-1376: sample every four metres, x outer and y inner as the pin's
         // loops run, collecting the distinct parcels in first-appearance order
-        // and the largest by area with ties to the earlier sample. The walk is
-        // bounded by the region's own shape without a pre-check the pin does
-        // not have: every sample outside the region or on a cell no parcel
-        // holds refuses here at once, and a sample inside can only be one of
-        // the region's cells — 1,048,576 of them at the 4096 m `terrain.edge`
-        // allows, the bound `parcel.divide-walk` records for the metre walk
-        // this four-metre walk is a sixteenth of. Unlike the divide, a bound
-        // past the edge does not refuse on its own: the pin samples
-        // `west + 4k < east`, so an east bound the samples never reach (257
-        // with a west bound of 2 in a 256 m region samples 2..254) joins as an
-        // in-range selection does, and a pre-check would refuse a join the pin
-        // admits. The refusal reports `parcel.join-walk` under the rule
-        // convention — the four bounds measured, the one sample that broke the
-        // rule — so a refused join leaves a readout where the pin's throw
-        // leaves the packet handler's log.
+        // and the largest by area with ties to the earlier sample. Past the
+        // guard above every outer step takes an inner sample, so the walk is
+        // bounded by the region's own shape: the first sample outside the
+        // region or on a cell no parcel holds refuses here at once, and a
+        // sample inside can only be one of the region's cells — 1,048,576 of
+        // them at the 4096 m `terrain.edge` allows, the bound
+        // `parcel.divide-walk` records for the metre walk this four-metre walk
+        // is a sixteenth of. The refusal reports `parcel.join-walk` under the
+        // rule convention — the four bounds measured, the one sample that
+        // broke the rule — so a refused join leaves a readout where the pin's
+        // throw leaves the packet handler's log.
         let mut selected: Vec<usize> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
         let mut index: i64 = 0;
@@ -815,6 +835,43 @@ mod tests {
         assert!(
             join(&map, &open(OWNER), (2, 2, 257, 254)).is_some(),
             "the samples never reach the past-edge bound"
+        );
+    }
+
+    /// A selection that samples nothing answers the pin's 1378-1380 return at
+    /// once and never walks. The outer trip count comes from the packet's east
+    /// bound and the inner range is empty whenever `south >= north`, so without
+    /// the early return the frame thread counts to that bound with no sample to
+    /// refuse at: with the guard removed this call took 19.167 s in a debug
+    /// test build, and the same loop shape standalone at `rustc -O` on this host
+    /// took 162.7 ms for west 0 / east `i32::MAX` / south == north and 326.4 ms
+    /// for the full range, against this path's microseconds. The 50 ms bound
+    /// sits 383x under the witnessed run and far above the guarded one, so the
+    /// test goes red on the missing guard — that 19.167 s being the witness's
+    /// own number — and green with it. At `-O` the optimiser may hoist the
+    /// loop-invariant inner test, so the witness is the debug build's and the
+    /// release and overflow legs pin the outcome rather than the clock.
+    /// The pin stores nothing and raises no alert for the class either way,
+    /// which is why the guard reports nothing.
+    #[test]
+    fn a_selection_that_samples_nothing_returns_at_once() {
+        // Serialises the counter delta against the readout test's.
+        let _limits = crate::parcels::limits_lock();
+        let map = halves();
+        let before = crate::parcels::limit_hits("parcel.join-walk", "refuse");
+        // south == north empties the inner range; east is what a packet's +Inf
+        // saturates to through `divide_bound`.
+        let started = std::time::Instant::now();
+        assert!(join(&map, &open(OWNER), (0, 0, i32::MAX, 0)).is_none());
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "the walk counted to the east bound: {elapsed:?}"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.join-walk", "refuse"),
+            before,
+            "the pin returns with no alert for this class, so nothing is reported"
         );
     }
 
