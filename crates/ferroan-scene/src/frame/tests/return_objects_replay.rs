@@ -70,7 +70,10 @@
 //! witness), the per-object parcel refusal's bare `ERR_PARCEL_PERMISSIONS` (the
 //! recording's `mix` block always has something else returnable, so 14861 never
 //! fires there), the grant's group-owned leg at 14622 (every part the rigs store
-//! is agent-owned, so no block reaches it), and the region's hourly return charge. `ReturnThrottle` is not
+//! is agent-owned, so no block reaches it), the by-owner parcel scope's two
+//! refusals at 14762-14770 and 14771-14776 (the scripted prim stands on the
+//! strip its owner owns and its owner owns two parcels, so neither refused side
+//! is recorded), and the region's hourly return charge. `ReturnThrottle` is not
 //! reachable from the recording — the harness's `ObjectCapacity` is 15000
 //! (`RegionInfo.cs` 83) and no section comes near it — so the charge is witnessed
 //! at the two levels each can reach and neither can stand in for the other.
@@ -2063,6 +2066,118 @@ fn return_runtime_permissions() -> SceneAnswer {
         )),
     }
 }
+
+/// The parcel scope's refusal: `MayReturnOnParcel` (14762-14770) fails when the
+/// script's owner neither owns the parcel under the call nor is estate staff,
+/// and the pin answers `ERR_PARCEL_PERMISSIONS` through `ReturnObjectsError`.
+/// No block of the recording reaches it — the scripted prim stands on the west
+/// strip, which the rig's owner owns — so the exit had no witness.
+///
+/// The host part is moved to the east strip, whose parcel the rig's owner does
+/// not own, and the scope is the recording's own `scope_parcel`. A
+/// `may_return_on_parcel` that always admitted pushes that east parcel into
+/// scope and selects nothing over it, because both of this rig's boxes stand on
+/// the west and middle strips, and answers 0 here.
+#[test]
+fn a_parcel_the_script_s_owner_does_not_own_refuses_the_parcel_scope() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let frame = return_frame_with_host(
+        rig,
+        return_scope_host_part(rig, KEY_SCRIPT_OWNER, RETURN_AT_EAST),
+    );
+    let seeded = return_seeded(rig, &frame);
+    assert_eq!(
+        return_scene_call(
+            &frame,
+            return_by_owner_call(KEY_TARGET, RETURN_SCOPE_PARCEL)
+        ),
+        return_parcel_permissions(),
+        "the parcel scope admitted a call over a parcel the script's owner owns \
+         neither itself nor as estate staff (SlConst.cs 89, reached at \
+         14762-14770)"
+    );
+    for box_ in &seeded {
+        assert!(
+            frame.objects.local_id_of_uuid(box_.uuid).is_some(),
+            "a refused parcel scope still returned {}",
+            box_.name
+        );
+    }
+}
+
+/// The parcel-owner scope's refusal: the pin fills the scope with every parcel
+/// the script's owner owns and answers `ERR_PARCEL_PERMISSIONS` when there is
+/// none at all (14771-14776). The recording's `scope_parcel_owner` block answers
+/// 2 from an owner who owns two, so the empty side of the same test had no
+/// witness either.
+///
+/// The host part's owner is moved to a key the region holds no parcel for, and
+/// the grant follows it, so the call reaches the scope at all. A walk that
+/// dropped the refusal fills nothing, selects nothing over an empty scope and
+/// answers 0 here.
+#[test]
+fn an_owner_with_no_parcel_refuses_the_parcel_owner_scope() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let frame =
+        return_frame_with_host(rig, return_scope_host_part(rig, KEY_TARGET, RETURN_AT_HOST));
+    let seeded = return_seeded(rig, &frame);
+    assert_eq!(
+        return_scene_call(
+            &frame,
+            return_by_owner_call(KEY_OTHER, RETURN_SCOPE_PARCEL_OWNER)
+        ),
+        return_parcel_permissions(),
+        "the parcel-owner scope admitted a call from an owner who owns no parcel \
+         in the region (SlConst.cs 89, reached at 14771-14776)"
+    );
+    for box_ in &seeded {
+        assert!(
+            frame.objects.local_id_of_uuid(box_.uuid).is_some(),
+            "a refused parcel-owner scope still returned {}",
+            box_.name
+        );
+    }
+}
+
+/// The scripted prim with the owner and the parcel the scope's permission test
+/// reads moved off the rig's defaults. The grant follows the owner, because a
+/// granter that is not the owner's is refused at 14620 before any scope is read
+/// and these two tests are about the scope and not about the grant.
+fn return_scope_host_part(rig: &ReturnRig, owner: u128, at: [f32; 3]) -> ObjectPart {
+    let mut part = return_host_part(rig);
+    part.owner_id = Uuid::from_u128(owner);
+    part.group_id = Uuid::nil();
+    part.group_position = at;
+    let row = part
+        .items
+        .last_mut()
+        .expect("the rig's scripted prim carries its one running item");
+    assert!(
+        row.perms_mask & PERM_RETURN_OBJECTS != 0,
+        "the rig's scripted prim carries no return grant, so these tests would \
+         reach 14614's refusal and not the scope at 14762-14776"
+    );
+    row.perms_granter = Uuid::from_u128(owner);
+    part
+}
+
+/// The pin's `ReturnObjectsError` for `ERR_PARCEL_PERMISSIONS` (14729-14732),
+/// the shape both scope refusals ride (14762-14776): a `ValueDelayed` carrying
+/// the code and the whole shouted line, `sleep_ms` at zero as this row's other
+/// shouted answers are.
+fn return_parcel_permissions() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Int(-2),
+        sleep_ms: 0,
+        shout: Some(crate::notecard::script_error_shout(
+            "LSL Runtime Error: No parcel/region permission to return objects",
+        )),
+    }
+}
+
+/// `SlConst.OBJECT_RETURN_PARCEL` (`SlConst.cs` 168 at Pin10), the scope the
+/// parcel refusal below drives: the one parcel the call stands on.
+const RETURN_SCOPE_PARCEL: i32 = 1;
 
 /// `SlConst.OBJECT_RETURN_PARCEL_OWNER` (`SlConst.cs` 169 at Pin10), the scope
 /// the by-owner charge test above names: every parcel the script's owner owns,
