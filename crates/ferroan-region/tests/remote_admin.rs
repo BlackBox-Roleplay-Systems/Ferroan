@@ -248,6 +248,57 @@ fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
     }
 }
 
+/// The two whitespace faces of the deserializer's no-text-captured rule, read
+/// through the password check. The loop in `the_pins_failure_is_the_answer`
+/// above drives every recorded case and compares its bytes, so this names the
+/// pair and the two answers it separates: a `<string>` whose text is a single
+/// space captures no text node, boxes as the null `CheckStringParameters`
+/// (2431-2446) finds empty at 2440, and answers the empty member's message; a
+/// non-breaking space is not a character XML calls whitespace, is captured,
+/// and reaches the comparison at 253, which answers `wrong password`. A
+/// reader that kept either as the member's text gives the second answer for
+/// the first; one that trimmed by Rust's `char::is_whitespace` — which calls
+/// U+00A0 whitespace — gives the first answer for the second. The rule is the
+/// deserializer's and not the method's, so `reset-land.json` records the same
+/// two faces for the reset's `music` member: the pin logs `musicURL=unchanged`
+/// and writes no parcel for the space, and writes the captured character for
+/// the non-breaking one.
+#[test]
+fn the_whitespace_password_faces_are_recorded_and_told_apart() {
+    let recorded = fixture("auth.json");
+    let cases = recorded["cases"].as_array().expect("an array");
+    let reply_of = |label: &str| -> String {
+        let case = cases
+            .iter()
+            .find(|case| case["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("auth.json carries no case {label:?}"));
+        assert_eq!(
+            case["body_ran"].as_bool(),
+            Some(false),
+            "{label}: the password check threw, so the pin's body never ran"
+        );
+        case["reply"].as_str().expect("the reply").to_owned()
+    };
+
+    let space = reply_of(
+        "the password member is a single space, which the deserializer captures no text for",
+    );
+    let nbsp =
+        reply_of("the password member is a non-breaking space, which the deserializer captures");
+    assert!(
+        space.contains("<string>parameter password is empty</string>"),
+        "a single-space password captures no text node, so the pin answers the empty member's message: {space}"
+    );
+    assert!(
+        nbsp.contains("<string>wrong password</string>"),
+        "a non-breaking space is not XML whitespace, so the pin compares it and refuses it: {nbsp}"
+    );
+    assert_ne!(
+        space, nbsp,
+        "the two faces must not share one answer, or neither is pinned"
+    );
+}
+
 /// The dispatch decisions, from the pinned `BaseHttpServer` over a real socket.
 #[tokio::test]
 async fn the_dispatch_is_the_pinned_one() {
