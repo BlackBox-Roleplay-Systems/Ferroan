@@ -43,6 +43,11 @@ uuid = { version = "1.27.0", features = ["v4"] }
 # draw list itself is bounded by the row that lands the draw-list bound.
 # Promoted from the dev-dependencies the recordings already use.
 sha2 = "0.10.9"
+# The blend's caught encode failure logs where the pin logs (570-575,
+# 603-608), as the vector render's own encode-failure log does on the scene
+# side; `log` is already in the workspace lock at 0.4.35 and no new native
+# code enters with it.
+log = "0.4"
 
 [dev-dependencies]
 base64 = "0.22"
