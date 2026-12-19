@@ -353,9 +353,9 @@ rotLines.Append(rotSamples);
 // Q674, P5.58: the terrain and parcel map assets. Each case builds a fresh
 // scene, registers the real legacy generator behind a capturing proxy and the
 // pinned WorldMapModule, and calls the module's public GenerateMaptile() —
-// the deletes at 1561-1580, the scale at 1585-1604, the two JPEG encodes at
-// 1786-1800, the two stores at 1631 and 1655 and the settings row at
-// 1629-1630 and 1657-1658 — end to end. What is recorded is what the pin
+// the deletes at 1562-1575, the scale at 1585-1604, the two JPEG encodes at
+// 1786-1800, the two stores at 1626 and 1655 and the settings row at
+// 1628-1629 and 1657-1658 — end to end. What is recorded is what the pin
 // stored and what the row carries after: the pre-encode bitmap's digest or
 // pixels, the two JPEGs' bytes, the stored assets' metadata, and the old ids'
 // deletion. The asset ids are UUID.Random() per run (1610, 1642), so the
@@ -411,7 +411,7 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
     foreach (Oracle.PrimSpec spec in tile.Prims)
         records.Add(Oracle.AddPrim(assetScene, spec, assetUuidTail++, ++localIdTail));
 
-    // The previous assets the row carries (1562, 1571): stored so the delete
+    // The previous assets the row carries (1562, 1570): stored so the delete
     // has something to delete and the recording can confirm the id is gone.
     UUID oldTerrain = UUID.Zero;
     UUID oldParcel = UUID.Zero;
@@ -428,7 +428,7 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
     assetScene.RegionInfo.RegionSettings.TerrainImageID = oldTerrain;
     assetScene.RegionInfo.RegionSettings.ParcelImageID = oldParcel;
 
-    // The overlay's scan reads the scene's LandChannel (1726). The test channel
+    // The overlay's scan reads the scene's LandChannel (1722). The test channel
     // answers "NO LAND" at every cell, so a sale case swaps in a proxy that
     // answers a for-sale parcel at the case's cells. The swap is after the
     // prims: AddNewSceneObject runs against the test channel, and only
@@ -475,7 +475,7 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
     RegionSettings settings = assetScene.RegionInfo.RegionSettings;
     string regionId = assetScene.RegionInfo.RegionID.ToString();
 
-    // The old ids' deletion (1563, 1573): a deleted id answers null from the
+    // The old ids' deletion (1564, 1572): a deleted id answers null from the
     // scene's asset service. The connector expires the id in its cache, and
     // the cache answers a miss with null, so the null is the delete's; the
     // storage provider behind it removes nothing (MockAssetDataPlugin.cs
@@ -486,7 +486,7 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
     bool oldParcelDeleted =
         oldParcel == UUID.Zero || assetScene.AssetService.Get(oldParcel.ToString()) == null;
 
-    // The row carries the new ids (1629-1630, 1657-1658), and each reads back
+    // The row carries the new ids (1628-1629, 1657-1658), and each reads back
     // as an asset the pin stored.
     bool terrainIdSet = settings.TerrainImageID != UUID.Zero;
     bool parcelIdSet = settings.ParcelImageID != UUID.Zero;
@@ -1549,13 +1549,13 @@ static class Oracle
         /// follows (1618, 1650).
         public bool Local;
 
-        /// The row carries a previous terrain and/or parcel asset (1562, 1571),
+        /// The row carries a previous terrain and/or parcel asset (1562, 1570),
         /// stored so the delete has something to delete.
         public bool OldTerrain;
         public bool OldParcel;
 
         /// The land cells that are for sale, in land units — the cells
-        /// `GenerateOverlay`'s scan marks (1726-1727).
+        /// `GenerateOverlay`'s scan marks (1722-1723).
         public (int X, int Y)[] SaleCells = Array.Empty<(int, int)>();
 
         public PrimSpec[] Prims = Array.Empty<PrimSpec>();
@@ -1589,8 +1589,8 @@ static class Oracle
         };
         yield return new AssetCase
         {
-            // Previous terrain and parcel assets on the row (1562, 1571): both
-            // deleted, the cached tile cleared with the terrain's (1567), and
+            // Previous terrain and parcel assets on the row (1562, 1570): both
+            // deleted, the cached tile cleared with the terrain's (1566), and
             // the row carries the two new ids. A port that stored without
             // deleting answers the same two assets and leaves the old ids.
             Name = "asset-replace-16",
@@ -1641,8 +1641,8 @@ static class Oracle
         };
     }
 
-    /// Stores a previous map asset the row carries, so the delete at 1563 or
-    /// 1573 has something to delete and the recording can confirm the id is
+    /// Stores a previous map asset the row carries, so the delete at 1564 or
+    /// 1572 has something to delete and the recording can confirm the id is
     /// gone afterwards. The bytes are inert: nothing decodes a deleted asset.
     public static void StoreOld(Scene scene, UUID id)
     {
@@ -1666,7 +1666,7 @@ static class Oracle
     /// (MockAssetDataPlugin.cs 63-66). Without this cache the local case's
     /// assets — which `Store` caches instead of storing
     /// (LocalAssetServiceConnector.cs 312-320) — are unobservable, and the
-    /// delete at 1563 or 1573 leaves no trace the recording can read.
+    /// delete at 1564 or 1572 leaves no trace the recording can read.
     public sealed class RecordingAssetCache : ISharedRegionModule, IAssetCache
     {
         private readonly Dictionary<string, AssetBase> m_assets = new();
@@ -1757,8 +1757,8 @@ static class Oracle
     }
 
     /// The scene's `ILandChannel` for a sale case. `GenerateOverlay` reads
-    /// `GetLandObject(xx, yy)` at every four-metre cell (1726) and tests the
-    /// `ForSale` bit (1727); the test channel answers "NO LAND" everywhere, so
+    /// `GetLandObject(xx, yy)` at every four-metre cell (1722) and tests the
+    /// `ForSale` bit (1723); the test channel answers "NO LAND" everywhere, so
     /// a sale case swaps in a proxy that answers a for-sale parcel at the
     /// case's cells and a parcel without the bit at the rest. The int overload
     /// is the one the scan's two int arguments bind; only that call is handled
@@ -1824,8 +1824,8 @@ static class Oracle
     }
 
     /// One stored asset's recorded fields: whether it is there, the JPEG's
-    /// bytes as base64, and the metadata the pin stored with it (1611-1619,
-    /// 1643-1651). An asset that is not there answers false and nine dashes,
+    /// bytes as base64, and the metadata the pin stored with it (1612-1621,
+    /// 1644-1653). An asset that is not there answers false and nine dashes,
     /// which is what the row's absent half records.
     public static void AppendAsset(StringBuilder lines, AssetBase asset)
     {
