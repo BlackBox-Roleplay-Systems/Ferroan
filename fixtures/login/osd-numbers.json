@@ -1,0 +1,368 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The two table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.",
+  "real_string": [
+    {
+      "value": "0",
+      "spelling": "0"
+    },
+    {
+      "value": "-0",
+      "spelling": "-0"
+    },
+    {
+      "value": "1",
+      "spelling": "1"
+    },
+    {
+      "value": "-1",
+      "spelling": "-1"
+    },
+    {
+      "value": "0.5",
+      "spelling": "0.5"
+    },
+    {
+      "value": "1.5",
+      "spelling": "1.5"
+    },
+    {
+      "value": "-2.5",
+      "spelling": "-2.5"
+    },
+    {
+      "value": "0.1",
+      "spelling": "0.1"
+    },
+    {
+      "value": "0.3",
+      "spelling": "0.3"
+    },
+    {
+      "value": "0.0001",
+      "spelling": "0.0001"
+    },
+    {
+      "value": "1E-05",
+      "spelling": "1e-05"
+    },
+    {
+      "value": "1E-06",
+      "spelling": "1e-06"
+    },
+    {
+      "value": "1E-07",
+      "spelling": "1e-07"
+    },
+    {
+      "value": "1E-300",
+      "spelling": "1e-300"
+    },
+    {
+      "value": "5E-324",
+      "spelling": "5e-324"
+    },
+    {
+      "value": "100000000000000",
+      "spelling": "100000000000000"
+    },
+    {
+      "value": "1000000000000000",
+      "spelling": "1000000000000000"
+    },
+    {
+      "value": "10000000000000000",
+      "spelling": "10000000000000000"
+    },
+    {
+      "value": "1E\u002B17",
+      "spelling": "1e\u002B17"
+    },
+    {
+      "value": "1E\u002B20",
+      "spelling": "1e\u002B20"
+    },
+    {
+      "value": "1.7976931348623157E\u002B308",
+      "spelling": "1.7976931348623157e\u002B308"
+    },
+    {
+      "value": "123456789012345",
+      "spelling": "123456789012345"
+    },
+    {
+      "value": "1234567890123456",
+      "spelling": "1234567890123456"
+    },
+    {
+      "value": "12345678901234568",
+      "spelling": "12345678901234568"
+    },
+    {
+      "value": "0.30000000000000004",
+      "spelling": "0.30000000000000004"
+    },
+    {
+      "value": "9.999999999999999E-05",
+      "spelling": "9.999999999999999e-05"
+    },
+    {
+      "value": "-1E\u002B20",
+      "spelling": "-1e\u002B20"
+    },
+    {
+      "value": "1E\u002B100",
+      "spelling": "1e\u002B100"
+    },
+    {
+      "value": "1E-100",
+      "spelling": "1e-100"
+    },
+    {
+      "value": "1.5E-300",
+      "spelling": "1.5e-300"
+    },
+    {
+      "value": "-5E-324",
+      "spelling": "-5e-324"
+    },
+    {
+      "value": "12345.6789",
+      "spelling": "12345.6789"
+    }
+  ],
+  "json_reader": [
+    {
+      "text": "1e20",
+      "type": "Real",
+      "spelling": "1e\u002B20"
+    },
+    {
+      "text": "-0.0",
+      "type": "Real",
+      "spelling": "-0"
+    },
+    {
+      "text": "0.00001",
+      "type": "Real",
+      "spelling": "1e-05"
+    },
+    {
+      "text": "3",
+      "type": "Integer",
+      "spelling": "3"
+    }
+  ],
+  "number_parse": [
+    {
+      "text": " 1.5",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1.5 ",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "\t1.5\n",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "\u002B1.5",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1e20",
+      "as_real": "1E\u002B20",
+      "float_parse": "1.0000000200408773E\u002B20"
+    },
+    {
+      "text": "1E\u002B20",
+      "as_real": "1E\u002B20",
+      "float_parse": "1.0000000200408773E\u002B20"
+    },
+    {
+      "text": "1E-05",
+      "as_real": "1E-05",
+      "float_parse": "9.999999747378752E-06"
+    },
+    {
+      "text": "1,000",
+      "as_real": "1000",
+      "float_parse": "1000"
+    },
+    {
+      "text": "1,00",
+      "as_real": "100",
+      "float_parse": "100"
+    },
+    {
+      "text": "10,00",
+      "as_real": "1000",
+      "float_parse": "1000"
+    },
+    {
+      "text": "1,000,000",
+      "as_real": "1000000",
+      "float_parse": "1000000"
+    },
+    {
+      "text": "1,000.5",
+      "as_real": "1000.5",
+      "float_parse": "1000.5"
+    },
+    {
+      "text": " .5",
+      "as_real": "0.5",
+      "float_parse": "0.5"
+    },
+    {
+      "text": "5.",
+      "as_real": "5",
+      "float_parse": "5"
+    },
+    {
+      "text": "-.5",
+      "as_real": "-0.5",
+      "float_parse": "-0.5"
+    },
+    {
+      "text": "1.5e\u002B3",
+      "as_real": "1500",
+      "float_parse": "1500"
+    },
+    {
+      "text": "1.5E3",
+      "as_real": "1500",
+      "float_parse": "1500"
+    },
+    {
+      "text": "  \u002B1.5  ",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1e40",
+      "as_real": "1E\u002B40",
+      "float_parse": "Infinity"
+    },
+    {
+      "text": "0.3",
+      "as_real": "0.3",
+      "float_parse": "0.30000001192092896"
+    },
+    {
+      "text": "5",
+      "as_real": "5",
+      "float_parse": "5"
+    },
+    {
+      "text": "",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "   ",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.5.0",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "0x10",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.5e",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": ".e5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1_000",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1 000",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.2.3",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "--1",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u002B\u002B1",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u00A01.5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u30001.5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "iNf",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "inf",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "Infinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "NaN",
+      "as_real": "NaN",
+      "float_parse": "NaN"
+    },
+    {
+      "text": "nan",
+      "as_real": "NaN",
+      "float_parse": "NaN"
+    },
+    {
+      "text": "\u002BInfinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "-Infinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "-0",
+      "as_real": "-0",
+      "float_parse": "-0"
+    }
+  ]
+}
