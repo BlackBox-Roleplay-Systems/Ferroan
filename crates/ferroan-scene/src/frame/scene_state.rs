@@ -596,6 +596,16 @@ pub(super) struct Scene {
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
     /// ini value.
     pub(super) sound_max_distance: f32,
+    /// `SoundModule.Enabled`, the `[Sounds] Module` gate
+    /// (`SoundModule.cs` 75–78: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name). A module whose name does not match never
+    /// registers — `RegionLoaded` 89–98 returns before the interface
+    /// registration and the `OnNewClient` subscription — so every sound door
+    /// here answers the pin's null-module case and does nothing. True until
+    /// the region installs the ini's answer, the shipped file's name matching
+    /// (`RegionServerDefaults.ini` 2957–2962). (Q613)
+    pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
@@ -635,10 +645,12 @@ pub(super) struct Scene {
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's
     /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
-    /// pin them while the body is Q613's. The same [`Arc`] the frame's
-    /// handle holds, as `wall_override` is shared. Tests only: the
-    /// production build carries no field and no write, so nothing bounds
-    /// the sink from outside — its bound is the test's own post count.
+    /// pin them — the record is the call site's proof for `position`, which
+    /// the ported body never reads and the wire never carries (Q613). The
+    /// same [`Arc`] the frame's handle holds, as `wall_override` is shared.
+    /// Tests only: the production build carries no field and no write, so
+    /// nothing bounds the sink from outside — its bound is the test's own
+    /// post count.
     #[cfg(test)]
     pub(super) attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// The land-sale seam's record sink (Q713's first-pass review, check 4):
