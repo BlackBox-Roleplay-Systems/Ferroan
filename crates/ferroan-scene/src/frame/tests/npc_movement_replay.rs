@@ -71,8 +71,11 @@
 //! pins what the seventeen do and do not claim. The seated pose read is the
 //! second: `GetWorldRotation` (`ScenePresence.cs` 1062-1073) returns the seat
 //! part's world rotation times the local one while `IsSatOnObject`, and no
-//! section seats the NPC, so the two agree by construction there and by the
-//! frame's pose elsewhere (Q629's sit door). The third is the poll: the pin's
+//! section seats the NPC — the handler composes that read from the seat part's
+//! own `GetWorldRotation` and the pose's local rotation, and its check is
+//! `the_seated_pose_read_composes_the_part_world_rotation`, which seats an NPC
+//! on a rotated root through the public `npc_sit` door and reads the composed
+//! quaternion back through the script's own text. The third is the poll: the pin's
 //! 500 ms navigation poll (`BotManager.cs` 162, 749-837) runs on a thread-pool
 //! thread and this frame's runs on the frame's own clock, and neither reaches a
 //! change here because every target stands 12 m from the NPC and no section runs
@@ -1329,4 +1332,167 @@ fn the_stop_section_clears_the_list_and_leaves_the_mode() {
         Some(NPC_TARGET),
         "Ferroan's stop cleared the node, which the pin's does not (733)"
     );
+}
+
+/// The seat rotation literal the seated check turns its root by: 90 degrees
+/// about Z, the same literal the recording's `setrot` section writes and reads
+/// back (`NpcSecondRotText`, `Sets/NpcMovement.cs` 371, over the `second`
+/// line's `<+0,+0,+11863284p-24,+11863284p-24>`), so the expected texts below
+/// are the recording's own component spellings of the same f32 and not new
+/// renderings.
+const SEATED_ROOT_ROTATION: [f32; 4] = [0.0, 0.0, 0.7071068, 0.7071068];
+
+/// The read-back script the seated check runs: the pose section's own `F` and
+/// `R` renderers over one `osNpcGetRot` call, with the drawn bot key standing
+/// in for the placeholder. Not a recording section — the recording stages no
+/// seat — so its witness is the composed quaternion the pin's read composes
+/// (`ScenePresence.cs` 1062-1073) and not a generated fixture.
+const SEATED_READ_SCRIPT: &str = r#"string F(float f)
+{
+    if (f != f) return "nan";
+    string s = "+";
+    if (f < 0.0)
+    {
+        s = "-";
+        f = -f;
+    }
+    else if (f == 0.0)
+    {
+        if (llAtan2(0.0, f) > 1.0) s = "-";
+        return s + "0";
+    }
+    if (f - f != 0.0) return s + "inf";
+    integer e = 0;
+    while (f >= 2.0)
+    {
+        f = f / 2.0;
+        e = e + 1;
+    }
+    while (f < 1.0)
+    {
+        f = f * 2.0;
+        e = e - 1;
+    }
+    return s + (string)((integer)(f * 8388608.0)) + "p" + (string)(e - 23);
+}
+
+string R(rotation r)
+{
+    return "<" + F(r.x) + "," + F(r.y) + "," + F(r.z) + "," + F(r.s) + ">";
+}
+
+default
+{
+    state_entry()
+    {
+        llSay(0, "seated " + R(osNpcGetRot("__NPC_KEY__")));
+    }
+}
+"#;
+
+/// The seated check's seat part: the replay's own part, turned by the
+/// 90-degree literal above and carrying the case's sit target.
+/// `sit_active_range` stays at the blank part's 0.0, which refuses nothing and
+/// bounds no distance, so the sit does not depend on where the NPC stands.
+fn seated_part(owner: Uuid, sit_target: [f32; 4]) -> ObjectPart {
+    let mut part = npc_part(owner);
+    part.rotation = SEATED_ROOT_ROTATION;
+    part.sit_target_active = true;
+    part.sit_target_rotation = sit_target;
+    part
+}
+
+/// A frame holding that part, built as `npc_frame` builds the replay's own.
+fn seated_frame(ini: &str, owner: Uuid, sit_target: [f32; 4]) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![seated_part(owner, sit_target)],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        Config::parse(ini).expect("the region ini parses"),
+    )
+    .expect("the frame opens")
+}
+
+/// The seated pose read the independent review's FIX names: `osNpcGetRot` on
+/// an NPC seated on a rotated root answers the pin's composed
+/// `GetWorldRotation` — the seat part's world rotation **times** the
+/// presence's local rotation (`ScenePresence.cs` 1062-1073) — and not the
+/// local rotation alone the pose carries. The sit door writes that local
+/// value (`HandleAgentSit` 3899-3911 over the `Rotation` setter at 945-950),
+/// so before the fix the handler answered the identity where the pin answers
+/// the root's rotation. Two cases over the same 90-degree-about-Z root,
+/// because the first alone cannot see the composition's order:
+///
+/// - an identity sit target: the pin answers the root's own rotation, the
+///   recording's own `second` text for the same literal,
+///   `seated <+0,+0,+11863284p-24,+11863284p-24>`;
+/// - a 180-degree-about-X sit target `<1, 0, 0, 0>`: the composition
+///   `quat_mul(<0, 0, s, c>, <1, 0, 0, 0>)` is `<c, s, 0, 0>` with every
+///   product taken by 0 or 1 and so exact, and the exchanged order answers
+///   `<c, -s, 0, 0>` — a different text on the y component, which is what
+///   makes the order observable at all.
+///
+/// The sit runs through [`TerrainFrame::npc_sit`], the public door Q629
+/// shipped, and the read-back rides the script's own `F`/`R` text through the
+/// production region start, so the composed quaternion is compared as the
+/// bytes the script said and not as a unit's four floats.
+#[test]
+fn the_seated_pose_read_composes_the_part_world_rotation() {
+    let owner = Uuid::parse_str(NPC_OWNER).expect("the NPC's owner");
+    let cases = [
+        (
+            "identity-target",
+            [0.0, 0.0, 0.0, 1.0],
+            "seated <+0,+0,+11863284p-24,+11863284p-24>",
+            "00000000-0000-0000-0000-000005280021",
+        ),
+        (
+            "order-target",
+            [1.0, 0.0, 0.0, 0.0],
+            "seated <+11863284p-24,+11863284p-24,+0,+0>",
+            "00000000-0000-0000-0000-000005280022",
+        ),
+    ];
+    for (case, sit_target, expected, asset) in cases {
+        // The pose section's own ini: the shipped stance with the threat
+        // ceiling raised to High, which is what lets the High-threat call
+        // through the gate.
+        let ini = ini_for(&["OSFunctionThreatLevel = High".to_owned()]);
+        let frame = seated_frame(&ini, owner, sit_target);
+        let bot = create_the_npc(&frame, owner);
+        let seated = frame
+            .npc_sit(bot, Uuid::from_u128(NPC_MOVEMENT_PART))
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the frame answered the sit");
+        assert!(seated, "{case}: the module did not run the sit");
+        let source = SEATED_READ_SCRIPT.replace("__NPC_KEY__", &bot.to_string());
+        let run = start_npc(&frame, asset, &source);
+        let says = sink_says(&run.notes);
+        assert_eq!(
+            says.len(),
+            1,
+            "{case}: the run said {} lines, expected the one read-back",
+            says.len()
+        );
+        assert_eq!(
+            says[0].channel, 0,
+            "{case}: the read-back is not on channel 0"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&says[0].message),
+            expected,
+            "{case}: the seated read is not the composed quaternion the pin's \
+             GetWorldRotation answers"
+        );
+    }
 }

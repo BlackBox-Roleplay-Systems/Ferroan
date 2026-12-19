@@ -143,11 +143,26 @@ impl Scene {
     ///
     /// `GetWorldRotation` (`ScenePresence.cs` 1062-1073) is the presence's own
     /// rotation except while it is seated on a part, where it is the part's
-    /// world rotation times the local one. The frame's pose carries the world
-    /// rotation for both: the sit door writes the seated pose's rotation as the
-    /// world one (Q629, P5.42), and `osNpcSetRot` writes the value the pose
-    /// holds. docs/found/Q528.md records the seated read as the one case this
-    /// row's recording does not carry.
+    /// `GetWorldRotation` (`SceneObjectPart.cs` 2760-2764 — a root's own
+    /// rotation offset, a member's the root's times its own) **times** the
+    /// presence's local one. The pose carries the local rotation on both sides
+    /// of that split: the sit door writes `HandleAgentSit`'s local value
+    /// through `turn_to` (`ScenePresence.cs` 3899-3911 sets `Rotation`, whose
+    /// setter at 945-950 is the local body rotation and whose remarks send a
+    /// caller wanting the world rotation to `GetWorldRotation`; Q629, P5.42),
+    /// and `osNpcSetRot` writes the same local store
+    /// (`BotManager.cs` 1397-1404), so a later get while seated still has to
+    /// apply the part's world rotation. This handler composes that read: while
+    /// `sitting_on()` names a part still in the scene, the seat part's
+    /// `GetWorldRotation` — read through the store's `sit_facts`, the door the
+    /// sit path itself reads (Q629) — times `pose.rotation`; unseated, or on a
+    /// seat whose part has left the scene, `pose.rotation` alone, the pin's
+    /// null-`ParentPart` branch (1064-1072: `IsSatOnObject` is `ParentID != 0`
+    /// at 1019, and `ParentPart` is the separate reference at 1027). The
+    /// recording stages no seat; the seated check is the replay's
+    /// `the_seated_pose_read_composes_the_part_world_rotation`, and
+    /// docs/found/Q528.md records the read as the one case this row's recording
+    /// does not carry.
     pub(super) fn scene_npc_get_rot(&self, call: &SceneCall) -> SceneAnswer {
         let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
         if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osNpcGetRot", call) {
@@ -159,10 +174,20 @@ impl Scene {
         if !self.npc_check_permissions(id, Self::npc_host_owner(self, call)) {
             return identity;
         }
-        let rotation = self
-            .presences
-            .get(&id)
-            .map_or([0.0, 0.0, 0.0, 1.0], |avatar| avatar.pose.rotation);
+        // `GetWorldRotation` (1062-1073): the seat part's world rotation times
+        // the presence's local one while seated on a part the scene still
+        // holds, and the local one alone otherwise — the pose carries the
+        // local value on both sides of the split (the sit door's `turn_to`
+        // and `osNpcSetRot` both write it).
+        let mut rotation = [0.0, 0.0, 0.0, 1.0];
+        if let Some(avatar) = self.presences.get(&id) {
+            rotation = avatar.pose.rotation;
+            if let Some(seat) = avatar.body.sitting_on() {
+                if let Some(facts) = self.objects.sit_facts(seat.part) {
+                    rotation = quat_mul(facts.world_rotation, rotation);
+                }
+            }
+        }
         SceneAnswer::Value(SceneValue::Rotation(rotation))
     }
 
