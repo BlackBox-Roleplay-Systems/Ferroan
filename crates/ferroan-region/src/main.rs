@@ -5895,7 +5895,46 @@ mod tests {
     #[tokio::test]
     async fn serve_installs_the_region_reprioritization() {
         let source = include_str!("startup.rs");
-        let body = source.split_once("async fn serve(").expect("serve").1;
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver now: its body runs to the first brace at
+        // column zero, and the stages below it are the moved body, one
+        // function per stage. The slice the assertions read is the called
+        // stages' own text in the driver's call order, so a marker that
+        // leaves the startup path reddens the test.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+            "stage_config",
+            "stage_environment",
+            "stage_listeners",
+            "stage_caps",
+            "stage_workers",
+            "stage_estate",
+            "stage_http",
+            "stage_register",
+            "stage_circuits",
+            "stage_shutdown",
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut body = String::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            body.push_str(&after[..close + 3]);
+            body.push('\n');
+            rest_stages = &after[close..];
+        }
         let call = body
             .find("frame.set_reprioritize(")
             .map(|start| &body[start..])
@@ -5963,7 +6002,46 @@ mod tests {
     #[test]
     fn serve_installs_the_terrain_row_and_the_handshake_builder() {
         let source = include_str!("startup.rs");
-        let body = source.split_once("async fn serve(").expect("serve").1;
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver now: its body runs to the first brace at
+        // column zero, and the stages below it are the moved body, one
+        // function per stage. The slice the assertions read is the called
+        // stages' own text in the driver's call order, so a marker that
+        // leaves the startup path reddens the test.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+            "stage_config",
+            "stage_environment",
+            "stage_listeners",
+            "stage_caps",
+            "stage_workers",
+            "stage_estate",
+            "stage_http",
+            "stage_register",
+            "stage_circuits",
+            "stage_shutdown",
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut body = String::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            body.push_str(&after[..close + 3]);
+            body.push('\n');
+            rest_stages = &after[close..];
+        }
         let row = body
             .find("let stored_terrain = region_settings")
             .expect("serve maps the row it loaded");

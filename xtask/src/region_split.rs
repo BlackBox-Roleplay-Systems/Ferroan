@@ -241,9 +241,10 @@ const DECL_DOC: [&str; 15] = [
 
 /// The source-text slice the two `serve` tests take before the move, exactly
 /// as `main.rs` holds it. The command replaces both occurrences with
-/// `TEST_REPLACEMENT_NEW`, which reads the file the statements moved to, and
-/// refuses any other count: a test the merge rewrote is a round's work, not
-/// the command's guess.
+/// `test_replacement_new()`, which reads the file the statements moved to and
+/// slices the called stages' text in the driver's order, and refuses any
+/// other count: a test the merge rewrote is a round's work, not the
+/// command's guess.
 const TEST_REPLACEMENT_OLD: &str = concat!(
     "        let source = include_str!(\"main.rs\");\n",
     "        let body = source\n",
@@ -255,13 +256,54 @@ const TEST_REPLACEMENT_OLD: &str = concat!(
     "            .0;\n",
 );
 
-/// The replacement: the whole rest of `startup.rs`, which is the driver and
-/// every stage below it, so the tests' markers keep the order the file's
-/// statements hold and their slice assertions read unchanged.
-const TEST_REPLACEMENT_NEW: &str = concat!(
-    "        let source = include_str!(\"startup.rs\");\n",
-    "        let body = source.split_once(\"async fn serve(\").expect(\"serve\").1;\n",
-);
+/// The replacement: the called stages' own text, in the driver's call order.
+/// The first cut of it read the whole rest of `startup.rs` after the driver's
+/// opening, which is wider than the startup path: a marker in code the driver
+/// never calls would still pass. The builder names every stage of `STAGES`,
+/// reads the driver's call sequence out of `serve`'s own body and concatenates
+/// the called stages' text in that order, so a marker that leaves the startup
+/// path, or arrives out of the order the driver runs, reddens both tests the
+/// way it reddened them inside `serve`.
+fn test_replacement_new() -> String {
+    const TEMPLATE: &str = r#"        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver now: its body runs to the first brace at
+        // column zero, and the stages below it are the moved body, one
+        // function per stage. The slice the assertions read is the called
+        // stages' own text in the driver's call order, so a marker that
+        // leaves the startup path reddens the test.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+__STAGE_LIST__
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut body = String::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            body.push_str(&after[..close + 3]);
+            body.push('\n');
+            rest_stages = &after[close..];
+        }
+"#;
+    let list: Vec<String> = STAGES
+        .iter()
+        .map(|s| format!("            \"{}\",", s.name))
+        .collect();
+    TEMPLATE.replace("__STAGE_LIST__", &list.join("\n"))
+}
 
 /// Q795d's stages of `serve`, in the order they run, with the arguments and
 /// returns the declarations above fix. The types are the ones the file's own
@@ -1436,7 +1478,8 @@ fn compute_split_region(root: &Path, want: &[&str], list: bool) -> Result<Plan, 
     // is a test the merge rewrote, and the round's to re-point, not the
     // command's to guess.
     let old_block: Vec<&str> = TEST_REPLACEMENT_OLD.lines().collect();
-    let new_block: Vec<&str> = TEST_REPLACEMENT_NEW.lines().collect();
+    let new_text = test_replacement_new();
+    let new_block: Vec<&str> = new_text.lines().collect();
     let replaced = replace_block(&mut cut_lines, &old_block, &new_block);
     if replaced != 2 {
         return Err(format!(
@@ -2291,6 +2334,22 @@ mod tests {
         // circuit: listeners makes it, workers takes it shared, circuits
         // takes it by value, and no stage takes it by &mut.
         assert!(!binding_mutable("circuit", 2));
+    }
+
+    #[test]
+    fn the_replacement_names_every_stage_once() {
+        let text = test_replacement_new();
+        for stage in STAGES.iter() {
+            assert_eq!(
+                text.matches(&format!("\"{}\"", stage.name)).count(),
+                1,
+                "{}: the replacement names it other than once",
+                stage.name
+            );
+        }
+        assert!(text.contains("include_str!(\"startup.rs\")"));
+        assert!(text.contains("calls.sort();"));
+        assert!(text.contains("let mut body = String::new();"));
     }
 
     #[test]
