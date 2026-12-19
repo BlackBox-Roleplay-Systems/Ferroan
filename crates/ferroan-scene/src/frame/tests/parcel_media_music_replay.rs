@@ -59,7 +59,11 @@
 //! readable: a walk that reached nobody and one that reached the wrong agent
 //! both say nothing at all on channel 0. The `stored` lines carry the nine
 //! fields the land holds after the section, read off the same land objects the
-//! calls wrote.
+//! calls wrote. Seven are read back through the two interfaces this row binds —
+//! `llGetParcelMusicURL` for the music url and the query's five codes for six
+//! media fields — and the two the query has no code for, `media-auto-scale` and
+//! `media-loop`, through `Request::ParcelProperties`, the one frame-thread read
+//! that answers the live map a write replaces (`pmm_live_media`).
 //!
 //! `parcel-music.lsl`, `parcel-commands.lsl` and `parcel-query.lsl` are the
 //! three scripts the recording is of, each with its `-cases.txt` name and
@@ -992,6 +996,76 @@ fn pmm_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     rx.recv_timeout(PMM_WAIT).expect("the frame did not answer")
 }
 
+/// The live map's two media bytes under a part, read through
+/// `Request::ParcelProperties` — the one frame-thread read that answers the map
+/// a scene write replaces. `TerrainFrame::parcels()` answers the load-time copy
+/// and cannot, and `llParcelMediaQuery` has no code for either field, so this
+/// is the only interface that reaches them.
+///
+/// The box is two metres wide on the part's own position, so
+/// `ParcelMap::properties_with` takes its single-parcel path — `at_metres` on
+/// the box's west and south corner — and no scan or reply cap stands between
+/// the request and the one element. The sink is installed and then cleared, so
+/// the record holds this request's element alone and not an arrival's.
+fn pmm_live_media(frame: &TerrainFrame, agent: Uuid, position: [f32; 3]) -> (String, String) {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&sent);
+    frame
+        .set_parcel_sender(Arc::new(move |_agent, bytes| {
+            record.lock().unwrap().push(bytes.to_vec());
+        }))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame stopped before installing the parcel sink");
+    sent.lock().unwrap().clear();
+    frame
+        .parcel_request(
+            agent,
+            crate::parcels::PropertiesRequest {
+                west: position[0] - 1.0,
+                south: position[1] - 1.0,
+                east: position[0] + 1.0,
+                north: position[1] + 1.0,
+                sequence_id: 0,
+                snap_selection: false,
+            },
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame stopped before the parcel answer");
+    let elements = sent.lock().unwrap().clone();
+    assert_eq!(
+        elements.len(),
+        1,
+        "the parcel request answered {} elements, not one",
+        elements.len()
+    );
+    let text = String::from_utf8_lossy(&elements[0]).into_owned();
+    let auto_scale = pmm_xml_boolean(&text, "MediaAutoScale");
+    // `encode` writes both fields as a digit, while the recording carries the
+    // auto-scale as a digit and the loop as a word.
+    let media_loop = match pmm_xml_boolean(&text, "MediaLoop").as_str() {
+        "1" => "true",
+        "0" => "false",
+        other => panic!("the parcel element's MediaLoop is {other}, not a boolean"),
+    };
+    (auto_scale, media_loop.to_owned())
+}
+
+/// One `<key>Name</key><boolean>N</boolean>` element's value, exactly as
+/// `Xml::boolean` writes it: `1` or `0`.
+fn pmm_xml_boolean(text: &str, name: &str) -> String {
+    let open = format!("<key>{name}</key><boolean>");
+    let start = text
+        .find(&open)
+        .unwrap_or_else(|| panic!("the parcel element holds no {name}"));
+    let rest = &text[start + open.len()..];
+    let end = rest
+        .find('<')
+        .unwrap_or_else(|| panic!("the parcel element's {name} does not close"));
+    rest[..end].to_owned()
+}
+
 /// LSL's string form of one answer element, which is what both the dump and
 /// the `(string)` cast render.
 fn pmm_lsl_string(item: &ListValue) -> String {
@@ -1168,11 +1242,13 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
 
     // The stored fields. The frame's own parcel handle is the **load-time**
     // copy and not the live map a write replaces (`TerrainFrame::parcels`,
-    // frame.rs 3278-3290, and the same split every parcel edit makes), so the
+    // frame.rs 3299-3311, and the same split every parcel edit makes), so the
     // band the part stands in is read back through the two reads this row
     // binds — `llGetParcelMusicURL` for the music url and the query's five
     // codes for the six media fields — which is the same interface the
-    // recording's own read-back cases went through.
+    // recording's own read-back cases went through. The two the query has no
+    // code for, `media-auto-scale` and `media-loop`, are read off the live map
+    // through `Request::ParcelProperties` further down.
     let position = section
         .part_position
         .expect("every section records its position");
@@ -1280,30 +1356,21 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
     // fields and not `MediaLoop`, so every band's stored group holds the value
     // its `parcel` line installed and the recording is asserted to say so.
     //
-    // That assertion is a check on the recording's own two line families and
+    // That loop is a check on the recording's own two line families and
     // **not** on the port, and the mutation battery measured it: adding
-    // `parcel.media_loop = loop_byte != 0;` to the write branch, and adding
-    // `parcel.media_auto_scale = 0;` in place of the byte the walk holds, both
-    // left all seven tests green. Neither stored byte is reachable from any
-    // interface this row binds. `llParcelMediaQuery` has no code for either
-    // (its thirteen arms at 11074-11093 name url, desc, texture, type and
-    // size), and the walk's two locals start where the land cannot feed them
-    // back inside one walk: `byte loop = 0;` at 10912 is a constant, and
-    // `bool autoAlign = landData.MediaAutoScale != 0;` at 10916 is read once
-    // before the walk and then overwritten by its own argument. The wire byte
-    // on a `sent update` line is therefore the local's, and the per-viewer
-    // comparison below pins the walk's argument handling and not the stored
-    // field. `TerrainFrame::parcels()` (frame.rs 3288-3290) answers the
-    // load-time copy a write does not replace, so the frame's own handle cannot
-    // read it either; the one frame-thread read that answers the live map is
-    // `Request::ParcelProperties` (frame.rs 15311), which this recording does
-    // not drive.
-    //
-    // What is compared is the recording's own invariant — that the land's
-    // stored auto-scale and the last `sent update` line's byte agree, which is
-    // the pin's end state and not a port answer — and, where a section seated
-    // nobody, the auto-scale write lands with nobody to send to and no recorded
-    // line carries the byte at all. docs/found/Q491.md records both survivors.
+    // `parcel.media_loop = loop_byte != 0;` to the write branch left all seven
+    // tests green, because neither stored byte is reachable from any interface
+    // this row binds. `llParcelMediaQuery` has no code for either (its thirteen
+    // arms at 11074-11093 name url, desc, texture, type and size), and the
+    // walk's two locals start where the land cannot feed them back inside one
+    // walk: `byte loop = 0;` at 10912 is a constant, and `bool autoAlign =
+    // landData.MediaAutoScale != 0;` at 10916 is read once before the walk and
+    // then overwritten by its own argument, so the wire byte on a `sent update`
+    // line is the local's and not the land's — the per-viewer comparison below
+    // pins the walk's argument handling and not the stored field.
+    // `TerrainFrame::parcels()` (frame.rs 3299-3311) answers the load-time copy
+    // a write does not replace, so the frame's own handle cannot read it
+    // either.
     for (band, group) in section.bands.iter().zip(&section.stored) {
         let loop_value = group
             .iter()
@@ -1363,6 +1430,37 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
             section.name
         );
     }
+
+    // The two stored bytes the reads above cannot reach, compared against the
+    // live map through the one frame-thread request that answers it.
+    // `TerrainFrame::parcel_request` (frame.rs 4331) posts
+    // `Request::ParcelProperties`, whose handler (frame.rs 7722) runs
+    // `Scene::answer_parcel` (frame.rs 14612), and that reads `self.parcels` —
+    // the map the walk's write replaced — while `encode`'s `MediaAutoScale` and
+    // `MediaLoop` elements (`parcels/properties.rs` 926 and 965) carry it. The
+    // recording's `stored` lines are the pin's own `LandData` after the same
+    // calls, so this is the comparison both mutation survivors needed: storing
+    // `0` for the auto-scale, or storing the loop byte at all, reddens it here
+    // instead of passing every other test in the file.
+    let (auto_scale, media_loop) = pmm_live_media(
+        frame,
+        section
+            .part_owner
+            .expect("every section records its part's owner"),
+        position,
+    );
+    assert_eq!(
+        auto_scale,
+        by_field("media-auto-scale"),
+        "the {} section's live map stores a different media-auto-scale than the pin recorded",
+        section.name
+    );
+    assert_eq!(
+        media_loop,
+        by_field("media-loop"),
+        "the {} section's live map stores a different media-loop than the pin recorded, which 11040-11046 does not write",
+        section.name
+    );
 
     // The two packets every seated viewer was sent, per viewer and in order.
     let mut total = 0;

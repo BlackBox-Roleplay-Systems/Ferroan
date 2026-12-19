@@ -623,8 +623,10 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// One state's sections, each on its own harness. Every state carries the
-    /// two bands, because a script only runs where
+    /// One state's sections. `RunGroup` builds one harness per group, so the
+    /// three `owned` sections run in order over one scene and each of the other
+    /// three states runs its single section on a harness of its own. Every
+    /// state carries the two bands, because a script only runs where
     /// `PhloxEngine.ParcelAllowsScripts` (1487-1494) allows one and that
     /// answers false for no parcel: a parcel-less region could never start the
     /// battery the four bodies' nil-land branches read. docs/found/Q491.md
@@ -639,11 +641,11 @@ internal static partial class Program
     private static SectionState PmmNoAgent => new("no-agent", false, false, false);
 
     /// <summary>
-    /// One state: a harness per script, each with the state installed, the part
-    /// built and the script rez'd into it. A state whose sections share a
-    /// harness runs them in order over one scene, which is what makes
-    /// `owned-query` read what `owned-commands` stored; the others run one
-    /// script each and so share nothing.
+    /// One group: the harness its sections share, the state installed on it,
+    /// the part built and one script rez'd into it per section. A group whose
+    /// sections share the harness runs them in order over one scene, which is
+    /// what makes `owned-query` read what `owned-commands` stored; the others
+    /// run one section each and so share nothing.
     /// </summary>
     private static void RunGroup(
         bool yengine, string group, (string Section, Case[] Cases, SectionState State)[] runs,
