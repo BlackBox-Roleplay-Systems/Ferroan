@@ -11441,9 +11441,10 @@ void register_start_reset(lua_State *L, const char *table) {
 // no body registered for the call faults with the lane's own message. The
 // `llRequestSimulatorData` body is the region frame's: the frame registers
 // it on the script thread at startup (Q460, the frame's
-// `simulator_data` module), the first production body on the seam. The
-// other two still fault until the service wiring arrives, the same seam the
-// pin's shim bodies sit behind.
+// `simulator_data` module), the first production body on the seam. Q445
+// gives `llReadKeyValue` its production body per session (below), and
+// `llRequestUsername` is the one of the four that still faults until its
+// own wiring arrives, the same seam the pin's shim bodies sit behind.
 //
 // `llGetNextEmail` is the fourth of them and the second with a production
 // body (Q273a), and it is not a stand-in: the engine declares it
@@ -11453,6 +11454,27 @@ void register_start_reset(lua_State *L, const char *table) {
 // call, registered in the `ll` and `llcompat` tables like the others. Its body
 // is registered per session under the item whose script parked, because the
 // door it reaches is built from that session's host facts.
+//
+// Q445 adds the six experience key-value calls the row binds —
+// `llCreateKeyValue`, `llReadKeyValue`, `llUpdateKeyValue` (both the
+// 3-argument and the 4-argument form) and the three `*SL` names. The pin's
+// shims defer all of them (`SyscallShim.cs` 6906-6924, 6955-6973, and
+// 6358-6364 for the 4-argument update) under the deferral advisor's
+// `default: return true` arm (`LSLSystemAPI.cs` 91-177), so every one is a
+// service-lane call like `llRequestSimulatorData`. Five names are registered
+// here; `llReadKeyValue`'s registration above is the sixth, and Q445 gives
+// it its production body per session — the stand-in note above is the
+// P4.21 recording's history, and a session whose thread registered no body
+// for any of the six (no gate facts: a rootless link member, a restored
+// session until P4.27c, or the tests' stand-in threads) still parks into the
+// name and faults with the lane's own message. The bodies are per session
+// like `llGetNextEmail`'s: the thread registers them under the item at
+// admission (`thread.rs`), because the door each reaches is built from that
+// session's host facts and the experience id is that item's own fact. The
+// two `llUpdateKeyValue` arities share the one closure: the compiler imports
+// both declarations under the one table field (D167's overload rule, as
+// `llMapBeacon`'s), and the body tells the arities apart by the wire's
+// count as the pin's two shims call the two overloads.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -11511,6 +11533,18 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q445's five remaining key-value names; `llReadKeyValue` above is the
+    // sixth, and the two `llUpdateKeyValue` arities share the one closure.
+    register_lane(L, "ll", "llCreateKeyValue", "CreateKeyValue");
+    register_lane(L, "llcompat", "llCreateKeyValue", "CreateKeyValue");
+    register_lane(L, "ll", "llUpdateKeyValue", "UpdateKeyValue");
+    register_lane(L, "llcompat", "llUpdateKeyValue", "UpdateKeyValue");
+    register_lane(L, "ll", "llCreateKeyValueSL", "CreateKeyValueSL");
+    register_lane(L, "llcompat", "llCreateKeyValueSL", "CreateKeyValueSL");
+    register_lane(L, "ll", "llReadKeyValueSL", "ReadKeyValueSL");
+    register_lane(L, "llcompat", "llReadKeyValueSL", "ReadKeyValueSL");
+    register_lane(L, "ll", "llUpdateKeyValueSL", "UpdateKeyValueSL");
+    register_lane(L, "llcompat", "llUpdateKeyValueSL", "UpdateKeyValueSL");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory

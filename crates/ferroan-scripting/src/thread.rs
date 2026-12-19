@@ -6148,9 +6148,33 @@ fn script_main(
                                     // the failure value is never used.
                                     kind: LaneKind::Async,
                                     failure: LaneAnswer::Void,
-                                    body: email_next_body(door),
+                                    body: email_next_body(Arc::clone(&door)),
                                 },
                             );
+                            // The six experience key-value bodies (Q445),
+                            // registered under this item when the session
+                            // carries gate facts: the door is the session's own
+                            // box and the experience id the item's own fact —
+                            // the pin reads both at the call itself
+                            // (`LSLSystemAPI.cs` 20535-20559 with
+                            // `PhloxExperienceAdapter.cs` 230-237), and the
+                            // bodies hold neither. A session started with no
+                            // facts — a rootless link member, a restored
+                            // session until P4.27c — registers none: the lane
+                            // answers its own no-body fault for the six names,
+                            // and the thread-level stand-ins the P4.21 tests
+                            // register keep their lookup, the per-item map
+                            // winning only where an item registered itself
+                            // (docs/found/Q445.md records the rootless case).
+                            if let Some(facts) = facts {
+                                let experience =
+                                    facts.item.map_or(Uuid::nil(), |item| item.experience_id);
+                                for (name, registration) in
+                                    crate::key_value::registrations(Arc::clone(&door), experience)
+                                {
+                                    lane.register_for(item, name.to_owned(), registration);
+                                }
+                            }
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before

@@ -131,6 +131,7 @@ mod framework_text;
 mod functions;
 mod halcyon;
 mod json;
+mod key_value;
 mod lane;
 mod link_message;
 mod listens;
@@ -262,8 +263,12 @@ pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
 /// The service door (Q273a): the region's services a lane body reaches, and the
-/// per-session box the thread makes one of at a region start.
-pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+/// per-session box the thread makes one of at a region start. The key-value
+/// reaches Q445's bodies read through ride the same trait, with their
+/// [`KvDoorError`].
+pub use service::{
+    EMAIL_POST_BYTES, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
