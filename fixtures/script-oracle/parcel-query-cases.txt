@@ -6,3 +6,11 @@ q-after-write-desc	        llSay(0, "q-after-write-desc " + llDumpList2String(ll
 q-order	        llSay(0, "q-order " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_SIZE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_TEXTURE]), ","));;
 q-unsupported-mixed	        llSay(0, "q-unsupported-mixed " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, 99]), ","));;
 q-empty	        llSay(0, "q-empty " + llDumpList2String(llParcelMediaQuery([]), ","));;
+q-named-stop	        llSay(0, "q-named-stop " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_STOP]), ","));;
+q-named-pause	        llSay(0, "q-named-pause " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PAUSE]), ","));;
+q-named-play	        llSay(0, "q-named-play " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PLAY]), ","));;
+q-named-loop	        llSay(0, "q-named-loop " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_LOOP]), ","));;
+q-named-time	        llSay(0, "q-named-time " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TIME]), ","));;
+q-named-agent	        llSay(0, "q-named-agent " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT]), ","));;
+q-named-unload	        llSay(0, "q-named-unload " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD]), ","));;
+q-named-auto-align	        llSay(0, "q-named-auto-align " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN]), ","));;

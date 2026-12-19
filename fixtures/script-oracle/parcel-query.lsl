@@ -10,5 +10,13 @@ default
         llSay(0, "q-order " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_SIZE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_TEXTURE]), ","));;
         llSay(0, "q-unsupported-mixed " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, 99]), ","));;
         llSay(0, "q-empty " + llDumpList2String(llParcelMediaQuery([]), ","));;
+        llSay(0, "q-named-stop " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_STOP]), ","));;
+        llSay(0, "q-named-pause " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PAUSE]), ","));;
+        llSay(0, "q-named-play " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PLAY]), ","));;
+        llSay(0, "q-named-loop " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_LOOP]), ","));;
+        llSay(0, "q-named-time " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TIME]), ","));;
+        llSay(0, "q-named-agent " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT]), ","));;
+        llSay(0, "q-named-unload " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD]), ","));;
+        llSay(0, "q-named-auto-align " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN]), ","));;
     }
 }

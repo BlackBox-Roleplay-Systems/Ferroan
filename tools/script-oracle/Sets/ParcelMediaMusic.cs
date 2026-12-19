@@ -515,8 +515,9 @@ internal static partial class Program
 
     /// <summary>
     /// The query's own battery over the state the command walk left: the five
-    /// arms on a written parcel, the order of several codes in one list, the
-    /// heterogeneous answer, the empty list and the two refusals.
+    /// arms on a written parcel, several codes in one list in the order asked,
+    /// the empty list, the one code the enum does not name, and the eight named
+    /// codes the query has no arm for.
     /// </summary>
     private static readonly Case[] QueryCases =
     {
@@ -534,6 +535,23 @@ internal static partial class Program
         // stays as long as the arms that answered.
         Says("q-unsupported-mixed", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, 99])")),
         Says("q-empty", Dump("llParcelMediaQuery([])")),
+        // A named code the query has no arm for. Its `default` renders the
+        // enum's name and not its number, through the same
+        // `((ParcelMediaCommandEnum)…).ToString()` the pin's send recorder
+        // renders a `sent command` line's name with (11090-11091). Every other
+        // default-arm shout this recording carries is an unnamed code — 13, -1,
+        // 99 and the walk's 512 — so these eight are its only measurement of
+        // the name-versus-number rendering, and they are all of it that a pin
+        // path can reach: the walk has an arm for all thirteen (10925-11021)
+        // and the query for five (11074-11086), which leaves exactly these.
+        Says("q-named-stop", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_STOP])")),
+        Says("q-named-pause", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PAUSE])")),
+        Says("q-named-play", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PLAY])")),
+        Says("q-named-loop", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_LOOP])")),
+        Says("q-named-time", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TIME])")),
+        Says("q-named-agent", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT])")),
+        Says("q-named-unload", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD])")),
+        Says("q-named-auto-align", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN])")),
     };
 
     // ── The identifiers the recording pins ────────────────────────────────────

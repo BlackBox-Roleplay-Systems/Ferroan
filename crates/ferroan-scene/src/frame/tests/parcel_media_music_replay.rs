@@ -1960,45 +1960,23 @@ fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
 
 // ── The command walk through the engine ──────────────────────────────────────
 
-/// One recorded case of the command script, cut out of the recording's own
-/// bytes and wrapped in the one-case program `ParcelMediaMusic.cs`'s
-/// `CaseScript` builds around a case.
+/// One recorded case of the command script, wrapped in the one-case program
+/// `ParcelMediaMusic.cs`'s `CaseScript` builds around a case.
 ///
 /// The recorded script is the whole battery inside one `state_entry`, and every
 /// case ends in the pin's `ScriptSleep(2000)` (11059), so a region start of it
 /// parks at its first case and the walk never runs. A single case's statements
-/// are the bytes the pin hashed onto its own `case` line, so a drive over them
-/// is a drive over the recording's own call and not over a script written for
-/// this test — and the hash assertion below is what says so.
+/// are the bytes the pin hashed onto its own `case` line: [`pmm_case_sources`]
+/// cuts them out of the script's shell, and `pmm_recording` has already compared
+/// every one of those hashes, so a drive over them is a drive over the
+/// recording's own call and not over a script written for this test.
 fn pmm_case_program(recording: &PmmRecording, section: &PmmSection, name: &str) -> String {
-    let source = recording.source(section);
-    let lines: Vec<&str> = source.lines().collect();
-    let opener = lines
+    let names: Vec<String> = section.cases.iter().map(|case| case.name.clone()).collect();
+    let index = names
         .iter()
-        .position(|line| *line == "    {")
-        .expect("the recorded command script has no state_entry body");
-    let marker = format!("llSay(0, \"{name} \"");
-    let say = lines
-        .iter()
-        .position(|line| line.contains(&marker))
-        .unwrap_or_else(|| panic!("the recorded command script holds no {name} case"));
-    // A case's statements run from the line after the case before it to its own
-    // say line, and the first case starts at the body's opener.
-    let first = lines[opener + 1..say]
-        .iter()
-        .rposition(|line| line.contains("llSay(0, \""))
-        .map_or(opener + 1, |index| opener + 2 + index);
-    let statements = lines[first..=say].join("\n");
-    let case = section
-        .cases
-        .iter()
-        .find(|case| case.name == name)
+        .position(|case| case == name)
         .unwrap_or_else(|| panic!("the {} section records no {name} case", section.name));
-    assert_eq!(
-        pmm_sha256(statements.as_bytes()),
-        case.hash,
-        "the {name} case cut out of the recording's script is not the bytes the pin hashed"
-    );
+    let statements = &pmm_case_sources(recording.source(section), &names)[index];
     format!("default\n{{\n    state_entry()\n    {{\n{statements}\n    }}\n}}\n")
 }
 
