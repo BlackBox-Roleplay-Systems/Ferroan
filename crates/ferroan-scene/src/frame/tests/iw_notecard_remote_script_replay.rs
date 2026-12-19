@@ -1953,9 +1953,11 @@ fn the_empty_name_answers_the_pause_at_the_frame() {
 /// The cap's boundary at the frame's own channel, both sides in one frame:
 /// 65,536 units — the cap's `>` false — is admitted and stores the 65,618-
 /// byte document, and 65,537 refuses without a word, without a second job
-/// and without a second card. The mutation that flipped `>` to `>=` reddens
-/// on the first call; the one that cut instead of refusing reddens on the
-/// digest the section replay carries. No pin script reaches this boundary —
+/// and without a second card, the refusal reporting `object.notecard-text-
+/// units` and the at-cap admission not. The mutation that flipped `>` to
+/// `>=` reddens on the first call; the one that cut instead of refusing
+/// reddens on the digest the section replay carries; the one that dropped
+/// the report reddens on the readout. No pin script reaches this boundary —
 /// the pin's engine charges a string 4 + 2×Length bytes against its 131,072
 /// budget, so a list past 65,534 characters of members refuses to build and
 /// the script dies before the call (`docs/found/Q561.md` records the wall) —
@@ -1968,6 +1970,7 @@ fn the_units_cap_admits_at_the_cap_and_refuses_one_past() {
     let mut inbox = frame
         .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
+    let before = crate::parcels::limit_hits("object.notecard-text-units", "refuse");
     let at = vec![b'a'; 65_536];
     let answer = iw_notecard_call(
         &frame,
@@ -1983,6 +1986,11 @@ fn the_units_cap_admits_at_the_cap_and_refuses_one_past() {
             shout: None,
         },
         "the at-cap call did not answer the five seconds"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits("object.notecard-text-units", "refuse"),
+        before,
+        "the at-cap call reported the bound it is not"
     );
     let job = inbox.try_recv().expect("the at-cap call queued no job");
     assert_eq!(
@@ -2005,6 +2013,10 @@ fn the_units_cap_admits_at_the_cap_and_refuses_one_past() {
             shout: None,
         },
         "the over-cap call did not answer the five seconds"
+    );
+    assert!(
+        crate::parcels::limit_hits("object.notecard-text-units", "refuse") > before,
+        "the over-cap call did not report the bound"
     );
     assert!(
         inbox.try_recv().is_err(),

@@ -125,9 +125,24 @@ impl Scene {
         // the call (5706, 5716), the units the pin's encoder's own output
         // counts — a joined surrogate pair two units and one code point here,
         // an unpaired unit one either way — so the count runs over the bytes
-        // the pin's `Encoding.UTF8` writes for the body.
+        // the pin's `Encoding.UTF8` writes for the body. The pin refuses
+        // without a word, and its own memory wall — a string charged `4 +
+        // Length × 2` bytes against MAX_MEMORY 131,072 (`MemoryCalc.cs`
+        // 45-46, `MemoryInfo.cs` 26) — keeps a pin script from reaching the
+        // boundary; a Ferroan script reaches it, one source literal charged
+        // once inside the engine's accounting, so the refusal answers the
+        // pin's five seconds as they stand and reports
+        // `object.notecard-text-units` the way the task cap below reports.
         let encoded = ferroan_scripting::strict_utf8_text(&body);
-        if String::from_utf8_lossy(&encoded).encode_utf16().count() > IW_NOTECARD_MAX_UNITS {
+        let units = String::from_utf8_lossy(&encoded).encode_utf16().count();
+        if units > IW_NOTECARD_MAX_UNITS {
+            refuse(
+                OBJECT_NOTECARD_TEXT_UNITS,
+                Kind::Hard,
+                IW_NOTECARD_MAX_UNITS as u64,
+                units as u64,
+                "notecard-text",
+            );
             return five_seconds();
         }
         // Ferroan's own bound, where the pin's `AddInventoryItem` grows the
@@ -246,9 +261,15 @@ impl Scene {
 
 /// The pin's own cap (5706, `const int MAX_LENGTH = 65536`): the joined
 /// string's UTF-16 units, past which the body returns without a word — a
-/// refusal, not the os path's cut, and the pin's own bound rather than a
-/// Ferroan one (`docs/limits/` carries no row for it, the way the os cap at
-/// `NOTECARD_TEXT_BYTES` carries none).
+/// refusal, not the os path's cut. The refusal reports
+/// `object.notecard-text-units`, which `docs/limits/` carries a row for: the
+/// pin refuses silently and its own memory wall — a string charged `4 +
+/// Length × 2` bytes against MAX_MEMORY 131,072 (`MemoryCalc.cs` 45-46,
+/// `MemoryInfo.cs` 26) — keeps a pin script from the boundary, while a
+/// Ferroan script reaches it, one source literal charged once inside the
+/// engine's accounting. The os cap at the same number
+/// ([`crate::notecard::NOTECARD_TEXT_BYTES`]) cuts, stays the pin's own and
+/// carries no row.
 const IW_NOTECARD_MAX_UNITS: usize = 65_536;
 
 /// The item's and the asset's description alike (5724, 5743): `Script
