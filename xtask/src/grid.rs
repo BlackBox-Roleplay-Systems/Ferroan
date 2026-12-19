@@ -1156,155 +1156,155 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         profiles_uri,
         avatar_uri,
     ) = if let Some(port) = rust_port {
-            let uri = format!("http://127.0.0.1:{port}");
-            let asset_database = if rust_assets {
-                let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
-                let database = root.join("assets.db");
-                fs::copy(seed, &database)
-                    .map_err(|error| format!("could not copy the asset database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            let account_database = if rust_accounts {
-                let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
-                if !fixture.is_file() {
-                    return Err(format!("missing {}", fixture.display()));
-                }
-                let database = root.join("accounts.db");
-                fs::copy(&fixture, &database)
-                    .map_err(|error| format!("could not copy the account database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            let auth_database = if rust_auth {
-                let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
-                if !fixture.is_file() {
-                    return Err(format!("missing {}", fixture.display()));
-                }
-                let database = root.join("auth.db");
-                fs::copy(&fixture, &database)
-                    .map_err(|error| format!("could not copy the auth database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            // One griduser file serves both consumers: the `[GridUserService]`
-            // section C# login may point at, and the members the groups
-            // service reads.
-            let griduser_database = if rust_griduser || rust_groups {
-                let database = root.join("griduser.db");
-                copy_sqlite_fixture("GridUserStore.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let agentprefs_database = if rust_agentprefs {
-                let database = root.join("agentprefs.db");
-                copy_sqlite_fixture("AgentPrefs.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let avatar_database = if rust_avatar {
-                let database = root.join("avatar.db");
-                copy_sqlite_fixture("Avatar.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let profiles_database = if rust_profiles {
-                let database = root.join("profiles.db");
-                copy_sqlite_fixture("UserProfiles.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let groups_database = if rust_groups {
-                Some(
-                    groups_seeded
-                        .clone()
-                        .ok_or("the groups database was not seeded")?,
-                )
-            } else {
-                None
-            };
-            let (log_name, ini_name) = if rust_accounts
-                || rust_auth
-                || rust_griduser
-                || rust_agentprefs
-                || rust_avatar
-                || rust_grid
-                || rust_groups
-                || rust_profiles
-            {
-                ("rust-services.log", "rust-services.ini")
-            } else {
-                ("assets-ferroan.log", "assets-ferroan.ini")
-            };
-            grid.rust_assets = Some(crate::assets::start_grid_services(
-                crate::assets::GridServiceDatabases {
-                    asset: asset_database.as_deref(),
-                    account: account_database.as_deref(),
-                    auth: auth_database.as_deref(),
-                    // The grid service runs the Null region store: the SQLite
-                    // harness has no region store to share, and the regions'
-                    // registrations live in the Rust process either way
-                    // (Q29f). No database, so no copy.
-                    grid: rust_grid,
-                    griduser: griduser_database.as_deref(),
-                    agentprefs: agentprefs_database.as_deref(),
-                    avatar: avatar_database.as_deref(),
-                    groups: groups_database.as_deref(),
-                    profiles: profiles_database.as_deref(),
-                },
-                port,
-                robust_metrics,
-                &root.join(log_name),
-                &root.join(ini_name),
-                docker,
-            )?);
-            if rust_assets {
-                println!("live: rust assets on {uri}");
+        let uri = format!("http://127.0.0.1:{port}");
+        let asset_database = if rust_assets {
+            let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
+            let database = root.join("assets.db");
+            fs::copy(seed, &database)
+                .map_err(|error| format!("could not copy the asset database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        let account_database = if rust_accounts {
+            let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
+            if !fixture.is_file() {
+                return Err(format!("missing {}", fixture.display()));
             }
-            if rust_accounts {
-                println!("live: rust accounts on {uri}");
+            let database = root.join("accounts.db");
+            fs::copy(&fixture, &database)
+                .map_err(|error| format!("could not copy the account database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        let auth_database = if rust_auth {
+            let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
+            if !fixture.is_file() {
+                return Err(format!("missing {}", fixture.display()));
             }
-            if rust_auth {
-                println!("live: rust auth on {uri}");
-            }
-            if rust_griduser {
-                println!("live: rust griduser on {uri}");
-            }
-            if rust_grid {
-                println!("live: rust grid on {uri}");
-            }
-            if rust_agentprefs {
-                println!("live: rust agentprefs on {uri}");
-            }
-            if rust_avatar {
-                println!("live: rust avatar on {uri}");
-            }
-            if rust_groups {
-                println!("live: rust groups on {uri}");
-            }
-            if rust_profiles {
-                println!("live: rust profiles on {uri}");
-            }
-            (
-                rust_assets.then(|| uri.clone()),
-                rust_accounts.then(|| uri.clone()),
-                rust_auth.then(|| uri.clone()),
-                rust_grid.then(|| uri.clone()),
-                rust_griduser.then(|| uri.clone()),
-                rust_agentprefs.then(|| uri.clone()),
-                rust_profiles.then(|| uri.clone()),
-                rust_avatar.then_some(uri),
+            let database = root.join("auth.db");
+            fs::copy(&fixture, &database)
+                .map_err(|error| format!("could not copy the auth database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        // One griduser file serves both consumers: the `[GridUserService]`
+        // section C# login may point at, and the members the groups
+        // service reads.
+        let griduser_database = if rust_griduser || rust_groups {
+            let database = root.join("griduser.db");
+            copy_sqlite_fixture("GridUserStore.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let agentprefs_database = if rust_agentprefs {
+            let database = root.join("agentprefs.db");
+            copy_sqlite_fixture("AgentPrefs.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let avatar_database = if rust_avatar {
+            let database = root.join("avatar.db");
+            copy_sqlite_fixture("Avatar.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let profiles_database = if rust_profiles {
+            let database = root.join("profiles.db");
+            copy_sqlite_fixture("UserProfiles.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let groups_database = if rust_groups {
+            Some(
+                groups_seeded
+                    .clone()
+                    .ok_or("the groups database was not seeded")?,
             )
         } else {
-            (None, None, None, None, None, None, None, None)
+            None
         };
+        let (log_name, ini_name) = if rust_accounts
+            || rust_auth
+            || rust_griduser
+            || rust_agentprefs
+            || rust_avatar
+            || rust_grid
+            || rust_groups
+            || rust_profiles
+        {
+            ("rust-services.log", "rust-services.ini")
+        } else {
+            ("assets-ferroan.log", "assets-ferroan.ini")
+        };
+        grid.rust_assets = Some(crate::assets::start_grid_services(
+            crate::assets::GridServiceDatabases {
+                asset: asset_database.as_deref(),
+                account: account_database.as_deref(),
+                auth: auth_database.as_deref(),
+                // The grid service runs the Null region store: the SQLite
+                // harness has no region store to share, and the regions'
+                // registrations live in the Rust process either way
+                // (Q29f). No database, so no copy.
+                grid: rust_grid,
+                griduser: griduser_database.as_deref(),
+                agentprefs: agentprefs_database.as_deref(),
+                avatar: avatar_database.as_deref(),
+                groups: groups_database.as_deref(),
+                profiles: profiles_database.as_deref(),
+            },
+            port,
+            robust_metrics,
+            &root.join(log_name),
+            &root.join(ini_name),
+            docker,
+        )?);
+        if rust_assets {
+            println!("live: rust assets on {uri}");
+        }
+        if rust_accounts {
+            println!("live: rust accounts on {uri}");
+        }
+        if rust_auth {
+            println!("live: rust auth on {uri}");
+        }
+        if rust_griduser {
+            println!("live: rust griduser on {uri}");
+        }
+        if rust_grid {
+            println!("live: rust grid on {uri}");
+        }
+        if rust_agentprefs {
+            println!("live: rust agentprefs on {uri}");
+        }
+        if rust_avatar {
+            println!("live: rust avatar on {uri}");
+        }
+        if rust_groups {
+            println!("live: rust groups on {uri}");
+        }
+        if rust_profiles {
+            println!("live: rust profiles on {uri}");
+        }
+        (
+            rust_assets.then(|| uri.clone()),
+            rust_accounts.then(|| uri.clone()),
+            rust_auth.then(|| uri.clone()),
+            rust_grid.then(|| uri.clone()),
+            rust_griduser.then(|| uri.clone()),
+            rust_agentprefs.then(|| uri.clone()),
+            rust_profiles.then(|| uri.clone()),
+            rust_avatar.then_some(uri),
+        )
+    } else {
+        (None, None, None, None, None, None, None, None)
+    };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
     }
