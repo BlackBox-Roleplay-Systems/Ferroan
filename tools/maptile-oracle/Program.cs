@@ -360,7 +360,10 @@ rotLines.Append(rotSamples);
 // pixels, the two JPEGs' bytes, the stored assets' metadata, and the old ids'
 // deletion. The asset ids are UUID.Random() per run (1610, 1642), so the
 // recording carries the scene's region id, which names the assets, and whether
-// each settings id was set, not the ids themselves.
+// each settings id was set, not the ids themselves. The three ids the
+// recording does carry — the region id and the two previous ones — are derived
+// from the case index, not drawn per run: verify byte-compares the recording,
+// and random ids would answer a different digest on every regeneration.
 var assetLines = new StringBuilder();
 assetLines.Append("pin ").Append(revision).Append('\n');
 assetLines.Append("asset-type ").Append((sbyte)AssetType.Texture).Append('\n');
@@ -379,10 +382,15 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
 {
     // One grid square east of the prim cases' (1001-1011), so a scene's
     // registration cannot meet one already registered (GridService.cs
-    // 236-268), and the 512 case's two squares are clear of them too.
+    // 236-268), and the 512 case's two squares are clear of them too. The
+    // region id is recorded — both stored assets carry it as their name and
+    // creator (1614-1616, 1646-1648) — so it is derived from the case index,
+    // region under `d`; the index is the case's own at every recorded id
+    // below and steps at the end of the loop.
     Scene assetScene = helpers.SetupScene(
-        $"maptile-asset-{assetSceneIndex}", UUID.Random(), 1100u + (uint)assetSceneIndex, 1000);
-    assetSceneIndex++;
+        $"maptile-asset-{assetSceneIndex}",
+        new UUID($"00000000-0000-4000-8000-0000000d{assetSceneIndex:0000}"),
+        1100u + (uint)assetSceneIndex, 1000);
     SceneHelpers.SetupSceneModules(assetScene, new TerrainModule());
 
     // Before the first store of the case: with no cache wired, Store() returns
@@ -413,16 +421,19 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
 
     // The previous assets the row carries (1562, 1570): stored so the delete
     // has something to delete and the recording can confirm the id is gone.
+    // The recording carries both ids, so like the region id they are derived
+    // from the case index — terrain under `e`, parcel under `f` — and not
+    // drawn per run.
     UUID oldTerrain = UUID.Zero;
     UUID oldParcel = UUID.Zero;
     if (tile.OldTerrain)
     {
-        oldTerrain = UUID.Random();
+        oldTerrain = new UUID($"00000000-0000-4000-8000-0000000e{assetSceneIndex:0000}");
         Oracle.StoreOld(assetScene, oldTerrain);
     }
     if (tile.OldParcel)
     {
-        oldParcel = UUID.Random();
+        oldParcel = new UUID($"00000000-0000-4000-8000-0000000f{assetSceneIndex:0000}");
         Oracle.StoreOld(assetScene, oldParcel);
     }
     assetScene.RegionInfo.RegionSettings.TerrainImageID = oldTerrain;
@@ -587,6 +598,7 @@ foreach (Oracle.AssetCase tile in Oracle.AssetCases())
         .Append(parcelIdSet ? "true" : "false").Append(' ')
         .Append(oldTerrainDeleted ? "true" : "false").Append(' ')
         .Append(oldParcelDeleted ? "true" : "false").Append('\n');
+    assetSceneIndex++;
 }
 
 lines.Insert(lines.ToString().IndexOf('\n') + 1,
