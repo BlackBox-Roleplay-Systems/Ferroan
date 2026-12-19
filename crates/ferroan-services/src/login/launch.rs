@@ -2437,7 +2437,10 @@ mod tests {
                 ),
                 None => {
                     let want = recorded(row["float_parse"].as_str().expect("the row's parse"));
-                    let got = got.expect("[{text}] parses where the recording parsed");
+                    // The message formats, so the panic names the row:
+                    // `expect` would print the braces as written.
+                    let got =
+                        got.unwrap_or_else(|| panic!("[{text}] parses where the recording parsed"));
                     assert!(
                         agrees(got as f32 as f64, want as f32 as f64),
                         "[{text}]: the branch consumes {got} where the pin's parse answered {want}"
