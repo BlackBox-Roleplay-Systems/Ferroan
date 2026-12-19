@@ -300,11 +300,13 @@ fn hex_decode(text: &str) -> Vec<u8> {
 /// the order `Terrain::cells` keeps.
 ///
 /// `flat:<value>`, `ramp:<base>:<dx>:<dy>`,
-/// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>` and
-/// `cells:<v0>:<v1>:...`, the last naming every cell in this function's own
-/// order. The sum is computed in `double` and cast to `float` once, as the
-/// oracle's does, and the block's four bounds are `int`s compared against `int`
-/// cell indices.
+/// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`,
+/// `checker:<period>:<lo>:<hi>` and `cells:<v0>:<v1>:...`, `cells` naming
+/// every cell in this function's own order. The sum is computed in `double`
+/// and cast to `float` once, as the oracle's does, the block's four bounds
+/// are `int`s compared against `int` cell indices, and the checker alternates
+/// its two levels by the parity of the cell's block of `period` cells, the
+/// integer division both sides carry.
 fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
     let fields: Vec<&str> = pattern.split(':').collect();
     // Every field is read through this one, so a pattern that carries too few of
@@ -354,6 +356,17 @@ fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
                     let index = usize::try_from(1 + y * width + x)
                         .unwrap_or_else(|error| panic!("pattern {pattern:?} cell index: {error}"));
                     value(index)
+                }
+                Some("checker") => {
+                    // The cell alternates by the parity of its block of
+                    // `period` cells, the integer division the oracle's
+                    // `HeightAt` carries.
+                    let period = whole(1);
+                    if (x / period + y / period) % 2 == 0 {
+                        value(2)
+                    } else {
+                        value(3)
+                    }
                 }
                 other => panic!("pattern {pattern:?} names {other:?}"),
             };
@@ -851,13 +864,14 @@ fn the_rotation_probe_records_a_passing_sweep() {
 /// are read from the oracle's own `Name =` literals rather than from the
 /// fixture, so the assertion compares the recording against what the oracle
 /// defines and not against itself.
-const ASSET_CASE_NAMES: [&str; 6] = [
+const ASSET_CASE_NAMES: [&str; 7] = [
     "asset-terrain-16",
     "asset-prim-16",
     "asset-replace-16",
     "asset-local-16",
     "asset-sale-16",
     "asset-scale-512",
+    "asset-scale-checker-512",
 ];
 
 /// One recorded asset case: the terrain inputs of a `PrimCaseRecord`, the

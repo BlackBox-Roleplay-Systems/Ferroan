@@ -692,9 +692,12 @@ static class Oracle
         public int Width = 16;
         public int Height = 16;
 
-        /// `flat:<v>`, `ramp:<base>:<dx>:<dy>` or
-        /// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`. The block's four bounds
-        /// are two `x` fields and then two `y` fields, as `HeightAt` reads them.
+        /// `flat:<v>`, `ramp:<base>:<dx>:<dy>`,
+        /// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`,
+        /// `checker:<period>:<lo>:<hi>` or `cells:<v0>:<v1>:...`. The block's
+        /// four bounds are two `x` fields and then two `y` fields, as
+        /// `HeightAt` reads them, and the checker alternates its two levels by
+        /// the parity of the cell's block of `period` cells.
         public string Pattern = "flat:20";
         public double Water = 20;
 
@@ -1030,7 +1033,7 @@ static class Oracle
     }
 
     /// One pattern's height at a cell, as a `float`, computed in `double` and
-    /// cast once. `crates/ferroan-modules` computes the same four patterns the
+    /// cast once. `crates/ferroan-modules` computes the same five patterns the
     /// same way and records the digest of its own buffer, so the two agree or
     /// the fixture says so.
     public static float HeightAt(string[] pattern, int width, int x, int y)
@@ -1038,13 +1041,17 @@ static class Oracle
         // The block's four bounds are read as two `x` fields and then two `y`
         // fields — `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>` — because that is
         // the order the fields arrive in. `crates/ferroan-modules/tests/map_tile_oracle.rs`
-        // rebuilds the same four patterns and its heightmap digest is checked
+        // rebuilds the same five patterns and its heightmap digest is checked
         // against this side's, so the two readings have to agree.
         //
         // `cells:<v0>:<v1>:...` names every cell of the map in the order
         // `Terrain::cells` keeps them, `y * width + x`, so the list is read the
         // same way on both sides and a transposed reading changes the heightmap
         // digest rather than passing.
+        //
+        // `checker:<period>:<lo>:<hi>` alternates the two levels by the parity
+        // of the cell's block of `period` cells, `(x / period + y / period) % 2`,
+        // the integer division both sides carry.
         double value = pattern[0] switch
         {
             "flat" => Parse(pattern[1]),
@@ -1055,6 +1062,9 @@ static class Oracle
                           ? Parse(pattern[2])
                           : 0),
             "cells" => Parse(pattern[1 + y * width + x]),
+            "checker" => (x / ToInt(pattern[1]) + y / ToInt(pattern[1])) % 2 == 0
+                             ? Parse(pattern[2])
+                             : Parse(pattern[3]),
             _ => throw new InvalidOperationException($"unknown pattern {pattern[0]}"),
         };
         return (float)value;
@@ -1222,7 +1232,7 @@ static class Oracle
         public int Width = 16;
         public int Height = 16;
 
-        /// The same four pattern kinds as `MapTileCase.Pattern`.
+        /// The same pattern kinds as `MapTileCase.Pattern`.
         public string Pattern = "flat:20";
         public double Water = 10;
 
@@ -1540,7 +1550,7 @@ static class Oracle
         public int Width = 16;
         public int Height = 16;
 
-        /// The same four pattern kinds as `MapTileCase.Pattern`.
+        /// The same pattern kinds as `MapTileCase.Pattern`.
         public string Pattern = "flat:20";
         public double Water = 10;
 
@@ -1642,11 +1652,42 @@ static class Oracle
             // is scaled to 256 by 256 before the quality-100 encode. The scale
             // is exactly 0.5, so the `(int)` casts at 1597-1598 land the edge;
             // the stored JPEG's decoded size is the witness, and the block's
-            // edge inside it is the resample's.
+            // edge inside it is diluted past what a wrong kernel moves —
+            // bilinear and box kernels over the same window both pass this
+            // case's comparison (docs/found/Q674.md), which is what the next
+            // case is for.
             Name = "asset-scale-512",
             Width = 512,
             Height = 512,
             Pattern = "block:20:60:128:384:128:384",
+            Water = 10,
+            RegionX = 512,
+            RegionY = 512,
+        };
+        yield return new AssetCase
+        {
+            // The resize kernel's own comparison. The block case above cannot
+            // witness the kernel: measured on its recording, a bilinear
+            // triangle answers a whole-image MAE of 0.1994 against Mitchell's
+            // 0.2035 and a box filter 0.3663, all inside the item's 3,
+            // because a four-metre step is a small fraction of 65536 pixels.
+            // A checkerboard at the block scale puts a boundary inside every
+            // destination pixel's resample window, so the kernel's weights
+            // decide the decoded colours across the image: measured on this
+            // board, a box filter over the same window answers 5.03 against
+            // the pin's decode where the committed Mitchell answers 2.21 —
+            // the box fails the item's 3 where the block case diluted it past
+            // noticing. The period is odd, so at the 0.5 scale every
+            // destination column cycles through the board's phases; the
+            // levels keep the step at 4 because the shaded renderer's shadow
+            // term deepens a band at every step and this crate's resampler
+            // diverges from Skia's the more at dense boundaries.
+            // docs/found/Q674.md measures the four boards, the bilinear
+            // masking and the encoder floor.
+            Name = "asset-scale-checker-512",
+            Width = 512,
+            Height = 512,
+            Pattern = "checker:5:40:44",
             Water = 10,
             RegionX = 512,
             RegionY = 512,
