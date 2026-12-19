@@ -55,6 +55,56 @@
 // a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 
 // SceneObjectPart.PhysicsCost at Tranquillity 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+//
+// Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1–7 and 9–37 and
+// Source/Phlox.ScriptEngine/PhloxEngine.cs 1–29 carry (c) 2015, InWorldz
+// Halcyon Developers under the BSD-3-Clause:
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Source/Phlox.ScriptEngine/LinksetDataPhloxExtensions.cs 1–6 carries
+// (c) 2026 Legion Builds under the Mozilla Public License, v. 2.0:
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The Q440 block ports the five `llLinksetData*` bodies and the
+// `linkset_data` post from LSLSystemAPI.cs (17110–17131, 17147–17183,
+// 17244–17255) and PhloxEngine.cs (`DrainPrimLane` 2022-2058,
+// `PostObjectLinksetDataEvent` 2070–2088), and the Phlox extensions' SL
+// code maps from LinksetDataPhloxExtensions.cs (35–66), at
+// OpenSim-NGC/OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The full Halcyon terms are also in licenses/Halcyon.txt and the full MPL
+// terms in licenses/MPL-2.0.txt.
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
@@ -732,7 +782,7 @@ struct RuntimeObjects {
     /// `ParentGroup`. Keyed by the root's local id, as `sale` is — a child's
     /// address lands on the root. Absent means the pin's null store: the LLS
     /// bodies answer their null figures, and a non-empty write creates the
-    /// store the way `??= new LinksetData()` (17177) does. The parsed
+    /// store the way `??= new LinksetData()` (17175) does. The parsed
     /// payload `ObjectPart.linkset` is a different figure — the store the
     /// object XML read carried and the link plan's collection merged
     /// (`payloads::merge_linkset_data`, `link.rs` 437) — and bridging the
@@ -4386,7 +4436,7 @@ impl StoredScene {
     // part's store — with the Phlox extensions' SL code maps
     // (`LinksetDataPhloxExtensions.cs` 35-66). Every body reads
     // `m_host?.ParentGroup?.LinksetData`: a null host answers the null
-    // figures, and the write's lazy `??= new LinksetData()` (17177) creates
+    // figures, and the write's lazy `??= new LinksetData()` (17175) creates
     // the overlay entry a non-empty value lands in. The success stamps are
     // the pin's `HasGroupChanged = true` (17169, 17180 and 17253), which
     // here is [`Self::stamp_changed`]. The event the pin posts on a 0
@@ -4455,13 +4505,13 @@ impl StoredScene {
     ///
     /// - an empty name answers `LINKSETDATA_ENOKEY` (2) and touches nothing
     ///   (17158-17159);
-    /// - an empty value is a delete (17161-17175): a null store answers
+    /// - an empty value is a delete (17161-17172): a null store answers
     ///   `LINKSETDATA_NOTFOUND` (4), else the store's
     ///   `DeleteLinksetDataKey` (170-195) runs with the empty pass and the
     ///   Phlox `Remove` extension (55-66) maps its {0, 1, -1} to SL {0, 3,
     ///   4}; a 0 posts DELETE (2) with the empty value and stamps
     ///   `HasGroupChanged` (17169);
-    /// - a non-empty value (17176-17182): a null group answers
+    /// - a non-empty value (17174-17182): a null group answers
     ///   `LINKSETDATA_EMEMORY` (1), else the store is created the way
     ///   `??=` does — before the add runs, so a blank-key or over-limit
     ///   answer leaves the entry behind, as the pin leaves its created
@@ -4493,7 +4543,7 @@ impl StoredScene {
         }
         let Some(root) = self.linkset_root(calling) else {
             // 17163-17165: the empty value against a null store answers
-            // NOTFOUND; 17176: a non-empty value against a null group
+            // NOTFOUND; 17174: a non-empty value against a null group
             // answers EMEMORY. Neither creates anything.
             return LinksetWriteAnswer {
                 code: if value.is_empty() {
@@ -4507,7 +4557,7 @@ impl StoredScene {
         let window = self.persist_sample();
         let mut runtime = self.runtime();
         if value.is_empty() {
-            // 17166-17174: the delete. The store's own answer is the native
+            // 17163-17171: the delete. The store's own answer is the native
             // one; the extension's map is SL.
             let Some(store) = runtime.linkset.get_mut(&root) else {
                 return LinksetWriteAnswer {
@@ -4536,7 +4586,7 @@ impl StoredScene {
                 },
             }
         } else {
-            // 17176-17182: the write, with the pin's `??=` creating the
+            // 17175-17182: the write, with the pin's `??=` creating the
             // entry before the add runs.
             let store = runtime.linkset.entry(root).or_default();
             match store.add_or_update_key(name, value, "") {
