@@ -1024,6 +1024,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelDwellRequest { .. }
             | SceneCall::ParcelDivide { .. }
+            | SceneCall::ParcelJoin { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ParcelAccessRequest { .. }
@@ -6233,6 +6234,112 @@ async fn the_parcel_divide_forwards_its_four_bounds() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the divide mismatch posted nothing");
+}
+
+/// Q650: the UDP `ParcelJoin` forwards its four bounds the way
+/// `HandleParcelJoin` (`LLClientView.cs` 10892-10899) rounds them — all four
+/// with `(int)MathF.Round(...)`, midpoint to even and saturating — and its
+/// arm reads no AgentData id of its own, so the generic `NeedValidateIDs`
+/// check is the only gate on the packet. The packet is `Unencoded` in the
+/// template, so the body is read as it arrived.
+#[tokio::test]
+async fn the_parcel_join_forwards_its_four_bounds() {
+    let expect = identity(Uuid::from_u128(650));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let join = |west: f32, south: f32, east: f32, north: f32, sequence: u32| {
+        let mut packet = ferroan_protocol::msgs::ParcelJoin::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.parcel_data.west = west;
+        packet.parcel_data.south = south;
+        packet.parcel_data.east = east;
+        packet.parcel_data.north = north;
+        wire(&packet, sequence, &[])
+    };
+
+    // Midpoint to even: 255.5 rounds to 256 and 256.5 back to 256, as the
+    // divide probe of the pin's runtime recorded for `MathF.Round`.
+    let bytes = join(0.0, 0.0, 255.5, 256.5, 1);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelJoin {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, 0, 256, 256));
+            }
+            other => panic!("expected a join post, got {other:?}"),
+        }
+    }
+
+    // The saturating cast: a NaN bound answers 0 and an infinity an `i32`
+    // limit, as .NET 10 does. The scene refuses a selection whose samples
+    // leave the region.
+    let bytes = join(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 2);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelJoin {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, i32::MAX, i32::MIN, 0));
+            }
+            other => panic!("expected a join post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check, which is the packet's
+    // only id gate: `HandleParcelJoin` reads no AgentData of its own.
+    let mut foreign = ferroan_protocol::msgs::ParcelJoin::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(97);
+    foreign.parcel_data.east = 64.0;
+    foreign.parcel_data.north = 64.0;
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the join mismatch posted nothing");
 }
 
 /// Q701b: `ParcelInfoRequest` posts the requested parcel id — the one field
