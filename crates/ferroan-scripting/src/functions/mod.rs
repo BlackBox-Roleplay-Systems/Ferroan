@@ -206,11 +206,18 @@ pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
-    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
     replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
     sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
     xor_base64_strings_correct_entry, xor_base64_strings_entry,
 };
+// Q490: `Uri.EscapeDataString`, which `llEscapeURL` (LSLSystemAPI.cs 16025)
+// and the prim media whitelist read (14950-14955) both run. Public for the
+// region frame's scene handler — Q490's `llGetPrimMediaParams` escapes every
+// whitelist entry through it — for the reason Q558 made `iw_match_string`
+// public: a second copy of the escape would be a second behaviour to keep in
+// step with this one, and the two would answer a script differently.
+pub use strings::escape_url;
 
 pub use lists::{
     IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,

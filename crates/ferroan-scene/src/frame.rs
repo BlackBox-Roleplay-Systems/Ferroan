@@ -147,6 +147,14 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
     SCENE_WATER, SCENE_WHISPER,
 };
+// Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
+// added to the block above: Q795c is splitting this file, and six more names in
+// that block repack all of it, which the row's brief forbids. These are the six
+// the dispatch arms in `Scene::scene_call` match on.
+use ferroan_scripting::scene_ids::{
+    SCENE_CLEAR_LINK_MEDIA, SCENE_CLEAR_PRIM_MEDIA, SCENE_GET_LINK_MEDIA,
+    SCENE_GET_PRIM_MEDIA_PARAMS, SCENE_SET_LINK_MEDIA, SCENE_SET_PRIM_MEDIA_PARAMS,
+};
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
     ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
@@ -256,6 +264,12 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+// Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
+// row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
+// handlers were never in this file — and it holds one `impl Scene` block. What
+// this file adds for the row is this line, the six-id `use` above and the six
+// dispatch arms in `Scene::scene_call`.
+mod scene_prim_media;
 mod scene_state;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
@@ -16704,6 +16718,18 @@ impl Scene {
             SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
             SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
+            // Q490's six prim media bindings (P4.G10.4): the set, the get and
+            // the clear on the script's own part and on one link. The bodies
+            // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
+            // Pin10 7dbaf74dd6, over the `SetMediaEntry` door Q609's script
+            // write took; the handlers are this row's own module,
+            // `frame/scene_prim_media.rs`, and no body of one lives here.
+            SCENE_SET_PRIM_MEDIA_PARAMS => self.scene_set_prim_media_params(call),
+            SCENE_SET_LINK_MEDIA => self.scene_set_link_media(call),
+            SCENE_GET_PRIM_MEDIA_PARAMS => self.scene_get_prim_media_params(call),
+            SCENE_GET_LINK_MEDIA => self.scene_get_link_media(call),
+            SCENE_CLEAR_PRIM_MEDIA => self.scene_clear_prim_media(call),
+            SCENE_CLEAR_LINK_MEDIA => self.scene_clear_link_media(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -25723,6 +25749,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;
+    mod prim_media_replay;
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
