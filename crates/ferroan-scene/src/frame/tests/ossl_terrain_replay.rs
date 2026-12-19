@@ -1,0 +1,1589 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q519's eight `os*` terrain calls (the P4.G15.3 row) against the pin:
+//! `fixtures/script-oracle/ossl-terrain.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin with the pin's own
+//! `EstateManagementModule` added to the scene, replayed here.
+//!
+//! The recording's conditions, and the stance the replay gives them:
+//!
+//! - The oracle harness scene registers no permissions module
+//!   (`SceneHelpers.SetupScene` adds the gods module and the services, and
+//!   only `PermissionsModule` subscribes `OnTerraformLand` and
+//!   `OnIsAdministrator`), so the pin's `CanTerraformLand` and `IsGod` answer
+//!   their handler-less `true` (`Scene.Permissions.cs` 833-846, 883-896) and
+//!   every write in the recording lands. The replay's frames run
+//!   [`PermissionMode::NoModule`] through `set_edit_permissions` — the
+//!   stance a region without the module runs under, the one
+//!   `can_terraform_land`'s handler-less arm and `is_god`'s `NoModule` arm
+//!   both answer through — and the settings scenes carry the same mode.
+//! - The estate settings have no frame-side read seam: the frame owns the
+//!   scene (D39) and this row's busy-file rule lets it touch `frame.rs` for
+//!   the module line and the dispatch arms alone, so no observation request
+//!   carries `Scene.terrain` out of the frame thread. The recording's
+//!   `settings` and `elevations` lines — the pin's harness reading
+//!   `RegionInfo.RegionSettings` beside the run — are compared here against
+//!   the same `Scene::scene_call` the frame's request loop reaches
+//!   (`Request::ScriptScene` -> `answer` -> `scene_call`, the direct-call path
+//!   the make-notecard replay drives), driven on a scene the test holds and
+//!   read directly after each run. Every call in the recording's script runs
+//!   as the scene call the trampoline makes for it, in order, on one
+//!   accumulating scene, so the settings after run N are the settings run N
+//!   left. The script-observable lines — the says, the shouts, the two kill
+//!   sections — replay through the production region start instead, and the
+//!   two drives cross-check: a call the script makes but the scene drive does
+//!   not moves no slot the recording names.
+//! - The heightmap reads compare against `TerrainFrame::ground`, the frame's
+//!   own cell read: `Heightmap::height_at` at an interior integer coordinate
+//!   is the cell itself (the bilinear weights collapse at `dx = dy = 0`,
+//!   height.rs 399-431), and every point the recording reads is interior. The
+//!   write the call queues rides the pending mutation the frame loop drains
+//!   after the answer (`scene_os_terrain_height.rs`), so the read after the
+//!   run sees what the script's own `osGetTerrainHeight` said during it.
+//! - The settings scenes open on the pin's fresh `RegionSettings`: the four
+//!   classic and four PBR slots at the nil UUID (the field initialisers,
+//!   `RegionSettings.cs` 225-282 — the zero substitution lives on the
+//!   property's setter and the estate methods never write zero) and the
+//!   elevations at 10 and 60 (286-339). The recording's first read of each
+//!   section is that state, and the replay installs it.
+//!
+//! The sections and what each proves:
+//!
+//! - heights: the row's three points and the deprecated pair's point, each
+//!   set answered and read back through the exact F text, the four stored
+//!   cells read off the frame after the run, and the past-the-region pair on
+//!   both names with its coordinate shouts and 0 / 0f answers.
+//! - textures: each classic slot through `osSetTerrainTexture`, the level and
+//!   zero-UUID refusals, the four-slot form at types 2, 0 and 1 with the
+//!   empty entries, the planted inventory names through the type-0 refusal
+//!   and the type-1 fallback, and the three shout forms — every run proved by
+//!   the eight-slot settings read beside it.
+//! - elevations: the four corners and the invalid one, with the clamp's two
+//!   cases, proved by the eight-elevation read.
+//! - flush: the run's three markers and the silence — the taint reaches
+//!   viewers, and the recording's scene has none.
+//! - gate and threat: the master switch's kill and the handler's own threat
+//!   refusal, each a stopped script with the pin's terminated text, the
+//!   marker say and the kill shout.
+//!
+//! The twelve `.lsl` inputs are the scripts the recording is of; every run's
+//! `script` line ties it to its input by hash, and `ossl-terrain.sha256`
+//! covers the recording.
+
+use super::*;
+use crate::client_flags::PermissionMode;
+use crate::stored_scene::StoredScene;
+use crate::terrain_handshake::TerrainSettings;
+use ferroan_scripting::{ListValue, RegionNote, SceneArgs, SceneOwner, SessionId};
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const OSSL_TERRAIN_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The quiet window the sink collection runs to after the start's answer: the
+/// notes arrive with the drive, so this much silence proves nothing more is
+/// coming, and the settings drives' wait for one answer.
+const OSSL_TERRAIN_SETTLE: Duration = Duration::from_millis(500);
+const OSSL_TERRAIN_WAIT: Duration = Duration::from_secs(60);
+
+/// The recorded part and the per-section run items: the part carries one
+/// running LSL item per run, as the oracle's `RezScriptInto` rezzes one per
+/// run, and the script thread holds an instance by its item id.
+const OSSL_TERRAIN_PART: u128 = 0x4519_0001;
+const OSSL_TERRAIN_OWNER: u128 = 0x4519_0002;
+const OSSL_TERRAIN_ITEM_HEIGHTS: u128 = 0x4519_0010;
+const OSSL_TERRAIN_ITEM_TEXTURES: u128 = 0x4519_0020;
+const OSSL_TERRAIN_ITEM_ELEVATIONS: u128 = 0x4519_0030;
+const OSSL_TERRAIN_ITEM_FLUSH: u128 = 0x4519_0040;
+const OSSL_TERRAIN_ITEM_GATE: u128 = 0x4519_0050;
+const OSSL_TERRAIN_ITEM_THREAT: u128 = 0x4519_0051;
+
+/// The planted items the name walk finds, and the keys the texture runs
+/// write: the same pinned ids the oracle set declares, so the settings the
+/// recording names are the settings these constants drive. A divergence
+/// between the two reddens the section's first settings read.
+const PLANTED_TEXTURE: &str = "00000000-0000-0000-0000-000005190030";
+const PLANTED_MATERIAL: &str = "00000000-0000-0000-0000-000005190031";
+const PLANTED_TEXTURE_ITEM: u128 = 0x4519_0030;
+const PLANTED_MATERIAL_ITEM: u128 = 0x4519_0031;
+const PLANTED_TEXTURE_NAME: &str = "planted-texture";
+const PLANTED_MATERIAL_NAME: &str = "planted-material";
+
+const KEY_A: &str = "00000000-0000-0000-0000-000005190001";
+const KEY_B: &str = "00000000-0000-0000-0000-000005190002";
+const KEY_C: &str = "00000000-0000-0000-0000-000005190003";
+const KEY_D: &str = "00000000-0000-0000-0000-000005190004";
+const KEY_E: &str = "00000000-0000-0000-0000-000005190005";
+const KEY_ZERO: &str = "00000000-0000-0000-0000-000000000000";
+const KEY_F0: &str = "00000000-0000-0000-0000-000005190006";
+const KEY_F1: &str = "00000000-0000-0000-0000-000005190007";
+const KEY_F2: &str = "00000000-0000-0000-0000-000005190008";
+const KEY_F3: &str = "00000000-0000-0000-0000-000005190009";
+const KEY_G0: &str = "00000000-0000-0000-0000-00000519000a";
+const KEY_G2: &str = "00000000-0000-0000-0000-00000519000c";
+const KEY_H1: &str = "00000000-0000-0000-0000-00000519000d";
+const KEY_H3: &str = "00000000-0000-0000-0000-00000519000f";
+const KEY_J0: &str = "00000000-0000-0000-0000-000005190010";
+const KEY_J1: &str = "00000000-0000-0000-0000-000005190011";
+const KEY_J2: &str = "00000000-0000-0000-0000-000005190012";
+const KEY_J3: &str = "00000000-0000-0000-0000-000005190013";
+
+/// One recorded run: its name, the script's hash and the bytes it said (the
+/// script's own llSays and the engine's shouts, channel and all, in order).
+/// The queue line beside it is asserted at the parse: every run in the
+/// recording left an empty queue, as a settled script does.
+struct TerrainRun {
+    name: String,
+    script: String,
+    says: Vec<(i32, Vec<u8>)>,
+}
+
+/// One recorded state read of a section: the eight settings slots, the eight
+/// elevations, or one stored heightmap cell.
+#[derive(Clone)]
+enum TerrainRead {
+    Settings([Uuid; 8]),
+    Elevations([f64; 8]),
+    Heightmap(i32, i32, f32),
+}
+
+/// One recorded event of a section: a run, or a read.
+enum TerrainEvent {
+    Run(TerrainRun),
+    Read(TerrainRead),
+}
+
+/// The recorded kill section: the config line, the script's hash and asset,
+/// the says, the termination reason and the settled state.
+struct TerrainGate {
+    config: String,
+    script: String,
+    asset: String,
+    says: Vec<(i32, Vec<u8>)>,
+    terminated: String,
+    on_run_queue: bool,
+    queue: usize,
+}
+
+/// One recorded section: its name, its config line, its engine (the run
+/// sections name it, the kill sections do not) and its events in the file's
+/// order.
+struct TerrainSection {
+    name: String,
+    config: String,
+    engine: Option<String>,
+    events: Vec<TerrainEvent>,
+    gate: Option<TerrainGate>,
+}
+
+impl TerrainSection {
+    fn runs(&self) -> Vec<&TerrainRun> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                TerrainEvent::Run(run) => Some(run),
+                TerrainEvent::Read(_) => None,
+            })
+            .collect()
+    }
+
+    fn reads(&self) -> Vec<&TerrainRead> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                TerrainEvent::Read(read) => Some(read),
+                TerrainEvent::Run(_) => None,
+            })
+            .collect()
+    }
+
+    fn gate(&self) -> &TerrainGate {
+        self.gate
+            .as_ref()
+            .unwrap_or_else(|| panic!("the {} section records no gate", self.name))
+    }
+}
+
+/// The whole recording: the four run sections and the two kill sections.
+struct TerrainRecording {
+    sections: Vec<TerrainSection>,
+}
+
+impl TerrainRecording {
+    fn section(&self, name: &str) -> &TerrainSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+}
+
+/// The run's script: the fixture input of the run's name.
+fn ossl_terrain_input(name: &str) -> &'static str {
+    match name {
+        "heights" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-heights.lsl"),
+        "base" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-base.lsl"),
+        "badtext" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-terrain-badtext.lsl")
+        }
+        "two" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-two.lsl"),
+        "classic" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-terrain-classic.lsl")
+        }
+        "pbr" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-pbr.lsl"),
+        "names" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-names.lsl"),
+        "shouts" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-shouts.lsl"),
+        "elevations" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-terrain-elevations.lsl")
+        }
+        "flush" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-flush.lsl"),
+        other => panic!("the recording holds a run of unknown name {other}"),
+    }
+}
+
+/// One kill section's script.
+fn ossl_terrain_gate_input(name: &str) -> &'static str {
+    match name {
+        "gate" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-gate.lsl"),
+        "threat" => include_str!("../../../../../fixtures/script-oracle/ossl-terrain-threat.lsl"),
+        other => panic!("the {other} section is not a kill section"),
+    }
+}
+
+fn ossl_terrain_recording() -> TerrainRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/ossl-terrain.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/ossl-terrain.sha256");
+    assert_eq!(
+        ossl_terrain_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+
+    let mut sections: Vec<TerrainSection> = Vec::new();
+    let mut run: Option<TerrainRun> = None;
+    for line in text.lines() {
+        let (key, rest) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("a recording line has no value: {line}"));
+        match key {
+            "pin" => {
+                assert!(
+                    sections.is_empty() && run.is_none(),
+                    "the pin line is not the recording's first"
+                );
+                assert_eq!(
+                    rest, OSSL_TERRAIN_PIN,
+                    "ossl-terrain.txt is not the recording at the pin"
+                );
+            }
+            "section" => {
+                assert!(run.is_none(), "a section opens inside a run");
+                let kill = rest == "gate" || rest == "threat";
+                sections.push(TerrainSection {
+                    name: rest.to_owned(),
+                    config: String::new(),
+                    engine: None,
+                    events: Vec::new(),
+                    gate: kill.then(|| TerrainGate {
+                        config: String::new(),
+                        script: String::new(),
+                        asset: String::new(),
+                        says: Vec::new(),
+                        terminated: String::new(),
+                        on_run_queue: false,
+                        queue: 0,
+                    }),
+                });
+            }
+            "config" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.config.is_empty(), "a section names two configs");
+                section.config = rest.to_owned();
+                if let Some(gate) = section.gate.as_mut() {
+                    gate.config = rest.to_owned();
+                }
+            }
+            "engine" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.gate.is_none(), "a kill section names no engine");
+                assert_eq!(
+                    rest, "InWorldz.Phlox",
+                    "ossl-terrain.txt was not recorded on the pinned Phlox engine"
+                );
+                section.engine = Some(rest.to_owned());
+            }
+            "run" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.gate.is_none(), "a kill section runs no script run");
+                assert!(run.is_none(), "a run opens inside a run");
+                run = Some(TerrainRun {
+                    name: rest.to_owned(),
+                    script: String::new(),
+                    says: Vec::new(),
+                });
+            }
+            "script" => {
+                let section = last_section(&mut sections, key);
+                if let Some(gate) = section.gate.as_mut() {
+                    assert!(gate.script.is_empty(), "a kill section names two scripts");
+                    gate.script = rest.to_owned();
+                    assert_eq!(
+                        ossl_terrain_sha256(ossl_terrain_gate_input(&section.name).as_bytes()),
+                        rest,
+                        "the {} section is not the recording of its input",
+                        section.name
+                    );
+                } else {
+                    let run = run.as_mut().expect("a script line outside a run");
+                    assert!(run.script.is_empty(), "a run names two scripts");
+                    run.script = rest.to_owned();
+                    assert_eq!(
+                        ossl_terrain_sha256(ossl_terrain_input(&run.name).as_bytes()),
+                        rest,
+                        "a run of the {} section is not the recording of its input",
+                        section.name
+                    );
+                }
+            }
+            "said" => {
+                let section = last_section(&mut sections, key);
+                let (channel, bytes) = ossl_terrain_said(rest);
+                if let Some(gate) = section.gate.as_mut() {
+                    gate.says.push((channel, bytes));
+                } else {
+                    run.as_mut()
+                        .expect("a said line outside a run")
+                        .says
+                        .push((channel, bytes));
+                }
+            }
+            "queue" => {
+                let section = last_section(&mut sections, key);
+                let count: usize = rest.parse().unwrap_or_else(|error| {
+                    panic!("the queue count is not a number: {rest}: {error}")
+                });
+                assert_eq!(
+                    count, 0,
+                    "the recording's {} section left {count} events in the queue",
+                    section.name
+                );
+                if let Some(gate) = section.gate.as_mut() {
+                    gate.queue = count;
+                } else {
+                    let closed = run.take().expect("a queue line outside a run");
+                    section.events.push(TerrainEvent::Run(closed));
+                }
+            }
+            "asset" => {
+                let gate = last_section(&mut sections, key)
+                    .gate
+                    .as_mut()
+                    .expect("an asset line outside a kill section");
+                assert!(gate.asset.is_empty(), "a kill section names two assets");
+                gate.asset = rest.to_owned();
+            }
+            "status" => {
+                let gate = last_section(&mut sections, key)
+                    .gate
+                    .as_mut()
+                    .expect("a status line outside a kill section");
+                gate.terminated = rest
+                    .split_once("terminated=")
+                    .unwrap_or_else(|| panic!("the status line has no reason: {line}"))
+                    .1
+                    .to_owned();
+                assert!(
+                    rest.contains("RunState=Killed") && rest.contains("GeneralEnable=False"),
+                    "the kill section's script did not stop: {rest}"
+                );
+            }
+            "on-run-queue" => {
+                let gate = last_section(&mut sections, key)
+                    .gate
+                    .as_mut()
+                    .expect("an on-run-queue line outside a kill section");
+                gate.on_run_queue = match rest {
+                    "false" => false,
+                    "true" => true,
+                    other => panic!("unknown on-run-queue value {other}"),
+                };
+            }
+            "settings" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.gate.is_none(), "a kill section reads no settings");
+                assert!(run.is_none(), "a settings read opens inside a run");
+                let words: Vec<&str> = rest.split(' ').collect();
+                assert_eq!(
+                    words.len(),
+                    8,
+                    "a settings line has {}/8 slots",
+                    words.len()
+                );
+                let mut slots = [Uuid::nil(); 8];
+                for (index, slot) in slots.iter_mut().enumerate() {
+                    *slot = Uuid::parse_str(words[index])
+                        .unwrap_or_else(|error| panic!("a settings slot is not a key: {error}"));
+                }
+                section
+                    .events
+                    .push(TerrainEvent::Read(TerrainRead::Settings(slots)));
+            }
+            "elevations" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.gate.is_none(), "a kill section reads no elevations");
+                assert!(run.is_none(), "an elevations read opens inside a run");
+                let words: Vec<&str> = rest.split(' ').collect();
+                assert_eq!(
+                    words.len(),
+                    8,
+                    "an elevations line has {}/8 values",
+                    words.len()
+                );
+                let mut values = [0f64; 8];
+                for (index, slot) in values.iter_mut().enumerate() {
+                    *slot = words[index]
+                        .parse()
+                        .unwrap_or_else(|error| panic!("an elevation is not a number: {error}"));
+                }
+                section
+                    .events
+                    .push(TerrainEvent::Read(TerrainRead::Elevations(values)));
+            }
+            "heightmap" => {
+                let section = last_section(&mut sections, key);
+                assert!(section.gate.is_none(), "a kill section reads no heightmap");
+                assert!(run.is_none(), "a heightmap read opens inside a run");
+                let mut words = rest.split(' ');
+                let x: i32 = words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .expect("a heightmap line has no x");
+                let y: i32 = words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .expect("a heightmap line has no y");
+                let height: f32 = words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .expect("a heightmap line has no height");
+                assert!(words.next().is_none(), "a heightmap line has extra words");
+                section
+                    .events
+                    .push(TerrainEvent::Read(TerrainRead::Heightmap(x, y, height)));
+            }
+            other => panic!("unknown line in ossl-terrain.txt: {other} (from {line})"),
+        }
+    }
+    assert!(run.is_none(), "the recording ends inside a run");
+
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "heights",
+            "textures",
+            "elevations",
+            "flush",
+            "gate",
+            "threat"
+        ],
+        "the recording's sections are not the six the row's oracle names"
+    );
+    for section in &sections {
+        assert!(
+            !section.config.is_empty(),
+            "the {} section records no config",
+            section.name
+        );
+        match &section.gate {
+            Some(gate) => {
+                assert!(section.engine.is_none(), "a kill section names an engine");
+                assert!(section.events.is_empty(), "a kill section holds runs");
+                assert!(
+                    !gate.terminated.is_empty(),
+                    "the {} section records no stop",
+                    section.name
+                );
+            }
+            None => {
+                assert!(
+                    section.engine.is_some(),
+                    "the {} section records no engine",
+                    section.name
+                );
+                assert!(
+                    !section.runs().is_empty(),
+                    "the {} section holds no run",
+                    section.name
+                );
+            }
+        }
+    }
+
+    TerrainRecording { sections }
+}
+
+/// The section a line after the first belongs to.
+fn last_section<'a>(sections: &'a mut [TerrainSection], key: &str) -> &'a mut TerrainSection {
+    let index = sections
+        .len()
+        .checked_sub(1)
+        .unwrap_or_else(|| panic!("a {key} line before any section"));
+    &mut sections[index]
+}
+
+/// One said line: its channel and its bytes.
+fn ossl_terrain_said(rest: &str) -> (i32, Vec<u8>) {
+    let mut words = rest.split(' ');
+    let channel: i32 = words
+        .next()
+        .expect("a said line has no channel")
+        .parse()
+        .expect("the said channel is a number");
+    let bytes = hex_decode(words.next().expect("a said line has no hex"));
+    assert!(words.next().is_none(), "a said line has extra words");
+    (channel, bytes)
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn ossl_terrain_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ── The frames and scenes ────────────────────────────────────────────────────
+
+/// The section's region ini: the recorded `[OSSL]` line over the Jolt startup
+/// the frames run on, spelled the way the config reader takes it.
+fn terrain_ini(config: &str) -> String {
+    format!(
+        "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n",
+        config.replacen('=', " = ", 1)
+    )
+}
+
+/// One stored part for the replay: a blank part at the recording's placement
+/// with the given uuid, the owner the pin's part carries and the items the
+/// section's lookups read.
+fn terrain_part(items: Vec<InventoryItem>) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(OSSL_TERRAIN_PART);
+    part.owner_id = Uuid::from_u128(OSSL_TERRAIN_OWNER);
+    part.group_position = [12.5, 40.0, 23.0];
+    part.items = items;
+    part
+}
+
+/// One running LSL item for a section's run.
+fn terrain_script_item(item: u128) -> InventoryItem {
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    row
+}
+
+/// The two planted items the name walk finds: a texture and a material under
+/// the pinned asset ids — `AssetType.Texture` 0 and `AssetType.Material` 57,
+/// the two the lookup matches (`scene_os_terrain_height.rs`) — the pair the
+/// type-1 fallback exists for.
+fn planted_items() -> Vec<InventoryItem> {
+    let mut texture = crate::xml::blank_item(1);
+    texture.item_id = Uuid::from_u128(PLANTED_TEXTURE_ITEM);
+    texture.asset_id = Uuid::parse_str(PLANTED_TEXTURE).expect("the planted texture is a key");
+    texture.asset_type = 0;
+    texture.name = PLANTED_TEXTURE_NAME.to_owned();
+    let mut material = crate::xml::blank_item(1);
+    material.item_id = Uuid::from_u128(PLANTED_MATERIAL_ITEM);
+    material.asset_id = Uuid::parse_str(PLANTED_MATERIAL).expect("the planted material is a key");
+    material.asset_type = 57;
+    material.name = PLANTED_MATERIAL_NAME.to_owned();
+    vec![texture, material]
+}
+
+/// The pin's fresh `RegionSettings` stance the settings scenes open on, which
+/// the recording's first `settings` line names: the four default terrain
+/// textures on **both** sets and the elevations 10 and 60. Neither set is nil.
+/// A zero `TerrainTexture` takes `DEFAULT_TERRAIN_TEXTURE_n` through its setter
+/// (`RegionSettings.cs` 109-112, 227-255) and a row whose four `TerrainPBR`
+/// are nil takes the classics in their place (`Scene.cs` 923-931) — the fill
+/// [`TerrainSettings::default`] already models, and the recording measures it:
+/// the initial read is the four defaults on both sets, and the `base` run's
+/// zero-texture call leaves the PBR set carrying them.
+fn pin_fresh_settings() -> TerrainSettings {
+    TerrainSettings::default()
+}
+
+/// A frame for one section: the recorded part with the section's items, the
+/// section's config, the handler-less permission mode and — the heights and
+/// flush sections — the heightmap the calls' mutations land in and `ground`
+/// reads.
+fn terrain_frame(
+    section: &TerrainSection,
+    map: Option<Heightmap>,
+    items: Vec<InventoryItem>,
+) -> TerrainFrame {
+    let frame = TerrainFrame::with_object_settings(
+        map,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![terrain_part(items)],
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        false,
+        true,
+        String::new(),
+        Config::parse(&terrain_ini(&section.config)).expect("the region ini parses"),
+    )
+    .expect("the frame opens");
+    // The oracle harness registers no permissions module, so the pin's
+    // CanTerraformLand and IsGod answer their handler-less true; the frame
+    // runs the same stance through the door the region's module install uses.
+    frame
+        .set_edit_permissions(PermissionMode::NoModule)
+        .expect("the mode installs")
+        .blocking_wait()
+        .expect("the mode answers");
+    frame
+}
+
+/// The settings scene: a hand-driven scene on the `scene_call` path the
+/// frame's request loop reaches, holding the part with the planted items and
+/// the pin's fresh settings, under the section's gate.
+fn terrain_settings_scene(section: &TerrainSection) -> Scene {
+    let mut scene = bare_scene();
+    scene.permission_mode = PermissionMode::NoModule;
+    scene.terrain = pin_fresh_settings();
+    scene.objects = Arc::new(StoredScene::admit(
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![terrain_part(planted_items())],
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        false,
+        false,
+        {
+            let mut next = 0u32;
+            move || {
+                next += 1;
+                next
+            }
+        },
+    ));
+    scene.ossl = Arc::new(
+        OsslGate::new(
+            &Config::parse(&terrain_ini(&section.config)).expect("the gate's ini parses"),
+        )
+        .expect("the gate reads"),
+    );
+    scene
+}
+
+/// One scene call driven on the settings scene the way the frame's request
+/// loop drives it (`Request::ScriptScene` -> `scene_call`), and its answer.
+fn drive_terrain_call(scene: &mut Scene, func: i32, args: SceneArgs) -> SceneAnswer {
+    drive_terrain_call_on(scene, func, args, None)
+}
+
+/// The same drive with the heightmap the frame hands the call. The estate
+/// writes never read it, so [`drive_terrain_call`] passes `None`; the height
+/// setters do, and a call without one answers the pin's `World.Heightmap ==
+/// null` 0 (13451) before it reaches the permission test, which is the branch
+/// [`the_height_setters_refuse_an_owner_who_may_not_terraform`] needs the map
+/// for.
+fn drive_terrain_call_on(
+    scene: &mut Scene,
+    func: i32,
+    args: SceneArgs,
+    map: Option<&Heightmap>,
+) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    let call = SceneCall {
+        func,
+        owner: SceneOwner::Part(Uuid::from_u128(OSSL_TERRAIN_PART)),
+        session: SessionId::Item(Uuid::from_u128(OSSL_TERRAIN_PART)),
+        item: None,
+        args,
+    };
+    assert!(
+        answer(
+            Request::ScriptScene { call, reply: tx },
+            scene,
+            map,
+            &[],
+            0,
+            no_physics(),
+            None
+        ),
+        "the settings scene stopped on a terrain call"
+    );
+    rx.recv_timeout(OSSL_TERRAIN_WAIT)
+        .expect("the settings scene did not answer")
+}
+
+/// The production region start of one recorded run: the outcome and every
+/// line the sink carried until it went quiet, channel and bytes.
+fn start_terrain_run(
+    frame: &TerrainFrame,
+    item: u128,
+    asset: Option<&str>,
+    source: &str,
+) -> (RegionScriptOutcome, Vec<(i32, Vec<u8>)>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: Uuid::from_u128(OSSL_TERRAIN_PART),
+        asset_id: asset
+            .map(|asset| Uuid::parse_str(asset).expect("the recorded asset is a key"))
+            .unwrap_or_else(Uuid::nil),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the start posts")
+        .blocking_wait()
+        .expect("the start answers");
+    let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+    while let Ok(note) = rx.recv_timeout(OSSL_TERRAIN_SETTLE) {
+        if let RegionNote::Says(said) = note {
+            says.extend(said.iter().map(|say| (say.channel, say.message.clone())));
+        }
+    }
+    (outcome, says)
+}
+
+// ── The run's calls, as scene calls ──────────────────────────────────────────
+
+fn terrain_key_args(level: i32, key: &str) -> SceneArgs {
+    SceneArgs {
+        ints: vec![level],
+        texts: vec![key.as_bytes().to_vec()],
+        ..SceneArgs::default()
+    }
+}
+
+fn terrain_list_args(ids: &[&str], ltypes: i32) -> SceneArgs {
+    SceneArgs {
+        ints: vec![ltypes],
+        lists: vec![
+            ids.iter()
+                .map(|id| ListValue::Text(id.as_bytes().to_vec()))
+                .collect(),
+        ],
+        ..SceneArgs::default()
+    }
+}
+
+fn terrain_elevation_args(corner: i32, low: f32, high: f32) -> SceneArgs {
+    SceneArgs {
+        ints: vec![corner],
+        floats: vec![low, high],
+        ..SceneArgs::default()
+    }
+}
+
+/// The two height setters' arguments: the cell and the height, in the order
+/// the marker's `args=iif` names (13449, 13459).
+fn terrain_height_args(x: i32, y: i32, val: f32) -> SceneArgs {
+    SceneArgs {
+        ints: vec![x, y],
+        floats: vec![val],
+        ..SceneArgs::default()
+    }
+}
+
+/// One recorded run's calls in the order the script makes them, as the scene
+/// calls the trampoline makes for each: the settings scene drives these, the
+/// script runs them, and the two must move the settings alike. The heights
+/// run writes the map through the frame's own loop and the flush writes
+/// nothing the settings reads show; neither has calls here.
+fn terrain_run_calls(run: &TerrainRun) -> Vec<(i32, SceneArgs)> {
+    match run.name.as_str() {
+        "base" => vec![
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(0, KEY_A)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(1, KEY_B)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(2, KEY_C)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(3, KEY_D)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(-1, KEY_E)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(4, KEY_E)),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(0, KEY_ZERO)),
+        ],
+        "badtext" => vec![
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(0, "not-a-key")),
+            (SCENE_SET_TERRAIN_TEXTURE, terrain_key_args(1, "")),
+        ],
+        "two" => vec![(
+            SCENE_SET_TERRAIN_TEXTURES,
+            terrain_list_args(&[KEY_F0, KEY_F1, KEY_F2, KEY_F3], 2),
+        )],
+        "classic" => vec![(
+            SCENE_SET_TERRAIN_TEXTURES,
+            terrain_list_args(&[KEY_G0, "", KEY_G2, ""], 0),
+        )],
+        "pbr" => vec![(
+            SCENE_SET_TERRAIN_TEXTURES,
+            terrain_list_args(&["", KEY_H1, "", KEY_H3], 1),
+        )],
+        "names" => vec![
+            (
+                SCENE_SET_TERRAIN_TEXTURES,
+                terrain_list_args(
+                    &[PLANTED_TEXTURE_NAME, PLANTED_MATERIAL_NAME, KEY_J0, KEY_J1],
+                    0,
+                ),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURES,
+                terrain_list_args(
+                    &[PLANTED_TEXTURE_NAME, PLANTED_MATERIAL_NAME, KEY_J2, KEY_J3],
+                    1,
+                ),
+            ),
+        ],
+        "shouts" => vec![
+            (
+                SCENE_SET_TERRAIN_TEXTURES,
+                terrain_list_args(&[KEY_A, KEY_B, KEY_C], 0),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURES,
+                terrain_list_args(&[KEY_A, KEY_B, KEY_C, KEY_D], 3),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURES,
+                terrain_list_args(&["no-such-item", KEY_B, KEY_C, KEY_D], 0),
+            ),
+        ],
+        "elevations" => vec![
+            (
+                SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+                terrain_elevation_args(0, 5.0, 70.0),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+                terrain_elevation_args(1, -1000.0, 5000.0),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+                terrain_elevation_args(2, 10.5, 60.25),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+                terrain_elevation_args(3, 2.5, 90.0),
+            ),
+            (
+                SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+                terrain_elevation_args(4, 1.0, 2.0),
+            ),
+        ],
+        "heights" | "flush" => Vec::new(),
+        other => panic!("the recording holds a run of unknown name {other}"),
+    }
+}
+
+// ── The compares ─────────────────────────────────────────────────────────────
+
+/// Every said line against the recording's, byte for byte, channel and all.
+fn assert_terrain_says(what: &str, got: &[(i32, Vec<u8>)], recorded: &[(i32, Vec<u8>)]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "the {what} said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    for (index, (got, want)) in got.iter().zip(recorded).enumerate() {
+        assert_eq!(
+            got.0, want.0,
+            "the {what} line {index} is on channel {}, the pin recorded {}",
+            got.0, want.0
+        );
+        assert_eq!(
+            &got.1,
+            &want.1,
+            "the {what} line {index}: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&got.1),
+            String::from_utf8_lossy(&want.1)
+        );
+    }
+}
+
+/// The settings against the recording's eight slots.
+fn assert_terrain_settings(what: &str, want: &[Uuid; 8], got: &TerrainSettings) {
+    let have = [
+        got.textures[0],
+        got.textures[1],
+        got.textures[2],
+        got.textures[3],
+        got.pbr[0],
+        got.pbr[1],
+        got.pbr[2],
+        got.pbr[3],
+    ];
+    for (index, (want, have)) in want.iter().copied().zip(have).enumerate() {
+        assert_eq!(want, have, "{what}: settings slot {index} differs");
+    }
+}
+
+/// The elevations against the recording's eight, bitwise: the pin's
+/// round-trip text parses back to the exact double it names.
+fn assert_terrain_elevations(what: &str, want: &[f64; 8], got: &TerrainSettings) {
+    let have = [
+        got.start_heights[0],
+        got.start_heights[1],
+        got.start_heights[2],
+        got.start_heights[3],
+        got.height_ranges[0],
+        got.height_ranges[1],
+        got.height_ranges[2],
+        got.height_ranges[3],
+    ];
+    for (index, (want, have)) in want.iter().copied().zip(have).enumerate() {
+        assert_eq!(
+            want.to_bits(),
+            have.to_bits(),
+            "{what}: elevation {index} differs — the pin recorded {want}, Ferroan answered {have}"
+        );
+    }
+}
+
+// ── The sections ─────────────────────────────────────────────────────────────
+
+/// The heights section: the run through the production region start — the
+/// twelve answers and the four coordinate shouts, in the pin's order — and
+/// the four stored cells read off the frame after it, the write the script
+/// saw land in the map the frame owns.
+#[test]
+fn the_heights_section_matches_the_phlox_recording() {
+    let recording = ossl_terrain_recording();
+    let section = recording.section("heights");
+    let map = Heightmap::from_cells(256, 256, vec![0.0; 256 * 256]);
+    let frame = terrain_frame(
+        section,
+        Some(map),
+        vec![terrain_script_item(OSSL_TERRAIN_ITEM_HEIGHTS)],
+    );
+    let labels: Vec<&str> = section
+        .events
+        .iter()
+        .map(|event| match event {
+            TerrainEvent::Run(_) => "run",
+            TerrainEvent::Read(_) => "read",
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        ["run", "read", "read", "read", "read"],
+        "the heights section's events are not the recording's"
+    );
+    let run = section
+        .runs()
+        .into_iter()
+        .next()
+        .expect("the section holds a run");
+    assert_eq!(run.name, "heights");
+    let (outcome, says) = start_terrain_run(
+        &frame,
+        OSSL_TERRAIN_ITEM_HEIGHTS,
+        None,
+        ossl_terrain_input("heights"),
+    );
+    match outcome {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the heights run did not finish");
+        }
+        other => panic!("the heights section did not start: {other:?}"),
+    }
+    assert_terrain_says("heights run", &says, &run.says);
+    for read in section.reads() {
+        let TerrainRead::Heightmap(x, y, want) = read.clone() else {
+            panic!("the heights section reads no heightmap cell");
+        };
+        let got = frame
+            .ground(x as f32, y as f32)
+            .expect("the frame holds the map")
+            .blocking_wait()
+            .expect("the height answers");
+        assert_eq!(
+            want.to_bits(),
+            got.to_bits(),
+            "the cell ({x}, {y}): the pin stored {want}, Ferroan stored {got}"
+        );
+    }
+}
+
+/// The textures section: every run through the production region start for
+/// its says, and every run's calls on the settings scene for the settings the
+/// recording reads beside it — the eight slots after the initial read and
+/// after each of the section's runs, in the file's order.
+#[test]
+fn the_textures_section_matches_the_phlox_recording() {
+    let recording = ossl_terrain_recording();
+    let section = recording.section("textures");
+    let runs = section.runs();
+    let run_names: Vec<&str> = runs.iter().map(|run| run.name.as_str()).collect();
+    assert_eq!(
+        run_names,
+        [
+            "base", "badtext", "two", "classic", "pbr", "names", "shouts"
+        ],
+        "the textures section's runs are not the recording's"
+    );
+    let mut items = planted_items();
+    for (index, run) in runs.iter().enumerate() {
+        let _ = run;
+        items.push(terrain_script_item(
+            OSSL_TERRAIN_ITEM_TEXTURES + index as u128,
+        ));
+    }
+    let frame = terrain_frame(section, None, items);
+    let mut scene = terrain_settings_scene(section);
+    let reads = section.reads();
+    assert_eq!(
+        reads.len(),
+        runs.len() + 1,
+        "the textures section reads {} times for {} runs",
+        reads.len(),
+        runs.len()
+    );
+    // The section opens on the fresh settings the recording's first read names.
+    let TerrainRead::Settings(want) = reads[0].clone() else {
+        panic!("the textures section's first read is not settings");
+    };
+    assert_terrain_settings("the initial read", &want, &scene.terrain);
+    for (index, run) in runs.iter().enumerate() {
+        let (outcome, says) = start_terrain_run(
+            &frame,
+            OSSL_TERRAIN_ITEM_TEXTURES + index as u128,
+            None,
+            ossl_terrain_input(&run.name),
+        );
+        assert!(
+            matches!(
+                outcome,
+                RegionScriptOutcome::Started {
+                    ran_state_entry: true,
+                    finished: true,
+                    ..
+                }
+            ),
+            "the {} run did not finish: {outcome:?}",
+            run.name
+        );
+        assert_terrain_says(&format!("the {} run", run.name), &says, &run.says);
+        let calls = terrain_run_calls(run);
+        assert!(
+            !calls.is_empty(),
+            "the {} run drives no scene call",
+            run.name
+        );
+        // The pin's `ShoutError` runs inside the call, so a call that refuses
+        // answers `ValueDelayed` carrying the shout the recording says on
+        // DEBUG_CHANNEL — the text `assert_terrain_says` above already compared
+        // against the run's own lines, now compared against the handler's, and
+        // in the recording's order. Every say in this section is one of those
+        // shouts: the seven runs' `llSay` count is zero.
+        let shouts: Vec<(i32, Vec<u8>)> = run
+            .says
+            .iter()
+            .filter(|(channel, _)| *channel == i32::MAX)
+            .cloned()
+            .collect();
+        let mut next = 0;
+        for (func, args) in calls {
+            let answer = drive_terrain_call(&mut scene, func, args);
+            match &answer {
+                SceneAnswer::Value(SceneValue::Void) => assert_eq!(
+                    next,
+                    shouts.len(),
+                    "the {} run's scene call answered with no shout and the \
+                     recording holds {} more",
+                    run.name,
+                    shouts.len() - next
+                ),
+                SceneAnswer::ValueDelayed {
+                    value,
+                    sleep_ms,
+                    shout,
+                } => {
+                    assert!(
+                        matches!(value, SceneValue::Void),
+                        "the {} run's shouting call answered {value:?}, not the body's nothing",
+                        run.name
+                    );
+                    assert_eq!(
+                        *sleep_ms, 0,
+                        "the {} run's shout left the script asleep",
+                        run.name
+                    );
+                    let text = shout
+                        .as_deref()
+                        .expect("a delayed answer carries its shout or none");
+                    assert!(
+                        next < shouts.len(),
+                        "the {} run's scene call shouted and the recording holds no more",
+                        run.name
+                    );
+                    let (channel, bytes) = &shouts[next];
+                    assert_eq!(
+                        *channel,
+                        i32::MAX,
+                        "the {} run's shout is not on DEBUG_CHANNEL",
+                        run.name
+                    );
+                    assert_eq!(
+                        text.as_bytes(),
+                        bytes.as_slice(),
+                        "the {} run's shout {} is not the recording's",
+                        run.name,
+                        next
+                    );
+                    next += 1;
+                }
+                other => panic!(
+                    "the {} run's scene call answered {other:?}, the pin's body answers nothing",
+                    run.name
+                ),
+            }
+        }
+        assert_eq!(
+            next,
+            shouts.len(),
+            "the {} run's calls shouted {next} times and the recording holds {}",
+            run.name,
+            shouts.len()
+        );
+        let TerrainRead::Settings(want) = reads[index + 1].clone() else {
+            panic!("the {} run is read as settings", run.name);
+        };
+        assert_terrain_settings(&format!("the {} run", run.name), &want, &scene.terrain);
+    }
+}
+
+/// The elevations section: the read, the run through the region start and its
+/// calls on the settings scene, the read — the four corners' writes and the
+/// clamp's two cases proved by the eight elevations.
+#[test]
+fn the_elevations_section_matches_the_phlox_recording() {
+    let recording = ossl_terrain_recording();
+    let section = recording.section("elevations");
+    let labels: Vec<&str> = section
+        .events
+        .iter()
+        .map(|event| match event {
+            TerrainEvent::Run(_) => "run",
+            TerrainEvent::Read(_) => "read",
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        ["read", "run", "read"],
+        "the elevations section's events are not the recording's"
+    );
+    let frame = terrain_frame(
+        section,
+        None,
+        vec![terrain_script_item(OSSL_TERRAIN_ITEM_ELEVATIONS)],
+    );
+    let mut scene = terrain_settings_scene(section);
+    let reads = section.reads();
+    let TerrainRead::Elevations(initial) = reads[0].clone() else {
+        panic!("the elevations section's first read is not elevations");
+    };
+    assert_terrain_elevations("the initial read", &initial, &scene.terrain);
+    let runs = section.runs();
+    assert_eq!(runs.len(), 1, "the elevations section holds one run");
+    let run = runs.into_iter().next().expect("the run");
+    assert_eq!(run.name, "elevations");
+    let (outcome, says) = start_terrain_run(
+        &frame,
+        OSSL_TERRAIN_ITEM_ELEVATIONS,
+        None,
+        ossl_terrain_input("elevations"),
+    );
+    assert!(
+        matches!(
+            outcome,
+            RegionScriptOutcome::Started {
+                ran_state_entry: true,
+                finished: true,
+                ..
+            }
+        ),
+        "the elevations run did not finish: {outcome:?}"
+    );
+    assert_terrain_says("the elevations run", &says, &run.says);
+    let calls = terrain_run_calls(run);
+    assert_eq!(calls.len(), 5, "the elevations run drives five calls");
+    for (func, args) in calls {
+        let answer = drive_terrain_call(&mut scene, func, args);
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the elevations run's scene call answered {answer:?}"
+        );
+    }
+    let TerrainRead::Elevations(want) = reads[1].clone() else {
+        panic!("the elevations section's last read is not elevations");
+    };
+    assert_terrain_elevations("the elevations run", &want, &scene.terrain);
+}
+
+/// The flush section: the run's three markers and the silence between them —
+/// the taint the call queues reaches viewers, and the recording's scene holds
+/// none, so the run's own says are the whole of it.
+#[test]
+fn the_flush_section_matches_the_phlox_recording() {
+    let recording = ossl_terrain_recording();
+    let section = recording.section("flush");
+    let map = Heightmap::from_cells(256, 256, vec![0.0; 256 * 256]);
+    let frame = terrain_frame(
+        section,
+        Some(map),
+        vec![terrain_script_item(OSSL_TERRAIN_ITEM_FLUSH)],
+    );
+    let runs = section.runs();
+    assert_eq!(runs.len(), 1, "the flush section holds one run");
+    assert!(
+        section.reads().is_empty(),
+        "the flush section records no read"
+    );
+    let run = runs.into_iter().next().expect("the run");
+    assert_eq!(run.name, "flush");
+    let (outcome, says) = start_terrain_run(
+        &frame,
+        OSSL_TERRAIN_ITEM_FLUSH,
+        None,
+        ossl_terrain_input("flush"),
+    );
+    match outcome {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the flush run did not finish");
+        }
+        other => panic!("the flush section did not start: {other:?}"),
+    }
+    assert_terrain_says("the flush run", &says, &run.says);
+}
+
+/// One kill section's replay: the frame its config opens, the start of the
+/// recorded script under the recorded asset, and the stop the pin recorded —
+/// the outcome's refusal text, the marker and the kill shout, and the section's
+/// settled state.
+fn assert_terrain_gate(name: &str, item: u128) {
+    let recording = ossl_terrain_recording();
+    let section = recording.section(name);
+    let gate = section.gate();
+    assert!(!gate.on_run_queue, "the {name} script is on the run queue");
+    assert_eq!(gate.queue, 0, "the {name} run left events in the queue");
+    assert_eq!(
+        gate.says.len(),
+        2,
+        "the {name} section said {} lines, not the marker and the shout",
+        gate.says.len()
+    );
+    let script = ossl_terrain_gate_input(name);
+    let frame = terrain_frame(section, None, vec![terrain_script_item(item)]);
+    let (outcome, says) = start_terrain_run(&frame, item, Some(&gate.asset), script);
+    match outcome {
+        RegionScriptOutcome::Refused(reason) => assert_eq!(
+            reason, gate.terminated,
+            "the {name} section stopped with a different reason"
+        ),
+        other => panic!("the {name} section did not stop: {other:?}"),
+    }
+    assert_terrain_says(&format!("the {name} section"), &says, &gate.says);
+}
+
+/// The master switch's kill: `AllowOSFunctions=false`, the flush refused
+/// before the scene call, the marker said and the shout beside it.
+#[test]
+fn the_gate_section_stops_with_the_pin_s_text() {
+    let recording = ossl_terrain_recording();
+    let gate = recording.section("gate").gate();
+    assert_eq!(
+        gate.config, "AllowOSFunctions=false",
+        "the gate section's config is not the master switch off"
+    );
+    // The `status` line's `terminated=` field carries the gate's own reason and
+    // nothing else; the prefix and the asset belong to the kill shout, which is
+    // the section's second say and what `assert_terrain_gate` compares
+    // Ferroan's `Refused` reason and its says against.
+    assert_eq!(
+        gate.terminated, "OSSL Permission Error: All unsafe OSSL funtions disabled",
+        "the gate section's stop is not the master switch's text"
+    );
+    assert_eq!(
+        gate.says.len(),
+        2,
+        "the gate section did not say its two lines"
+    );
+    assert_eq!(
+        gate.says[1],
+        (
+            i32::MAX,
+            format!(
+                "Script error: Script {} encountered a problem and was stopped: \
+                 OSSL Permission Error: All unsafe OSSL funtions disabled",
+                gate.asset
+            )
+            .into_bytes()
+        ),
+        "the gate section's shout is not the kill line's"
+    );
+    assert_terrain_gate("gate", OSSL_TERRAIN_ITEM_GATE);
+}
+
+/// The handler's own threat refusal: the shipped VeryLow maximum, the High
+/// height setter refused at the handler's gate test — the section that proves
+/// the handler runs the gate, the master-switch section being refused by the
+/// generated arm before any handler runs.
+#[test]
+fn the_threat_section_stops_with_the_pin_s_text() {
+    let recording = ossl_terrain_recording();
+    let gate = recording.section("threat").gate();
+    assert_eq!(
+        gate.config, "OSFunctionThreatLevel=VeryLow",
+        "the threat section's config is not the shipped maximum"
+    );
+    // As the master-switch section: the reason bare in `terminated=`, and the
+    // prefixed kill line in the section's second say.
+    assert_eq!(
+        gate.terminated,
+        "OSSL Permission Error: osSetTerrainHeight permission denied.  Allowed threat level \
+         is VeryLow but function threat level is High",
+        "the threat section's stop is not the threat refusal's text"
+    );
+    assert_eq!(
+        gate.says.len(),
+        2,
+        "the threat section did not say its two lines"
+    );
+    assert_eq!(
+        gate.says[1],
+        (
+            i32::MAX,
+            format!(
+                "Script error: Script {} encountered a problem and was stopped: \
+                 OSSL Permission Error: osSetTerrainHeight permission denied.  Allowed threat \
+                 level is VeryLow but function threat level is High",
+                gate.asset
+            )
+            .into_bytes()
+        ),
+        "the threat section's shout is not the kill line's"
+    );
+    assert_terrain_gate("threat", OSSL_TERRAIN_ITEM_THREAT);
+}
+
+/// The estate writes' god skip and the height form's gate that no god skips:
+/// the pin runs `OsslCheck(TlHigh, …)` only for an owner who is **not** a god
+/// on `osSetTerrainTexture` (13762) and `osSetTerrainTextures` (13771), and runs
+/// it *before* the god test on `osSetTerrainTextureHeight` (13796-13797), so a god is
+/// refused there whatever the config.
+///
+/// No recorded line can show the branch. The pin's harness registers no
+/// permissions module, so `IsGod` answers its handler-less true and every owner
+/// in the recording is a god, and the run sections' config is
+/// `OSFunctionThreatLevel=High`, which the High calls pass anyway — so a port
+/// that dropped the god skip, or one that dropped the height form's gate, would
+/// match the whole file. This drives the three handlers over the same path the
+/// frame's request loop drives them (`Request::ScriptScene` into `answer`), both
+/// ways round the one branch, at the VeryLow maximum the threat section already
+/// records. It lives in this file rather than one of its own because the scene
+/// builders are here and the frame's test module carries one `mod` line for
+/// this row, not two.
+#[test]
+fn the_estate_writes_skip_the_gate_only_for_an_owner_who_is_not_a_god() {
+    let section = TerrainSection {
+        name: "god".to_string(),
+        config: "OSFunctionThreatLevel=VeryLow".to_string(),
+        engine: None,
+        events: Vec::new(),
+        gate: None,
+    };
+    // The gate's own refusal text, which the handler hands back unwrapped: the
+    // singular name the plural call is gated under too (13771).
+    let texture = "OSSL Permission Error: osSetTerrainTexture permission denied.  \
+                   Allowed threat level is VeryLow but function threat level is High";
+    let height = "OSSL Permission Error: osSetTerrainTextureHeight permission denied.  \
+                  Allowed threat level is VeryLow but function threat level is High";
+    let key = |text: &str| Uuid::parse_str(text).expect("the pinned key parses");
+
+    // The recording's stance: NoModule makes every owner a god, so the two
+    // texture writes never meet the gate and their slots are written, while the
+    // height form meets it whatever the owner is.
+    let mut god = terrain_settings_scene(&section);
+    assert_eq!(
+        god.permission_mode,
+        PermissionMode::NoModule,
+        "the scene is not the stance the recording runs under"
+    );
+    let written = drive_terrain_call(
+        &mut god,
+        SCENE_SET_TERRAIN_TEXTURE,
+        terrain_key_args(0, KEY_A),
+    );
+    assert!(
+        matches!(written, SceneAnswer::Value(SceneValue::Void)),
+        "a god owner's osSetTerrainTexture met the gate: {written:?}"
+    );
+    assert_eq!(
+        god.terrain.textures[0],
+        key(KEY_A),
+        "the god's write did not land in the classic slot"
+    );
+
+    let both = drive_terrain_call(
+        &mut god,
+        SCENE_SET_TERRAIN_TEXTURES,
+        terrain_list_args(&[KEY_F0, KEY_F1, KEY_F2, KEY_F3], 2),
+    );
+    assert!(
+        matches!(both, SceneAnswer::Value(SceneValue::Void)),
+        "a god owner's osSetTerrainTextures met the gate: {both:?}"
+    );
+    let slots = [key(KEY_F0), key(KEY_F1), key(KEY_F2), key(KEY_F3)];
+    assert_eq!(
+        god.terrain.textures, slots,
+        "the type-2 write did not land in the four classic slots"
+    );
+    assert_eq!(
+        god.terrain.pbr, slots,
+        "the type-2 write did not land in the four PBR slots"
+    );
+
+    let refused_height = drive_terrain_call(
+        &mut god,
+        SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+        terrain_elevation_args(0, 5.0, 70.0),
+    );
+    assert!(
+        matches!(&refused_height, SceneAnswer::Failed(text) if text == height),
+        "the height form's gate did not refuse a god owner: {refused_height:?}"
+    );
+    assert_eq!(
+        god.terrain.start_heights[0], 10.0,
+        "the refused height form wrote the corner anyway"
+    );
+
+    // Enforce: the owner is not a god, so the singular write meets the same
+    // gate the god skipped — the branch no recorded line can show.
+    let mut stranger = terrain_settings_scene(&section);
+    stranger.permission_mode = PermissionMode::Enforce;
+    let before = stranger.terrain.textures[0];
+    let refused = drive_terrain_call(
+        &mut stranger,
+        SCENE_SET_TERRAIN_TEXTURE,
+        terrain_key_args(0, KEY_A),
+    );
+    assert!(
+        matches!(&refused, SceneAnswer::Failed(text) if text == texture),
+        "a non-god owner's osSetTerrainTexture was not refused: {refused:?}"
+    );
+    assert_eq!(
+        stranger.terrain.textures[0], before,
+        "the refused write landed in the classic slot anyway"
+    );
+}
+/// The height setters' permission half: `CanTerraformLand(m_host.OwnerID, new
+/// Vector3(x, y, 0))` (13453, 13463) answers 0 before any write, and Ferroan's
+/// predicate is the one Q624's brush pinned. No recorded line shows it either —
+/// the harness carries no permissions module, so the pin's answer is the
+/// handler-less true for every owner in it — so this drives both setters on a
+/// scene the frame's own default stance would refuse: Enforce, with no parcel
+/// at the cell, where `can_terraform_land` answers false
+/// (`crates/ferroan-scene/src/parcels/edit.rs` 630, 643-645). The control is
+/// the same call on the recording's NoModule stance, which answers 1 and queues
+/// the write for the frame loop to apply.
+#[test]
+fn the_height_setters_refuse_an_owner_who_may_not_terraform() {
+    let section = TerrainSection {
+        name: "permission".to_string(),
+        config: "OSFunctionThreatLevel=High".to_string(),
+        engine: None,
+        events: Vec::new(),
+        gate: None,
+    };
+    let side = 256;
+    let map = Heightmap::from_cells(side, side, vec![0.0; (side * side) as usize]);
+
+    // Enforce with no parcel: a stranger may not terraform, so both setters
+    // answer the pin's 0 and queue nothing.
+    let mut stranger = terrain_settings_scene(&section);
+    stranger.permission_mode = PermissionMode::Enforce;
+    for (func, name) in [
+        (SCENE_SET_TERRAIN_HEIGHT, "osSetTerrainHeight"),
+        (SCENE_TERRAIN_SET_HEIGHT, "osTerrainSetHeight"),
+    ] {
+        let refused = drive_terrain_call_on(
+            &mut stranger,
+            func,
+            terrain_height_args(10, 20, 76.5),
+            Some(&map),
+        );
+        assert!(
+            matches!(&refused, SceneAnswer::Value(SceneValue::Int(0))),
+            "{name} did not answer the pin's 0 for an owner who may not \
+             terraform: {refused:?}"
+        );
+        assert!(
+            stranger.pending_height_mutation.is_none(),
+            "{name} queued a heightmap mutation it was refused"
+        );
+    }
+
+    // The recording's stance: NoModule answers the handler-less true, the call
+    // is admitted, and the write rides the scene for the frame loop.
+    let mut owner = terrain_settings_scene(&section);
+    assert_eq!(
+        owner.permission_mode,
+        PermissionMode::NoModule,
+        "the scene is not the stance the recording runs under"
+    );
+    let written = drive_terrain_call_on(
+        &mut owner,
+        SCENE_SET_TERRAIN_HEIGHT,
+        terrain_height_args(10, 20, 76.5),
+        Some(&map),
+    );
+    assert!(
+        matches!(written, SceneAnswer::Value(SceneValue::Int(1))),
+        "the admitted setter did not answer the pin's 1: {written:?}"
+    );
+    assert!(
+        owner.pending_height_mutation.is_some(),
+        "the admitted setter queued no heightmap mutation"
+    );
+}

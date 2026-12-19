@@ -28593,6 +28593,7 @@ mod tests {
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod ossl_terrain_replay;
     mod position_replay;
     mod probes;
     mod region_identity_replay;
