@@ -65,10 +65,14 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 
+// `clip` carries the gate of its definition and of its only caller
+// (`compare_replies`), so the reply comparison and its tests compile on every
+// host; the rest of the group is the Linux harness's alone.
+#[cfg(any(target_os = "linux", test))]
+use crate::form_compare::clip;
 #[cfg(target_os = "linux")]
 use crate::form_compare::{
-    Running, clip, copy_database, post_body, spawn_running, stop_running, tail, wait_for_log,
-    wait_listen,
+    Running, copy_database, post_body, spawn_running, stop_running, tail, wait_for_log, wait_listen,
 };
 #[cfg(target_os = "linux")]
 use crate::live;
