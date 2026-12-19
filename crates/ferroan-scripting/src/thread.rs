@@ -121,11 +121,11 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
     SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS,
-    SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES,
-    SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_LINKSET_DATA_POST, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
+    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -135,11 +135,11 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::events::{
-    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, LinkMessagePost, ListenPost,
-    ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
-    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
-    SessionPost,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, LinkMessagePost, LinksetDataPost,
+    ListenPost, ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES,
+    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES,
+    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
+    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -907,6 +907,17 @@ enum Command {
     PostControl {
         item: Uuid,
         post: ControlPost,
+    },
+    /// Post one `linkset_data` event to the held region-start session `item`
+    /// (Q440's channel): the frame posts the store's action, name and value to
+    /// every script of the linkset when a `llLinksetData*` body changes it, as
+    /// the pin's `PostObjectLinksetDataEvent` fans out to every prim of the
+    /// group. The never-wait shape of `PostChanged`: an item the thread does
+    /// not hold is dropped, as the pin's `PostScriptEvent` answers false and
+    /// its lane ignores the answer.
+    PostLinksetData {
+        item: Uuid,
+        post: LinksetDataPost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -2251,6 +2262,15 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // 410-423), so a message still queued at a reset leaves with the
             // clear and reports `FERROAN_RAN_LINK_MESSAGE` (19).
             SessionPost::LinkMessage(_) => RanEvent::LinkMessage,
+            // The linkset-data kind is Q440's: the frame posts the store's
+            // action, name and value to every script of the linkset through
+            // the same `PostObjectEvent` path a link message rides
+            // (`PhloxEngine.cs` 2070-2092 at Pin10), and `Reset` signals each
+            // queued `PostedEvent` and clears it whatever its kind
+            // (RuntimeState.cs 410-423), so an event still queued at a reset
+            // leaves with the clear and reports `FERROAN_RAN_LINKSET_DATA`
+            // (21).
+            SessionPost::LinksetData(_) => RanEvent::LinksetData,
         };
         dropped.push((event, false));
     }
@@ -5293,6 +5313,56 @@ impl ScriptThread {
         self.submit(Command::PostControl { item, post })
     }
 
+    /// Post one `linkset_data` event to the held region-start session `item`
+    /// (Q440's channel): the frame posts the store's action, name and value to
+    /// every script of the linkset when a `llLinksetData*` body changes it, as
+    /// the pin's `PostLinksetData` fans out through
+    /// `PostObjectLinksetDataEvent` to every prim of the group and
+    /// `DrainPrimLane` posts to every `LSLText` item in it
+    /// (`LSLSystemAPI.cs` 17147-17154 and `PhloxEngine.cs` 2070-2092 at Pin10).
+    ///
+    /// The never-wait shape of [`ScriptThread::post_changed`], for the same
+    /// reason: the frame posts while the script thread may sit inside a scene
+    /// call the frame owes, so a wait for admission would deadlock the call in
+    /// flight; a full queue is [`ScheduleError::Backlog`] the caller can log,
+    /// and an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false.
+    ///
+    /// A script whose state has no `linkset_data()` handler drops the event at
+    /// delivery, as the pin's `FindEventHandler` does.
+    ///
+    /// Each of the two texts is capped at [`POST_LINKSET_BYTES`] here, before
+    /// the command queues and on `script.linkset-data-bytes`, as
+    /// [`ScriptThread::post_link_message`] caps its text: the frame's
+    /// fan-out refuses an oversized text before it walks the linkset's items,
+    /// so one post reads as one refusal, and this is the second line for a
+    /// post that reaches the thread from elsewhere. The cap is above every
+    /// text the scene-call bridge can hand a handler (the bound is the
+    /// script-chunk buffer's, which `pure_string` already answers to), so the
+    /// refusal is the guard it reads as and not a pin divergence.
+    pub fn post_linkset_data(
+        &self,
+        item: Uuid,
+        post: LinksetDataPost,
+    ) -> Result<(), ScheduleError> {
+        for (which, text) in [("name", &post.name), ("value", &post.value)] {
+            let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if len > count(POST_LINKSET_BYTES) {
+                refuse(
+                    SCRIPT_LINKSET_DATA_POST,
+                    Kind::Hard,
+                    count(POST_LINKSET_BYTES),
+                    len,
+                    "linkset-data-post",
+                );
+                return Err(ScheduleError::Engine(format!(
+                    "linkset_data {which} exceeds the cap"
+                )));
+            }
+        }
+        self.submit(Command::PostLinksetData { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -7230,6 +7300,22 @@ fn script_main(
                         if queued {
                             let _ = region_host.enqueue(held.held_id);
                         }
+                    }
+                }
+            }
+            Command::PostLinksetData { item, post } => {
+                // The same drop-not-held shape as the link-message post, and
+                // the same runnable mark: the pin's fan-out reaches the
+                // scheduler through `PostObjectEvent` and `DrainPrimLane`
+                // exactly as a link message's does
+                // (`PhloxEngine.cs` 2070-2092 at Pin10), a queued event makes
+                // the session runnable for its next drive, and a session the
+                // lane holds is not woken, for the reason
+                // `Command::PostListen` states (P4.21).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::LinksetData(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
                     }
                 }
             }
@@ -11079,6 +11165,75 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(
             limit_hits("script.link-message-bytes", "refuse") > before,
             "the refused post must report on script.link-message-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The linkset-data text cap at its recorded size (Q440):
+    /// docs/LIMITS.md's `script.linkset-data-bytes` row holds 1,048,576 bytes,
+    /// the script-chunk buffer bound, and this test pins that number by literal
+    /// — a bound test built from the constant itself follows the constant up and
+    /// down and kills no mutation of it. The pin caps no linkset-data text:
+    /// `llLinksetDataWrite` hands the caller's strings straight to
+    /// `LinksetData.AddOrUpdate` (`LSLSystemAPI.cs` 17156-17183 at Pin10) and
+    /// the engine's script memory limit is the only ceiling it has, so this is
+    /// Ferroan's own bound on the `Arc` copy the fan-out makes once per post
+    /// (the copy every item's event carries a reference to,
+    /// `fan_out_linkset_data`). A post at the cap is accepted (the item is not
+    /// held, so the command loop drops it as the pin's pump drops an
+    /// unregistered item's post), one byte past the cap is refused before the
+    /// command queues, and the refusal reports on `script.linkset-data-bytes`
+    /// with the length that would have been copied. The name is refused first,
+    /// then the value, as [`ScriptThread::post_linkset_data`] checks them in
+    /// that order.
+    #[test]
+    fn the_linkset_data_text_cap_holds_at_its_recorded_size() {
+        assert_eq!(POST_LINKSET_BYTES, 1_048_576);
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_linkset_data(
+                item(440),
+                LinksetDataPost {
+                    action: 1,
+                    name: Arc::from(vec![b'n'; 1_048_576]),
+                    value: Arc::from(vec![b'v'; 1_048_576]),
+                },
+            )
+            .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        let before = limit_hits("script.linkset-data-bytes", "refuse");
+        let error = thread
+            .post_linkset_data(
+                item(440),
+                LinksetDataPost {
+                    action: 1,
+                    name: Arc::from(vec![b'n'; 1_048_577]),
+                    value: Arc::from(vec![b'v'; 16]),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("linkset_data name exceeds the cap")),
+            "the byte-past-cap post was not refused on its name cap: {error}"
+        );
+        let error = thread
+            .post_linkset_data(
+                item(440),
+                LinksetDataPost {
+                    action: 1,
+                    name: Arc::from(vec![b'n'; 16]),
+                    value: Arc::from(vec![b'v'; 1_048_577]),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("linkset_data value exceeds the cap")),
+            "the byte-past-cap post was not refused on its value cap: {error}"
+        );
+        assert!(
+            limit_hits("script.linkset-data-bytes", "refuse") > before,
+            "the refused post must report on script.linkset-data-bytes"
         );
         thread.stop().unwrap();
     }

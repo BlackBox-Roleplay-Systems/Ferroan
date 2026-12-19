@@ -896,6 +896,14 @@ pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The bytes a posted `linkset_data` event's name and value may carry, each
+/// (Q440): the script-chunk buffer bound, the number the other
+/// script-supplied-text bounds reuse. Ferroan's own bound — the pin's
+/// `PostLinksetData` caps no text (`LSLSystemAPI.cs` 17147-17154 at Pin10) —
+/// refused before the post; the cap is above every text the scene-call
+/// bridge can hand a handler, so the guard cannot fire on the row's own
+/// fan-out.
+pub const SCRIPT_LINKSET_DATA_POST: &str = "script.linkset-data-bytes";
 /// The bytes a posted `email` event's four texts may carry together (Q273a):
 /// the time, the sender, the subject and the message. Ferroan's own bound — the
 /// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`

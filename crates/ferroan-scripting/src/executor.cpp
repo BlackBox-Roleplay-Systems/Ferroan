@@ -10561,6 +10561,9 @@ int ran_code(int event) {
     // state_entry and the arrival changed.
     case Luau::LSLEvent::OnRez: return FERROAN_RAN_ON_REZ;
     case Luau::LSLEvent::LinkMessage: return FERROAN_RAN_LINK_MESSAGE;
+    // Q440: the linkset store change the frame posts to every script of the
+    // linkset when a `llLinksetData*` body changes it.
+    case Luau::LSLEvent::LinksetData: return FERROAN_RAN_LINKSET_DATA;
     default: return 0;
     }
 }
@@ -11680,6 +11683,24 @@ struct HeadEvent {
     const uint8_t *lm_text = nullptr;
     size_t lm_text_len = 0;
     const uint8_t *lm_key = nullptr; // 16 bytes
+    // The `linkset_data` event's three arguments (Q440): the store's action
+    // code and the entry's name and value. The pin builds them in this order
+    // (`LSLSystemAPI.cs` 17147-17154 at Pin10 — `action`, `name ??
+    // string.Empty`, `value ?? string.Empty`) and the handler's own
+    // parameters are the same three in the same order
+    // (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+    // engine's declaration the same, builtins.txt 1651 at SLua a02d459a).
+    // The event's detect array is the empty one the post path carries
+    // (`PhloxEngine.ConvertDetectParams`, 2477-2479, turns the null
+    // `PostObjectLinksetDataEvent` passes into `Array.Empty`), so the head
+    // carries no array. The entry refuses a null pointer or a length past
+    // FERROAN_EXECUTOR_POST_LINKSET_BYTES for this kind, so the pusher reads
+    // both texts whole.
+    int32_t ld_action = 0;
+    const uint8_t *ld_name = nullptr;
+    size_t ld_name_len = 0;
+    const uint8_t *ld_value = nullptr;
+    size_t ld_value_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -11881,6 +11902,24 @@ void push_link_message_args(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, head->lm_num);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
     luaSL_pushuuidbytes(handler, head->lm_key);
+}
+
+// The `linkset_data()` handler's three arguments (integer action, string
+// name, string value), pushed from the head the drive was handed (Q440). The
+// order and the types are the pin's: `PostLinksetData` builds the event's
+// params in this order (`LSLSystemAPI.cs` 17147-17154 at Pin10), the handler
+// declares them the same way (`SupportedEventList.cs` 329-334's
+// `{Integer, String, String}`) and the engine's event table agrees
+// (builtins.txt 1651). The action is an integer and the two texts are LSL
+// strings, not keys: the pin passes `name` and `value` as `string.Empty`-
+// defaulted strings, and a name that reads back from the store compares as
+// the string the write carried. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_linkset_data_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->ld_action);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ld_name), head->ld_name_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ld_value), head->ld_value_len);
 }
 
 // The work clock of a drive (Q630a). The engine reads its quanta clock at
@@ -12124,9 +12163,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // answer's text the region's notecard fan-out posted — or
                 // the part's CHANGED (Q507), the viewer's CONTROL (Q475), the
                 // prim's EMAIL (Q273a), the mail one script took off the queue
-                // every script of the prim shares, or the region's
+                // every script of the prim shares, the region's
                 // LINK_MESSAGE (Q243), which every script of the targeted prim
-                // is posted. A timer request recorded during this drive
+                // is posted, or the linkset's LINKSET_DATA (Q440), which every
+                // script of the linkset is posted when a `llLinksetData*` body
+                // changes the store. A timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler is
                 // in flight, before this delivery point — and a state without
@@ -12207,6 +12248,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     // the engine no event at all.
                     bit = Luau::LSLEventBit::LinkMessage;
                     kind_event = Luau::LSLEvent::LinkMessage;
+                    break;
+                case FERROAN_HEAD_LINKSET_DATA:
+                    // The linkset store change (Q440): the engine's own mask
+                    // bit and event index — `linkset_data` is the 39th event
+                    // the LUAU_LSL_EVENTS list carries and builtins.txt 1651
+                    // declares — and the entry validated the kind at the
+                    // boundary, as the link message's is.
+                    bit = Luau::LSLEventBit::LinksetData;
+                    kind_event = Luau::LSLEvent::LinksetData;
                     break;
                 default:
                     break;
@@ -12343,6 +12393,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::LinkMessage) {
             result = script->callEventHandler(event, push_link_message_args, &head);
+        } else if (event == Luau::LSLEvent::LinksetData) {
+            // The linkset store change (Q440): the action code and the entry's
+            // name and value the head carries, in the order the handler
+            // declares them.
+            result = script->callEventHandler(event, push_linkset_data_args, &head);
         } else if (event == Luau::LSLEvent::Control) {
             // The viewer's control event: the agent's key and the two flag
             // words the head carries (Q475), in the order the handler
@@ -14708,6 +14763,11 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_lm_text,
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
+                                                int32_t head_ld_action,
+                                                const uint8_t *head_ld_name,
+                                                size_t head_ld_name_len,
+                                                const uint8_t *head_ld_value,
+                                                size_t head_ld_value_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -14764,9 +14824,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
     // script.chat-name / script.chat-bytes, a longer remote_data text under
-    // script.remote-data-post-bytes (Q443) and a longer link_message text
-    // under script.link-message-bytes (Q243); these are the same caps at the
-    // C boundary.
+    // script.remote-data-post-bytes (Q443), a longer link_message text
+    // under script.link-message-bytes (Q243) and a longer linkset_data name
+    // or value under script.linkset-data-bytes (Q440); these are the same
+    // caps at the C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -14802,11 +14863,17 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text = head_lm_text;
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
+    head.ld_action = head_ld_action;
+    head.ld_name = head_ld_name;
+    head.ld_name_len = head_ld_name_len;
+    head.ld_value = head_ld_value;
+    head.ld_value_len = head_ld_value_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
         head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
-        head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE) {
+        head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
+        head_kind != FERROAN_HEAD_LINKSET_DATA) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -14855,6 +14922,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         (head_lm_text == nullptr || head_lm_key == nullptr ||
          head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_LINKSET_DATA &&
+        (head_ld_name == nullptr || head_ld_value == nullptr ||
+         head_ld_name_len > FERROAN_EXECUTOR_POST_LINKSET_BYTES ||
+         head_ld_value_len > FERROAN_EXECUTOR_POST_LINKSET_BYTES)) {
+        write_cstr(err, err_cap, "posted linkset_data event is not valid");
         return 1;
     }
     *lane_parked = 0;
