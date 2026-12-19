@@ -151,6 +151,7 @@ mod payloads;
 mod persist;
 mod prim_appearance;
 mod prim_flags;
+mod prim_params;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
