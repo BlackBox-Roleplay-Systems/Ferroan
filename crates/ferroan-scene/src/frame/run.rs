@@ -356,6 +356,12 @@ pub(super) fn run(
         ) {
             break;
         }
+        // Q458: the `llModifyLand` brushes the answered call posted to the
+        // scene, applied here with the map this loop owns and before the
+        // loop answers anything else — the script's later call sees the
+        // brush the pin's synchronous `client_OnModifyTerrain` lets it see
+        // (frame/scene_ground_textures_modify_land.rs).
+        scene.drain_script_brushes(map.as_mut());
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.

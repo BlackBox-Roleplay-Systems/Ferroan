@@ -30,3 +30,18 @@ void llCloseFloater( string name )
 // src/bindings/map_beacon.cpp tells them apart at run time as the compiler
 // does.
 void llMapBeacon( string agent, string text, vector color )
+// Q458 (P4.G7.6): the ground-texture pair. The pinned engine declares no
+// `llGetGroundTexture` at all, and its `llSetGroundTexture` (line 424) is a
+// declaration-only `integer llSetGroundTexture( list changes )` the engine's
+// sources never implement and the pin's table never carries — the pin's
+// Phlox compiler table declares the row's two forms instead
+// (Source/InWorldz.Phlox/Types/Defaults.cs 4610-4616, TableIndex 652, and
+// 4695-4701, TableIndex 664; Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1082
+// and 1104), so an LSL script calling them does not compile here while the
+// pin compiles it. The declarations restore the pin's compile surface for
+// the two names Q458 binds; the engine's dead list-form declaration stays
+// apart by D167's overload rule — the forms' signatures differ — and no
+// script the pin runs calls it. The row's `llModifyLand` the engine already
+// declares, so no third line enters.
+void llSetGroundTexture( string texture, integer corner )
+string llGetGroundTexture( integer corner )
