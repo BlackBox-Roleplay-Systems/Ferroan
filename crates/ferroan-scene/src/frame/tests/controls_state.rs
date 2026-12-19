@@ -23,11 +23,14 @@
 //! `LLClientView.HandleAgentUpdate` 8784-8893 at Pin10 7dbaf74dd6.
 //!
 //! The row's stated pass — this row's script-oracle recording at the pin,
-//! matched by Ferroan, and the live bot comparison — is a follow-on: the
-//! recording set drives a real Phlox engine and a replay compares it, which
-//! needs the oracle's generate run (docs/found/Q475.md). The end-to-end
-//! control case here observes the same delivery on the frame's own
-//! region-start path, the entry the production region start runs.
+//! matched by Ferroan, and the live bot comparison — has landed its first
+//! half: the recording drives a real Phlox engine, and the sibling
+//! `controls_replay.rs` replays it through the frame's own call site, so
+//! the oracle's generate run is done (docs/found/Q475.md carries the
+//! landed entry, superseding its deferral). The live bot comparison
+//! remains the follow-on. The end-to-end control case here observes the
+//! same delivery on the frame's own region-start path, the entry the
+//! production region start runs.
 
 use super::*;
 use crate::motion::{CONTROL_AT_NEG, CONTROL_AT_POS, clock_ms};
