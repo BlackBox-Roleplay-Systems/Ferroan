@@ -1157,7 +1157,8 @@ fn iw_notecard_frame() -> TerrainFrame {
 
 /// A frame whose part already sits at the task-inventory bound: the replay's
 /// part plus enough items to reach [`crate::objects::MAX_TASK_ITEMS`], the
-/// number a store load refuses past (`object.task-items`, docs/LIMITS.md).
+/// number a store load refuses past (`object.task-items`,
+/// `docs/limits/object.task-items.md`).
 /// The pin grows a part's task inventory without bound; Ferroan's bound is
 /// checked at notecard admission, so the frame opens with the part full.
 fn iw_notecard_full_frame() -> TerrainFrame {
