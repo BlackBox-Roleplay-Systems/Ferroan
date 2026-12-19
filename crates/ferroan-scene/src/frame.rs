@@ -26369,6 +26369,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;
+    mod prim_media_past_list;
     mod prim_media_replay;
     mod prim_params_replay;
     mod probes;
