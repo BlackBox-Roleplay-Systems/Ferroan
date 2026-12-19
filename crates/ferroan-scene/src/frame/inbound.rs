@@ -518,6 +518,14 @@ pub(super) struct Avatar {
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
     /// never stores it — and it leaves with the presence.
     pub(super) overrides: AnimationOverrides,
+    /// `ScenePresence`'s taken-controls state (Q475, P4.G9.1): the
+    /// `scriptedcontrols` dictionary, `IgnoredControls` (305) and
+    /// `LastCommands` (306), under the pin's one lock the frame thread owns
+    /// alone (D39). Runtime presence state like the overrides: the pin never
+    /// stores it, a crossing carries the registrations in the agent's data
+    /// (`CopyTo`/`CopyFrom Controllers`, a later row's), and it leaves with
+    /// the presence.
+    pub(super) controls: ControlState,
     /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
     /// 598 and 1316. The heal tick reads it every frame and the door writes it.
     pub(super) health: AvatarHealth,
@@ -608,10 +616,37 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             }
         }
         Inbound::Agent { agent, update } => {
+            // The pin's call-site order, which the significance gate and the
+            // control-event send both hang on (Q475's call-site round).
+            // `LLClientView.HandleAgentUpdate` (8833-8844) returns with no
+            // scene call for a child, an agent in transit, or a sequence that
+            // is not newer, and its movement significance
+            // (`CheckAgentMovementUpdateSignificance` 8784-8790 — the 20 ms
+            // held-key rule and the stored-word comparison, stored raw at
+            // 8872) reads the raw `ControlFlags`. `OnAgentUpdate` runs only
+            // when that movement half is significant (8867-8880); a
+            // camera-only update runs `OnAgentCameraUpdate` (8884-8893)
+            // alone. `ScenePresence.HandleAgentUpdate` then reads STAND_UP
+            // and SIT_ON_GROUND off the raw word (2833, 2844), filters with
+            // `RemoveIgnoredControls` for the flags the movement half reads
+            // (2847-2848), and sends the raw word to the scripts at both its
+            // exits (2859, 3027). So the raw update goes to `apply`, the
+            // ignore word rides beside it for the movement half's reads, and
+            // the send is gated on the movement half having run. Gating the
+            // send while the filter sat in front of the significance gate
+            // would drop the events of a script that took the only held
+            // direction bit: the filtered word stops changing, the raw
+            // held-key rule keeps the half running, and the pin posts on
+            // every such call (6722-6733).
+            let ignored = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.controls.ignored_controls)
+                .unwrap_or(0);
             let applied = scene
                 .presences
                 .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
+                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -620,7 +655,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // after `apply`, whose drop and movement-significance gates decide
             // whether the branch ran at all. A ground sitter, a dropped
             // update and a standing avatar all match the seat state, and the
-            // reconciliation does nothing for them.
+            // reconciliation does nothing for them. The seat release the pin's
+            // `StandUp` runs beside it (3344-3357: `UnRegisterSeatControls`
+            // and `RemoveScriptsPermissions`) is the core-release lifecycle's,
+            // a later row's (docs/found/Q475.md).
             if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
                 scene.release_object_seat_after_stand(agent);
             }
@@ -631,6 +669,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // handler for a child or an agent in transit.
             if applied.is_some_and(|applied| applied.movement || applied.camera) {
                 scene.check_camera_collision(agent);
+            }
+            // `SendControlsToScripts((uint)allFlags)` at both exits (2859
+            // and 3027): the raw word, and only for an update whose movement
+            // half ran — `OnAgentUpdate` is invoked under `if (movement)`
+            // (8867), so a dropped child, in-transit or old-sequence packet,
+            // or a camera-only update, reaches neither exit and moves no
+            // `LastCommands`.
+            if applied.is_some_and(|applied| applied.movement) {
+                scene.send_controls_to_scripts(&agent, update.control_flags);
             }
         }
         Inbound::Animations { agent, changes } => {
@@ -872,6 +919,7 @@ impl Avatar {
             body,
             pose,
             overrides: AnimationOverrides::default(),
+            controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
             // `FrameTime` as `Scene.FrameTime` (1047–1048).
             health: AvatarHealth::new(FRAME_TIME),

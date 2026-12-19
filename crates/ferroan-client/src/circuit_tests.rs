@@ -3770,6 +3770,81 @@ async fn the_open_seats_the_agent_on_the_teleport_hub() {
     ));
 }
 
+/// Q663: `PreStart`, the caller's `SendTeleportStart(16)` riding the agent's
+/// seat ahead of the teleport itself (`EstateRequestHandler.cs` 162 and 196
+/// at Pin10 `7dbaf74dd6`). The arm sends the caller's flags packet verbatim
+/// and checks nothing of its own: the pin's `SendTeleportStart` is a
+/// queue-and-send, and the caller gated the presence before it queued. The
+/// second command with a different flag value is what kills a hardcoded one.
+#[tokio::test]
+async fn a_pre_start_command_sends_the_callers_start_packet_verbatim() {
+    use ferroan_protocol::msgs::TeleportStart;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    for flags in [crate::teleport::VIA_LOCATION, 34] {
+        state
+            .server_teleport_command(&io, peer(), &expect, ServerTeleportCommand::PreStart(flags))
+            .await
+            .unwrap();
+    }
+    release_throttled(&mut state, &io).await;
+    assert_eq!(
+        message_ids(&io),
+        vec![TeleportStart::ID, TeleportStart::ID],
+        "one start packet per pre-start, nothing else"
+    );
+    let sent = io.sent.lock().unwrap().clone();
+    for (bytes, flags) in [(&sent[0], crate::teleport::VIA_LOCATION), (&sent[1], 34)] {
+        let start = parse_packet(bytes)
+            .unwrap()
+            .decode::<TeleportStart>()
+            .unwrap();
+        assert_eq!(
+            start.info.teleport_flags, flags,
+            "the caller's flags travel as passed"
+        );
+    }
+}
+
+/// Q663: the seat queue carries a pre-start and a door spec in the order
+/// they queued, so the per-viewer wire order is the pin's — the 16 first,
+/// then whatever the home resolution answers. The pre-start answers `false`
+/// for a stranger exactly as the door spec does: one queue answers both.
+#[tokio::test]
+async fn the_seat_carries_a_pre_start_ahead_of_a_queued_door() {
+    let expect = identity(Uuid::from_u128(1));
+    let config = ArrivalConfig {
+        teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), config);
+    let io = FakeIo::default();
+    let hub = ServerTeleportHub::new();
+    state.pending_hub = Some(hub.clone());
+    open_viewer(&mut state, &io, expect).await;
+    assert!(state.pending_hub.is_none(), "the open took the hub");
+    assert!(hub.deliver_pre_start(expect.agent_id, crate::teleport::VIA_LOCATION));
+    assert!(hub.deliver(expect.agent_id, ferroan_scene::ServerTeleport::Home));
+    assert!(
+        !hub.deliver_pre_start(Uuid::from_u128(4242), crate::teleport::VIA_LOCATION),
+        "a stranger's pre-start finds no seat"
+    );
+    let seat = state
+        .teleport_seat
+        .as_mut()
+        .expect("the open seated the agent");
+    let first = seat.rx.try_recv().unwrap();
+    let ServerTeleportCommand::PreStart(flags) = first else {
+        panic!("the pre-start queued first, got {first:?}");
+    };
+    assert_eq!(flags, crate::teleport::VIA_LOCATION);
+    let second = seat.rx.try_recv().unwrap();
+    assert!(matches!(
+        second,
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home)
+    ));
+}
+
 /// A `WithinRegion` spec lands through the same core the viewer's request
 /// runs: `TeleportStart`, then the task-queued `TeleportLocal` with the
 /// flags the caller passed, and the arrival and the region's pose moved.
