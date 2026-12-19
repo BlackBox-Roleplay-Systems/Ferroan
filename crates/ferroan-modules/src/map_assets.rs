@@ -608,18 +608,34 @@ fn encode_terrain(
 /// The `image` crate's JPEG encoder takes `L8` and `Rgb8` and answers
 /// `Unsupported` for anything else, as `crates/ferroan-scene`'s terrain save
 /// found, so the alpha channel goes through `to_rgb8` rather than into the
-/// body. On the terrain tile that loses nothing: both renderers and the prim
-/// pass write every pixel opaque, and the scaled destination is
-/// `SKColorType.Rgb888x`/opaque (SkiaImageUtils.cs 198). On the parcel
-/// overlay the alpha is not 255, and what Skia's encoder writes for a
-/// premultiplied bitmap is measured, not assumed: `docs/found/Q674.md` records
-/// the measurement and `fixtures/maptile/assets.txt` the bytes both sides
-/// decode with one decoder.
+/// body. Skia stores premultiplied and writes those stored bytes with the
+/// alpha dropped, so the JPEG carries the **premultiplied** colour; this
+/// Bitmap is straight, so the body is premultiplied here first. On the terrain
+/// tile that changes nothing: both renderers and the prim pass write every
+/// pixel opaque (`Rgba::rgb` is `SKColor(r, g, b, 255)`, the only constructor
+/// either renderer uses) and the scaled destination is
+/// `SKColorType.Rgb888x`/opaque (SkiaImageUtils.cs 198), where premultiplying
+/// by 255 is the identity. On the parcel overlay the alpha is 192 in the sale
+/// rect, and the measurement is `docs/found/Q674.md`: the pin's rect decodes
+/// to about `(187, 168, 7)` — `SKColor(249, 223, 9, 192)` premultiplied — not
+/// the `(249, 223, 9)` the paint names, and `fixtures/maptile/assets.txt`
+/// carries the bytes both sides decode with one decoder.
 pub fn encode_jpeg(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, TerrainFailure> {
     let width = bitmap.width() as u32;
     let height = bitmap.height() as u32;
+    let bytes = bitmap.as_bytes();
+    let mut premultiplied = Vec::with_capacity(bytes.len());
+    for pixel in bytes.chunks_exact(4) {
+        let alpha = u32::from(pixel[3]);
+        premultiplied.extend_from_slice(&[
+            ((u32::from(pixel[0]) * alpha + 127) / 255) as u8,
+            ((u32::from(pixel[1]) * alpha + 127) / 255) as u8,
+            ((u32::from(pixel[2]) * alpha + 127) / 255) as u8,
+            pixel[3],
+        ]);
+    }
     let rgba =
-        RgbaImage::from_raw(width, height, bitmap.as_bytes().to_vec()).ok_or(TerrainFailure::Encode)?;
+        RgbaImage::from_raw(width, height, premultiplied).ok_or(TerrainFailure::Encode)?;
     let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, quality)
