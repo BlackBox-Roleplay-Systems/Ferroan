@@ -41,14 +41,6 @@ use super::*;
 /// shorter.
 const PRIM_NAME_CAP: usize = 63;
 
-/// The description cap `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) applies:
-/// 127 **UTF-8 bytes**, with a character the cut would split dropped whole.
-/// [`crate::object_properties::DESCRIPTION_LIMIT`] is the same 127, and
-/// `SceneObjectPart.Description`'s setter (`SceneObjectPart.cs` 1156-1157)
-/// applies it again through `osUTF8(value, 127)`, so every writer passes
-/// through it.
-const PRIM_DESC_CAP: usize = 127;
-
 /// `CapPrimName` (`LSLSystemAPI.cs` 1821-1825): `name ??= string.Empty`, then
 /// `name.Length <= 63 ? name : name.Substring(0, 63)`.
 ///
@@ -87,29 +79,6 @@ fn cap_prim_name(name: &str) -> String {
     cut
 }
 
-/// `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840): the UTF-8 bytes are counted,
-/// the string is returned untouched at 127 or fewer, and above that `cut`
-/// walks back from 127 over every continuation byte (`(utf8[cut] & 0xC0) ==
-/// 0x80`) before the bytes up to it are decoded. `cut` is 127 on entry, which
-/// the `utf8.Length <= 127` return above makes a valid index, and the walk
-/// stops on a byte that is not a continuation, so the prefix it leaves ends on
-/// a character boundary and decodes without replacement.
-///
-/// The pin's own test is `PrimParamsFaceAndValidationTests.cs` 225-236: 126
-/// one-byte characters, one two-byte character and one more — 128 bytes —
-/// answers the 126 one-byte characters, the split character dropped whole.
-fn cap_prim_desc(desc: &str) -> String {
-    let bytes = desc.as_bytes();
-    if bytes.len() <= PRIM_DESC_CAP {
-        return desc.to_owned();
-    }
-    let mut cut = PRIM_DESC_CAP;
-    while cut > 0 && (bytes[cut] & 0xC0) == 0x80 {
-        cut -= 1;
-    }
-    String::from_utf8_lossy(&bytes[..cut]).into_owned()
-}
-
 /// `UUID.Zero.ToString()`: the zero key in the lowercase hyphenated "D" form
 /// every key answer in the row uses (`Tests/InWorldz.Phlox.Tests`' own
 /// `NullKey` literal is that string, interchangeably with
@@ -119,16 +88,20 @@ fn zero_key() -> Vec<u8> {
 }
 
 impl Scene {
-    /// The Q495 dispatch: the fourteen scene bindings of the identity row,
-    /// `llGetOwner`'s being the hand-written binding `executor.cpp` already
-    /// carries for P4.12 and this row only proves against the region.
+    /// The Q495 dispatch: the fifteen scene bindings of the identity row.
+    /// `llGetOwner` is the fifteenth and the one the row's text did not expect
+    /// to bind: P4.12 (Q246) shipped `ll_get_owner` for the permission session
+    /// alone, and an ordinary region script had no `llGetOwner` at all, so this
+    /// row binds the pin's one body for the region as id 49514 and
+    /// `docs/found/Q495.md` carries the reading.
     ///
-    /// `frame.rs` reaches this through one match arm naming the fourteen
+    /// `frame.rs` reaches this through one match arm naming the fifteen
     /// constants, which is the smallest hook the busy-file rule allows; every
     /// body is here.
     pub(super) fn scene_identity_getters(&self, call: &SceneCall) -> SceneAnswer {
         match call.func {
             SCENE_GET_KEY => self.identity_get_key(call),
+            SCENE_GET_OWNER => self.identity_get_owner(call),
             SCENE_GET_LINK_NUMBER => self.identity_get_link_number(call),
             SCENE_GET_LINK_KEY => self.identity_get_link_key(call),
             SCENE_GET_LINK_NAME => self.identity_get_link_name(call),
@@ -142,7 +115,7 @@ impl Scene {
             SCENE_GET_NUMBER_OF_PRIMS => self.identity_get_number_of_prims(call),
             SCENE_GET_OBJECT_PRIM_COUNT => self.identity_get_object_prim_count(call),
             SCENE_GET_OBJECT_LINK_KEY => self.identity_get_object_link_key(call),
-            // The arm in `frame.rs` names these fourteen and no others, so an
+            // The arm in `frame.rs` names these fifteen and no others, so an
             // id that arrives here is the internal mismatch the bridge's own
             // catch-all answers.
             other => {
@@ -167,6 +140,36 @@ impl Scene {
             .script_part(host)
             .map_or_else(Uuid::nil, |part| part.uuid);
         SceneAnswer::Value(SceneValue::Key(uuid.to_string().into_bytes()))
+    }
+
+    /// `llGetOwner` (`LSLSystemAPI.cs` 1793): `m_host?.OwnerID.ToString() ??
+    /// UUID.Zero.ToString()` — the **calling prim's** owner, which for a script
+    /// in a child prim is the same key the root's answers, because one group has
+    /// one owner and a link does not transfer it. The stored `owner_id` is the
+    /// pin's `OwnerID` (`SceneObjectPart.cs` 190), seeded from the rezzer at 486
+    /// and written by an ownership transfer, so a transferred object answers its
+    /// new owner while `llGetCreator` beside it answers the one that rezzy it.
+    ///
+    /// P4.12 (Q246) bound this name for the permission session only —
+    /// `executor.cpp` 19037's `ll_get_owner`, installed by `register_perms`
+    /// 19323-19324 and reached from `populate_perms` and from no ordinary
+    /// script's populate path — so before this row an ordinary region script
+    /// calling `llGetOwner` stopped with the engine's "attempt to call a nil
+    /// value". The two carriers answer the pin's one body: the probe's from the
+    /// owner key its host handed the session (`ferroan_executor.h` 1165-1170),
+    /// this one from the calling part's stored owner, which is the same field.
+    /// The probe's `ll` table is built by `populate_perms`, which never calls
+    /// `register_scene`, so the two installations do not meet and P4.12's
+    /// recording is untouched. `docs/found/Q495.md` carries the reading.
+    fn identity_get_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Key(zero_key()));
+        };
+        let owner = self
+            .objects
+            .script_part(host)
+            .map_or_else(Uuid::nil, |part| part.owner_id);
+        SceneAnswer::Value(SceneValue::Key(owner.to_string().into_bytes()))
     }
 
     /// `llGetCreator` (`LSLSystemAPI.cs` 1794): `m_host?.CreatorID.ToString()
@@ -560,6 +563,22 @@ impl Scene {
     /// with the description: `CapPrimDesc` at 127 UTF-8 bytes with a split
     /// character dropped whole, then the same group-changed mark and the same
     /// properties push (`LLClientView.cs` 6384). No permission gate.
+    ///
+    /// The cut is the store's and not this handler's, and the two are one bound
+    /// rather than two. `CapPrimDesc` (1832-1840) and
+    /// `SceneObjectPart.Description`'s setter (`SceneObjectPart.cs`
+    /// 1156-1157, `new osUTF8(value, 127)`) apply the same 127-byte
+    /// whole-character cut, and [`ScriptFieldEdit::Description`] already passes
+    /// the value through [`crate::object_properties::cut_stored_text`] at
+    /// `DESCRIPTION_LIMIT` — `osutf8_len`'s `floor_char_boundary`, the same
+    /// drop, and the cut every other script field write takes. Cutting here as
+    /// well would leave the stored value inside the bound, so the report
+    /// `object.update-field` carries would never fire and a 200-byte write
+    /// would truncate in silence; the handler hands over the text as it
+    /// arrived and the store's bound is the row's one description bound. The
+    /// name setter keeps its own cut because the store has no bound to take it:
+    /// `Name`'s getter serves the uncapped `osUTF8LargeName` and
+    /// [`ScriptFieldEdit::Name`] stores what it is given.
     fn identity_set_object_desc(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -568,7 +587,7 @@ impl Scene {
         let Some(text) = call.args.texts.first() else {
             return SceneAnswer::Failed("llSetObjectDesc arrived without its description".into());
         };
-        let desc = cap_prim_desc(&String::from_utf8_lossy(text));
+        let desc = String::from_utf8_lossy(text).into_owned();
         let effect = self
             .objects
             .apply_script_field(local_id, &ScriptFieldEdit::Description { desc });
@@ -678,12 +697,17 @@ impl Scene {
 
     /// `ScenePresence.Name` for one seated avatar: "firstname lastname", the
     /// format `ScenePresence.cs` 1200-1202 builds from the client's own two
-    /// names, read here through [`Scene::root_look`], which answers the open
-    /// viewer's look or a seated NPC's and nothing for a child presence. The
-    /// pin's name is never absent, so a missing look is the frame's own gap and
-    /// the caller answers what the pin's null part answers.
+    /// names, read here through [`Scene::presence_name`] — the frame's own port
+    /// of that format for the collision refusal, which takes a seated NPC's
+    /// look or an open viewer's. [`Scene::root_look`] is **not** the read: it
+    /// refuses a presence whose body is not yet an actor
+    /// (`is_child()` is `child || !actor`, `motion.rs` 556-561), and a frame
+    /// stand-in seated through the viewer pipeline carries no physics actor, so
+    /// it would answer nothing for exactly the sitter this row records. The
+    /// pin's name is never absent, so a presence that is gone is the frame's own
+    /// gap and the caller answers what the pin's null part answers.
     fn identity_sitter_name(&self, agent: Uuid) -> Option<String> {
-        let look = self.root_look(agent)?;
-        Some(format!("{} {}", look.first_name, look.last_name))
+        let avatar = self.presences.get(&agent)?;
+        Some(self.presence_name(agent, avatar))
     }
 }
