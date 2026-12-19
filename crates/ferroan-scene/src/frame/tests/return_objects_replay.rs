@@ -73,7 +73,10 @@
 //! is agent-owned, so no block reaches it), the by-owner parcel scope's two
 //! refusals at 14762-14770 and 14771-14776 (the scripted prim stands on the
 //! strip its owner owns and its owner owns two parcels, so neither refused side
-//! is recorded), and the region's hourly return charge. `ReturnThrottle` is not
+//! is recorded), the land channel's two empties — a region with no parcel map
+//! at all, and a position no band answers (14756-14759 on the by-owner side,
+//! 14849-14850 on the by-ID one), which every rig's gap-free bands over
+//! [0, `RETURN_EDGE`) make unreachable — and the region's hourly return charge. `ReturnThrottle` is not
 //! reachable from the recording — the harness's `ObjectCapacity` is 15000
 //! (`RegionInfo.cs` 83) and no section comes near it — so the charge is witnessed
 //! at the two levels each can reach and neither can stand in for the other.
@@ -91,7 +94,13 @@
 //! deeded scripted prim is the fourth: it deeds the part to its own owner's key,
 //! 14619's test, and refuses the call with the pin's no-module code, the granter
 //! being the owner's own because an agent's granter answers the same code under
-//! both readings of that test and so witnesses nothing.
+//! both readings of that test and so witnesses nothing. Two more cover the land
+//! channel's empties: a frame built with no parcel map at all, where both bodies
+//! answer before either walks, and a frame whose host and whose box stand past
+//! every band, where the by-owner body's `at_metres` over the call's own
+//! position is the pin's null parcel and the by-ID walk skips a box its
+//! neighbour on the middle strip does not — the same rig and the same call
+//! shape on both sides of that contrast, so the 0 is the parcel's.
 
 use super::*;
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
@@ -130,6 +139,10 @@ const RETURN_AT_EXEMPT_1: [f32; 3] = [42.0, 128.0, 25.0];
 const RETURN_AT_EXEMPT_2: [f32; 3] = [44.0, 128.0, 25.0];
 const RETURN_AT_EXEMPT_3: [f32; 3] = [46.0, 128.0, 25.0];
 const RETURN_AT_EXEMPT_4: [f32; 3] = [48.0, 128.0, 25.0];
+/// Past every band's `max_x`, so `ParcelMap::at_metres` answers nothing for a
+/// position here: the pin's null parcel from the other side, a part the region
+/// holds and whose land the channel does not describe.
+const RETURN_AT_OUT_OF_BAND: [f32; 3] = [300.0, 128.0, 25.0];
 
 /// `Parcel::estate_land`'s default `LandData.Flags`, the word a pin
 /// `LandObject` carries. The strips carry it unchanged: nothing in the return
@@ -166,6 +179,9 @@ const KEY_WORN_BOX: u128 = 0x4577;
 const KEY_LINK_ROOT: u128 = 0x4578;
 const KEY_LINK_CHILD: u128 = 0x4579;
 const KEY_LINK_CHILD_TWO: u128 = 0x457a;
+/// The box that stands past every band, in the one rig whose position the land
+/// channel does not describe.
+const KEY_EDGE_BOX: u128 = 0x457b;
 /// The scripted prim, whose own key the `mix` self-return block returns. The set
 /// spells it as this literal and not as `llGetKey()`, which the pin answers with
 /// the host part's own uuid (`LSLSystemAPI.cs` 1792) but Ferroan's host does not
@@ -545,6 +561,36 @@ const RETURN_THROTTLE_RIG: ReturnRig = ReturnRig {
             owner: KEY_TARGET,
             key: KEY_W_BOX,
             at: RETURN_AT_WEST,
+            attachment: false,
+        },
+        ReturnBox {
+            name: "middle-box",
+            owner: KEY_TARGET,
+            key: KEY_M_BOX,
+            at: RETURN_AT_MIDDLE,
+            attachment: false,
+        },
+    ],
+    linkset: false,
+    record_host: false,
+};
+
+/// The land channel's other empty side: the same two boxes and the same owner as
+/// `RETURN_THROTTLE_RIG` with the first moved past every band, so a by-ID call
+/// over the two differs only in the position the land channel answers. No script
+/// runs in it, so it carries no `.lsl`.
+const RETURN_BAND_RIG: ReturnRig = ReturnRig {
+    source: None,
+    granter: Some(KEY_SCRIPT_OWNER),
+    estate_owner: None,
+    managers: &[],
+    west_group: None,
+    boxes: &[
+        ReturnBox {
+            name: "edge-box",
+            owner: KEY_TARGET,
+            key: KEY_EDGE_BOX,
+            at: RETURN_AT_OUT_OF_BAND,
             attachment: false,
         },
         ReturnBox {
@@ -1010,6 +1056,19 @@ fn return_frame(rig: &ReturnRig) -> TerrainFrame {
 /// in the rig, and a `deeded` field would be a thirteenth literal every rig
 /// here writes to say `false`.
 fn return_frame_with_host(rig: &ReturnRig, host: ObjectPart) -> TerrainFrame {
+    return_frame_with_land(rig, host, Some(return_parcels(rig)))
+}
+
+/// `return_frame_with_host` over the land channel a test names, `None` for the
+/// parcel-less region the pin's null parcel gives. Every rig's bands are
+/// gap-free over [0, `RETURN_EDGE`) and every rig passes a map, so neither the
+/// missing channel nor a position no band answers is reachable from
+/// `return_frame` alone, and both are exits the row's two bodies take.
+fn return_frame_with_land(
+    rig: &ReturnRig,
+    host: ObjectPart,
+    parcels: Option<crate::parcels::ParcelMap>,
+) -> TerrainFrame {
     let mut groups = vec![ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
@@ -1027,7 +1086,7 @@ fn return_frame_with_host(rig: &ReturnRig, host: ObjectPart) -> TerrainFrame {
     }
     let frame = TerrainFrame::with_object_settings(
         None,
-        Some(return_parcels(rig)),
+        parcels,
         Arc::new(groups),
         None,
         PhysicsScaleLimits::default(),
@@ -2174,6 +2233,116 @@ fn return_parcel_permissions() -> SceneAnswer {
         )),
     }
 }
+
+/// The parcel-less region: `Scene::parcels` is `None` when the region has no
+/// land channel, and both bodies branch on it before either walks — the
+/// by-owner one answering the pin's null parcel at 14756-14759, shouting
+/// `ERR_GENERIC` for the region scope and answering it bare for the two parcel
+/// scopes, and the by-ID one answering the count it found, 0, because with no
+/// channel every object's parcel is null and the walk selects nothing
+/// (14849-14850). Every rig passes a map, so neither branch had a witness.
+#[test]
+fn a_region_with_no_land_channel_answers_the_pin_s_four() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let frame = return_frame_with_land(rig, return_host_part(rig), None);
+    assert_eq!(
+        return_scene_call(
+            &frame,
+            return_by_owner_call(KEY_TARGET, RETURN_SCOPE_REGION)
+        ),
+        return_generic_shouted(),
+        "the region scope over a region with no land channel did not shout the \
+         pin's ERR_GENERIC (SlConst.cs 88, reached at 14757)"
+    );
+    for scope in [RETURN_SCOPE_PARCEL, RETURN_SCOPE_PARCEL_OWNER] {
+        assert_eq!(
+            return_scene_call(&frame, return_by_owner_call(KEY_TARGET, scope)),
+            SceneAnswer::Value(SceneValue::Int(-1)),
+            "the parcel scope {scope} over a region with no land channel answered \
+             something but the pin's bare ERR_GENERIC (14757-14759)"
+        );
+    }
+    assert_eq!(
+        return_scene_call(&frame, return_by_id_call(&[KEY_W_BOX])),
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the by-ID call over a region with no land channel did not answer the \
+         count it found (14849-14850)"
+    );
+}
+
+/// The position no band answers, from both sides of the same handler. The host
+/// standing past every band makes the by-owner body's `at_metres` over the call's
+/// own position the pin's null parcel (14756-14759), which shouts for the region
+/// scope and answers bare for the parcel scope; and a box standing past every
+/// band is skipped by the by-ID walk (14849-14850) while its neighbour on the
+/// middle strip is returned.
+///
+/// The second pair is the witness for the first reading of the box: the same
+/// rig, the same owner and the same call shape, differing only in the position
+/// the land channel answers, so the 0 over `edge-box` is the parcel's and not a
+/// path that never returns anything.
+#[test]
+fn a_position_no_band_answers_is_the_pin_s_null_parcel() {
+    let rig = &RETURN_BAND_RIG;
+    let over = return_frame_with_host(
+        rig,
+        return_scope_host_part(rig, KEY_SCRIPT_OWNER, RETURN_AT_OUT_OF_BAND),
+    );
+    assert_eq!(
+        return_scene_call(&over, return_by_owner_call(KEY_TARGET, RETURN_SCOPE_REGION)),
+        return_generic_shouted(),
+        "the region scope over a position no band answers did not shout the pin's \
+         ERR_GENERIC (SlConst.cs 88, reached at 14757-14759)"
+    );
+    assert_eq!(
+        return_scene_call(&over, return_by_owner_call(KEY_TARGET, RETURN_SCOPE_PARCEL)),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the parcel scope over a position no band answers did not answer the pin's \
+         bare ERR_GENERIC (14757-14759)"
+    );
+    let frame = return_frame_with_host(rig, return_host_part(rig));
+    install_return_capacity(&frame, 10);
+    let seeded = return_seeded(rig, &frame);
+    assert_eq!(
+        return_scene_call(&frame, return_by_id_call(&[KEY_EDGE_BOX])),
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the by-ID walk selected a box whose position no band answers (14849-14850)"
+    );
+    assert_eq!(
+        return_scene_call(&frame, return_by_id_call(&[KEY_M_BOX])),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the contrast box on the middle strip was not returned, so the 0 above \
+         proves nothing about the skipped one"
+    );
+    for box_ in &seeded {
+        let here = frame.objects.local_id_of_uuid(box_.uuid).is_some();
+        let want = box_.name == "edge-box";
+        assert_eq!(
+            here, want,
+            "{} after a call over it: a box past every band is skipped, and the \
+             middle box is returned",
+            box_.name
+        );
+    }
+}
+
+/// The pin's `ReturnObjectsError` for `ERR_GENERIC` (14729-14730), the shape the
+/// land channel's refusal rides on the region scope: a `ValueDelayed` carrying
+/// the code and the whole shouted line, `sleep_ms` at zero as this row's other
+/// shouted answers are.
+fn return_generic_shouted() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Int(-1),
+        sleep_ms: 0,
+        shout: Some(crate::notecard::script_error_shout(
+            "LSL Runtime Error: No parcel found for permissions to return objects",
+        )),
+    }
+}
+
+/// `SlConst.OBJECT_RETURN_REGION` (`SlConst.cs` 170 at Pin10), the scope the
+/// land channel's refusal answers loudly: every parcel of the region.
+const RETURN_SCOPE_REGION: i32 = 4;
 
 /// `SlConst.OBJECT_RETURN_PARCEL` (`SlConst.cs` 168 at Pin10), the scope the
 /// parcel refusal below drives: the one parcel the call stands on.
