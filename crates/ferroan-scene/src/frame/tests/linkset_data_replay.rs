@@ -284,8 +284,26 @@ fn linkset_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// One role's recorded `script` line against the source text this replay
+/// runs: the hash the recording holds for the role must be the SHA-256 of
+/// the fixture text itself, or the run below replays a recording made from
+/// other sources than the one it feeds the frame.
+fn assert_script_ties(section: &LinksetSection, role: &str, source: &str) {
+    let recorded = section
+        .scripts
+        .iter()
+        .find(|(r, _)| r == role)
+        .unwrap_or_else(|| panic!("the recording holds no {role} script line"));
+    assert_eq!(
+        recorded.1,
+        linkset_sha256(source.as_bytes()),
+        "the {role} source is not the recording's {role} script"
+    );
+}
+
 /// The recording and the ties the replays check before they run anything:
-/// the digest over the file, the pin, the two sections in order, and each
+/// the digest over the file, the pin, the two sections in order, the three
+/// script lines tied to the three sources this file runs, and each
 /// section's strict shape — the scripts, prims, event, detect, args, said,
 /// store and queue line counts the row's runs produce.
 fn linkset_recording() -> (LinksetSection, LinksetSection) {
@@ -507,6 +525,26 @@ fn linkset_recording() -> (LinksetSection, LinksetSection) {
         sections.len(),
         2,
         "the recording does not hold the row's two sections"
+    );
+
+    // The three `script` lines tie the recording to the three sources this
+    // file runs: each role's recorded hash is the SHA-256 of the fixture
+    // text the section tests feed the frame, so a recording made from other
+    // sources cannot pass here.
+    assert_script_ties(
+        &sections[0],
+        "writer",
+        include_str!("../../../../../fixtures/script-oracle/linkset-data-writer.lsl"),
+    );
+    assert_script_ties(
+        &sections[0],
+        "listener",
+        include_str!("../../../../../fixtures/script-oracle/linkset-data-listener.lsl"),
+    );
+    assert_script_ties(
+        &sections[1],
+        "quota",
+        include_str!("../../../../../fixtures/script-oracle/linkset-data-quota.lsl"),
     );
 
     // Section one's shape: the two scripts, the two prims at links 1 and 2,
