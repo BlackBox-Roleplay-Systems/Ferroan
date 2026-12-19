@@ -782,6 +782,35 @@ fn the_take_controls_call_reads_the_restored_mask() {
         .expect("the no-bit restore starts");
     assert!(denied.failure.is_none());
     assert!(denied.start.queued_changed);
+    // The pin's refusal the recording carries, not a transcription of a
+    // cited C# line: the row's rule is that expected values are not copied
+    // out of the cited lines (TASKS.md P4.13d), and the denial section's one
+    // non-zero-channel `said` line is the pin's llTakeControls denial shout
+    // (the header above names it on DEBUG_CHANNEL), hex decoded the way the
+    // denial replay reads it. The probe drives the changed arrival the
+    // recording does not carry, but the refusal it must produce is the
+    // recording's, so the channel and the text are read from it.
+    let (_pin, _engine, _script, sections) = recording();
+    let denial = &sections[3];
+    assert_eq!(denial.name, "denial");
+    let refusals: Vec<(i32, String)> = denial
+        .values("said")
+        .into_iter()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let channel: i32 = parts.next()?.parse().ok()?;
+            let text = String::from_utf8(hex_bytes(parts.next()?)).ok()?;
+            if parts.next().is_some() || channel == 0 {
+                return None;
+            }
+            Some((channel, text))
+        })
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "the denial section carries other than one non-zero-channel refusal shout"
+    );
     let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::Changed])
         .iter()
         .map(say_pair)
@@ -789,10 +818,7 @@ fn the_take_controls_call_reads_the_restored_mask() {
     assert_eq!(
         says,
         vec![
-            (
-                2147483647,
-                "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.".to_owned()
-            ),
+            refusals[0].clone(),
             (0, "after take".to_owned()),
         ],
         "a mask without the bit must still refuse with the pin's text"
