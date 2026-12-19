@@ -29,6 +29,13 @@
 //! commit to are those commits' own images. None of them is part of
 //! `cargo xtask check`.
 //!
+//! `alpha-pack` re-derives Q501's alpha-pack adjudication — the clamped-domain
+//! and (1, 2) control-band scans of the two PRIM_TEXT alpha forms, the integer
+//! cross-check and the chain the record in `docs/found/Q501.md` quotes — as a
+//! runnable command, the way `frame-split` does for Q795. It is pure arithmetic
+//! over fixed domains: no pin, no server, no fixture, and it is not part of
+//! `cargo xtask check`.
+//!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
 //!
@@ -401,6 +408,7 @@
 
 mod access_oracle;
 mod accounts;
+mod alpha_pack;
 mod arrival_fixtures;
 mod asset_oracle;
 mod assets;
@@ -490,6 +498,7 @@ fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
+       cargo xtask alpha-pack   (Q501's alpha-pack adjudication, re-derived: the clamped-domain and control-band alpha scans, the integer cross-check and the chain docs/found/Q501.md quotes)
        cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
@@ -746,6 +755,7 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
+        ["alpha-pack"] => alpha_pack::run(),
         ["fold-entries", tail @ ..] => fold::run(tail),
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
