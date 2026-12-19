@@ -256,6 +256,7 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+mod scene_buy_parcel_pass;
 mod scene_state;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
@@ -25690,6 +25691,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod buy_parcel_pass_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
@@ -46474,6 +46476,7 @@ mod tests {
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)

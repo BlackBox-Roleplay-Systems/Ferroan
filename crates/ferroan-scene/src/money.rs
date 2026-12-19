@@ -37,7 +37,8 @@
 //      the `AddRegion` registration of the two currency paths and the four
 //      method names 130–171, `RegionLoaded` 177–190, `processPHP` 192–195,
 //      `quote_func` 468–496, `buy_func` 498–509, `preflightBuyLandPrep_func`
-//      511–544 and `landBuy_func` 546–559)
+//      511–544, `landBuy_func` 546–559 and the two `MoveMoney` stubs
+//      864–871, the last the buy-pass money path calls (Q712))
 //   Source/OpenSim.Framework/Util.cs (`AppendEndSlash` 2808–2815)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs
 //     (`AddOpenSimExtraFeature` 254–268, `TryGetOpenSimExtraFeature` 282–291,
@@ -347,6 +348,24 @@ impl MoneyModule {
         _amount: i32,
         _transaction_type: i32,
         _description: &str,
+    ) -> bool {
+        true
+    }
+
+    /// `MoveMoney(fromUser, toUser, amount, type, text)` (868–871): always
+    /// true, and moves nothing — the balance stays where it was, 0 under
+    /// this module (`GetBalance` 780–783). The pass row (Q712) calls it from
+    /// the buy-pass money path (`LandManagementModule.cs` 650) with the
+    /// `LandPassSale` type (5006,
+    /// `parcels::buy_pass::LAND_PASS_SALE`); the four-argument `MoveMoney`
+    /// (864–866), which the pass path never reaches, moves nothing either.
+    pub fn move_money(
+        &self,
+        _from: Uuid,
+        _to: Uuid,
+        _amount: i32,
+        _transaction_type: i32,
+        _text: &str,
     ) -> bool {
         true
     }
@@ -955,6 +974,29 @@ mod tests {
         let data = module.economy_data(0).expect("enabled");
         assert_eq!(data.info.price_upload, 7);
         assert_eq!(data.info.price_group_create, 3);
+    }
+
+    /// Q712: `MoveMoney` (868–871) answers true and moves nothing — the
+    /// buy-pass money path calls it with the `LandPassSale` type (5006,
+    /// `parcels::buy_pass::LAND_PASS_SALE`), and the balance stays where it
+    /// was, 0 (`GetBalance` 780–783). The stub keeps no ledger, so every
+    /// amount answers the same.
+    #[test]
+    fn move_money_answers_true_and_moves_nothing() {
+        let module = MoneyModule::default();
+        let from = Uuid::from_u128(0xAA);
+        let to = Uuid::from_u128(0xBB);
+        assert!(module.amount_covered());
+        assert!(module.move_money(
+            from,
+            to,
+            500,
+            crate::parcels::buy_pass::LAND_PASS_SALE,
+            "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass"
+        ));
+        assert_eq!(module.get_balance(), 0);
+        assert!(module.move_money(from, to, 0, 2, ""));
+        assert_eq!(module.get_balance(), 0);
     }
 
     /// Q615: the shipped field initial is the five −2s
