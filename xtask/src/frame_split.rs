@@ -3117,6 +3117,19 @@ struct BannerArea {
 /// banners holds nothing but the banner's own feature. The other nine runs hold
 /// members other features added without a banner, and splitting those is a
 /// later part's work against its own measurement.
+///
+/// The rows outlive the move. `compute_banner_split` refuses an already-split
+/// `frame.rs`, so on a tree that has the move they are a record and not a
+/// recipe, and the shipped-tree guard
+/// (`the_shipped_banner_rows_match_the_shipped_frame_in_both_states`) holds each
+/// child module to exactly the members its row names, in the row's order. Adding
+/// a member to one of the ten child modules, or a merge reordering two of them,
+/// therefore requires adding it to, or reordering, the row's `members`; the
+/// guard reddens on a child that has drifted from its row. That is the same
+/// exact reading that catches a row truncated to drop a member the child still
+/// holds -- the partial move the guard exists to refuse -- and the two cannot be
+/// told apart, a dropped member and an added one leaving the child holding more
+/// than the row names.
 const BANNER_AREAS: [BannerArea; 10] = [
     BannerArea {
         name: "scene_bot_nav",
