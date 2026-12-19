@@ -215,10 +215,18 @@ pub use strings::string_to_bytes_no_term;
 // own `strict_utf8_text` is the same rule on the say's side of the boundary.
 pub use strings::strict_utf8_text;
 
-pub(crate) use regex::{
-    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
-    os_regex_is_match, os_replace_string,
-};
+// The pin's `iwMatchString` (P4.F1.13, Q347) is public for the region frame's
+// scene handler, the reason Q546's two long-date renderings and Q537's notecard
+// parser are: Q558's three `iwSearch*` calls match every name the selection
+// holds against the script's pattern *inside* the frame, because the names are
+// the frame's (D39: the frame owns the scene state, D181: the frame answers
+// scene calls). A second copy of the culture comparison, the anchored-regex
+// wrap and the work bound would be a second behaviour to keep in step with
+// this one, and the two would answer a script differently. The three `os*`
+// bodies beside it stay crate-private: no scene handler reads them.
+pub use regex::{RegexCall, RegexListEntry, RegexOutcome, Shout, iw_match_string};
+
+pub(crate) use regex::{ROUTE, os_match_string, os_regex_is_match, os_replace_string};
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is. The two long-date and
@@ -234,6 +242,17 @@ pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
     ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
+
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
 };
 use std::collections::HashSet;
 

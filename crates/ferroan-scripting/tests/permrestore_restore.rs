@@ -51,10 +51,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DocumentError, EngineLayout, HostSay, RegionNote, RegionSink,
+    CHANGED_REGION_START, DocumentError, EngineLayout, HostSay, RanEvent, RegionNote, RegionSink,
     ScriptThread, StartRouting, assign_global_slots, plan_document, state_names, tokenize,
 };
 use sha2::{Digest, Sha256};
@@ -202,10 +202,14 @@ fn document_sections() -> (Vec<Section>, Vec<&'static str>) {
     )
 }
 
-/// The longest a test waits for a note the start has not handed over yet.
-/// Everything a start says reaches the sink before the call returns, so
-/// this only bounds the final empty read.
+/// The drain's per-note wait: a gap this long with the expected completions
+/// in hand ends the drain; without them the drain keeps waiting to the
+/// [`WAIT`] bound.
 const DRAIN: Duration = Duration::from_millis(250);
+
+/// The longest the converging drain waits for a start's expected completions
+/// across every drive.
+const WAIT: Duration = Duration::from_secs(30);
 
 /// The routing the recording's starts carry: the requested layout, Phlox
 /// the default with both engines loaded, as `variables_restore.rs`'s
@@ -229,19 +233,52 @@ fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
     (sink, rx)
 }
 
-/// Every note the start handed over: the says in order. The start call has
-/// returned, so everything the worker sent is already buffered; the read
-/// ends at the first empty one.
-fn start_says(notes: &Receiver<RegionNote>) -> Vec<HostSay> {
+/// Every note the start handed over across every drive: the says in order.
+/// One region-start drive is a budget of eight 2.5 ms wall-clock windows
+/// (`kRegionStartSlices` × `kRegionStartQuanta`, `executor.cpp` 11144 and
+/// 11154, the count from `ferroan_executor.h` 38), and a loaded host can
+/// end it before the start finishes — at the slice cap, or on the engine's
+/// punishment sleep on a window that overruns three times its quanta
+/// (`Script.cpp` `tryYield`, `executor.cpp` 11151-11152) — with the script
+/// thread's scheduler driving the rest without a further call
+/// (`schedule_held`, `thread.rs` 2410). The read therefore converges: it
+/// ends when every expected completion (`completed`) has arrived in the ran
+/// trace and a quiet window has passed with no further notes. A first
+/// drive's `ran_state_entry`/`ran_changed`/`finished` readouts are a
+/// host-speed contract neither the pin nor production guarantees — the
+/// pin's slice is a count of interpreter ticks per pass
+/// (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices` at 1406), so a slow
+/// machine spans more passes with the same observable output — which is why
+/// the drain, not those readouts, carries the completions; the same
+/// accommodation `url_bounds.rs`'s release test records. A fault or a kill
+/// fails the test, and a start whose completions never arrive fails at the
+/// [`WAIT`] bound.
+fn start_says(notes: &Receiver<RegionNote>, completed: &[RanEvent]) -> Vec<HostSay> {
     let mut says = Vec::new();
+    let mut ran: Vec<(RanEvent, bool)> = Vec::new();
+    let until = Instant::now() + WAIT;
     loop {
+        let done = completed.iter().all(|event| {
+            ran.iter()
+                .any(|(seen, completed_ok)| seen == event && *completed_ok)
+        });
         match notes.recv_timeout(DRAIN) {
             Ok(RegionNote::Says(more)) => says.extend(more),
-            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Ran(entries)) => ran.extend(entries.iter().copied()),
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
             Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
-            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break;
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if done {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the start never delivered its completions: {} says, ran {ran:?}",
+                    says.len()
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the sink closed before the start converged");
             }
         }
     }
@@ -506,18 +543,24 @@ fn the_restore_end_to_end_says_the_recording_lines() {
             section.name
         );
         // The readouts the recording's `state-entry none` answers: the
-        // import posts no state_entry, the region-start changed is owed and
-        // ran, and the start finished.
+        // import posts no state_entry, and the region-start changed is owed.
+        // Their running is not a first-drive readout here — the drive is a
+        // budget of eight 2.5 ms wall-clock windows a loaded host can end
+        // mid-start, with the scheduler driving the rest — so the drain
+        // below converges on the ran trace's completions instead, as the
+        // helper's doc and `url_bounds.rs` record; the held session's
+        // finished flag below is the start's finishing witness.
         assert!(!start.start.queued_state_entry, "{}", section.name);
         assert!(!start.start.ran_state_entry, "{}", section.name);
         assert!(start.start.queued_changed, "{}", section.name);
-        assert!(start.start.ran_changed, "{}", section.name);
-        assert!(start.start.finished, "{}", section.name);
         // The changed handler's two says: the recording's lines, on channel
         // 0 as the C# run's were, and nothing else — a restore that kept the
         // pending events would say "entry mask ..." first and carry a third
         // line.
-        let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+        let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::Changed])
+            .iter()
+            .map(say_pair)
+            .collect();
         let want: Vec<(i32, String)> = section
             .values("said")
             .iter()
@@ -588,13 +631,18 @@ fn the_denial_section_matches_the_fresh_run() {
             None,
         )
         .expect("the fresh start runs");
-    // The fresh start's sequence: state_entry runs, the arrival changed runs.
+    // The fresh start's queue: state_entry posted, the arrival changed
+    // posted. Their running converges in the drain below, not in the first
+    // drive's readouts — the drive is a budget of eight 2.5 ms windows a
+    // loaded host can end mid-start (`start_says`' doc carries the family),
+    // and the held session's finished flag below is the start's finishing
+    // witness.
     assert!(start.queued_state_entry);
-    assert!(start.ran_state_entry);
     assert!(start.queued_changed);
-    assert!(start.ran_changed);
-    assert!(start.finished);
-    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::StateEntry, RanEvent::Changed])
+        .iter()
+        .map(say_pair)
+        .collect();
     assert_eq!(
         says, want,
         "the fresh run must say the recording's four lines"
@@ -645,7 +693,7 @@ fn the_restored_granter_is_a_key_not_a_plain_string() {
         )
         .expect("the gate restore starts");
     assert!(start.failure.is_none());
-    let says: Vec<String> = start_says(&notes)
+    let says: Vec<String> = start_says(&notes, &[RanEvent::Changed])
         .iter()
         .map(|say| {
             assert_eq!(say.channel, 0, "the gate script says on channel 0");
@@ -700,9 +748,14 @@ fn the_take_controls_call_reads_the_restored_mask() {
         )
         .expect("the grant restore starts");
     assert!(grant.failure.is_none());
-    assert!(grant.start.queued_changed && grant.start.ran_changed);
-    assert!(grant.start.finished);
-    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    // The changed's running and the start's finishing are not first-drive
+    // readouts here; the drain below converges on the ran trace's Changed
+    // completion instead (`start_says`' doc).
+    assert!(grant.start.queued_changed);
+    let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::Changed])
+        .iter()
+        .map(say_pair)
+        .collect();
     assert_eq!(
         says,
         vec![(0, "after take".to_owned())],
@@ -728,18 +781,43 @@ fn the_take_controls_call_reads_the_restored_mask() {
         )
         .expect("the no-bit restore starts");
     assert!(denied.failure.is_none());
-    assert!(denied.start.queued_changed && denied.start.ran_changed);
-    assert!(denied.start.finished);
-    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    assert!(denied.start.queued_changed);
+    // The pin's refusal the recording carries, not a transcription of a
+    // cited C# line: the row's rule is that expected values are not copied
+    // out of the cited lines (TASKS.md P4.13d), and the denial section's one
+    // non-zero-channel `said` line is the pin's llTakeControls denial shout
+    // (the header above names it on DEBUG_CHANNEL), hex decoded the way the
+    // denial replay reads it. The probe drives the changed arrival the
+    // recording does not carry, but the refusal it must produce is the
+    // recording's, so the channel and the text are read from it.
+    let (_pin, _engine, _script, sections) = recording();
+    let denial = &sections[3];
+    assert_eq!(denial.name, "denial");
+    let refusals: Vec<(i32, String)> = denial
+        .values("said")
+        .into_iter()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let channel: i32 = parts.next()?.parse().ok()?;
+            let text = String::from_utf8(hex_bytes(parts.next()?)).ok()?;
+            if parts.next().is_some() || channel == 0 {
+                return None;
+            }
+            Some((channel, text))
+        })
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "the denial section carries other than one non-zero-channel refusal shout"
+    );
+    let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::Changed])
+        .iter()
+        .map(say_pair)
+        .collect();
     assert_eq!(
         says,
-        vec![
-            (
-                2147483647,
-                "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.".to_owned()
-            ),
-            (0, "after take".to_owned()),
-        ],
+        vec![refusals[0].clone(), (0, "after take".to_owned()),],
         "a mask without the bit must still refuse with the pin's text"
     );
 }
@@ -797,12 +875,16 @@ fn a_refused_document_falls_back_to_the_fresh_zeros() {
         start.failure
     );
     assert_eq!(start.current_state, 0);
-    // The fresh start's sequence and the zeros the fresh session holds: the
+    // The fresh start's queue and the zeros the fresh session holds: the
     // recording's denial lines, which is what a fresh run of this source
-    // says.
+    // says. state_entry's running converges in the drain below, with the
+    // arrival changed's, not in the first drive's readout (`start_says`'
+    // doc carries the family).
     assert!(start.start.queued_state_entry);
-    assert!(start.start.ran_state_entry);
-    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    let says: Vec<(i32, String)> = start_says(&notes, &[RanEvent::StateEntry, RanEvent::Changed])
+        .iter()
+        .map(say_pair)
+        .collect();
     assert_eq!(
         says, want,
         "the fallback's fresh start says the denial section's lines"
