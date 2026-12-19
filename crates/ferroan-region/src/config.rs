@@ -428,7 +428,11 @@ pub struct RegionConfig {
     /// the key, leaves the module on — the default **is** the compared name;
     /// another module's name turns it off while its own `MaxDistance` still
     /// reads, and `RegionLoaded` 89–98 then never registers the module, so
-    /// the frame's sound doors answer the pin's null-module case. The shipped
+    /// the module's own doors in the frame answer the pin's null-module case
+    /// while the gain change — the pin's one exception, `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calling the part's `AdjustSoundGain` with no
+    /// module check — rides past a closed gate (docs/found/Q613.md F7). The
+    /// shipped
     /// file sets the matching name (`RegionServerDefaults.ini` 2957–2962):
     /// the module name and the 100 m default match, the row's own words.
     /// The pin's answers for every shape, including the `Module` key's trim
@@ -2164,8 +2168,11 @@ const SOUNDS_MODULE_NAME: &str = "OpenSim.Region.CoreModules.dll:SoundModule";
 /// section **and** an absent key both leave the module on — the key's default
 /// is the compared name — and another module's name turns it off while its
 /// own `MaxDistance` still reads. [`RegionConfig::sound_enabled`] carries the
-/// answer and the frame's sound doors gate on it, as `RegionLoaded` 89–98's
-/// unregistered module does.
+/// answer and the module's own doors in the frame gate on it, as
+/// `RegionLoaded` 89–98's unregistered module does; the gain change is the
+/// pin's one exception and carries no gate — `llAdjustSoundVolume`
+/// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+/// module check (docs/found/Q613.md F7).
 ///
 /// The trim is the measured one and is **not** the float reader's: the
 /// comparison has no parser behind it, so the trailing set is Unicode

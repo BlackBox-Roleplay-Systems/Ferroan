@@ -3576,10 +3576,13 @@ impl TerrainFrame {
     /// calls this at startup. Until then a triggered sound uses
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`], a handle of 0, and the
     /// enabled side. `enabled` is the comparison `Initialise` 75–78 makes:
-    /// false leaves every sound door answering the pin's null-module case
-    /// (`RegionLoaded` 89–98), while `MaxDistance` still installs — the pin
-    /// reads both keys before the gate runs, and the fixture's `other_module`
-    /// shape records the pair (docs/found/Q610.md F2). (Q613)
+    /// false leaves the module's own doors answering the pin's null-module
+    /// case (`RegionLoaded` 89–98), while `MaxDistance` still installs — the
+    /// pin reads both keys before the gate runs, and the fixture's
+    /// `other_module` shape records the pair (docs/found/Q610.md F2). The
+    /// gain change is the pin's one exception and rides past a closed gate:
+    /// `llAdjustSoundVolume` (`LSL_Api.cs` 7379–7383) calls the part's
+    /// `AdjustSoundGain` with no module check (docs/found/Q613.md F7). (Q613)
     pub fn set_sound(
         &self,
         max_distance: f32,

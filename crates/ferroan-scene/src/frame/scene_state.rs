@@ -612,10 +612,13 @@ pub(super) struct Scene {
     /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
     /// name plus the type name). A module whose name does not match never
     /// registers — `RegionLoaded` 89–98 returns before the interface
-    /// registration and the `OnNewClient` subscription — so every sound door
-    /// here answers the pin's null-module case and does nothing. True until
-    /// the region installs the ini's answer, the shipped file's name matching
-    /// (`RegionServerDefaults.ini` 2957–2962). (Q613)
+    /// registration and the `OnNewClient` subscription — so the module's own
+    /// doors here answer the pin's null-module case and do nothing; the gain
+    /// change is the pin's one exception — `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+    /// module check — and rides past a closed gate (docs/found/Q613.md F7).
+    /// True until the region installs the ini's answer, the shipped file's
+    /// name matching (`RegionServerDefaults.ini` 2957–2962). (Q613)
     pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
