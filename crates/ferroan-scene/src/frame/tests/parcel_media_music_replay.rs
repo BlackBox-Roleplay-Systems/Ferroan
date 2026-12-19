@@ -34,6 +34,16 @@
 //! the entry the production region start runs — the binding, the shim, the
 //! frame and the stored parcel — and that is the end-to-end wiring check.
 //!
+//! A third and fourth drive covers the one call those two cannot reach: every
+//! case of the command script ends in the walk's own `ScriptSleep(2000)`
+//! (11059), so `llParcelMediaCommandList`'s `args=l` trampoline is otherwise
+//! never run by an engine. `the_command_walks_list_reaches_the_body_through_the_region_start`
+//! runs two of the recording's own cases — `cmd-stop`, the smallest list that
+//! sends, and `cmd-walk`, the thirteen-element one that sends both packets — cut
+//! out of the recorded script's bytes and tied to the pin by each `case` line's
+//! hash, one region start each, and compares the packets every seated viewer
+//! received against the recording's `sent` lines.
+//!
 //! The recording carries no parcel-less section, so the four bodies' nil-land
 //! branches are read off the C# instead: `PhloxEngine.ParcelAllowsScripts`
 //! (`PhloxEngine.cs` 1487-1494) answers false for no parcel, the engine never
@@ -1945,5 +1955,250 @@ fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
         again.is_empty(),
         "an out-of-range command element sent {:?}, and the pin's `default` arm sets no `commandToSend`",
         again
+    );
+}
+
+// ── The command walk through the engine ──────────────────────────────────────
+
+/// One recorded case of the command script, cut out of the recording's own
+/// bytes and wrapped in the one-case program `ParcelMediaMusic.cs`'s
+/// `CaseScript` builds around a case.
+///
+/// The recorded script is the whole battery inside one `state_entry`, and every
+/// case ends in the pin's `ScriptSleep(2000)` (11059), so a region start of it
+/// parks at its first case and the walk never runs. A single case's statements
+/// are the bytes the pin hashed onto its own `case` line, so a drive over them
+/// is a drive over the recording's own call and not over a script written for
+/// this test — and the hash assertion below is what says so.
+fn pmm_case_program(recording: &PmmRecording, section: &PmmSection, name: &str) -> String {
+    let source = recording.source(section);
+    let lines: Vec<&str> = source.lines().collect();
+    let opener = lines
+        .iter()
+        .position(|line| *line == "    {")
+        .expect("the recorded command script has no state_entry body");
+    let marker = format!("llSay(0, \"{name} \"");
+    let say = lines
+        .iter()
+        .position(|line| line.contains(&marker))
+        .unwrap_or_else(|| panic!("the recorded command script holds no {name} case"));
+    // A case's statements run from the line after the case before it to its own
+    // say line, and the first case starts at the body's opener.
+    let first = lines[opener + 1..say]
+        .iter()
+        .rposition(|line| line.contains("llSay(0, \""))
+        .map_or(opener + 1, |index| opener + 2 + index);
+    let statements = lines[first..=say].join("\n");
+    let case = section
+        .cases
+        .iter()
+        .find(|case| case.name == name)
+        .unwrap_or_else(|| panic!("the {} section records no {name} case", section.name));
+    assert_eq!(
+        pmm_sha256(statements.as_bytes()),
+        case.hash,
+        "the {name} case cut out of the recording's script is not the bytes the pin hashed"
+    );
+    format!("default\n{{\n    state_entry()\n    {{\n{statements}\n    }}\n}}\n")
+}
+
+/// One recorded case through the production region start — the entry the
+/// region's own start runs and the bridge's part owner serves (D39) — asserting
+/// the park, and answering how many says the drive made before it.
+///
+/// Both cases this drives end in the walk's `ScriptSleep(2000)` (11059), and
+/// the case's own `llSay` is the statement after it, so a drive that parks
+/// inside the call has said nothing: a non-zero count would mean the park is
+/// somewhere other than the pin's sleep.
+fn pmm_case_drive(frame: &TerrainFrame, source: &str) -> usize {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(PMM_ITEM),
+        part_id: Uuid::from_u128(PMM_PART),
+        asset_id: Uuid::nil(),
+    };
+    let sink: RegionSink = Box::new(|_note| {});
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the start answered");
+    let RegionScriptOutcome::Started {
+        says,
+        finished,
+        sleep,
+        ..
+    } = outcome
+    else {
+        panic!("the recorded case did not start");
+    };
+    assert!(
+        !finished,
+        "the drive ran past the pin's 2 s sleep, so this is not the park"
+    );
+    assert!(
+        (2.0f32 - 1e-6..2.0f32 + 1e-6).contains(&sleep),
+        "the engine holds the script {sleep} s, not the pin's 2 s"
+    );
+    says.len()
+}
+
+/// The agent a recording send line stamps.
+fn pmm_sent_agent(line: &str) -> String {
+    line.split(' ').nth(2).unwrap_or_default().to_owned()
+}
+
+/// One of the recording's send lines with its agent replaced, so the expected
+/// packets can be built for any receiver the section seats and not only for the
+/// one the recording happened to stamp.
+fn pmm_sent_for(line: &str, agent: &str) -> String {
+    let mut words = line.split(' ');
+    let name = words.next().unwrap_or_default();
+    let kind = words.next().unwrap_or_default();
+    let stamped = words.next().unwrap_or_default();
+    assert_eq!(name, "sent", "a send line is not one: {line}");
+    assert!(
+        kind == "update" || kind == "command",
+        "a send line is neither an update nor a command: {line}"
+    );
+    assert!(
+        parse_uuid(stamped).to_string() == stamped,
+        "a send line's agent is not a uuid: {stamped}"
+    );
+    format!(
+        "sent {kind} {agent} {}",
+        words.collect::<Vec<_>>().join(" ")
+    )
+}
+
+/// `llParcelMediaCommandList`'s own binding, reached through the production
+/// region start — the only path its `args=l` trampoline has.
+///
+/// Every other test in this file drives the frame's scene-call channel with a
+/// `SceneCall` built by hand, so none of them runs the binding: a trampoline
+/// that read the wrong stack slot, or handed the handler an empty list, would
+/// leave all of them green while the LSL call the recording made never reached
+/// the body at all. `llParcelMediaQuery`'s trampoline does not have that gap —
+/// the `other-owner` battery's ten `query-*` cases run through the engine above
+/// — but a region start of the recorded command script parks at its first case,
+/// `cmd-empty`, whose empty list sends nothing, so the walk is never reached
+/// that way either.
+///
+/// So this drives two of the recording's own cases, one region start each, cut
+/// out of the recorded script and tied to the pin by each `case` line's hash.
+/// Both park on the pin's two seconds and both say nothing. `cmd-stop` is the
+/// smallest list that sends: the Pause/Stop/Unload arm sets `commandToSend` and
+/// no `update` (10946-10949), so the section's leading sends are its and they
+/// are one `ParcelMediaCommandMessage` per receiver stamped on the part's band
+/// and none to the agent on the other. `cmd-walk` is the thirteen-element list
+/// that writes every argument arm and sends both packets the binding produces —
+/// the update off the land it just wrote (11049-11051) and then the command the
+/// last of Loop/Play/Pause/Stop/Unload in the list set (11057) — and both of
+/// its recording lines are the only ones in the section that carry them, which
+/// the test asserts rather than assumes.
+///
+/// A binding that mis-indexed the list, a handler that dropped either send, and
+/// a shim that answered without calling the body all redden this.
+#[test]
+fn the_command_walks_list_reaches_the_body_through_the_region_start() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-commands");
+    let (on_the_band, _on_the_other) = pmm_part_receivers(section);
+    assert!(
+        !on_the_band.is_empty(),
+        "the {} section seats no agent on the part's band, so a drive through it could send nothing and still pass",
+        section.name
+    );
+
+    // `cmd-stop`: the section's leading sends are this case's, because the case
+    // before it carries an empty list and so sets neither `commandToSend` nor
+    // `update`.
+    let leading = &section.sent[..on_the_band.len()];
+    assert!(
+        leading
+            .iter()
+            .all(|line| line.starts_with("sent command ") && line.ends_with(" Stop 0 0")),
+        "the {} section's first {} sends are not `cmd-stop`'s: {leading:?}",
+        section.name,
+        on_the_band.len()
+    );
+    let stop = pmm_case_program(&recording, section, "cmd-stop");
+    let (frame, viewers) = pmm_frame(section);
+    assert_eq!(
+        pmm_case_drive(&frame, &stop),
+        0,
+        "the `cmd-stop` drive said before the call parked, so the park is not the pin's sleep"
+    );
+    let mut stopped = 0;
+    for viewer in &viewers {
+        let agent = viewer.agent.to_string();
+        let want: Vec<String> = leading
+            .iter()
+            .filter(|line| pmm_sent_agent(line) == agent)
+            .map(|line| pmm_sent_for(line, &agent))
+            .collect();
+        let got = pmm_sent_lines(viewer.agent, &viewer.feed);
+        assert_eq!(
+            got, want,
+            "the `cmd-stop` drive sent the wrong packets to {agent}: the pin's Stop arm sets no `update`, so an update line here is a write the arm does not make"
+        );
+        stopped += got.len();
+    }
+    assert!(
+        stopped >= on_the_band.len(),
+        "the `cmd-stop` drive sent {stopped} packets to {} receiver(s) on the part's band",
+        on_the_band.len()
+    );
+    drop(frame);
+    drop(viewers);
+
+    // `cmd-walk`: the whole walk in one list, and the only two sends in the
+    // section that carry what it wrote.
+    let update = section.sent[section.sent.len() - 2].clone();
+    let command = section.sent[section.sent.len() - 1].clone();
+    assert!(
+        update.starts_with("sent update ") && command.starts_with("sent command "),
+        "the {} section's last two sends are {:?} and {:?}, not an update and a command",
+        section.name,
+        update,
+        command
+    );
+    for line in [&update, &command] {
+        assert_eq!(
+            section.sent.iter().filter(|other| *other == line).count(),
+            1,
+            "the {} section carries {:?} {} times, so the compare below could pass on a line the walk did not produce",
+            section.name,
+            line,
+            section.sent.iter().filter(|other| *other == line).count()
+        );
+    }
+    let walk = pmm_case_program(&recording, section, "cmd-walk");
+    let (frame, viewers) = pmm_frame(section);
+    assert_eq!(
+        pmm_case_drive(&frame, &walk),
+        0,
+        "the `cmd-walk` drive said before the call parked, so the park is not the pin's sleep"
+    );
+    let mut walked = 0;
+    for viewer in &viewers {
+        let agent = viewer.agent.to_string();
+        let want = if on_the_band.contains(&agent) {
+            vec![
+                pmm_sent_for(&update, &agent),
+                pmm_sent_for(&command, &agent),
+            ]
+        } else {
+            Vec::new()
+        };
+        let got = pmm_sent_lines(viewer.agent, &viewer.feed);
+        assert_eq!(
+            got, want,
+            "the `cmd-walk` drive sent the wrong packets to {agent}: the pin writes the land, sends the update off it (11049-11051) and then the command the list's last Loop/Play/Pause/Stop/Unload element set (11057)"
+        );
+        walked += got.len();
+    }
+    assert!(
+        walked >= 2 * on_the_band.len(),
+        "the `cmd-walk` drive sent {walked} packets, and one receiver on the part's band owes two"
     );
 }
