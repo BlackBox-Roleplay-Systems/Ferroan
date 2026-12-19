@@ -2464,14 +2464,16 @@ static class Program
     #region Q36d OSD numbers
 
     /// <summary>
-    /// The connector's number reads (Q36d): the shipped OSD package's
+    /// The connector's answer reads (Q36d): the shipped OSD package's
     /// <c>AsString</c> over the exponent-range table's reals and over the
-    /// JSON reader's number members, and the package's <c>AsReal</c> beside
-    /// the version branch's own <c>float.Parse</c> under
+    /// JSON reader's number members, the package's <c>AsReal</c> beside the
+    /// version branch's own <c>float.Parse</c> under
     /// <c>Culture.FormatProvider</c> (SimulationServiceConnector.cs
-    /// 364-381, the parse at 377-378) over every parse-table text. The two
-    /// table tests in <c>crates/ferroan-services/src/login/launch.rs</c>
-    /// read their expected values from this recording and nowhere else, so
+    /// 364-381, the parse at 377-378) over every parse-table text, and the
+    /// package's three member reads over the JSON member forms the
+    /// launch's answers carry. The table tests in
+    /// <c>crates/ferroan-services/src/login/launch.rs</c> read their
+    /// expected values from this recording and nowhere else, so
     /// the spellings and grammars regenerate at the pin with
     /// <c>cargo xtask login generate</c> and <c>verify</c> re-derives them
     /// byte for byte.
@@ -2525,7 +2527,7 @@ static class Program
             json.WriteStartObject();
             json.WriteString("revision", revision);
             json.WriteString("note",
-                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The `float_to_string` section measures the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain — the uri branch's decimal texts, the stored rows' bits, the band boundaries and the specials. The table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.");
+                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The `float_to_string` section measures the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain — the uri branch's decimal texts, the stored rows' bits, the band boundaries and the specials. The `member_reads` section measures the package's AsBoolean, AsString and AsReal over the JSON member forms the launch's answers carry — the two success reads, the carried_riders capability and the version members — so the coercion grammar the launch's read helpers rest on is the recording's on the wire's own forms, the one-member containers' content arm included.");
             json.WriteStartArray("real_string");
             foreach (var value in reals)
             {
@@ -2644,6 +2646,55 @@ static class Program
                 json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
                 json.WriteString("spelling", value.ToString());
                 json.WriteString("vector", new Vector3(value, 0f, 0f).ToString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The member-reads table: the JSON member forms the launch's
+            // answers carry — the two success reads (133/138/146/153 and
+            // 342/360), the carried_riders capability (EntityTransferContext
+            // .cs 64-70's ReadAnswer, called at 349 and 355) and the version
+            // members (364-381) — through the package's own three reads. Each
+            // row records the form, the type the package's parser answers for
+            // it, and AsBoolean, AsString and AsReal on that member, so the
+            // launch's read helpers rest on a measured grammar over the
+            // wire's own forms rather than a reading of the package. The
+            // forms cover every JSON value: the booleans; the integers and
+            // reals with the zeros and the negative zero the coerce rows
+            // discriminate; the strings — the three rejects the override
+            // names (the empty, "0" and "false" under ignore-case), the
+            // casing row and the untrimmed trailing-space accept; the null
+            // the lenient indexer answers Unknown on; and the empty and
+            // one-member containers, whose content the package answers true
+            // on.
+            string[] members =
+            {
+                "true", "false",
+                "0", "1", "-3", "2.5", "0.0", "-0.0",
+                "\"\"", "\"0\"", "\"false\"", "\"FALSE\"",
+                "\"yes\"", "\"true\"", "\"False \"",
+                "null",
+                "{}", "{\"a\":1}", "[]", "[\"x\"]",
+            };
+            json.WriteStartArray("member_reads");
+            foreach (var text in members)
+            {
+                var member = ((OSDMap)OSDParser.Deserialize("{\"m\": " + text + "}"))["m"];
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("type", member.Type.ToString());
+                json.WriteBoolean("bool", member.AsBoolean());
+                json.WriteString("string", member.AsString());
+                try
+                {
+                    json.WriteString(
+                        "real",
+                        member.AsReal().ToString("R", CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("real_exception", e.GetType().Name);
+                }
                 json.WriteEndObject();
             }
             json.WriteEndArray();

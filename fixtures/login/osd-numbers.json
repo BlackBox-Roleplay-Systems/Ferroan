@@ -1,6 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The \u0060float_to_string\u0060 section measures the raw \u0060float.ToString()\u0060 and the \u0060Vector3.ToString()\u0060 compound the launch\u0027s two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain \u2014 the uri branch\u0027s decimal texts, the stored rows\u0027 bits, the band boundaries and the specials. The table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.",
+  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The \u0060float_to_string\u0060 section measures the raw \u0060float.ToString()\u0060 and the \u0060Vector3.ToString()\u0060 compound the launch\u0027s two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain \u2014 the uri branch\u0027s decimal texts, the stored rows\u0027 bits, the band boundaries and the specials. The \u0060member_reads\u0060 section measures the package\u0027s AsBoolean, AsString and AsReal over the JSON member forms the launch\u0027s answers carry \u2014 the two success reads, the carried_riders capability and the version members \u2014 so the coercion grammar the launch\u0027s read helpers rest on is the recording\u0027s on the wire\u0027s own forms, the one-member containers\u0027 content arm included.",
   "real_string": [
     {
       "value": "0",
@@ -673,6 +673,148 @@
       "value": "123450000",
       "spelling": "123450000",
       "vector": "\u003C123450000, 0, 0\u003E"
+    }
+  ],
+  "member_reads": [
+    {
+      "text": "true",
+      "type": "Boolean",
+      "bool": true,
+      "string": "1",
+      "real": "1"
+    },
+    {
+      "text": "false",
+      "type": "Boolean",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "0",
+      "type": "Integer",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "1",
+      "type": "Integer",
+      "bool": true,
+      "string": "1",
+      "real": "1"
+    },
+    {
+      "text": "-3",
+      "type": "Integer",
+      "bool": true,
+      "string": "-3",
+      "real": "-3"
+    },
+    {
+      "text": "2.5",
+      "type": "Real",
+      "bool": true,
+      "string": "2.5",
+      "real": "2.5"
+    },
+    {
+      "text": "0.0",
+      "type": "Real",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "-0.0",
+      "type": "Real",
+      "bool": false,
+      "string": "-0",
+      "real": "-0"
+    },
+    {
+      "text": "\u0022\u0022",
+      "type": "Unknown",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "\u00220\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "\u0022false\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "false",
+      "real": "0"
+    },
+    {
+      "text": "\u0022FALSE\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "FALSE",
+      "real": "0"
+    },
+    {
+      "text": "\u0022yes\u0022",
+      "type": "String",
+      "bool": true,
+      "string": "yes",
+      "real": "0"
+    },
+    {
+      "text": "\u0022true\u0022",
+      "type": "String",
+      "bool": true,
+      "string": "true",
+      "real": "0"
+    },
+    {
+      "text": "\u0022False \u0022",
+      "type": "String",
+      "bool": true,
+      "string": "False ",
+      "real": "0"
+    },
+    {
+      "text": "null",
+      "type": "Unknown",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "{}",
+      "type": "Map",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "{\u0022a\u0022:1}",
+      "type": "Map",
+      "bool": true,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "[]",
+      "type": "Array",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "[\u0022x\u0022]",
+      "type": "Array",
+      "bool": true,
+      "string": "",
+      "real": "0"
     }
   ]
 }

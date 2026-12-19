@@ -96,7 +96,12 @@
 //! lenient reads as any answer: the question's failure test answers the
 //! error map's `Message` at 403 and the create retries and reaches the
 //! `Message` read at 165, whose runtime transport text [D74]'s fixed text
-//! stands in for.
+//! stands in for. The coercion grammar the reads answer on is recorded
+//! beside them: `fixtures/login/osd-numbers.json`'s `member_reads` rows
+//! measure the package's `AsBoolean`, `AsString` and `AsReal` over the
+//! JSON member forms the launch's answers carry — the content arm the
+//! one-member containers answer true on included — and the table tests
+//! below read every arm from the recording.
 //!
 //! [D74]: ../../../../docs/DECISIONS.md
 //!
@@ -1862,15 +1867,33 @@ fn features_of(value: Option<&Value>) -> Vec<Uuid> {
 }
 
 /// `OSD.AsBoolean` over one answer member: the JSON boolean, and the
-/// permissive forms the region's own parser answers alike on — a non-zero
-/// number and a text that is not empty, `0` or `false`.
+/// coercion grammar the package's own overrides answer on — a number
+/// non-zero and not NaN, a text that is not empty, `0` or `false`
+/// (ignore-case, untrimmed), and a container with content; the `Unknown`
+/// a null member parses to answers false. The grammar is the recording's,
+/// not a reading: `fixtures/login/osd-numbers.json`'s `member_reads` rows
+/// measure the package's three reads over the JSON member forms the
+/// launch's answers carry, and
+/// [`the_member_reads_are_the_probed_ones_on_every_wire_form`] reads every
+/// arm from them. The number arm's NaN guard mirrors the recorded
+/// `Real:NaN` rule (StructuredData.cs 102-104's `!Double.IsNaN(d) &&
+/// d != 0`, the same form the region's port carries); serde_json's number
+/// cannot hold NaN, so no wire form reaches it.
 fn osd_bool(value: &Value) -> bool {
     match value {
         Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|number| !number.is_nan() && number != 0.0),
         Value::String(text) => {
             !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false")
         }
+        // The content arm: the package answers a one-member map or array
+        // true and an empty one false, which is what tells the containers
+        // apart from the `Unknown`'s flat false.
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        // The null the indexer's leniency answers `Unknown` on.
         _ => false,
     }
 }
@@ -1880,7 +1903,8 @@ fn osd_bool(value: &Value) -> bool {
 /// spelling in the form the probe of the pin's OSD package settled
 /// ([`dotnet_real_string`]), an integral float the integer text (`0.0`
 /// answers `0`, `-0.0` the signed `-0`); and the empty text for every other
-/// form — the `Unknown` OSD, arrays and maps included.
+/// form — the `Unknown` OSD, arrays and maps included. The `member_reads`
+/// rows carry the boolean and container forms, measured on the wire's own.
 fn osd_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -2080,7 +2104,9 @@ fn dot_if_bare(text: &str) -> String {
 /// `0`; a string member the number its text parses to under the package's
 /// probed rules ([`dotnet_number_parse`]) and `0` for everything the parse
 /// refuses — the parse answers `0` rather than throwing; and `0` for every
-/// other form, the `Unknown` OSD, arrays and maps included. The `Infinity`
+/// other form, the `Unknown` OSD, arrays and maps included. The
+/// `member_reads` rows carry the boolean and container forms, measured on
+/// the wire's own. The `Infinity`
 /// words are no exception: the package's parse matches them against the
 /// *current* culture's positive-infinity symbol, which is `∞` under the
 /// fixed en-US culture the pin's handler installs (`BaseHttpServer.cs` 620)
@@ -2693,6 +2719,58 @@ mod tests {
                 vector,
                 "the compound for {text}"
             );
+        }
+    }
+
+    /// The read helpers' grammar on the wire's own member forms, against
+    /// the recording's rows: every JSON form the launch's answers carry —
+    /// the two `success` reads (133/138/146/153, 342/360), the
+    /// `carried_riders` capability (`EntityTransferContext.cs` 64-70's
+    /// `ReadAnswer`, called at 349 and 355) and the version members
+    /// (364-381) — through [`osd_bool`], [`osd_string`] and [`osd_real`],
+    /// each expected value the shipped package's own answer for the member
+    /// its parser produces on the form. The content arm is what the rows
+    /// tell apart: a one-member map or array answers `true` where the
+    /// `Unknown` and the empty containers answer false, so a port refusing
+    /// every container goes red on `{"a":1}` and `["x"]`. The wire's empty
+    /// string parses to the package's `Unknown`, and the port's empty-text
+    /// arm answers the same three values, so the form difference is not
+    /// observable through the reads.
+    #[test]
+    fn the_member_reads_are_the_probed_ones_on_every_wire_form() {
+        let recording = osd_numbers();
+        let rows = recording["member_reads"]
+            .as_array()
+            .expect("the member-read rows");
+        assert_eq!(rows.len(), 20, "the recording's own row count");
+        for row in rows {
+            let text = row["text"].as_str().expect("the row's text");
+            let parsed = serde_json::from_str::<Value>(&format!("{{\"m\": {text}}}"))
+                .expect("the member form");
+            let member = parsed.get("m").expect("the member");
+            let want_bool = row["bool"].as_bool().expect("the row's AsBoolean");
+            assert_eq!(osd_bool(member), want_bool, "the bool read of {text}");
+            let want_string = row["string"].as_str().expect("the row's AsString");
+            assert_eq!(osd_string(member), want_string, "the string read of {text}");
+            match row.get("real_exception") {
+                // The package's AsReal throwing is the connector's catch's
+                // business, not a value the reads answer; no recorded row
+                // throws, and the arm fails loudly if a regeneration ever
+                // produces one.
+                Some(exception) => panic!(
+                    "[{text}]: the package's AsReal throws ({exception}) where the port answers a value"
+                ),
+                None => {
+                    let want = recorded(row["real"].as_str().expect("the row's AsReal"));
+                    // The connector casts the answer to the float it stores,
+                    // so the comparison runs at the width the cast carries.
+                    let got = osd_real(Some(member));
+                    assert!(
+                        agrees(got as f64, want as f32 as f64),
+                        "[{text}]: osd_real answered {got} where the package's AsReal answered {want}"
+                    );
+                }
+            }
         }
     }
 }
