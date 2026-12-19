@@ -207,8 +207,10 @@ pub fn handler_error(response: &mut JsonRpcResponse, method: &str, message: &str
 
 /// The method names the connector registers: P1.11e's
 /// `JsonRpcProfileHandlers::into_registry` fills it with the eighteen names, and
-/// a section that is not enabled leaves it empty.
-#[derive(Default)]
+/// a section that is not enabled leaves it empty. The handlers are `Arc`s, so
+/// the registry is `Clone`: the process's pool table holds a clone of the
+/// connector to keep its pool alive while the router serves (Q34f).
+#[derive(Clone, Default)]
 pub struct JsonRpcRegistry {
     handlers: HashMap<String, JsonRpcHandler>,
 }

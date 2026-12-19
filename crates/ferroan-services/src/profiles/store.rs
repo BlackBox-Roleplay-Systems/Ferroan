@@ -235,6 +235,13 @@ impl ProfilesStore {
         self.pool.closer()
     }
 
+    /// Connections in the pool, then how many of those are idle, for the
+    /// process's diagnostic dump — the read the sibling stores' occupancy
+    /// methods carry.
+    pub fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
         self.pool.sqlite().ok_or_else(|| StoreError::Backend)
     }
