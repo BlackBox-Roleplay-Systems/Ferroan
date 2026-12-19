@@ -2945,13 +2945,12 @@ mod tests {
     /// reason the way the pin's exhausted loop does, and reports the stop.
     #[tokio::test]
     async fn the_attempt_bound_stops_the_fallback_walk_and_reports() {
-        let many: Vec<RegionRow> = (0..12)
-            .map(|index| {
-                region(
-                    Uuid::from_bytes([u8::try_from(index).unwrap_or_default() + 60; 16]),
-                    "Fallback Region",
-                )
-            })
+        let ids: Vec<Uuid> = (0..12)
+            .map(|index| Uuid::from_bytes([u8::try_from(index).unwrap_or_default() + 60; 16]))
+            .collect();
+        let many: Vec<RegionRow> = ids
+            .iter()
+            .map(|id| region(*id, "Fallback Region"))
             .collect();
         let stores = mock(|m| m.fallbacks = Ok(Some(many)));
         let launch = launch_recorder();
@@ -2978,14 +2977,32 @@ mod tests {
         );
         // Eight attempts: one question and one compressed create each. The
         // member map answers, so the bare-`false` retry never runs, and the
-        // walk stopped with four of the twelve regions untried.
-        assert_eq!(
-            launch.sends_of(launch::LaunchMethod::QueryAccess).len(),
-            launch::LAUNCH_ATTEMPTS
-        );
+        // walk stopped with five of the twelve regions untried: the primary
+        // attempt went to the decision's destination, which the list does not
+        // hold, and the seven relaunches walked the list's head.
+        let questions = launch.sends_of(launch::LaunchMethod::QueryAccess);
+        assert_eq!(questions.len(), launch::LAUNCH_ATTEMPTS);
         assert_eq!(
             launch.sends_of(launch::LaunchMethod::Post).len(),
             launch::LAUNCH_ATTEMPTS
+        );
+        // The arithmetic pinned rather than told: the questions' URLs carry
+        // each region the walk asked, and the rows asked are the list's head
+        // in order — the seven relaunches — so the five the comment names are
+        // the rows no question reached.
+        let walked: Vec<Uuid> = ids
+            .iter()
+            .filter(|id| {
+                questions
+                    .iter()
+                    .any(|send| send.url.contains(&id.to_string()))
+            })
+            .copied()
+            .collect();
+        assert_eq!(
+            walked,
+            ids[..launch::LAUNCH_ATTEMPTS - 1].to_vec(),
+            "the relaunches walk the list's head and the bound stops them"
         );
         let after = refuse_count(
             &ferroan_diag::metrics(),
