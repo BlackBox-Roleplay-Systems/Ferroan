@@ -111,7 +111,7 @@ use crate::draw::{Decoded, ImageError, URL_BYTES, decode};
 /// No Ferroan code reads it yet, and that is the wiring this row leaves rather
 /// than an oversight: the cap handler that dispatches on the content type is
 /// P4.G16.4 (Q525), and the scene's URL arm names the string in a comment
-/// beside it (`crates/ferroan-scene/src/frame.rs` 27832). It is declared here
+/// beside it (`crates/ferroan-scene/src/frame.rs` 26717). It is declared here
 /// because the pin declares it and this module is the port of the pin's module,
 /// not because a caller inside this crate is waiting on it.
 pub const CONTENT_TYPE: &str = "image";

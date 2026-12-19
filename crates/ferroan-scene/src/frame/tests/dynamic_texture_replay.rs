@@ -540,7 +540,7 @@ fn the_chat_arm_writes_the_pins_error_chat_and_caches_nothing() {
 /// the limit family keys on the limit id (`ferroan_diag::hit`), so the
 /// URL-bound refusals beside this file raise a different slot and neither
 /// consumes nor is consumed by this one; and the crate's other `log_boundary`
-/// is on `bot::SAVE_ROUTE` (`frame.rs` 25609). No sibling in this binary emits
+/// is on `bot::SAVE_ROUTE` (`frame.rs` 24494). No sibling in this binary emits
 /// under this key, so the route's first line of the process is always due, and
 /// the needle carries this call's random updater id, so no other line can
 /// satisfy the count. Without the `log_boundary` call in the arm the count
