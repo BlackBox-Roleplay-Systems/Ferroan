@@ -75,10 +75,10 @@ pub const MAX_ESTATE_MANAGERS: usize = 20;
 /// the estate ban list cap (Q618). The worker refuses the add past it with
 /// `Estate Ban list is full` (`EstateManagementModule.cs` 1074-1081), and
 /// `EstateSettings.AddBan` (`EstateSettings.cs` 435-441) refuses it again.
-/// The refusal reports under `estate.max-bans`
-/// ([LIMITS.md](../../../docs/limits/estate.max-bans.md)), the observed value
-/// the count the list would have reached; the manager cap Q617 recorded its
-/// exemption for stays unreported (docs/found/Q617.md), and the ban cap's
+/// The refusal reports under
+/// [`estate.max-bans`](../../../docs/limits/estate.max-bans.md), the observed
+/// value the count the list would have reached; the manager cap Q617 recorded
+/// its exemption for stays unreported (docs/found/Q617.md), and the ban cap's
 /// adjudication is [docs/found/Q618.md](../../../docs/found/Q618.md)'s entry
 /// of 19 December.
 pub const ESTATE_BAN_LIMIT: usize = 500;
