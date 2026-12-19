@@ -2772,11 +2772,27 @@ mod tests {
     /// `UpdateExperience` (150) and `GetMetadata` (151) are the two names
     /// registered as `base("POST", path)` — 965 and 1035 — so the method rule is
     /// the other way round: POST is the handler and every other method is the
-    /// miss. With the connector off the POST answers the miss the connector takes
-    /// as well, which is deviation 1 in [docs/found/Q643.md] and not this row's
-    /// subject; what this row pins is that a method that is not POST never reaches
-    /// the handler, and that the two `RegisterSimpleHandler` names are absent from
-    /// it because the listener routes every method to them.
+    /// miss. The pin's routing is method-keyed — `GetHandlerKey(request.HttpMethod,
+    /// path)` at `BaseHttpServer.cs` 721 looks the handler up under the request's
+    /// own method — so a non-POST request misses there whatever the connector
+    /// holds, and the miss is the 404 no handler wrote.
+    ///
+    /// The off-connector half carries deviation 1 in [docs/found/Q643.md]: the
+    /// gate answers the miss before any body, so that half alone cannot tell the
+    /// method rule from the gate — both answer the identical miss. The
+    /// open-connector half is what proves the rule. The gate is passed there, and
+    /// a non-POST request that reached the handler would answer the 500 an empty
+    /// body's parse throw gives (`ReadFully` 974 and 1043, the throw at 978 and
+    /// 1045, `BaseHttpServer.HandleRequest`'s catch 870–880), so deleting the
+    /// method guard in `handle` turns every non-POST row below red. The POST
+    /// cases show the handler running where the miss stopped: the empty body's
+    /// 500 for both names — an empty body fails every sniff in `parse_body` and
+    /// answers no `Map` from `from_xml` — and, for `GetMetadata`, the real
+    /// document a parsable body answers with the scene read unbound, the pin's
+    /// own absent-part undef (1017), on the capture's body shape with the
+    /// replay's placed ids. The connector's URI is never reached: no case below
+    /// calls the service, the same dead URI the bound test above uses for the
+    /// same reason.
     #[tokio::test]
     async fn the_two_post_handlers_miss_on_every_method_but_post() {
         let caps = off_caps();
@@ -2788,6 +2804,75 @@ mod tests {
                 assert!(answer.body.is_empty(), "{name} {method}");
             }
         }
+
+        let config = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:1\n",
+        )
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(
+            client.enabled(),
+            "the open half sits behind the enabled gate"
+        );
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+
+        for name in [UPDATE_EXPERIENCE, GET_METADATA] {
+            for method in ["GET", "PUT", "DELETE", "HEAD", "PATCH", ""] {
+                let answer = ask(&caps, name, method, "").await;
+                assert!(
+                    !answer.handled,
+                    "{name} {method}: the gate is passed, so only the method rule can miss"
+                );
+                assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name} {method}");
+                assert!(answer.body.is_empty(), "{name} {method}");
+            }
+            let answer = ask(&caps, name, "POST", "").await;
+            assert!(
+                answer.handled,
+                "{name} POST: the handler answers where a non-POST misses"
+            );
+            assert_eq!(
+                answer.status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{name} POST: the empty body's parse throw is the pin's 500"
+            );
+            assert!(
+                answer.body.is_empty(),
+                "{name} POST: the 500 carries no body"
+            );
+        }
+
+        let body = format!(
+            concat!(
+                "<llsd><map><key>object-id</key><uuid>",
+                "{object}",
+                "</uuid><key>item-id</key><uuid>",
+                "{item}",
+                "</uuid></map></llsd>"
+            ),
+            object = WRITE_REPLAY_OBJECT,
+            item = WRITE_REPLAY_ITEM,
+        );
+        let answer = (caps.service())(CapExchange {
+            name: GET_METADATA.to_owned(),
+            path: format!("/caps/{GET_METADATA}"),
+            method: "POST".to_owned(),
+            query: String::new(),
+            range: None,
+            body: body.as_bytes().to_vec(),
+            agent_id: Uuid::nil(),
+            peer: None,
+        })
+        .await;
+        assert!(
+            answer.handled,
+            "GetMetadata POST: a parsable body is answered, not missed"
+        );
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(body_of(&answer), metadata_undef());
     }
 
     // ---- the capture ----
