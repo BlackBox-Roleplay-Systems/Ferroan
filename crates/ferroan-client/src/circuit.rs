@@ -734,6 +734,16 @@ pub enum SceneCall {
     /// queues the `estateupdateinfo` packet and the four `setaccess` lists onto
     /// this viewer's own feed, so a refused post waits on nothing.
     EstateInfoRequest { invoice: Uuid },
+    /// `EstateOwnerMessage` with the method `estatechangeinfo` (Q716,
+    /// LLClientView.cs 11264–11271): the viewer's estate floater wrote the
+    /// estate's flags. The two words of 11267–11268 are converted here, as
+    /// every other (260) case's are, and the post carries the invoice the
+    /// reply echoes. One post, no answer: the region gates it on
+    /// `CanIssueEstateCommand` (11265) and the frame writes the nine settings,
+    /// clears the parcel environments the override guard names and queues the
+    /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
+    /// post waits on nothing.
+    EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -3686,6 +3696,24 @@ impl State {
                 // Q738's and post nothing here until they land.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
+                }
+                // Q716: `estatechangeinfo` (11264–11271) is the pin's next
+                // gated estate write in the same switch, and the only one that
+                // converts with `Convert.ToUInt32`. It reads
+                // `MethodData.Invoice` and the two parameter words of
+                // 11267–11268 and raises `OnEstateChangeInfo`, which
+                // `EstateManagementModule` subscribes at 2343. The gate at
+                // 11265 is the region's, as the other cases' are. A packet
+                // with fewer than three parameter blocks, or a word that will
+                // not convert, posts nothing: the pin's
+                // `IndexOutOfRangeException` or `FormatException`/
+                // `OverflowException` escapes to the job queue, which logs and
+                // continues (JobEngine.cs 218–252), and the write does not
+                // happen. The names are mutually exclusive and each case
+                // returns, so this is a fourth recognizer and not a fourth
+                // link in the chain below.
+                if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -7033,7 +7061,8 @@ mod tests {
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
-                | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
+                | SceneCall::EstateInfoRequest { .. }
+                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
