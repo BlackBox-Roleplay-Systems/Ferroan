@@ -114,6 +114,10 @@ merge case rot90-tenth disp 0 0 0 rot 1.5707964 rotdisp 0.1 0.1
 module load rot90-tenth loaded
 module channel after rot90-tenth load 6c3709d09b0b1b4d94cb0bd31ea1ac91081661205642b60af9ef9a464de56b35
 module cells after rot90-tenth load (0,0)=106.41569 (3,12)=21 (7,3)=21 (15,0)=21 (15,15)=21 (16,0)=21 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
+merge case rot90-disp disp 2.5 -1.25 0 rot 1.5707964 rotdisp 8 8
+module load rot90-disp loaded
+module channel after rot90-disp load f5eef5c7a0370aced1c9318487eb8e0c3364d301ad2c92ccb9fc491111a772c4
+module cells after rot90-disp load (0,0)=21 (3,12)=7.5294123 (7,3)=26.101961 (15,0)=84.329414 (15,15)=97.882355 (16,0)=91.858826 (0,16)=21 (16,16)=21 (21,7)=21 (128,64)=21 (255,0)=21 (255,255)=21
 save scene low max-height 252
 save scene low channel 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238
 module save low .r32 wrote 262144 bytes 9c933e013d714ab8b8f5458864c29ed45eea0b265840b0a82e4a96b582816238

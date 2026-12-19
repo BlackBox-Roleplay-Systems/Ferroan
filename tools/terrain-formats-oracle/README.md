@@ -57,10 +57,14 @@ What is recorded, and why:
   (−8,−8) negative, 3e9 whose saturated cast and wrapping adds skip every
   cell, a Z of 10, rotations π/2 and π/4 about (8,8) and about the origin,
   π/2 with the Z that exposes the final write's missing Z beside the rotation
-  without it, and π/2 about (0.1,0.1) — a centre not exactly representable in
+  without it, π/2 about (0.1,0.1) — a centre not exactly representable in
   float, which makes the pin's single-precision offset terms (TerrainChannel.cs
   250-255) observable at the `(int)` cast; the exactly-representable (8,8) and
-  (0,0) centres subtract integers and cannot tell the two orders apart.
+  (0,0) centres subtract integers and cannot tell the two orders apart — and
+  π/2 about (8,8) carrying displacement (2.5, −1.25, 0), the one rotation case
+  with a nonzero X and Y displacement, which pins the branch's truncating cast
+  of the displacement (−1.25 → −1, not the floor) and its wrapping add of the
+  rotated cell against a port that dropped the displacement or cast the sum.
 * **The save gate**: four scenes — the low ladder (`MaxHeight()` 252), flat
   255 (256), flat 4095 (4096) and flat 3e9 (`int.MinValue`, the saturating
   cast wrapped through its plus one) — each swept over all twelve keys, with

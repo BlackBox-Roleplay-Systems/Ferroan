@@ -321,11 +321,19 @@ lines.Append("merge scene fill 21").Append('\n');
     ("rot45", new Vector3(0, 0, 0), (float)(Math.PI / 4), new Vector2(0, 0)),
     ("rot90-z", new Vector3(0, 0, 5), (float)(Math.PI / 2), new Vector2(8, 8)),
     // The rotation centre is not exactly representable in float. The pin's two
-    // offset terms are float subtractions (TerrainChannel.cs 250-254), so 0.1
+    // offset terms are float subtractions (TerrainChannel.cs 250-255), so 0.1
     // rounds before the double products and sums widen it, while the (8, 8)
     // and (0, 0) centres subtract exactly; this case pins the single-precision
     // step the recorded rotations above cannot tell apart.
     ("rot90-tenth", new Vector3(0, 0, 0), (float)(Math.PI / 2), new Vector2(0.1f, 0.1f)),
+    // A nonzero, non-integral X and Y displacement under the rotation. The pin
+    // casts displacement.X and .Y to int (truncating: 2.5 -> 2, -1.25 -> -1,
+    // not the floor) and adds the rotated offset with an unchecked +=, while
+    // every rotation case above carries a zero X and Y displacement, so the
+    // rotation branch's composition - the cast and the wrapping add, against
+    // a port that cast the sum or dropped the displacement - is pinned only
+    // here.
+    ("rot90-disp", new Vector3(2.5f, -1.25f, 0), (float)(Math.PI / 2), new Vector2(8, 8)),
 };
 bool mergeSceneRecorded = false;
 foreach ((string caseTag, Vector3 displacement, float radians, Vector2 rotationDisplacement) in mergeCases)

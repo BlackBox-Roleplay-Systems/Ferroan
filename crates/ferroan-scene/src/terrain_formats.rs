@@ -1117,11 +1117,16 @@ mod tests {
     /// `rot90-tenth` differs from `rot90` only by the centre, and holds the
     /// single-precision step a representable centre hides — with the offset
     /// terms computed in double instead, this test reddens on that case
-    /// alone.
+    /// alone. `rot90-disp` is the one rotation case with a nonzero X and Y
+    /// displacement, (2.5, -1.25), so the branch's composition — the
+    /// truncating cast of the displacement, then the wrapping add of the
+    /// rotated cell — is pinned against the pin: with the add dropped or the
+    /// displacement folded inside the cast, this test reddens on that case
+    /// alone, the other four carrying a zero X and Y displacement.
     #[test]
     fn a_merge_rotates_and_smooths() {
         let cases = cases();
-        for tag in ["rot90", "rot45", "rot90-z", "rot90-tenth"] {
+        for tag in ["rot90", "rot45", "rot90-z", "rot90-tenth", "rot90-disp"] {
             let (displacement, radians, rotation_displacement) = merge_case(&cases, tag);
             assert_ne!(radians, 0.0, "{tag} is not a rotation case");
             assert_eq!(
@@ -1384,7 +1389,7 @@ mod tests {
             .lines()
             .map(|line| line.split_whitespace().map(str::to_owned).collect())
             .collect();
-        assert_eq!(all.len(), 172, "the recording grew or shrank");
+        assert_eq!(all.len(), 176, "the recording grew or shrank");
         let count = |tag: &str| {
             all.iter()
                 .filter(|fields| fields.first().map(String::as_str) == Some(tag))
@@ -1399,10 +1404,10 @@ mod tests {
         assert_eq!(count("load"), 6, "the five bodies and the JPEG throw");
         assert_eq!(
             count("module"),
-            120,
-            "12 loads x3, 3 unknown x3, 9 merge x3, 48 saves"
+            123,
+            "12 loads x3, 3 unknown x3, 10 merge x3, 48 saves"
         );
-        assert_eq!(count("merge"), 12, "fill, before, max-height, nine cases");
+        assert_eq!(count("merge"), 13, "fill, before, max-height, ten cases");
         assert_eq!(count("save"), 8, "four scenes x max-height and channel");
         for fields in &all {
             assert!(
