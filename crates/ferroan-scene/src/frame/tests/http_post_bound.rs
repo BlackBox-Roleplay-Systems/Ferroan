@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The fan-out's bound check `over_post_bound` (`frame.rs`), against the two
+//! The fan-out's bound check `over_post_bound` (`frame/run.rs`), against the two
 //! caps `docs/LIMITS.md`'s `script.http-response-post-bytes` row names and the
 //! thread's `post_http_response` enforces per post (`thread.rs` 4662-4686).
 //!
@@ -21,7 +21,7 @@
 //! `crates/ferroan-scripting/src/thread.rs`'s tests, which post an id and a
 //! body one byte past each.
 
-use super::super::over_post_bound;
+use super::super::run::over_post_bound;
 use ferroan_scripting::HttpResponsePost;
 
 /// One post with the given request id's text and body length.

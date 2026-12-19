@@ -344,6 +344,24 @@ pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
+/// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
+/// filled at connect by `OnNewClient` (113-116) and read by the permission
+/// cache's consumers (Q644). The pin caps nothing and never removes an agent
+/// entry; Ferroan keeps the soonest-connected agent out when a new one arrives
+/// past the cap, and the evicted agent's next read answers as an agent the
+/// cache never saw — the empty lists and `None` the pin answers for one.
+pub const EXPERIENCE_PERMISSION_CACHE: &str = "region.experience-permission-cache";
+/// The rows one agent entry of `ExperienceModule.m_ExperiencePermissions` (25)
+/// holds. The pin's per-agent dictionary caps nothing: an `OnNewClient` fill
+/// (113-116) stores every pair the service reply carries and
+/// `SetExperiencePermissions` (367-387) adds one row per successful service
+/// write. Ferroan keeps 4096 rows per entry — a fill past the bound keeps the
+/// reply's first rows and a write past it stores nothing, the service write's
+/// answer untouched — each reporting the drop on the route of the write that
+/// hit it (Q644). `experience.list-rows` bounds the in-process service's
+/// store reads and covers neither the remote connector's replies nor these
+/// writes.
+pub const EXPERIENCE_PERMISSION_ROWS: &str = "region.experience-permission-rows";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -805,6 +823,11 @@ pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
+/// The frame's cast-refusal log throttle state (`script.cast-refused-logs`,
+/// Q471): one entry per script session whose `llCastRay` was refused, the
+/// pin's `CountRefusedCastRay` counters. The map clears at this bound rather
+/// than grow with retired sessions, and every clear is reported here.
+pub const SCRIPT_CAST_REFUSED_LOGS: &str = "script.cast-refused-logs";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_CONFORMANCE_NAME: &str = "script.conformance-name";
 pub const SCRIPT_CONFORMANCE_RUN_MILLISECONDS: &str = "script.conformance-run-milliseconds";
@@ -816,6 +839,14 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The characters `llRegionSay`'s message may carry (Q365): the pin's
+/// `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10), which
+/// `CapCharacters` (1585-1591) cuts the text to before it speaks
+/// `ChatTypeEnum.Region`. That cut counts UTF-16 code units and not bytes, so
+/// it is a different bound from `script.chat-bytes` and a text of supplementary
+/// characters reaches a different length under each. Ferroan reports the
+/// truncate; the pin cuts silently.
+pub const SCRIPT_REGION_SAY_CHARACTERS: &str = "script.region-say-characters";
 /// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
 /// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
 /// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
@@ -1116,6 +1147,29 @@ pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 /// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
 
+/// Bytes one launch reply may hold — the region's `QueryAccess` answer
+/// (`SimulationServiceConnector.cs` 300–443 at Pin10) or its `CreateAgent`
+/// answer (109–174). The pin parses both at any size; Ferroan bounds the body
+/// read at 64 KiB and reports the refusal under this id, so a dead or hostile
+/// `ServerURI` cannot make the login buffer an unbounded reply. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_REPLY_BYTES: &str = "login.launch-reply-bytes";
+
+/// The relaunch attempts one login may make in total — the primary `CreateAgent`
+/// launch plus up to seven fallback relaunches (`LLLoginService.cs` 990–1012 at
+/// Pin10). The pin walks the grid database's fallback list uncapped and each
+/// attempt can block the full 30 s timeout, so Ferroan stops the loop at eight
+/// attempts and reports the stop under this id; the login then answers through
+/// the launch-failure path as the pin's exhausted loop does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
+
+/// Bytes the `[LoginService]` section snapshot may hold in total — every key
+/// and value the section carries (`LLLoginService.cs` 1115's per-login
+/// `GetKeys()` read at Pin10, taken once at startup and walked by the
+/// launch's `SRV_` merge). The pin walks the section's keys at any size;
+/// Ferroan bounds what it retains, measuring as it collects so the overflow
+/// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
@@ -1150,3 +1204,44 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// The largest codestream `cargo xtask sculpt-j2k` reads
+/// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000
+/// codestreams from two places outside the process: the pinned checkout's
+/// stock `TexturesAssetSet`, and the codestreams its own oracle step wrote
+/// into a scratch directory. Neither length is trusted before the bytes are
+/// read, so a file's size is checked against this ceiling first and a file
+/// over it fails the run. The pin's largest stock texture is 45,583 bytes and
+/// the three preset codestreams run to 4,117, so the ceiling sits far above
+/// anything the command measures: it refuses a file that grew, and is not a
+/// target. No C# counterpart — the pin's `Meshmerizer` hands a sculpt
+/// codestream's bytes to CoreJ2K with no length bound of its own — though the
+/// oracle project this command runs carries the same 64 MiB figure for its
+/// own input.
+pub const SCULPT_J2K_CODESTREAM_BYTES: &str = "sculpt-j2k.codestream-bytes";
+
+/// The largest number of stock textures `cargo xtask sculpt-j2k` decodes in
+/// one run (`sculpt-j2k.stock-files`, Q140). The pin ships 51 under
+/// `TexturesAssetSet`. The command refuses a directory that grew past the
+/// ceiling rather than decoding a prefix of it, so a pin that adds textures
+/// fails the run instead of silently narrowing the record it commits. No C#
+/// counterpart: the pin decodes whatever the asset set holds.
+pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
+
+/// The largest canvas one codestream may declare, in samples
+/// (`sculpt-j2k.canvas-samples`, Q140). `cargo xtask sculpt-j2k` builds
+/// `pnj2k`'s limits from the same probe that reports the declared geometry, so
+/// that limit refuses nothing on its own and the declared size bounds no
+/// allocation at all: a stream declaring a large canvas inside the 64 MiB
+/// compressed ceiling would drive the decoder to allocate far more than the
+/// ceiling suggests. This ceiling is checked against the probe before the parse
+/// allocates, and the decoded plane is the canvas by three or four components,
+/// so 16,777,216 samples bounds the allocation at 64 MiB. The row's largest
+/// stream is 512x512 and a sculpt map is 64x64. The pin has no counterpart,
+/// handing the bytes to CoreJ2K with no ceiling on what they declare, and the
+/// oracle now carries the same ceiling at the same point on its side: it reads
+/// the SIZ geometry out of the codestream header and refuses before
+/// `J2kImage.FromBytes` can allocate, because a ceiling applied to a bitmap the
+/// decoder has already produced bounds the tool's own planes and not the
+/// allocation that bitmap came from.
+pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
