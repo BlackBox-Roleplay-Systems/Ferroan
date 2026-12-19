@@ -162,6 +162,17 @@ internal static partial class Program
     // The URL carries a space and a query so the whitelist's escaping and the
     // entry's own text are both visible, and the two permission values are past
     // a byte and negative so the `(byte)(int)` cast at 15008-15012 shows.
+    //
+    // The whitelist carries a space on each side of its one comma because 15005
+    // splits the element on `,` and 15007 `.Trim()`s every part before storing
+    // the array. With no space beside the comma the split and the trim answer
+    // the same two strings, so a port that dropped the trim at 15007 would
+    // record the very bytes one that kept it does and the replay could not tell
+    // them apart; with the spaces the trim is load-bearing, and dropping it
+    // would leave the stored entries carrying their spaces into the escaped
+    // join at 14950-14955. The pin trims, so the recorded entries are the
+    // trimmed ones either way and this moves no observation — only the script
+    // source's own hash, which the section's `script` line ties it to.
     private const string PmAllPairs =
         "PRIM_MEDIA_ALT_IMAGE_ENABLE, 1, PRIM_MEDIA_CONTROLS, 2, "
         + "PRIM_MEDIA_CURRENT_URL, \"http://a.example/x y?z=1&v=2\", "
@@ -169,7 +180,7 @@ internal static partial class Program
         + "PRIM_MEDIA_AUTO_PLAY, 1, PRIM_MEDIA_AUTO_SCALE, 0, PRIM_MEDIA_AUTO_ZOOM, 1, "
         + "PRIM_MEDIA_FIRST_CLICK_INTERACT, 1, PRIM_MEDIA_WIDTH_PIXELS, 512, "
         + "PRIM_MEDIA_HEIGHT_PIXELS, 256, PRIM_MEDIA_WHITELIST_ENABLE, 1, "
-        + "PRIM_MEDIA_WHITELIST, \"http://c.example/one,http://d.example/two three\", "
+        + "PRIM_MEDIA_WHITELIST, \"http://c.example/one , http://d.example/two three\", "
         + "PRIM_MEDIA_PERMS_INTERACT, 300, PRIM_MEDIA_PERMS_CONTROL, 7";
 
     private static string PmSay(string name, string expr) =>
