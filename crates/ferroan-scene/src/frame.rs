@@ -80145,6 +80145,144 @@ mod tests {
         );
     }
 
+    /// A non-sound script edit after an attached send — the read-back the
+    /// first-pass review of 19 December 2026 asked for beside the two stores'
+    /// meeting. The pin has **one** field, so `llSetText` on a part whose 130
+    /// write cleared the word neither revives the word the clear left nor
+    /// consumes an entry the fold already baked: the offered update and the
+    /// part both read the cleared `0`, the loop's `Sound` stands (122–160
+    /// never write it, and the text edit writes only its own field —
+    /// `LSLSystemAPI.cs` 9658–9661, `PrimSetText` 7559–7573,
+    /// `SceneObjectPart.SetText` 4307–4338), and the radius the loop wrote
+    /// back stands. The edit rides the frame's own request channel, the shape
+    /// `FrameBridge::deliver` uses, so the path the script thread runs is the
+    /// one measured.
+    ///
+    /// The clearing in [`StoredScene::apply_script_field`] stays scoped to the
+    /// `Sound` edit that rewrites the fields, and this test does not pretend
+    /// to prove the scope: widening it to every edit is an equivalent mutant,
+    /// because the fold bakes the entry into the committed part before the
+    /// edit writes, so the entry a non-`Sound` edit leaves behind always
+    /// equals the word the part holds and either variant answers the same
+    /// here (docs/found/Q613.md records the adjudication). What the test does
+    /// kill is the wrong implementations beside it: the fold skipped for
+    /// non-`Sound` edits, which offers the loop's word instead of the cleared
+    /// one, and the text write's own schedule dropped, which offers nothing.
+    /// (Q613)
+    #[test]
+    fn a_text_edit_after_an_attached_send_offers_the_cleared_word() {
+        use ferroan_scripting::SceneArgs;
+
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0015u64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // A loop first, so the 130 write has a word that is not empty to
+        // replace: 130's assignment replaces whatever the flags held.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates[0].1, Uuid::from_u128(0x51b));
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP,
+            "the loop's word stands before the send (the part is unqueued)"
+        );
+        assert_eq!(updates[0].4, 100.0, "341–342 wrote the radius back");
+
+        // The attached send: 130 clears the word on the stored part's overlay,
+        // and 128–129 reads the loop's non-zero radius through the fold and
+        // lets it stand. The send schedules nothing; the flush below empties
+        // what the arrival flow may have left so the drains stay exact, as the
+        // witness above does.
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags, 0,
+            "130 ran: the folded word is the cleared one"
+        );
+        assert_eq!(
+            part.sound_radius, 100.0,
+            "128–129 sees the loop's radius and lets it stand"
+        );
+
+        // The non-sound edit: llSetText through the frame's own request
+        // channel, the shape FrameBridge::deliver uses (Q457).
+        let (reply, answer) = std::sync::mpsc::channel();
+        frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_SET_TEXT,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(prim),
+                    item: None,
+                    args: SceneArgs {
+                        texts: vec![b"renamed by script".to_vec()],
+                        vectors: vec![[1.0, 0.0, 0.0]],
+                        floats: vec![1.0],
+                        ..SceneArgs::default()
+                    },
+                },
+                reply,
+            })
+            .expect("the frame is running");
+        match answer.recv().expect("the frame did not answer") {
+            SceneAnswer::Value(SceneValue::Void) => {}
+            other => panic!("llSetText answered {other:?}"),
+        }
+        wait_frames(&frame, 2);
+
+        // The offered update reads the cleared word — not the loop's, and not
+        // a stale entry resurrecting anything. The text write's own schedule
+        // (4321/4330: the text changed) is the one update the edit offers.
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates[0].1,
+            Uuid::from_u128(0x51b),
+            "the loop's sound stands: neither 122–160 nor the text edit writes Sound"
+        );
+        assert_eq!(
+            updates[0].2, 1.0,
+            "the gain stands: the text edit writes no sound field"
+        );
+        assert_eq!(
+            updates[0].3, 0,
+            "the offered word is 130's cleared one, not the loop's"
+        );
+        assert_eq!(updates[0].4, 100.0, "the radius stands");
+
+        // And the part reads the same back, the edit's own write landed.
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(part.sound_flags, 0, "the cleared word is the part's answer");
+        assert_eq!(
+            part.text, "renamed by script",
+            "the edit's own write landed"
+        );
+    }
+
     /// `SoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460): the lookup,
     /// then the part's flag — and nothing else. The row's own words: queue
     /// writes the part flag. The write is observable through the next
