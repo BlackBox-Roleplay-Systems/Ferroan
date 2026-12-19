@@ -13,7 +13,10 @@
 //! the linkset with one avatar seated on the child, and the name and description past their
 //! caps. Every case a section's script says is compared byte for byte, in order, on channel 0,
 //! and the caps section also compares the part's two stored fields after the run, so the
-//! read-back is tied to the store and not only to the script.
+//! read-back is tied to the store and not only to the script. A sixth test carries what a
+//! frame with no viewers cannot: the caps section's eight writes leave one merged
+//! `ObjectProperties` block on an open viewer's feed, the pin's
+//! `SendPropertiesToAllClients` half of the two setters.
 //!
 //! The recording is the evidence and this test is the match: nothing here computes an expected
 //! answer. The part ids, the names, the descriptions, the creator, the sitter's two names and
@@ -457,6 +460,29 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
     }
 }
 
+/// The viewer link the frame's attach takes: this feed, the seeds flag and the
+/// open circuit the pipeline needs, and the look whose two words are the
+/// presence's `Name`, `ScenePresence.cs` 1200-1202 formatting first and last.
+fn identity_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLink {
+    ViewerLink {
+        feed: Arc::clone(feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: Arc::new(AvatarLook {
+            first_name: first.to_owned(),
+            last_name: last.to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: vec![4, 5],
+            height: 1.9,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    }
+}
+
 /// Seat one viewer on a part, the presence the oracle's
 /// `SceneHelpers.AddScenePresence` plus `HandleAgentRequestSit` give
 /// (`SeatedAvatarLinkTests.cs` 45-59 does the same three steps and asserts the
@@ -477,23 +503,7 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 fn seat_identity_avatar(frame: &TerrainFrame, on: Uuid) {
     let agent = Uuid::from_u128(IDENTITY_SITTER);
     let feed = frame.new_feed();
-    let link = ViewerLink {
-        feed: Arc::clone(&feed),
-        seeds_sent: Arc::new(AtomicBool::new(false)),
-        circuit_open: Arc::new(AtomicBool::new(true)),
-        look: Arc::new(AvatarLook {
-            first_name: IDENTITY_SITTER_FIRST.to_owned(),
-            last_name: IDENTITY_SITTER_LAST.to_owned(),
-            title: String::new(),
-            visual_params: vec![1, 2, 3],
-            texture: vec![4, 5],
-            height: 1.9,
-            hover: 0.0,
-        }),
-        teleport_flags: 1 << 7,
-        rights: DeleteRights::default(),
-        viewer_god: false,
-    };
+    let link = identity_link(&feed, IDENTITY_SITTER_FIRST, IDENTITY_SITTER_LAST);
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([1.0, 1.0, 0.0]));
     frame.sit_request(agent, on, [0.0, 0.0, 0.0]).unwrap();
@@ -732,5 +742,107 @@ fn the_caps_section_matches_the_phlox_recording() {
         part.description.as_bytes(),
         recorded_desc.as_slice(),
         "the stored description is not what the pin's run left"
+    );
+}
+
+/// The two setters' viewer half, which the caps section's own replay cannot
+/// see: a frame with no viewers walks an empty order in `offer_properties_all`,
+/// so the stored-field compare above would pass with the push dropped.
+///
+/// `llSetObjectName` (`LSLSystemAPI.cs` 1798-1804) and `llSetObjectDesc`
+/// (1807-1813) both end with `SendPropertiesToAllClients`, the push the comment
+/// at 1796-1797 explains — the name rides the full `ObjectProperties` reply
+/// (`LLClientView.cs` 6381, 6384), so a viewer that is not pushed keeps what it
+/// had at its last select — and Ferroan's half of it is the write effect's
+/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5393-5404),
+/// `offer_script_effect` turns the second element into `offer_properties_all`
+/// (`frame.rs` 19748-19750) and that walks the open viewers' feeds
+/// (19756-19766). This test attaches one and drains it, the shape Q506's
+/// `text_replay.rs` 1005-1054 gives the touch and sit labels.
+///
+/// What it witnesses is the push and its addressing: one merged properties block
+/// for the part the script wrote, carrying that part's id and the two fields the
+/// recording's `stored-name` and `stored-desc` hold after the run. Both are
+/// empty, because the section's last two writes clear them, so the block's text
+/// is not the witness here — the caps section's read-back against the store is,
+/// and Q506's label test is the one that carries non-empty text at the wire. What
+/// the block adds is that a viewer hears the write at all: drop the effect's
+/// second element and this drain comes back empty while every other test in the
+/// file still passes.
+///
+/// The viewer is the block's seated-avatar id and this frame seats nobody, so no
+/// case in the caps script reads it; the stranger the two address cases name
+/// (…49500006) stays a stranger, because a viewer is a presence and not a part.
+#[test]
+fn an_open_viewer_hears_the_two_setters() {
+    let sections = identity_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "caps")
+        .unwrap_or_else(|| panic!("the recording holds no caps section"));
+    let frame = identity_frame(vec![identity_part(
+        IDENTITY_SOLO,
+        0,
+        IDENTITY_SOLO_NAME,
+        IDENTITY_SOLO_DESC,
+        Some(IDENTITY_ITEM_CAPS),
+    )]);
+    let agent = Uuid::from_u128(IDENTITY_SITTER);
+    let feed = frame.new_feed();
+    frame
+        .attach(
+            agent,
+            identity_link(&feed, IDENTITY_SITTER_FIRST, IDENTITY_SITTER_LAST),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    login(&frame, agent, pose_at([1.0, 1.0, 0.0]));
+    // The login's own traffic runs over the frames after the reply; let it land
+    // and clear it, so the drain below holds the setters' traffic alone.
+    wait_frames(&frame, 6);
+    let _ = feed.drain_properties(10_000);
+
+    let _ = start_identity_script(
+        &frame,
+        Uuid::from_u128(IDENTITY_SOLO),
+        IDENTITY_ITEM_CAPS,
+        identity_source("caps"),
+    );
+
+    let drained = feed.drain_properties(10_000);
+    assert_eq!(
+        drained.objects.len(),
+        1,
+        "the section's eight writes leave one merged properties reply for the part, and it is not zero: the write effect's push is what puts it there"
+    );
+    let mut reader = ferroan_protocol::Reader::new(&drained.objects[0]);
+    let block = ferroan_protocol::msgs::object_properties::ObjectData::decode(&mut reader)
+        .expect("an object properties block");
+    assert_eq!(
+        block.object_id,
+        Uuid::from_u128(IDENTITY_SOLO),
+        "the reply names another part than the one the script wrote"
+    );
+    // Both fields are empty in this section's final state, so the wire form is
+    // the stored form; a non-empty field would carry the NUL terminator
+    // `limited_text` appends, as Q506's `wire_label` records.
+    assert_eq!(
+        block.name,
+        section
+            .stored_name
+            .as_ref()
+            .expect("the caps section records the stored name")
+            .as_slice(),
+        "the pushed name is not what the run left stored"
+    );
+    assert_eq!(
+        block.description,
+        section
+            .stored_desc
+            .as_ref()
+            .expect("the caps section records the stored description")
+            .as_slice(),
+        "the pushed description is not what the run left stored"
     );
 }
