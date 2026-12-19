@@ -27,9 +27,9 @@
 
 use super::*;
 
-use crate::health::{HEALTH_DEFAULT, DamageDone, DamageEntry, DamagePosted, TYPE_GENERIC};
+use crate::health::{DamageDone, DamageEntry, DamagePosted, HEALTH_DEFAULT, TYPE_GENERIC};
 use ferroan_scripting::{
-    DamageAdjust, DamageEventKind, DamageLaneFactory, DamagePost, LaneArg, LaneAnswer, LaneFault,
+    DamageAdjust, DamageEventKind, DamageLaneFactory, DamagePost, LaneAnswer, LaneArg, LaneFault,
     LaneKind, LaneOutcome, LaneRegistration, ServiceHost,
 };
 
@@ -207,7 +207,8 @@ impl Scene {
         };
         // A part whose group is gone refuses, as the pin's `group == null`
         // return does, and `set_part_damage` answers false for one.
-        self.objects.set_part_damage(local_id, math_clamp(damage, 0.0, HEALTH_DEFAULT));
+        self.objects
+            .set_part_damage(local_id, math_clamp(damage, 0.0, HEALTH_DEFAULT));
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -227,13 +228,16 @@ impl Scene {
         let Some(agent) = try_parse_uuid(&String::from_utf8_lossy(text)) else {
             return SceneAnswer::Value(SceneValue::Float(HEALTH_UNRESOLVED));
         };
-        let health = self.presences.get(&agent).map_or(HEALTH_UNRESOLVED, |avatar| {
-            if avatar.body.child_agent() {
-                HEALTH_UNRESOLVED
-            } else {
-                avatar.health.health()
-            }
-        });
+        let health = self
+            .presences
+            .get(&agent)
+            .map_or(HEALTH_UNRESOLVED, |avatar| {
+                if avatar.body.child_agent() {
+                    HEALTH_UNRESOLVED
+                } else {
+                    avatar.health.health()
+                }
+            });
         SceneAnswer::Value(SceneValue::Float(health))
     }
 
@@ -320,7 +324,11 @@ impl Scene {
             return;
         }
         let batch = DamageBatch::new(vec![DamageEntry::new(
-            host.0, host.1, local_id, amount, damage_type,
+            host.0,
+            host.1,
+            local_id,
+            amount,
+            damage_type,
         )]);
         let _ = self.apply_damage_worn(target, batch, true, caller);
     }

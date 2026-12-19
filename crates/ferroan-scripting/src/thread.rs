@@ -692,7 +692,8 @@ type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
 /// damage source off it. `None` for a name the factory does not build: the
 /// call then faults with the lane's own message, as a thread with no body
 /// registered for it does.
-pub type DamageLaneFactory = Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
+pub type DamageLaneFactory =
+    Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
 
 enum Command {
     Eval {
@@ -5884,15 +5885,9 @@ impl ScriptThread {
     /// from it per session, over the frame's request channel the factory
     /// captured. A thread that never gets one registers no body for either
     /// call, and a script calling one faults with the lane's own message.
-    pub fn set_damage_lane_factory(
-        &self,
-        factory: DamageLaneFactory,
-    ) -> Result<(), ScheduleError> {
+    pub fn set_damage_lane_factory(&self, factory: DamageLaneFactory) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        match self.send_reserved(
-            Command::DamageLaneFactory { factory, reply },
-            Slot::Command,
-        ) {
+        match self.send_reserved(Command::DamageLaneFactory { factory, reply }, Slot::Command) {
             Ok(()) => {}
             Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
             Err(_) => return Err(ScheduleError::Closed),

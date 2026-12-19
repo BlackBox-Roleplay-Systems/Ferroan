@@ -228,11 +228,9 @@ pub(super) fn run(
             // (D39). Installed before the first request, as the two above are.
             // A thread that never gets one registers neither, and a script
             // calling one faults with the lane's own message.
-            if let Err(error) = thread
-                .set_damage_lane_factory(super::scene_damage_health::damage_lane_factory(
-                    facts_tx.clone(),
-                ))
-            {
+            if let Err(error) = thread.set_damage_lane_factory(
+                super::scene_damage_health::damage_lane_factory(facts_tx.clone()),
+            ) {
                 log::error!(
                     "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
                 );
