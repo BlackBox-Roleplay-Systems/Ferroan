@@ -65,7 +65,7 @@ recording carries no timestamp, no random id and no per-run value, so a regenera
 inputs is byte-identical — the oracle's own `generate` over a copy of this directory reproduces the
 committed file exactly.
 
-`crates/ferroan-modules/src/url_image/recordings.rs` replays this recording: it checks the pin and the source list before believing any of it, then compares this side's decode of every committed input, the ladder every case took, and the pre-encode bitmap of every case against the digests above — exact, not within a tolerance — and decodes the pin's committed JPEG and this side's encode of the same bitmap with one decoder at the mean absolute error section 5 item 1 names. [docs/testing/oracles/load-image-url-oracle.md](../testing/oracles/load-image-url-oracle.md) describes the verify task and what it does not settle.
+`crates/ferroan-modules/src/url_image/recordings.rs` replays this recording: it checks the pin and the source list before believing any of it, then compares this side's decode of every committed input, the ladder every case took, and the pre-encode bitmap of every case against the digests above — exact, not within a tolerance — and decodes the pin's committed JPEG and this side's encode of the same bitmap with one decoder at the mean absolute error section 5 item 1 names. [docs/testing/oracles/load-image-url-oracle.md](../../docs/testing/oracles/load-image-url-oracle.md) describes the verify task and what it does not settle.
 
 Regenerate with `cargo xtask load-image-url generate`, check with `cargo xtask load-image-url verify`.
 Neither starts a region or the live harness, and the Linux live workflow does not yet run either.
