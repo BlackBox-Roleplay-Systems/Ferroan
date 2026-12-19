@@ -537,13 +537,13 @@ fn run(
 /// array the pin's reporter republished on an active scene (Pin9
 /// `41f18f983b`, the jolt oracles' pin; `SimStatsReporter.cs` and
 /// `SimStats.cs` are byte-identical at Pin10, so the fixture carries the
-/// row's citations). The two internal slot positions are
+/// row's citations). The three internal slot positions are
 /// `fixtures/monitor-stats/figures.json`'s `stats_index` entries
-/// `FrameDilation2` and `NPCs` — the pin's compiled `StatsIndex` reflected
-/// by `tools/monitor-stats-oracle` at Pin10 `7dbaf74dd6` (`SimStats.cs`
-/// 153 and 158), the same recording
-/// `the_slot_constants_are_the_pins_own_stats_index` in ferroan-region
-/// anchors the twenty-four viewer slot constants with.
+/// `FrameDilation2`, `NPCs` and `internalLSLScriptLinesPerSecond` — the
+/// pin's compiled `StatsIndex` reflected by `tools/monitor-stats-oracle`
+/// at Pin10 `7dbaf74dd6` (`SimStats.cs` 152, 153 and 158), the same
+/// recording `the_slot_constants_are_the_pins_own_stats_index` in
+/// ferroan-region anchors the twenty-four viewer slot constants with.
 #[cfg(test)]
 pub(crate) struct PinStatsShape {
     /// The fixture's `array_length`, the same in all nine recorded cases.
@@ -552,6 +552,11 @@ pub(crate) struct PinStatsShape {
     pub frame_dilation_2_slot: usize,
     /// `stats_index["NPCs"]` (`SimStats.cs` 158 at Pin10).
     pub npcs_slot: usize,
+    /// `stats_index["internalLSLScriptLinesPerSecond"]` (`SimStats.cs` 152
+    /// at Pin10) — slot 41, the one internal slot the pin's beat never
+    /// writes (`SimStatsReporter.cs` 394-401), so the handler's answer
+    /// there is the array's own element, not a value the beat supplies.
+    pub internal_lines_per_second_slot: usize,
 }
 
 /// Read [`PinStatsShape`]. Test builds only — the panics are fixture
@@ -586,6 +591,7 @@ pub(crate) fn pin_stats_shape() -> PinStatsShape {
         array_length: lengths[0],
         frame_dilation_2_slot: slot("FrameDilation2") as usize,
         npcs_slot: slot("NPCs") as usize,
+        internal_lines_per_second_slot: slot("internalLSLScriptLinesPerSecond") as usize,
     }
 }
 

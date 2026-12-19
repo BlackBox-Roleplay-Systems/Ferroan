@@ -60,7 +60,9 @@
 //! section on the recording's side.
 
 use super::*;
-use ferroan_scripting::scene_ids::{SCENE_GET_REGION_STATS, SCENE_GET_SIMULATOR_VERSION};
+use ferroan_scripting::scene_ids::{
+    SCENE_GET_REGION_STATS, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_VERSION,
+};
 use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -1442,6 +1444,15 @@ fn the_stats_reported_section_replays_the_installed_array() {
 /// writes with, so the handler answers at the length the pin's own reporter
 /// published rather than at a length Ferroan agrees with itself about
 /// (Q545's first-pass review check 4).
+///
+/// The per-code half rides the same installed frame: `llGetSimStats` reads
+/// one code of the stored array under the pin's own bounds
+/// (`LSLSystemAPI.cs` 16955-16969 at Pin10 `7dbaf74dd6`), so the three
+/// internal codes the recording's `StatsIndex` names answer the installed
+/// element at the recording's own positions, a code past the array and a
+/// negative code answer the out-of-range zero — a handler whose bound is
+/// still the forty-one viewer slots answers 0 at all three internal codes
+/// and fails here (Q545's merge-round self-review check 4, 19 Dec 2026).
 #[test]
 fn the_stats_handler_answers_the_beats_array_length() {
     let recording = sim_recording();
@@ -1474,6 +1485,60 @@ fn the_stats_handler_answers_the_beats_array_length() {
         }
         other => panic!("the beaten osGetRegionStats did not answer a list: {other:?}"),
     }
+
+    // The per-code half on the same installed frame: the recording's own
+    // `StatsIndex` positions for the three internal codes answer the
+    // installed element there, a code one past the array answers the
+    // out-of-range zero, and the pin's first bound — the negative code —
+    // answers the same zero (`LSLSystemAPI.cs` 16955-16969). A handler
+    // whose bound is still the forty-one viewer slots answers 0 at all
+    // three internal codes and fails on the first one.
+    assert!(
+        shape.internal_lines_per_second_slot < shape.frame_dilation_2_slot
+            && shape.frame_dilation_2_slot < shape.npcs_slot
+            && shape.npcs_slot < shape.array_length,
+        "the recording's internal slots are not ordered inside the published array"
+    );
+    let codes = [
+        (
+            shape.internal_lines_per_second_slot,
+            values[shape.internal_lines_per_second_slot],
+        ),
+        (
+            shape.frame_dilation_2_slot,
+            values[shape.frame_dilation_2_slot],
+        ),
+        (shape.npcs_slot, values[shape.npcs_slot]),
+        (shape.array_length, 0.0),
+    ];
+    for (code, want) in codes {
+        let answer = sim_call_answer(
+            &frame,
+            SCENE_GET_SIM_STATS,
+            SceneArgs {
+                ints: vec![code as i32],
+                ..SceneArgs::default()
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Float(want)),
+            "llGetSimStats({code}) on the beaten frame answered {answer:?}, not the installed element"
+        );
+    }
+    let answer = sim_call_answer(
+        &frame,
+        SCENE_GET_SIM_STATS,
+        SceneArgs {
+            ints: vec![-1],
+            ..SceneArgs::default()
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Float(0.0)),
+        "llGetSimStats(-1) on the beaten frame answered {answer:?}, not the pin's zero"
+    );
 }
 
 /// The threats section through the region-start path on Linux: the five
