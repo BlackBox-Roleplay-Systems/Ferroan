@@ -1541,6 +1541,111 @@ fn the_owned_group_matches_the_pin() {
     }
 }
 
+/// The query's five arms and the element **kind** each one appends, read off the
+/// pin's `llParcelMediaQuery` (11062-11098): URL, DESC, TEXTURE and TYPE append a
+/// string (11077, 11079, 11081 and 11083) and SIZE appends two **integers**
+/// (11085-11086, `ld?.MediaWidth ?? 0` and `ld?.MediaHeight ?? 0` boxed into
+/// `List<object>`), where YEngine's same arm appends `new LSL_String(land.MediaWidth)`
+/// and `new LSL_String(land.MediaHeight)` (`LSL_Api.cs` 14326-14327).
+///
+/// **No recording can carry that reading, and the reason is the pin's own.** Every
+/// query case in this row reads its answer through `llDumpList2String`, which turns
+/// "every element … into its string form" (16441-16447), so the SIZE arm's two
+/// integers and two strings would both say `640,480` and `q-order`'s own recorded
+/// line carries no kind. The kinds are therefore measured here against the C# and
+/// not against the recording, the way
+/// `the_group_membership_leg_admits_a_holder_and_refuses_the_rest` reads 11157 and
+/// 11167-11172; the values are still the recording's, read out of the section's own
+/// `q-order` say rather than written as literals.
+///
+/// Without this test the mutation `query-size-adds-strings` — which pushes
+/// `ListValue::Text` of the decimal digits where the arm pushes `ListValue::Int` —
+/// passes all thirteen, because [`pmm_lsl_string`] answers `value.to_string()` for
+/// an `Int` and the text for a `Text`, so the two render the same bytes and the
+/// section compare cannot see the difference. The battery read it as a survivor at
+/// `5eee2b611`, and `docs/found/Q491.md` bullet 32 records the measurement.
+#[test]
+fn the_query_adds_the_element_kind_the_pin_adds() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-query");
+    // The three `owned` sections over one harness and one frame, so the band holds
+    // what `cmd-walk` wrote and `q-order`'s recorded answers are the ones this
+    // frame answers. The query reads and writes nothing, so driving `q-order` a
+    // second time answers the same list.
+    let (frame, viewers) = pmm_frame(recording.section("owned-music"));
+    for name in ["owned-music", "owned-commands", "owned-query"] {
+        pmm_run(&frame, &viewers, recording.section(name));
+    }
+
+    let case = section
+        .cases
+        .iter()
+        .find(|case| case.name == "q-order")
+        .expect("the owned-query section records no q-order case");
+    let call = case.calls.first().expect("q-order makes no call");
+    assert_eq!(
+        call.func, "llParcelMediaQuery",
+        "q-order's first call is not the query, so this test is not measuring the query"
+    );
+    let answer = pmm_answer(&frame, pmm_call(call));
+    // The query sleeps at 11096, so its answer is a delayed one and the sleep is
+    // part of what the arm owes.
+    let (items, sleep_ms) = match &answer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::List(items),
+            sleep_ms,
+            ..
+        } => (items, *sleep_ms),
+        other => panic!("the query answered {other:?}, and not a delayed list"),
+    };
+    assert_eq!(
+        sleep_ms, 2_000,
+        "the query left a {} ms sleep, and 11096 is its own `ScriptSleep(2000)`",
+        sleep_ms
+    );
+
+    // DESC, URL, SIZE, TYPE, TEXTURE in the query's own order, SIZE contributing
+    // two elements: six in all, which is what the recording's say joins.
+    let kinds: Vec<&str> = items
+        .iter()
+        .map(|item| match item {
+            ListValue::Int(_) => "int",
+            ListValue::Text(_) => "text",
+            ListValue::Key(_) => "key",
+            other => panic!(
+                "the query's five arms append strings and integers only, and this is {other:?}"
+            ),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["text", "text", "int", "int", "text", "text"],
+        "the query appended the wrong element kinds: 11077, 11079, 11081 and 11083 append a \
+         string and 11085-11086 append two integers, while YEngine's 14326-14327 would make all \
+         six strings — which is the divergence this row does not follow"
+    );
+
+    // The values are the recording's own, read out of the section's say.
+    let want = section
+        .says
+        .iter()
+        .map(|say| String::from_utf8_lossy(say).into_owned())
+        .find(|say| say.starts_with("q-order "))
+        .unwrap_or_else(|| panic!("the owned-query section records no q-order say"))
+        .strip_prefix("q-order ")
+        .expect("the say's own prefix")
+        .to_owned();
+    let got = items
+        .iter()
+        .map(pmm_lsl_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        got, want,
+        "the query answered the recording's q-order line differently, kinds aside"
+    );
+}
+
 /// The part's owner does not own the band and is not in its group: every gate
 /// in the four bodies refuses, which is the reading that tells the row's
 /// permission gate apart from a body that writes whatever it is asked to.
