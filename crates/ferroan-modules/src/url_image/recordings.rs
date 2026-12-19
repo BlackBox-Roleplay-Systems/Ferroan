@@ -1058,6 +1058,53 @@ fn a_body_that_is_not_an_image_answers_the_empty_data_and_the_zero_size() {
 }
 
 #[test]
+fn a_dimension_bound_refusal_answers_the_conversion_arm_with_the_empty_data_and_the_zero_size() {
+    // 277-280's catch, driven through the one decode refusal that is not
+    // `NotAnImage`: `decode`'s dimension bound past its 4096 edge answers
+    // `ImageError::TooLarge` -- `modules.image-dimension` reporting its own id
+    // inside `decode` -- and `from_body`'s `Err(_)` arm is the pin's
+    // conversion-failed catch as far as the pin is concerned: 279's line
+    // verbatim, and 199-200's empty array and zero size standing, because no
+    // failure arm assigns either. This was the last of the five `Failure`
+    // variants without a direct assertion, and the mutation this exists for is
+    // the arm's Conversion return rerouted: the suite was green with it gone.
+    //
+    // The body is a committed input with its IHDR width patched one past the
+    // bound and its CRC recomputed -- the technique
+    // `a_patched_huge_dimension_is_reported_as_past_the_bound_in_every_format`
+    // in `draw/image.rs` already carries. The pin caps nothing here and would
+    // decode the 4097 px edge itself; the bound is Ferroan's documented
+    // divergence, and what the arm owes the pin is the shape of the pin's
+    // failure answer. The recording's largest committed axis is 2000 px, so no
+    // recorded observable answers a bound refusal: what this pins is
+    // Ferroan's reading of 277-280's catch, the same reading the `NotAnImage`
+    // and transport arms pin, and the recorded form -- a body the pin's own
+    // decode fails on -- stays the open question in `docs/found/Q605.md`.
+    let mut body = read("inputs/alpha63.png");
+    assert_eq!(
+        &body[12..16],
+        b"IHDR",
+        "the committed input carries its IHDR"
+    );
+    // One past the bound: `MAX_EDGE` is 4096 (`draw/image.rs` 76) and the
+    // module is private to `draw`, so the literal carries the value.
+    body[16..20].copy_from_slice(&4097u32.to_be_bytes());
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &body[12..29] {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    body[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    let fetched = from_body(&body);
+    assert_eq!(fetched.failure, Some(Failure::Conversion));
+    assert!(fetched.data.is_empty());
+    assert_eq!((fetched.width, fetched.height), (0, 0));
+    assert!(!fetched.is_image());
+}
+
+#[test]
 fn a_real_body_answers_the_stored_bytes_and_the_ladders_size() {
     // 214 through 301 over a committed input: the decode, the ladder, the
     // resize and the encode, with the size the `DynamicTexture` carries.
