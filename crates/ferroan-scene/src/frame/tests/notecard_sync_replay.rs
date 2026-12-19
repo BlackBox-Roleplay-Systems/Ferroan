@@ -1335,6 +1335,146 @@ fn the_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
     );
 }
 
+/// The card's second visit answers in the pin's order too, and this run
+/// pins how that order is made. The pin's cached branch posts the event
+/// with the closure's text as the post's argument
+/// (`PostDataserverEvent(queryID, answer(cached))`, 412), so the closure
+/// runs — and a timing-out count's `ShoutError` queues — before the event
+/// does, on both of `AnswerNotecardRead`'s branches, the fetch branch's
+/// post (431) included. Ferroan's cached branch makes the same
+/// interleaving by a different mechanism: the fan-out queues the event as
+/// a command the script thread delivers only after its handler returns,
+/// while the shout rides the in-flight call's answer, and the shim speaks
+/// it during the unwind — `scene_answer_pause` in `executor.cpp`, spoken
+/// first, "the pin's order is the shout's, then the sleep's, then the
+/// return". The script therefore hears the shout before the event and
+/// before the handler's next say. This run is the test above's with the
+/// script's own dataserver handler making the second count call: the first
+/// call is the cold one whose job this thread answers, and the fetch's
+/// answer leaves the run's card cached — as the pin's does — so the
+/// handler's call is the cache hit, its `(z+)+b` walk spending the same
+/// 250 ms on the same 1398-character run, on the frame. The handler's
+/// phase guard keeps the second event from making a third call, so the run
+/// ends with one cold pair and one cached pair. The says' arrival order is
+/// the claim: each timeout shout precedes the event it answers, and the
+/// cached one's say also precedes the handler's own say after the call —
+/// the position a shape that queued the shout from the frame ahead of the
+/// fan-out would lose. The finding that asked for this run read the queued
+/// order as the delivery order; `docs/found/Q376.md` records the
+/// adjudication and the measurement that refuted it.
+#[test]
+fn the_cached_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
+    let frame = Arc::new(notecard_frame(notecard_config(""), vec![sync_frame_part()]));
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, SYNC_FRAME_ITEM);
+
+    let source = "key gQ;\ninteger phase;\ndefault\n{\n    state_entry()\n    {\n        gQ = llFindNotecardTextCount(\"long\", \"(z+)+b\", []);\n        if (gQ == NULL_KEY) llSay(0, \"key null\");\n        else llSay(0, \"key set\");\n    }\n    dataserver(key q, string data)\n    {\n        if (q != gQ) return;\n        if (phase == 0)\n        {\n            phase = 1;\n            llSay(0, \"got1=\" + data);\n            gQ = llFindNotecardTextCount(\"long\", \"(z+)+b\", []);\n            llSay(0, \"second\");\n        }\n        else\n        {\n            llSay(0, \"got2=\" + data);\n        }\n    }\n}\n";
+
+    let outcome = run
+        .start_hold(
+            &frame,
+            script_item(SYNC_FRAME_ITEM, Uuid::from_u128(SYNC_FRAME_ROOT)),
+            source.as_bytes(),
+            tx,
+        )
+        .blocking_wait()
+        .expect("the start answers");
+
+    let RegionScriptOutcome::Started {
+        ran_state_entry, ..
+    } = &outcome
+    else {
+        panic!("the count script did not start: {outcome:?}");
+    };
+    assert!(
+        *ran_state_entry,
+        "the start's state_entry did not complete: {outcome:?}"
+    );
+
+    // The first call drew its key inside `state_entry` with no pause, so its
+    // job is in the inbox already, carrying the count's own payload.
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = poll_job(&mut inbox);
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::MatchCount {
+            pattern: "(z+)+b".to_owned(),
+        }),
+        "the job's read is not the call's own"
+    );
+    assert_eq!(job.name, "long", "the job's name is not the call's own");
+
+    // Answered with the run's long card: the cold walk times out on this
+    // thread, and the card the fetch brought back is left cached, so the
+    // handler's second call is the hit whose walk runs on the frame.
+    answer_with_run_card(&frame, job);
+
+    // The cached count's shout rides the call's answer and the shim speaks
+    // it during the unwind, so the second event's say ends the wait and
+    // the says' order is the claim's.
+    run.wait_say_prefix("got2=");
+    run.assert_quiet();
+    let all = run.says_all();
+    // The same transcription as the cold run's and the timeout test's two
+    // literals (10452, `ScriptRegex.cs` 23, `ShoutError` 658-663): the
+    // production helper on both sides would move with the text and witness
+    // nothing.
+    let want_shout = "Script error: llFindNotecardTextCount: regex timed out".to_owned();
+    let shouts: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, (channel, text))| *channel == DEBUG_CHANNEL && text == &want_shout)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        shouts.len(),
+        2,
+        "the run's two timeout shouts are not both there: {all:?}"
+    );
+    let got1_at = all
+        .iter()
+        .position(|(channel, text)| *channel == 0 && text.starts_with("got1="))
+        .expect("the cold event's say never reached the script");
+    let got2_at = all
+        .iter()
+        .position(|(channel, text)| *channel == 0 && text.starts_with("got2="))
+        .expect("the cached event's say never reached the script");
+    assert!(
+        shouts[0] < got1_at,
+        "the cold shout was posted after the event it answers: {all:?}"
+    );
+    assert!(
+        shouts[1] < got2_at,
+        "the cached count's shout was posted after the event it answers: {all:?}"
+    );
+    // The pin's interleaving down to the say's position: the cached
+    // branch's shout is spoken during the call's unwind, so it precedes
+    // the handler's own say after the call. A shape that queued the shout
+    // from the frame ahead of the fan-out records it after "second"
+    // instead, and reddens here — the measurement `docs/found/Q376.md`
+    // records against the finding that proposed that shape.
+    let second_at = all
+        .iter()
+        .position(|(channel, text)| *channel == 0 && text == "second")
+        .expect("the handler's say after the cached call never reached the script");
+    assert!(
+        shouts[1] < second_at,
+        "the cached count's shout was spoken after the handler's say: {all:?}"
+    );
+    assert!(
+        second_at < got2_at,
+        "the handler's say did not precede the cached event's: {all:?}"
+    );
+    assert_eq!(
+        all[got1_at].1, "got1=0",
+        "the cold event's text is not the timeout's \"0\""
+    );
+    assert_eq!(
+        all[got2_at].1, "got2=0",
+        "the cached event's text is not the timeout's \"0\""
+    );
+}
+
 /// Every one of the seven bindings is reachable from a single started
 /// script, and each call's miss answers the pin's own miss shape at the LSL
 /// surface. The frame tests above drive `Scene::call`'s dispatch ids with
