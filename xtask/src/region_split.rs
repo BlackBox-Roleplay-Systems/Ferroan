@@ -90,7 +90,7 @@ struct Area {
 }
 
 /// Q795d's two pure-move areas, in the order the move map of
-/// [docs/found/Q795.md](../../../docs/found/Q795.md) lists them. The
+/// [docs/found/Q795.md](../../docs/found/Q795.md) lists them. The
 /// `startup` row is not here: `serve` is not an item that moves whole, it is
 /// cut into the stages below.
 const AREAS: [Area; 2] = [
@@ -2381,5 +2381,141 @@ mod tests {
             }
         }
         assert!(STAGES[STAGES.len() - 1].outputs.is_empty());
+    }
+
+    #[test]
+    fn the_region_restore_puts_every_file_back_as_the_run_found_it() {
+        let dir = std::env::temp_dir().join(format!("q795d-region-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("crates").join("ferroan-region").join("src");
+        std::fs::create_dir_all(&src).expect("the fixture tree");
+        let main_path = src.join("main.rs");
+        std::fs::write(&main_path, "the original main\n").expect("the fixture main");
+        std::fs::write(src.join("circuit_dispatch.rs"), "the stale child\n")
+            .expect("the fixture child");
+        // The run overwrote the main and the stale child, and created one
+        // the tree did not hold.
+        std::fs::write(&main_path, "the split main\n").expect("the fixture main");
+        std::fs::write(src.join("circuit_dispatch.rs"), "the split child\n")
+            .expect("the fixture child");
+        std::fs::write(src.join("startup.rs"), "the new child\n").expect("the fixture child");
+        let children = [
+            (
+                "crates/ferroan-region/src/circuit_dispatch.rs",
+                Some("the stale child\n".to_string()),
+            ),
+            ("crates/ferroan-region/src/startup.rs", None),
+            // A child the run never created and the tree never held: the
+            // restore has nothing to remove, and its absence is not a failure.
+            ("crates/ferroan-region/src/scene_call.rs", None),
+        ];
+        let failures = restore_region(&dir, &main_path, "the original main\n", &children);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            std::fs::read_to_string(&main_path).expect("the fixture main"),
+            "the original main\n",
+            "the main is back as the run found it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(src.join("circuit_dispatch.rs")).expect("the fixture child"),
+            "the stale child\n",
+            "the stale child is back as the run found it"
+        );
+        assert!(
+            !src.join("startup.rs").exists(),
+            "the child the run created is removed again"
+        );
+        assert!(
+            !src.join("scene_call.rs").exists(),
+            "the child the run never created is untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_failed_region_formatter_puts_the_tree_back_through_the_write_path() {
+        // The region command's write, format and restore path is the frame
+        // command's own machinery copied, which is exactly how a divergence
+        // in `restore_region` would go unnoticed: this drives it end to end,
+        // the way the frame side's twin test drives `write_and_format`. Every
+        // failure after the pre-run images are captured folds into the one
+        // `restore_region` call, and a formatter that is missing is the
+        // failure every platform can force without a script. The plan is
+        // hand-built: what this test pins is the failure path's wiring, and
+        // the plan's own computation is proved by the re-run the record
+        // carries, not here.
+        let dir =
+            std::env::temp_dir().join(format!("q795d-region-fmt-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("crates").join("ferroan-region").join("src");
+        std::fs::create_dir_all(&src).expect("the fixture tree");
+        let main_path = src.join("main.rs");
+        std::fs::write(&main_path, "the unsplit main\n").expect("the fixture main");
+        // A stale child for one of the plan's children, so the restore's
+        // overwrite-back branch is exercised beside the remove branch; the
+        // two children the tree does not hold come back as absent.
+        std::fs::write(src.join("circuit_dispatch.rs"), "the stale child\n")
+            .expect("the stale child");
+        let original_main = "the unsplit main\n".to_string();
+        let plan = Plan {
+            main_out: "the split main\n".to_string(),
+            children: vec![
+                (
+                    "crates/ferroan-region/src/circuit_dispatch.rs",
+                    "the split child\n".to_string(),
+                ),
+                (
+                    "crates/ferroan-region/src/scene_call.rs",
+                    "the split scene\n".to_string(),
+                ),
+                (
+                    "crates/ferroan-region/src/startup.rs",
+                    "the split startup\n".to_string(),
+                ),
+            ],
+            report: Vec::new(),
+        };
+        let original_children: Vec<(&'static str, Option<String>)> = vec![
+            (
+                "crates/ferroan-region/src/circuit_dispatch.rs",
+                Some("the stale child\n".to_string()),
+            ),
+            ("crates/ferroan-region/src/scene_call.rs", None),
+            ("crates/ferroan-region/src/startup.rs", None),
+        ];
+        let missing = dir.join("no-such-formatter");
+        let code = write_and_format_region(
+            &dir,
+            &main_path,
+            &plan,
+            &original_main,
+            &original_children,
+            "2021",
+            &missing,
+        );
+        assert_eq!(
+            code,
+            ExitCode::FAILURE,
+            "the formatter failure fails the run"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&main_path).expect("the main"),
+            original_main,
+            "the main is back as the run found it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(src.join("circuit_dispatch.rs")).expect("the stale child"),
+            "the stale child\n",
+            "the stale child is back as the run found it"
+        );
+        assert!(
+            !src.join("scene_call.rs").exists(),
+            "the child the run created is removed again"
+        );
+        assert!(
+            !src.join("startup.rs").exists(),
+            "the child the run created is removed again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
