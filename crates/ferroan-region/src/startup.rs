@@ -456,7 +456,12 @@ async fn stage_listeners(
     };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
-        // goes on that server's root and no socket of its own is bound.
+        // goes on that server's root and no socket of its own is bound. The
+        // attached region's frame is what `XmlRpcResetLand`'s writes go through (P5.76b);
+        // a region whose scene has not loaded leaves the frame `None`, and a reset then iterates
+        // no parcels — `success` true with nothing written, the pin's server
+        // whose scene manager holds none. A started frame that stops later is
+        // the other failure (docs/found/Q696.md records it).
         BindPolicy::Shared => Some(Arc::new(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
