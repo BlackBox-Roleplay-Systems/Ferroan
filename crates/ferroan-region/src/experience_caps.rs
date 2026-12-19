@@ -69,8 +69,13 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // This file carries all fourteen names `RegisterCaps` registers. The write half
 // — `AgentExperiences` GET and POST, `UpdateExperience`, `GetMetadata`,
-// `ExperiencePreferences` PUT and DELETE — is P5.51c (Q669), whose two unbound
-// handles and the region wiring that would bind them are named in
+// `ExperiencePreferences` PUT and DELETE — is P5.51c (Q669): the region's
+// startup binds both handles the write half needs, `stage_estate` the
+// `AcquireContext` behind `CanAcquireExperience` and `stage_workers` the
+// `FrameMetadataScene` over the frame-thread inventory read `GetMetadata`
+// needs, and both still fail closed to an answer the pin itself gives when
+// the thing it reads is absent. The wiring, the witnesses and the record of
+// the stretch that stood unbound are in
 // [docs/found/Q669.md](../../../docs/found/Q669.md). Two further files are
 // behind behaviour the write handlers follow without porting:
 // `Scene.CanIssueEstateCommand` and `Scene.IsAdministrator`
