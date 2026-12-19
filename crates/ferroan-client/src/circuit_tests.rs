@@ -1028,6 +1028,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ParcelAccessRequest { .. }
             | SceneCall::ParcelAccessUpdate { .. }
+            | SceneCall::ParcelBuyPass { .. }
             | SceneCall::ModifyTerrain(_)
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ObjectDeselect(_)
@@ -7608,6 +7609,110 @@ async fn the_parcel_buy_forwards_the_packet_fields() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 3, "the buy mismatch posted nothing");
+}
+
+/// The captured ParcelBuyPass template packet (`fixtures/oracle/packet/
+/// ParcelBuyPass.bin`, the OpenMetaverse oracle at the Pin10 template)
+/// decodes to the fields `HandleParcelBuyPass` reads (Q712): the sample
+/// agent pair and the parcel block's local id, and the framing — Low 206,
+/// reliable.
+#[test]
+fn the_captured_parcel_buy_pass_packet_decodes() {
+    use ferroan_protocol::{Msg, MsgId, PacketFlags, parse_packet};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/oracle/packet/ParcelBuyPass.bin"
+    );
+    let bytes = std::fs::read(path).unwrap();
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        <ferroan_protocol::msgs::ParcelBuyPass as Msg>::ID
+    );
+    assert_eq!(packet.id, MsgId::Low(206));
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "the capture is reliable"
+    );
+    let captured = packet
+        .decode::<ferroan_protocol::msgs::ParcelBuyPass>()
+        .unwrap();
+    assert_eq!(
+        captured.agent_data.agent_id,
+        Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap()
+    );
+    assert_eq!(
+        captured.agent_data.session_id, captured.agent_data.agent_id,
+        "the capture's sample repeats the agent id"
+    );
+    assert_eq!(
+        captured.parcel_data.local_id, 0x0102_0304,
+        "the capture's sample local id, in the body order the capture writes"
+    );
+}
+
+/// `HandleParcelBuyPass` (LLClientView.cs 8946-8956) invokes
+/// `ClientParcelBuyPass` with `c.m_agentId` — the circuit's own agent — as
+/// the buyer, and the local id rides from the packet's `ParcelData`. The
+/// generic id check carries the packet's agent and session, so the two
+/// agent ids are the same id at the arm; what the test pins is what posts:
+/// the circuit's agent beside the call, and the packet's local id in it. A
+/// mismatched session drops at the generic check, as it does for every
+/// id-carrying packet.
+#[tokio::test]
+async fn the_parcel_buy_pass_posts_the_circuits_own_agent() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::ParcelBuyPass::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.parcel_data.local_id = 7;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        let (agent, call) = &calls[0];
+        assert_eq!(*agent, expect.agent_id, "the circuit's own agent");
+        match call {
+            SceneCall::ParcelBuyPass { local_id } => {
+                assert_eq!(*local_id, 7, "the packet's local id");
+            }
+            other => panic!("expected a buy-pass post, got {other:?}"),
+        }
+    }
+
+    let mut foreign = ferroan_protocol::msgs::ParcelBuyPass::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.local_id = 8;
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the mismatch posted nothing");
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
