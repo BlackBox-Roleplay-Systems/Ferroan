@@ -4207,45 +4207,43 @@ mod tests {
     }
 
     /// The scene read `GetMetadataPostHandler` 996-1002 makes, stood in for by
-    /// the row's own recorded answer.
+    /// the row's own placement: the part and the item the pin's run placed, and
+    /// the experience id that item carries.
     ///
     /// The read is one of the two handles Q669 leaves unbound — the crate holds
     /// no frame-thread inventory read yet, and [docs/found/Q669.md] names the
     /// wiring that would supply it — so what this replay compares is the
-    /// handler's use of the answer and not the answer itself: the part and the
-    /// item the pin's run placed are `UUID.Random()` per run and the recording
-    /// carries them as tokens. The three documents the handler can write come
-    /// from the three answers [`MetadataItem`] carries, and the row's recorded
-    /// body says which one its run got.
-    struct WriteMetadataScene(MetadataItem);
-
-    impl MetadataScene for WriteMetadataScene {
-        fn item_experience(&self, _object: Uuid, _item: Uuid) -> MetadataItem {
-            self.0
-        }
+    /// handler's use of the answer and not the answer itself.
+    ///
+    /// It answers the placed pair and [`MetadataItem::Missing`] for every other
+    /// one, and it is built from the row's recorded `has_part` and
+    /// `part_experience` and not from the recorded answer. Both halves matter. A
+    /// stand-in built from the answer proves the handler formats what it was
+    /// given and says nothing about what it asked for, so a handler that passed
+    /// the nil id for both would still produce the recorded document; and one
+    /// that answered the placed pair for any id proves nothing either. As it
+    /// stands a handler that read the ids the request named gets the row's
+    /// answer, and one that read any other — the nil the two absent keys coerce
+    /// to, the unknown object, the unknown item, the integer the wrong-typed row
+    /// sends — gets the undef, which is the pin's own answer for a part or an
+    /// item the scene does not hold (1017) and what those four rows record.
+    struct WriteMetadataScene {
+        object: Uuid,
+        item: Uuid,
+        /// The experience id the placed item carries, or `None` when the row
+        /// placed no part at all.
+        carries: Option<Uuid>,
     }
 
-    /// The [`MetadataItem`] a recorded `GetMetadata` answer was produced by.
-    fn metadata_item(body: Option<&str>) -> MetadataItem {
-        let Some(text) = body else {
-            // A 500: the body never parsed and the scene was never asked.
-            return MetadataItem::Missing;
-        };
-        if let Some(rest) = text.strip_prefix("<llsd><map><key>experience</key><uuid>") {
-            let id = rest
-                .strip_suffix("</uuid></map></llsd>")
-                .unwrap_or_else(|| panic!("a recorded answer that is not the one-key map"));
-            return MetadataItem::Experience(
-                Uuid::parse_str(id).unwrap_or_else(|_| panic!("a recorded experience id")),
-            );
+    impl MetadataScene for WriteMetadataScene {
+        fn item_experience(&self, object: Uuid, item: Uuid) -> MetadataItem {
+            match self.carries {
+                Some(experience) if object == self.object && item == self.item => {
+                    MetadataItem::Experience(experience)
+                }
+                _ => MetadataItem::Missing,
+            }
         }
-        if text == "<llsd><map></map></llsd>" {
-            // The item exists and carries the zero UUID: the handler writes the
-            // empty map, which is the same answer an item with no experience
-            // gives and a different document from the undef.
-            return MetadataItem::Experience(Uuid::nil());
-        }
-        MetadataItem::Missing
     }
 
     /// Every recorded write row, replayed through the real path: `ExperienceCaps`
@@ -4358,18 +4356,28 @@ mod tests {
                 client.fill_permissions(agent).await;
             }
 
-            // The scene read, for the `GetMetadata` rows: the row's own recorded
-            // answer, bound before the step that reads it.
+            // The scene read the row's placement holds, bound once for the row
+            // and not per step: the stand-in answers the placed pair and the
+            // undef for every other id, so a handler that asked for an id the
+            // request did not name answers the undef and the row goes red.
+            let has_part = case["has_part"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{label}: the row carries no has_part"));
+            let carried = case["part_experience"]
+                .as_str()
+                .and_then(|text| Uuid::parse_str(text).ok());
+            assert!(
+                !has_part || carried.is_some(),
+                "{label}: the row placed a part whose experience id does not parse"
+            );
+            caps.bind_metadata_scene(Arc::new(WriteMetadataScene {
+                object: Uuid::parse_str(WRITE_REPLAY_OBJECT).expect("a dashed uuid constant"),
+                item: Uuid::parse_str(WRITE_REPLAY_ITEM).expect("a dashed uuid constant"),
+                carries: if has_part { carried } else { None },
+            }));
+
             let mut generated: Option<Uuid> = None;
             let mut posted: Vec<String> = Vec::new();
-            for step in case["steps"].as_array().expect("the steps") {
-                if step["kind"].as_str() != Some("cap") || cap != GET_METADATA {
-                    continue;
-                }
-                let item = metadata_item(step["body"].as_str());
-                caps.bind_metadata_scene(Arc::new(WriteMetadataScene(item)));
-                break;
-            }
 
             // The one recorded answer this port does not give, and why. A row on
             // this table is compared with the refusal instead of with the

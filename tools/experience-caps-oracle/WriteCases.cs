@@ -41,7 +41,7 @@
 // pin's form.
 //
 // Three values are `UUID.Random()` per run and cannot be transcribed: the
-// created experience's `public_id` (292), the fixture part's UUID and its
+// created experience's `public_id` (293), the fixture part's UUID and its
 // inventory item's. The `GetMetadata` request bodies carry the two ids as the
 // `{object_id}` and `{item_id}` tokens and the created id is recorded as the
 // `{created_public_id}` token beside the facts of its shape (`created_count`,
@@ -1392,6 +1392,15 @@ static class WriteRunner
             ["admin_allowed"] = row.AdminAllowed,
             ["presence"] = row.Presence,
             ["cache_filled"] = row.FillCache,
+            // The scene's holdings for `GetMetadataPostHandler` 996-1002's two
+            // reads: whether the row placed a part at all, and the experience id
+            // the placed task inventory item carries. The replay's stand-in is
+            // built from these two and not from the recorded answer, so it
+            // answers the placed pair and `Missing` for every other one — which
+            // is what makes the nine rows show the handler asked for the ids the
+            // request named and not only that it formatted what it was given.
+            ["has_part"] = row.HasPart,
+            ["part_experience"] = row.PartExperience.ToString(),
             // The group powers the row's presence answers, which is what
             // `IsExperienceAdmin` 592-600 reads through the presence's client
             // and what the replay's groups service serves.
@@ -1399,7 +1408,7 @@ static class WriteRunner
                 [.. row.Powers.Select(pair =>
                     new KeyValuePair<string, JsonNode>(
                         pair.Key.ToString(), pair.Value))]),
-            // The created id is `UUID.Random()` per run (292) and lands in the
+            // The created id is `UUID.Random()` per run (293) and lands in the
             // step's calls, its owned list and its answer, so the record carries
             // it as the `{created_public_id}` token — the way the preferences
             // document carries the registered path — and beside it the facts a
@@ -1458,7 +1467,7 @@ static class WriteRunner
     /// `{created_public_id}` token, in every string the step recorded, and then
     /// re-measures the two fields that describe the body.
     ///
-    /// The token is what makes the document reproducible: `UUID.Random()` 292
+    /// The token is what makes the document reproducible: `UUID.Random()` 293
     /// builds a fresh id per run, and it lands in the step's `calls`, its owned
     /// list and its answer, so a fixture that carried the value could never be
     /// verified byte for byte against another run. The preferences document
@@ -1671,7 +1680,7 @@ static class WriteRunner
     /// pin makes two (deviation 4 in docs/found/Q643.md). The `calls` column
     /// beside it still shows the pair, so the difference stays visible.
     ///
-    /// The created id is `UUID.Random()` per run (292) and lands in the
+    /// The created id is `UUID.Random()` per run (293) and lands in the
     /// `updateexperienceinfo` form and in the owned list the
     /// `getagentexperiences` reply carries, so both are tokenised the way the
     /// step's own strings are: the replay matches the form on the token and
