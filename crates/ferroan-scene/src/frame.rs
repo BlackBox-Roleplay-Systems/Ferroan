@@ -250,6 +250,11 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q650: the parcel join's doors — the region's post into the inbound queue
+// and the frame's apply behind it — live in their own file while this file is
+// being split (Q795c), the way the dispatcher's busy-file rule for the row
+// asks; the port of `LandManagementModule.Join` is `parcels::join`.
+mod scene_parcel_join;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -28203,6 +28208,7 @@ mod tests {
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod parcel_join;
     mod position_replay;
     mod probes;
     mod region_identity_replay;

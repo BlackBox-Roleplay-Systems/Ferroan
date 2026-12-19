@@ -46,6 +46,7 @@ pub mod cap_body;
 pub mod divide;
 pub mod edit;
 pub mod info;
+pub mod join;
 pub mod oar;
 mod overlay;
 mod properties;
@@ -338,8 +339,15 @@ impl ParcelMap {
 
     /// `m_landList.TryGetValue(localID)`: the stored parcel by its local id.
     /// The UDP parcel packets address the map by this id
-    /// (`LandManagementModule.cs` 1687, 2379).
+    /// (`LandManagementModule.cs` 1687, 2379). An id below 1 answers nothing:
+    /// the pin's dictionary never holds one (`AddLandObject` 755 assigns from
+    /// `m_lastLandLocalID + 1`, so the first parcel is 1), and a parcel a join
+    /// removed keeps its slot with its local id zeroed (`parcels::join`), which
+    /// this refusal is what makes unanswerable.
     pub fn by_local_id(&self, local_id: i32) -> Option<&Parcel> {
+        if local_id < 1 {
+            return None;
+        }
         self.parcels
             .iter()
             .find(|parcel| parcel.local_id == local_id)
