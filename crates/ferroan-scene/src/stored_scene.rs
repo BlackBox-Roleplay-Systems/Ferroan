@@ -5310,6 +5310,60 @@ impl StoredScene {
         Some(())
     }
 
+    /// `PermsChange`'s write of the release's grant end (`LSLSystemAPI.cs`
+    /// 3201-3221 at Pin10, Q475): the calling script's own task item's
+    /// `PermsGranter` and `PermsMask`, the two words the pin's `WhileOurs`
+    /// block writes when the grant changed. The pin ends the write with
+    /// `ForceInventoryPersistence` and `HasGroupChanged = true` and schedules
+    /// no update; Ferroan's counterpart is the persistence stamp, as
+    /// [`Self::set_object_perm_mask`]'s is (D222's reading,
+    /// docs/found/Q496.md), and the group flag has no aggregate here to
+    /// flip. The item's two words are not part of the part's update block,
+    /// so the block is not revised and the viewers are offered nothing, as
+    /// the pin offers nothing. `None` is the gone, hidden or itemless part —
+    /// the pin's null item writes nothing either.
+    pub(crate) fn set_item_grant(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        granter: Uuid,
+        mask: i32,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        item.perms_granter = granter;
+        item.perms_mask = mask;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant, and a second `self.runtime()` under the first
+        // guard deadlocks the frame thread (`Self::set_object_perm_mask`
+        // scopes its guard the same way, inside its loop).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
     // ── The script field writes (Q506) ────────────────────────────────────
     //
     // The eight P4.G12.9 functions write part fields the pin's

@@ -279,6 +279,14 @@ pub enum AvatarPacket {
     /// the time. The same `Task` category (13078) and the same `Unencoded`
     /// marking (8978), so reliable and not zero-coded like the update above.
     ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
+    /// `SendTakeControls` (Q475, `LLClientView.cs` 2948-2964): the
+    /// `ScriptControlChange` (189) a script's `llTakeControls` writes to the
+    /// controlling viewer — the controls word, the take and pass-on flags in
+    /// one DataBlock. C# writes it through `LLClientView.OutPacket` on the
+    /// `Task` category (2962) and the template marks 189 `Unencoded`
+    /// (`message_template.msg` 4266), so reliable and not zero-coded; the
+    /// packet carries no `AgentData`, so there is no session to stamp.
+    ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
