@@ -107,6 +107,13 @@ use crate::draw::{Decoded, ImageError, URL_BYTES, decode};
 /// `LoadImageURLModule.GetContentType` (59–62): the content type this module
 /// registers with the dynamic-texture manager at 143, and the key
 /// `AddDynamicTextureURL` looks up before it will take a URL request (182).
+///
+/// No Ferroan code reads it yet, and that is the wiring this row leaves rather
+/// than an oversight: the cap handler that dispatches on the content type is
+/// P4.G16.4 (Q525), and the scene's URL arm names the string in a comment
+/// beside it (`crates/ferroan-scene/src/frame.rs` 27832). It is declared here
+/// because the pin declares it and this module is the port of the pin's module,
+/// not because a caller inside this crate is waiting on it.
 pub const CONTENT_TYPE: &str = "image";
 
 /// The JPEG quality both encode sites name (263 and 270). The map tile upload
