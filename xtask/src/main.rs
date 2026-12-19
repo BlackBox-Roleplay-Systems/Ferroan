@@ -317,7 +317,19 @@
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
 //! bounds' refusal test. `profiles cross postgres` runs the same pair against
-//! the pinned PGSQL plugin on the local schema-server container. `groups
+//! the pinned PGSQL plugin on the local schema-server container. `profiles
+//! service-verify` re-records the 61-step `POST /` capture from the pin,
+//! replays it through the Rust service, and compares it with the committed
+//! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
+//! the same for `fixtures/profiles/trust.json`, the seventeen observations the
+//! 61-step capture carries none of: the five caller-state ones — the pin's
+//! answer with an empty JSON-RPC handler table and with the connector a
+//! section that is not enabled builds, and the three bodies that carry the two
+//! caller keys the dispatch places themselves — the six strict-constructor
+//! refusals, the five `new UUID(request["<key>"].AsString())` sites with their
+//! key absent and one with a key whose text is not a UUID, and the six
+//! non-map `params` bodies whose `InvalidCastException` the server's catch
+//! wraps in the whole `-32604` envelope. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own — loaded from
@@ -450,6 +462,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
+       cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -500,6 +513,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
+       cargo xtask profiles service-verify
+       cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
@@ -635,6 +650,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
+       cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -695,6 +711,7 @@ fn main() -> ExitCode {
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
+        ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -867,6 +884,12 @@ fn main() -> ExitCode {
         }
         ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
+        ["estate-delta", "generate"] => {
+            access_oracle::run("estate-delta", "EstateDeltaOracle", true)
+        }
+        ["estate-delta", "verify"] => {
+            access_oracle::run("estate-delta", "EstateDeltaOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -1110,6 +1133,8 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
+        ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
