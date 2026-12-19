@@ -82,7 +82,8 @@ use ferroan_diag::{
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -103,8 +104,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
-    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LAST_OWNER,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_INVENTORY_DESC,
+    SCENE_GET_LINK_INVENTORY_LAST_OWNER, SCENE_GET_LINK_INVENTORY_NAME,
+    SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
+    SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
@@ -124,16 +128,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
     SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
     SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM,
-    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
-    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
-    SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
-    SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
-    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
-    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
-    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
+    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
+    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
+    SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
+    SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
+    SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
     SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
     SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
     SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER,
@@ -184,7 +189,7 @@ use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
-use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
+use crate::chat::{ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
@@ -232,6 +237,49 @@ pub use crate::sim_stats::StatsSnapshot;
 // beside it. The measurement behind the split and the rest of the map are in
 // docs/found/Q795.md.
 mod scene_open;
+
+// Q795b: the areas that moved out of this file, one child module per area.
+// Every item a move took out is `pub(super)` in its own, which is the
+// visibility a private item of `crate::frame` had, and each is re-bound
+// below so the frame's own code, the region's scene-open run and this
+// file's tests reach it by the name it had; a name only the tests reach is
+// gated, so a non-test build warns of nothing. The move is re-runnable
+// only while the branch carrying it is unmerged: `cargo xtask frame-split
+// split <area>` reads an unsplit `frame.rs` and rewrites the child modules
+// from it, and refuses a file that already declares the areas' modules,
+// as this file does once the move has run; a later round resolves in the
+// child modules or restores the unsplit base and re-runs. The rest of the
+// map is in docs/found/Q795.md.
+mod inbound;
+mod run;
+mod scene_state;
+
+#[cfg(test)]
+use inbound::AttachmentList;
+use inbound::Avatar;
+use inbound::Inbound;
+#[cfg(test)]
+use inbound::apply;
+use inbound::apply_inbound;
+#[cfg(test)]
+use run::hand_to_physics;
+use run::may_wait_for;
+#[cfg(test)]
+use run::next_tick;
+use run::run;
+use run::sync_prim_bodies;
+#[cfg(test)]
+use run::tick;
+use scene_state::AppearanceTiming;
+use scene_state::BuySlot;
+#[cfg(test)]
+use scene_state::FrameBridge;
+use scene_state::FrameScriptClock;
+use scene_state::NO_RUNTIME_MARK;
+use scene_state::NotecardSlot;
+use scene_state::RezTicket;
+use scene_state::Scene;
+use scene_state::TakeSlot;
 
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
@@ -801,19 +849,28 @@ pub(crate) fn terrain_frame_interval(configured: i64) -> Result<u64, TerrainErro
 
 /// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
 const OBJECT_SAY_BYTES: usize = 1024;
+/// Phlox `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10): the cut
+/// `llRegionSay` takes, in UTF-16 code units and not bytes (Q365).
+const REGION_SAY_CHARACTERS: usize = 1024;
 /// `StringToBytes1024`: the message field, terminator included.
 const OBJECT_SAY_FIELD: usize = 1024;
 /// `osUTF8Getbytes` destination for the sender name, terminator included.
 const OBJECT_SAY_NAME: usize = 255;
-// The listen text bounds tie to this cut and cannot drift from it: a filter
-// longer than the cut can never match the cut text a listener hears, and no
-// delivered line longer than the cut arrives on the wired path, which is the
-// grounding both `script.listen-filter-bytes` and `script.listen-text-bytes`
-// state in docs/LIMITS.md (Phlox `CapChatBytes`, `LSLSystemAPI.cs`
-// 1532–1581). If either constant in ferroan-scripting drifts from this one
-// the build fails here.
+// The two listen bounds tie to the two cuts above and cannot drift from them,
+// and they are not the same width. `script.listen-filter-bytes` is the
+// object-chat cut's: a filter longer than `CapChatBytes` cuts can never match
+// the cut text a listener hears (`LSLSystemAPI.cs` 1563–1582 at Pin10), so
+// `OBJECT_SAY_BYTES` is its grounding. `script.listen-text-bytes` is
+// `llRegionSay`'s, because `CapCharacters` (1585–1591) cuts
+// `REGION_SAY_CHARACTERS` UTF-16 code units and bounds no byte count, and a
+// code unit outside the surrogate range is three UTF-8 bytes: the densest
+// legal line is `REGION_SAY_CHARACTERS * 3` bytes, and a delivered-text bound
+// under it would drop a legal region say before the channel walk while the pin
+// delivers it. Three is the multiplier and not four because a surrogate pair is
+// four bytes for two units, which is the less dense of the two. If either
+// constant in ferroan-scripting drifts from these, the build fails here.
 const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_FILTER_BYTES);
-const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_TEXT_BYTES);
+const _: () = assert!(REGION_SAY_CHARACTERS * 3 == ferroan_scripting::LISTEN_TEXT_BYTES);
 /// `ChatSourceType.Object`.
 const SOURCE_OBJECT: u8 = 2;
 /// `ChatTypeEnum.Say`.
@@ -898,6 +955,48 @@ fn cap_object_say(message: &str) -> &str {
         agent_id: None,
     });
     &message[..cut]
+}
+
+/// Phlox `CapCharacters` (`LSLSystemAPI.cs` 1585-1591 at Pin10), the cut
+/// `llRegionSay` takes before it speaks `ChatTypeEnum.Region` (1614). It
+/// counts the text's UTF-16 code units — .NET's `text.Length` — and drops a
+/// surrogate pair the cut would split whole: `int cut = max; if
+/// (char.IsHighSurrogate(text[cut - 1])) cut--;`. That is a different bound
+/// from [`cap_object_say`]'s UTF-8 bytes, and the two differ on a text of
+/// supplementary characters, which is one character and two code units here
+/// and four bytes there.
+///
+/// The count is the converted text's, not the engine's: the caller runs
+/// `strict_utf8_text` and the lossy read first, so a supplementary character
+/// is one Rust character and two units here exactly as it is the pin's two
+/// units, and an unpaired half is the one U+FFFD unit the pin's encoder
+/// writes. The prefix the cut keeps is well-formed by construction — the
+/// back-off removes a dangling high surrogate and the input holds no lone
+/// unit — so the lossy decode replaces nothing; it is the decode that cannot
+/// fail rather than one that expects not to.
+fn cap_region_say(message: &str) -> String {
+    let units: Vec<u16> = message.encode_utf16().collect();
+    if units.len() <= REGION_SAY_CHARACTERS {
+        return message.to_owned();
+    }
+    let mut cut = REGION_SAY_CHARACTERS;
+    // `char.IsHighSurrogate` is 0xD800..=0xDBFF, the mask the .NET character
+    // test and the UTF-16 lead range share.
+    if units[cut - 1] & 0xFC00 == 0xD800 {
+        cut -= 1;
+    }
+    let observed = u64::try_from(units.len()).unwrap_or(u64::MAX);
+    let configured = u64::try_from(REGION_SAY_CHARACTERS).unwrap_or(u64::MAX);
+    hit(&Hit {
+        id: SCRIPT_REGION_SAY_CHARACTERS,
+        kind: Kind::Hard,
+        configured,
+        observed,
+        action: Action::Truncate,
+        route: "region-say",
+        agent_id: None,
+    });
+    String::from_utf16_lossy(&units[..cut])
 }
 
 /// `Utils.StringToBytes` with a maximum that includes the terminator.
@@ -993,11 +1092,16 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
 /// `ChatModule.DeliverChatToAvatars` hands `LLClientView.SendChatMessage`
 /// (`ChatModule.cs` 197-301 at Pin10). The chat type is the spoken one, or
 /// `DebugChannel` (6) on `DEBUG_CHANNEL` as the chat module rewrites it
-/// (212); the source is the object, the owner the part's `OwnerID`, and the
-/// name and message the `osUTF8Getbytes`/`StringToBytes1024` fields the say
-/// path builds. The message is already the API cut (`build_chat`), so the
-/// field's own cut only trims for the terminator. The delivery's range and
-/// owner-only rules read this packet's `chat_type` and `owner_id`.
+/// (212); the source is the object, and the name and message the
+/// `osUTF8Getbytes`/`StringToBytes1024` fields the say path builds. The owner
+/// is the line's own `owner` field: the part's `OwnerID` for Q364's three and
+/// for `llRegionSay`, and the speaking prim for Q365's two direct sends, which
+/// is what the pin's `SendChatMessage` passes there (`LSLSystemAPI.cs`
+/// 1600-1602, 1657-1659) and what TB174 records. The message is cut for every
+/// line but `llOwnerSay`, which the pin cuts on no API bound (1594-1605), so
+/// for that one the field's own cut is the bound and its `script.chat-bytes`
+/// readout the report. The delivery's range and owner-only rules read this
+/// packet's `chat_type` and `owner_id`.
 pub fn object_chat_packet(chat: &ScriptChat) -> ChatFromSimulator {
     let chat_type = if chat.channel == DEBUG_CHANNEL {
         DEBUG_CHAT_TYPE
@@ -2750,401 +2854,6 @@ pub(crate) struct PartFlagState {
     pub volume_detect: bool,
 }
 
-/// Posts with no answer. These share the bounded inbound queue.
-enum Inbound {
-    /// The avatar is away, or has come back, for the physics tick.
-    Child {
-        agent: Uuid,
-        child: bool,
-    },
-    Agent {
-        agent: Uuid,
-        update: MotionUpdate,
-    },
-    /// `AgentAnimation`: each block's id and `StartAnim`, in packet order.
-    Animations {
-        agent: Uuid,
-        changes: Vec<(Uuid, bool)>,
-    },
-    AlwaysRun {
-        agent: Uuid,
-        always_run: bool,
-    },
-    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
-    /// the viewer asks for. Applied to the look, then the deferred broadcast and
-    /// row write are queued.
-    Appearance {
-        agent: Uuid,
-        input: SetAppearanceInput,
-    },
-    /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
-    HandshakeReply {
-        agent: Uuid,
-        flags: u32,
-    },
-    /// `RequestObjectPropertiesFamily`. The frame queues the root.
-    PropertiesFamily {
-        agent: Uuid,
-        object_id: Uuid,
-        request_flags: u32,
-    },
-    /// `ObjectSelect`. The frame queues a property reply for each live part.
-    ObjectSelect {
-        agent: Uuid,
-        local_ids: Vec<u32>,
-    },
-    /// `DeRezObject` Delete. Owner, root, and not an attachment.
-    /// `destination_id` is the packet's `DestinationID`, which a delete's
-    /// folder decision reads twice (`CreateItemForObject` 813–818 and
-    /// 869–871); a delete with no destination carries the zero uuid.
-    DeRezDelete {
-        agent: Uuid,
-        destination_id: Uuid,
-        local_ids: Vec<u32>,
-    },
-    /// `DeRezObject` Take or TakeCopy. `destination_id` is the packet's
-    /// `DestinationID`; a take uses it as the item's folder when nonzero.
-    DeRezTake {
-        agent: Uuid,
-        take_copy: bool,
-        destination_id: Uuid,
-        local_ids: Vec<u32>,
-    },
-    /// Replace `CanDeleteObject` inputs captured for this viewer.
-    DeleteRights {
-        agent: Uuid,
-        rights: DeleteRights,
-    },
-    /// `ObjectAdd`. The frame places the prim and offers a full update.
-    /// The next frame schedules one later full update for every viewer.
-    ObjectAdd {
-        agent: Uuid,
-        request: RezRequest,
-    },
-    /// `ObjectName`. A later properties reply carries the text.
-    ObjectName {
-        agent: Uuid,
-        edits: Vec<(u32, String)>,
-    },
-    /// `ParcelPropertiesUpdate` (Q647). The frame stores the edit's fields,
-    /// sends the parcel's properties to every presence and re-sends the
-    /// overlay when SoundLocal moved (`LandManagementModule.cs` 1648-1695).
-    ParcelPropertiesUpdate {
-        agent: Uuid,
-        local_id: i32,
-        args: crate::parcels::edit::LandUpdateArgs,
-    },
-    /// `LLClientView.SendParcelMediaUpdate` (Q661, 13081-13097): the
-    /// `ParcelMediaUpdate` (420) for every root viewer stamped on `parcel`.
-    /// The script row that calls it is P4.G10.5 (Q491),
-    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14242 and 14255).
-    ParcelMediaUpdate(crate::parcel_media::SendParcelMediaUpdate),
-    /// `LLClientView.SendParcelMediaCommand` (Q661, 13071-13079): the
-    /// `ParcelMediaCommandMessage` (419) for every root viewer stamped on
-    /// `parcel`. The script row that calls it is P4.G10.5 (Q491),
-    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14275 and 14282).
-    ParcelMediaCommand(crate::parcel_media::SendParcelMediaCommand),
-    /// `ParcelBuy` (Q659). The args are the packet's as
-    /// `HandleParcelBuyRequest` (LLClientView.cs 8958-8966) passes them,
-    /// with the circuit's own agent id. The frame runs
-    /// `Scene.ProcessParcelBuy` (Scene.PacketHandlers.cs 301-313): the
-    /// validate trigger, the buy phase's listeners, then the transfer handler
-    /// (`LandManagementModule.cs` 1806-1864). The transfer's sends
-    /// (1818-1819) and `SellLandObjects` are P5.38's, so a stored parcel goes
-    /// out with no packet from this row.
-    ParcelBuy {
-        args: crate::parcels::buy::LandBuyArgs,
-    },
-    /// `ParcelSetOtherCleanTime` (Q647): the one field, behind the
-    /// LandOptions gate, with no send (`LandManagementModule.cs` 2375-2390).
-    ParcelCleanTime {
-        agent: Uuid,
-        local_id: i32,
-        seconds: i32,
-    },
-    /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
-    /// parcel, or silence when the parcel is missing, its `LandData` is null
-    /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
-    ParcelDwellRequest {
-        agent: Uuid,
-        local_id: i32,
-    },
-    /// `ParcelDivide` (Q649): chop a proper subset of one parcel out. The four
-    /// bounds are whole metres, as `HandleParcelDivide` (LLClientView.cs
-    /// 10883-10890) rounds them. The frame stores the parent and the new
-    /// parcel, sends each one's properties to the avatars over it and the
-    /// overlay to every client (`LandManagementModule.cs` 1320-1322).
-    ParcelDivide {
-        agent: Uuid,
-        west: i32,
-        south: i32,
-        east: i32,
-        north: i32,
-    },
-    /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
-    /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
-    /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
-    /// foreign handle and an unmarked cell each answer nothing; two of them
-    /// cache the pin's null — the failed parse and the foreign handle — while
-    /// the zero id returns before the cache is touched (2298-2299) and the
-    /// unmarked cell throws before the `Add` (2339).
-    ParcelInfoRequest {
-        agent: Uuid,
-        parcel_id: Uuid,
-    },
-    /// `ParcelReturnObjects` (Q657): the parcel branch's local id and return
-    /// type, the packet's owner list and task id list (`LLClientView.cs`
-    /// 10975-10990). Each list rides at most 255 ids, the wire format's own
-    /// u8 count. One post, no answer.
-    ParcelReturnObjects {
-        agent: Uuid,
-        local_id: i32,
-        return_type: u32,
-        owner_ids: Vec<Uuid>,
-        task_ids: Vec<Uuid>,
-    },
-    /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
-    /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
-    /// 683-730) reads them. One post, no answer: the pin's update path sends
-    /// no packet. Each entry is the block's `(ID, Time)`; the block's own
-    /// flags never reach a stored entry (LandObject.cs 1157-1162).
-    ParcelAccessUpdate {
-        agent: Uuid,
-        flags: u32,
-        transaction_id: Uuid,
-        local_id: i32,
-        entries: Vec<(Uuid, i32)>,
-    },
-    /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
-    /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
-    /// matching prims onto the requester
-    /// (`LandObject.SendForceObjectSelect` 1743-1780). One post, no answer.
-    ParcelSelectObjects {
-        agent: Uuid,
-        local_id: i32,
-        request_type: u32,
-        return_ids: Vec<Uuid>,
-    },
-    /// `ObjectDescription`. A later properties reply carries the text.
-    ObjectDescription {
-        agent: Uuid,
-        edits: Vec<(u32, String)>,
-    },
-    /// `ObjectSaleInfo`. Every block in packet order: the addressed local id,
-    /// the sale type and the price. The frame writes the root's sale fields,
-    /// marks `HasGroupChanged`, and sends the root's properties back to the
-    /// client that asked. A refused block gets the alert instead.
-    ObjectSaleInfo {
-        agent: Uuid,
-        blocks: Vec<(u32, u8, i32)>,
-    },
-    /// `ObjectBuy`. Every block in packet order: the addressed local id, the
-    /// sale type and the price, with the packet's `CategoryID` — where a
-    /// bought copy lands. The frame runs the money module's gates, the
-    /// module's sale checks and `BuySellModule.BuyObject`'s branch per block:
-    /// the original branch commits here, and the copy and contents branches
-    /// send a job to the region's buy worker, which runs the asset store, the
-    /// inventory writes and the task move. A refused block gets the alert the
-    /// pin sends, and the module ignores `BuyObject`'s answer (861).
-    ObjectBuy {
-        agent: Uuid,
-        category: Uuid,
-        blocks: Vec<(u32, u8, i32)>,
-    },
-    /// `ObjectDeselect`. A still prim sends no terse update.
-    ObjectDeselect {
-        local_ids: Vec<u32>,
-    },
-    /// `MultipleObjectUpdate`. One block is one edit.
-    ObjectChange {
-        agent: Uuid,
-        edits: Vec<PrimEdit>,
-    },
-    /// Texture, shape, extra parameters, click action or material.
-    PrimAppearance {
-        agent: Uuid,
-        edits: Vec<crate::AppearanceEdit>,
-    },
-    /// `ObjectFlagUpdate`. One object. Dynamics stay on the later physics row.
-    PrimFlags {
-        agent: Uuid,
-        edit: crate::PrimFlagEdit,
-    },
-    /// `ObjectPermissions`. One post carries every block. A spoofed agent was dropped.
-    PrimPermissions {
-        agent: Uuid,
-        edits: Vec<crate::PrimFlagEdit>,
-    },
-    /// `SceneObjectGroup.SetInertiaData` for one part (`SceneObjectGroup.cs`
-    /// 6573–6590). The frame stores the override on the group's root and the
-    /// next hand-off forwards it to the worker, where the Jolt module's empty
-    /// virtual writes nothing. Tests only: Q530's OSSL bodies are what call
-    /// it in a region.
-    #[cfg(test)]
-    SetInertiaData {
-        local_id: u32,
-        data: crate::PhysicsInertia,
-    },
-    /// `ObjectLink`. The parent part, then the child parts in packet order.
-    ObjectLink {
-        agent: Uuid,
-        parent: u32,
-        children: Vec<u32>,
-    },
-    /// `ObjectDelink`. The requested part ids in packet order.
-    ObjectDelink {
-        agent: Uuid,
-        local_ids: Vec<u32>,
-    },
-    /// `ObjectDuplicate`. One post carries every block; `group_id` is the
-    /// packet's raw group, folded through the membership cache here as
-    /// `IsGroupMember` does in the client.
-    ObjectDuplicate {
-        agent: Uuid,
-        group_id: Uuid,
-        offset: [f32; 3],
-        flags: u32,
-        local_ids: Vec<u32>,
-    },
-    /// `EconomyDataRequest`. `HandleEconomyDataRequest`
-    /// (`LLClientView.cs` 11432–11435) reads no field of the packet and fires
-    /// the event with the client alone. The frame answers with `EconomyData`
-    /// only while the region registered the money module (Q614).
-    EconomyDataRequest {
-        agent: Uuid,
-    },
-    /// `MoneyBalanceRequest` with the circuit's client session and the ids the
-    /// packet claims. `HandleMoneyBalanceRequest` (11426–11430) passes the
-    /// packet's `AgentData` and `TransactionID` on; `LLUDPServer` has already
-    /// dropped a packet whose ids disagree with the circuit's
-    /// (1327–1330, `NeedValidateIDs`), and the module still compares and
-    /// alerts on a mismatch (`SampleMoneyModule.cs` 329–347) (Q614).
-    MoneyBalanceRequest {
-        agent: Uuid,
-        client_session: Uuid,
-        request_agent: Uuid,
-        request_session: Uuid,
-        transaction_id: Uuid,
-    },
-    /// `RequestPayPrice` with the packet's `ObjectData.ObjectID` — the part's
-    /// full id, which the viewer writes as the object's own uuid
-    /// (`HandleRequestPayPrice`, `LLClientView.cs` 11437–11441, fires the
-    /// event with that field alone). The packet carries no agent ids and
-    /// sets no `NeedValidateIDs` (libopenmetaverse `_Packets_.cs`
-    /// 28597–28608), so the circuit's id check does not touch it.
-    /// `requestPayPrice` (`SampleMoneyModule.cs` 667–680) answers with the
-    /// root part's pay price, or nothing when the agent is not a live root
-    /// here or the part is absent (Q615).
-    RequestPayPrice {
-        agent: Uuid,
-        object_id: Uuid,
-    },
-    /// `AgentRequestSit`: the viewer asks to sit on the part `target` at
-    /// `offset`. The frame runs `HandleAgentRequestSit` (3569-3605),
-    /// `SendSitResponse` (3483-3567) and the `HandleAgentSit` (3795-3941) that
-    /// call ends with (Q198a).
-    SitRequest {
-        agent: Uuid,
-        target: Uuid,
-        offset: [f32; 3],
-    },
-    /// `AgentSit`: the viewer confirms the sit. `SendSitResponse` already
-    /// seated the avatar inline, so this is the child and already-seated guards
-    /// and nothing else (`HandleAgentSit` 3797-3801).
-    AgentSit {
-        agent: Uuid,
-    },
-    /// `ISoundModule.TriggerSound` (`SoundModule.cs` 163–209) with its own
-    /// seven arguments. A viewer's `SoundTrigger` reaches this through
-    /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525), which replaces the
-    /// packet's owner, object and parent with the circuit's agent id, so the
-    /// circuit posts the agent for all three.
-    SoundTrigger(crate::sound::TriggerSound),
-    /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
-    /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
-    SoundTriggerLimited(crate::sound::TriggerSoundLimited),
-    /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
-    /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
-    /// `osLoopSound`).
-    LoopSound(crate::sound::LoopSound),
-    /// `ISoundModule.SendSound` (`SoundModule.cs` 370–425). The script rows
-    /// that call it are P4.S10 and P4.S20 (`llPlaySounds`, `llTriggerSound`,
-    /// `osPlaySound` and their link forms).
-    SendSound(crate::sound::SendSound),
-    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
-    /// gain change `llAdjustSoundVolume` and `osAdjustSoundVolume` reach
-    /// (P4.S10 and P4.S20).
-    AdjustSoundGain(crate::sound::GainChange),
-    /// The (260) `refreshmapvisibility` estate command (Q740):
-    /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
-    /// past the estate gate the region's dispatch closure runs. The frame
-    /// runs the case's own checks — the world map module, the shared
-    /// cooldown static — the regeneration and the alert to `agent`. One
-    /// inbound slot, no answer: the case replies to nothing but the alert,
-    /// so a refused post is lost.
-    RefreshMapVisibility {
-        agent: Uuid,
-    },
-    /// The (203) `EstateCovenantRequest` (Q724):
-    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924)
-    /// answers it with `SendEstateCovenantInformation`
-    /// (LLClientView.cs 6679-6689), reading the live model and sending the
-    /// reply to the requesting client only. No gate: the pin's case reads no
-    /// permission and the packet's own `NeedValidateIDs` check ran at the
-    /// circuit. One inbound slot, no answer: the reply rides the agent's
-    /// feed, so a refused post is lost.
-    EstateCovenantRequest {
-        agent: Uuid,
-    },
-    /// A viewer's `ModifyLand` packet (Q624), one post per packet carrying
-    /// every `ParcelData` block in packet order:
-    /// `HandlerModifyLand` (`LLClientView.cs` 9283-9307) fires
-    /// `OnModifyTerrain` once per block, and the circuit has already applied
-    /// the pin's brush-size rule (the extended block's `BrushSize`, or
-    /// `1 << min(ModifyBlock.BrushSize, 2)` when the packet carries none) and
-    /// its empty-`ParcelData` return. The frame runs each block through
-    /// `client_OnModifyTerrain`'s own cooldown, lock and point branch
-    /// (`TerrainModule.cs` 1365-1431, 1537-1541). One inbound slot, no
-    /// answer: the pin's handler replies to nothing but the viewer's terrain
-    /// patches, which the check frame sends.
-    ModifyTerrain {
-        agent: Uuid,
-        blocks: Vec<crate::terrain_brush::BrushInput>,
-    },
-    /// The viewer's terrain `bake` (Q739): an `EstateOwnerMessage` (260)
-    /// whose method is `terrain` and whose first parameter block is `bake`
-    /// (`LLClientView.cs` 11235-11247). One post, no answer: the pin's
-    /// delegate returns nothing to the viewer. Both gates have already run
-    /// on the region side — the packet's estate-command gate (11236) and
-    /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
-    /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
-    BakeTerrain,
-    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
-    /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
-    /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
-    /// `EventManager_OnNewClient` (2333, wired at 2355) binds to
-    /// `HandleRegionInfoRequest` (1894-1920). That builds one
-    /// `RegionInfoForEstateMenuArgs` from `Scene.RegionInfo` and calls
-    /// `remote_client.SendRegionInfoToEstateMenu(args)` (6635-6677), so the
-    /// reply is one packet to the client that asked and to no one else. No
-    /// estate gate runs on this path, unlike the (260) `getinfo` of P5.13c:
-    /// the packet handler at 8527 registers for every UDP client and the
-    /// handler reads no permission. One inbound slot, no answer: the packet
-    /// is the reply, so a refused post is lost.
-    RequestRegionInfo {
-        agent: Uuid,
-    },
-}
-
-/// `m_reprioritizationBusy` and the last position, draw and tick
-/// `checkRePrioritization` compares (`ScenePresence.cs` 1226–1233).
-struct Interest {
-    busy: bool,
-    last_position: [f32; 3],
-    last_draw: f32,
-    last_ms: i64,
-}
-
 /// `RegionHandshakeReply.Flags` bit 1 (value 2). `GetViewerCaps` treats it as
 /// an empty object cache. The bot's `0x7` sets it. Clearing it asks for probes.
 pub const CACHE_EMPTY: u32 = 2;
@@ -3161,86 +2870,6 @@ struct PresenceAttachment {
     root_local_id: u32,
     uuid: Uuid,
     point: u8,
-}
-
-/// `ScenePresence.m_attachments` (300) and its `AttachmentsSyncLock` (302, made
-/// in the constructor at 1183). The frame loop owns the scene, so the lock is
-/// structural: it mirrors the C# `lock (m_attachments)` and keeps the list safe
-/// if a later part reaches a presence off the frame thread. Its bound is one id,
-/// `region.attachments` — 38 per presence, the pin's
-/// `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs` 33). P2.13c
-/// adds the refusal; this part names the id, and `Scene::add_attachment` is the
-/// list's only writer, so no restore, copy or load path can append behind it.
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Default)]
-struct AttachmentList {
-    inner: Mutex<Vec<PresenceAttachment>>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl AttachmentList {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PresenceAttachment>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    /// `ScenePresence.AddAttachment` (5858) on the list: append in insertion
-    /// order. The C# also clears `gobj.IsDeleted` here, for an attachment that
-    /// comes back from serialization after login; Ferroan has no attachment
-    /// serialization at this part, so there is nothing to clear yet.
-    fn add(&self, attachment: PresenceAttachment) {
-        self.lock().push(attachment);
-    }
-
-    /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
-    /// the lock; the frame loop is single-threaded, so the lock is unobservable.
-    fn count(&self) -> usize {
-        self.lock().len()
-    }
-
-    /// `ScenePresence.GetAttachments()` (5882): a copy in insertion order.
-    fn snapshot(&self) -> Vec<PresenceAttachment> {
-        self.lock().clone()
-    }
-
-    /// `ScenePresence.GetAttachments(uint attachmentPoint)` (5893): the groups
-    /// at one point, in insertion order, empty when none match. The C# guard
-    /// `if (attachmentPoint >= 0)` is a tautology for a `uint`; the point is a
-    /// byte here, so every value is in range and the filter always runs.
-    fn at_point(&self, point: u8) -> Vec<PresenceAttachment> {
-        self.lock()
-            .iter()
-            .copied()
-            .filter(|attachment| attachment.point == point)
-            .collect()
-    }
-
-    /// Lift the attachment `root` carries, returning whether it was worn. The
-    /// C# `RemoveAttachment` (5991) takes the lock at 5993 and does
-    /// `m_attachments.Remove(gobj)` at 5994, which drops the first equal entry
-    /// of a `List<SceneObjectGroup>` (300) and no others; this drops every
-    /// entry carrying the root. The two agree on every state the pin can reach,
-    /// because `AddAttachment` (5858) has one caller, `AttachmentsModule.cs`
-    /// 1152, reached only behind the duplicate refusal at 681–691, so no root
-    /// is ever listed twice — and the all-form is what keeps this list agreeing
-    /// with the registry, which is keyed by root alone, so a root seated twice
-    /// has one mark and not two. Recorded in `docs/found/Q571a.md`. The C# also
-    /// ends with `EndAttachmentPhysics` (5996); the physics half is P2.13c/d, so
-    /// this part only lifts the list entry.
-    fn remove(&self, root: u32) -> bool {
-        let mut list = self.lock();
-        let before = list.len();
-        list.retain(|attachment| attachment.root_local_id != root);
-        list.len() != before
-    }
-
-    /// `ScenePresence.ClearAttachments` (6002): lift every entry. As with
-    /// `remove`, the `EndAttachmentPhysics` tail is P2.13c/d.
-    fn clear(&self) -> Vec<PresenceAttachment> {
-        let mut list = self.lock();
-        std::mem::take(&mut *list)
-    }
 }
 
 /// Whether a return rode, and when it did not, which side refused.
@@ -3261,62 +2890,6 @@ enum ReturnOutcome {
     /// instead, and the last cannot happen to a root the caller has just
     /// read.
     QueueRefused,
-}
-
-struct Avatar {
-    pose: Presence,
-    body: Body,
-    /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
-    /// created beside the animator): the movement-state overrides scripts set
-    /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
-    /// never stores it — and it leaves with the presence.
-    overrides: AnimationOverrides,
-    /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
-    /// 598 and 1316. The heal tick reads it every frame and the door writes it.
-    health: AvatarHealth,
-    gate: ChildGate,
-    /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), whose setter
-    /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
-    /// every presence the admission, hop and view-child paths seat, and `AddNpc`
-    /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
-    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
-    /// the kind.
-    presence: crate::npc::PresenceType,
-    /// The NPC seat state (Q628): the look and the local id a created NPC
-    /// carries on its presence, as `ScenePresence.Appearance` (set by
-    /// `AddNewAgent` from the circuit data, `Scene.cs` 3436) and
-    /// `ScenePresence.LocalId` (`ScenePresence.cs` 1204) do for every
-    /// presence. `None` for every presence the admission, hop and view-child
-    /// paths seat; [`Scene::create_npc`] is the only writer.
-    npc: Option<NpcSeat>,
-    /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
-    /// from the parcel under the avatar, and again when a land update or a
-    /// move of more than half a metre names a different parcel. Absent when
-    /// no land is loaded, the position has none, or `MakeChildAgent` has
-    /// zeroed it.
-    parcel: Option<Uuid>,
-    /// `ScenePresence.m_currentParcelHide`, set with the parcel id.
-    /// `ParcelHideThisAvatar` reads this and does not scan the land.
-    parcel_hide: bool,
-    /// `ScenePresence.posLastMove`. Starts at the pose this avatar was built with.
-    last_move: [f32; 3],
-    interest: Interest,
-    /// Circuit generation that seated this presence. A later generation's
-    /// remove leaves it in place.
-    owner: Uuid,
-    /// `ScenePresence.ParentPart`, `ParentID` and the seat offset `m_pos`, when
-    /// the avatar sits on a prim's sit target (Q198a). `None` stands, or sits
-    /// on the ground (`Body::seated`), which is not an object seat.
-    seat: Option<crate::sit::ObjectSeat>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
-    attachments: AttachmentList,
-    #[cfg_attr(not(test), allow(dead_code))]
-    /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
-    /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
-    /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
-    /// it and this part only declares the field.
-    got_attachments_data: bool,
 }
 
 /// The NPC seat state (Q628): what a created NPC carries on its presence
@@ -3394,624 +2967,6 @@ struct AttachedSoundSeamRecord {
     flags: u8,
 }
 
-/// The presences, the attached viewers and the board their blocks read.
-struct Scene {
-    presences: HashMap<Uuid, Avatar>,
-    viewers: HashMap<Uuid, Viewer>,
-    board: AvatarBoard,
-    local_ids: Arc<LocalIds>,
-    watch: Arc<ChildWatch>,
-    parcels: Option<Arc<crate::parcels::ParcelMap>>,
-    parcel_out: Option<ParcelSender>,
-    parcel_region: crate::parcels::ParcelRegion,
-    /// The sink a given copy's bulk-update element is queued through
-    /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
-    /// points it at the recipient's own event queue, as it does
-    /// [`Self::parcel_out`]. A missing sink logs and drops the element.
-    give_out: Option<GiveSender>,
-    /// The sink a server-initiated teleport is queued through (Q482c). The
-    /// region points it at the agent's circuit seat, as it does
-    /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
-    /// refuses the call: the pin's `GetScenePresence` leg answers null or a
-    /// deleted presence with a silent return (`Scene.cs` 5391-5393,
-    /// 5439-5441), and `TeleportHome` answers `false`
-    /// (`EntityTransferModule.cs` 1702-1709), so no packet goes out for a
-    /// refusal. Ferroan holds no deleted-presence state, so its membership
-    /// check is both of the pin's legs (Q615).
-    server_teleport_out: Option<ServerTeleportSender>,
-    /// `RegionInfo.RegionSettings.RegionUUID`, which the pin's
-    /// `GridInstantMessage` constructor reads off the scene
-    /// (`GridInstantMessage.cs` 96-99). It starts at the nil value and the
-    /// region installs it once, through `Request::ImRegion`, from the resolved
-    /// settings, and nothing takes it back.
-    ///
-    /// Its neighbour is not the same shape and this comment does not cover it:
-    /// the constructor's other read, `RegionInfo.EstateSettings.ParentEstateID`,
-    /// is [`Self::im_parent_estate_id`], which starts at
-    /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`] and nothing on the
-    /// region side changes. Of the three fields named here only
-    /// [`Self::parcel_region`] keeps a capture default until the region
-    /// installs it, and `im_region_id` is the one the region installs.
-    im_region_id: Uuid,
-    /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`], which nothing on the
-    /// region side changes.
-    im_parent_estate_id: u32,
-    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
-    /// writes at offset 18 (`SimStatsReporter.cs` 260–266, 408;
-    /// `LLClientView.cs` 6134–6137). Installed from the loaded region and
-    /// estate settings before logins; the parcel element keeps
-    /// [`parcel_region`](Self::parcel_region)'s D108 word.
-    stats_region_flags: u32,
-    /// `RegionInfo.ExternalHostName`, the host name `llGetSimulatorHostname`
-    /// answers (`LSLSystemAPI.cs` 1882 at Pin10 `7dbaf74dd6`). Installed from
-    /// the region's `ExternalHostName` config key before logins; the empty
-    /// text until then, as the pin answers a scene whose region info carries
-    /// none (Q459).
-    external_hostname: String,
-    /// The region's money module (`SampleMoneyModule`), installed from the
-    /// resolved `[Economy]` section before logins. The default is the shipped
-    /// region: the module registered with the Nini-default prices.
-    money: crate::money::MoneyModule,
-    /// The `OnLandBuy` delegate list (`EventManager.cs` 1152), which
-    /// `TriggerLandBuy` (2317-2337) runs before every `OnLandBuyTransfer`
-    /// handler, so a handler that charges has recorded the payment before the
-    /// transfer handler reads it (`LandManagementModule.cs` 1802-1804).
-    /// Production keeps it empty until P5.38 subscribes the shipped money
-    /// module's `processLandBuy` (`SampleMoneyModule.cs` 720-728): with no
-    /// handler `economyValidated` and `amountDebited` keep their initial
-    /// values and no buy transfers, price 0 included. The frame's tests stand
-    /// in for the module through this list.
-    land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
-    /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
-    /// region's config resolved the `[Dwell]` section's `DwellModule` key.
-    /// False until the region installs it before logins, as the pin's
-    /// `Initialise` runs before the first client; while it is false
-    /// `OnNewClient` (92-95) subscribes nobody and a `ParcelDwellRequest`
-    /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
-    /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
-    dwell_module: bool,
-    /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
-    /// packs it with the parcel's last marked cell
-    /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`), and
-    /// `TriggerSoundLimited` writes it into a triggered sound's packet
-    /// (`SoundModule.cs` 451, Q610). Zero until the region installs it
-    /// before logins, as the pin has no region info before the scene loads
-    /// its land. Every install path carries the same `RegionConfig::handle` —
-    /// `set_region_handle` for the dwell reply, the startup install beside
-    /// the region location (Q701b) and `set_sound` for the sound line — so
-    /// the install is idempotent.
-    ///
-    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
-    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
-    /// the region installs from its config at startup — the same word
-    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
-    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
-    /// handle against it (`LandManagementModule.cs` 2316) and derives the
-    /// reply's `GlobalX/Y` from its world metres (Q701b).
-    region_handle: u64,
-    /// The world map module's registration on this scene
-    /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
-    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
-    /// stands in for (Q740). Installed from the resolved `[Map]`/`[Startup]`
-    /// `WorldMapModule` key before logins; the default is the shipped region:
-    /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
-    /// to its `"WorldMap"` default and the module registers.
-    world_map: crate::map_refresh::WorldMapModule,
-    /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
-    /// two-minute map regeneration cooldown every client's
-    /// `refreshmapvisibility` shares (Q740). The region is one process with
-    /// one frame, so this is that shared instance — the pin's static is
-    /// shared by every client and region in the process (11016), and every
-    /// circuit's command reaches this copy in turn on the frame thread.
-    map_regen: crate::map_refresh::MapRegenCooldown,
-    /// How many regenerations the `refreshmapvisibility` case has run
-    /// (Q740): the readout of the seam [`Self::regenerate_maptile`] is. The
-    /// pin's regeneration draws and stores the tile (Scene.cs 6427-6431,
-    /// WorldMapModule.cs 1526 onward); the tile bytes are part 2, P5.58
-    /// (Q674), and this count stands in for them until that row fills the
-    /// seam. It grows by one per completed regeneration, at most once per
-    /// cooldown per process, and nothing refuses on it.
-    maptile_regenerations: u64,
-    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
-    /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
-    /// and replaced when a write lands.
-    region_info: crate::region_info::RegionInfoModel,
-    /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621):
-    /// `TerrainTexture1` to `_4`, `TerrainPBR1` to `_4` and the eight
-    /// elevations. The `RegionInfo` packet does not read them and
-    /// [`crate::region_info::RegionInfoSettings`] does not carry them; the
-    /// resent handshake does. Installed from the loaded row before logins and
-    /// moved by the two viewer terrain writes.
-    terrain: crate::terrain_handshake::TerrainSettings,
-    /// `LLClientView.SendRegionHandshake`'s packet builder (Q621), installed
-    /// by the region, which owns the `HandshakeConfig` and the caps registry.
-    /// `None` before the region installs it, and then
-    /// [`Self::send_region_handshake_to_all`] sends nothing: the pin's
-    /// `sendRegionHandshakeToAll` (205-208) always has the estate module
-    /// beside it, so a region that fans out without one has a wiring bug.
-    handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
-    /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
-    /// Q701b). The frame thread owns it: no lock and no timer thread, the
-    /// purge riding the frame tick the way `appearance_due` stands in for
-    /// the C# timer.
-    parcel_info: crate::parcels::info::ParcelInfoCache,
-    /// The config-resolved environment strings `llGetEnv` answers
-    /// (Q460), read once at open because the region ini does not change
-    /// after it: the `[Chat]` distances and the `[GridInfoService]` and
-    /// grid-name texts. A `[Chat]` distance the pin's `GetInt` cannot
-    /// convert refused the open, as the pin's `PhloxEngine.Initialise`
-    /// throw refuses region startup.
-    sim_env: crate::simulator_data::SimulatorEnv,
-    /// The region's geometry and identity for the two environment functions
-    /// (Q460): the world location, the sizes, the external host, the scope
-    /// and the version texts. The region installs it through
-    /// [`TerrainFrame::set_simulator_geo`] before its scripts start; the
-    /// default is the fresh-`RegionInfo` state.
-    sim_geo: crate::simulator_data::SimulatorGeo,
-    /// The region's neighbour grid for `llRequestSimulatorData` (Q460),
-    /// installed through [`TerrainFrame::set_simulator_grid`]. `None` is
-    /// the pin's null `World.GridService`: the neighbour lookup answers the
-    /// body's default reply.
-    sim_grid: Option<Arc<dyn crate::simulator_data::SimulatorGrid>>,
-    /// The run loop's frame counter, mirrored for the `llGetEnv` handler
-    /// (Q460): `World.Frame` (Scene.cs 1755), which the loop increments
-    /// once per tick. The handler reads the mirror; the loop keeps its own
-    /// counter for `Request::Frames`.
-    frame_count: u64,
-    /// `Scene.m_unixStartTime` (Scene.cs 1657): the Unix seconds the region
-    /// started, read at the top of the run loop. `region_start_time` answers
-    /// it and `region_up_time` the difference from now (Q460).
-    unix_start: i64,
-    /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
-    /// value (Q741). The constructor writes it from `!DisableScripts`
-    /// (`Scene.cs` 960), which is what installing the model does here, and
-    /// the estate debug request writes it again from its own parameter
-    /// (`EstateManagementModule.cs` 1644) before the commands module's
-    /// `scripting` key reaches the same setter (`SceneCommandsModule.cs`
-    /// 188-193). It is the value, not the suspension: Ferroan has no script
-    /// suspension yet, so nothing pauses or resumes when it moves, and the
-    /// pin's other reader — the commands module's `debug scene get` dump
-    /// (`SceneCommandsModule.cs` 135) — is not ported.
-    scripts_enabled: bool,
-    /// The region's OSSL gate (Q418, D167), the one built from the region ini
-    /// at the start and given to the script thread for its pure `os*` bodies.
-    /// The frame's scene-call handler reads this same gate for the gated
-    /// `os*` calls it answers (Q546), because the pin runs `OsslCheck` inside
-    /// the engine before the body reaches `World` and a scene binding's body
-    /// is the handler. The gate is immutable, so the two holders are one
-    /// object.
-    ossl: Arc<OsslGate>,
-    /// The region's grid identity (Q544): the four values
-    /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
-    /// `osGetGridGatekeeperURI` read. The pin's counterpart is
-    /// `Scene.SceneGridInfo` (`Scene.cs` 852, 948), built once from the
-    /// region's config and its server URI; the frame resolves the config side
-    /// at open with an empty server URI and the region's own resolution
-    /// replaces it through [`Request::SetGridInfo`] before logins.
-    grid: crate::grid_info::GridInfo,
-    /// The `[GridInfoService]` section's keys, snapshotted at open (Q544):
-    /// what `osGetGridLoginURI` (`login`) and `osGetGridCustom` (any key)
-    /// read. The pin reads `m_ScriptEngine.ConfigSource` at the call
-    /// (`LSLSystemAPI.cs` 11766-11770, 11780-11785 at Pin10); the section
-    /// has no runtime change path, so the open-time snapshot is the same
-    /// reading. The section's size is bounded by the config parser's
-    /// per-section key cap, as every section is.
-    grid_service: HashMap<String, String>,
-    /// The region's NPC module (`NPCModule`), installed from the resolved
-    /// `[NPC]` section before logins (Q627). The default is the shipped
-    /// region: the section exists with every key commented, so the module is
-    /// enabled with the Nini-default flags and the cap at its field initial.
-    npc: crate::npc::NpcModule,
-    /// The module's in-memory NPC records (`NPCModule.m_avatars`,
-    /// `NPCModule.cs` 45, 236), by agent id (Q628). The seat each record
-    /// describes — the look and the local id — rides the presence's
-    /// [`Avatar::npc`], as `ScenePresence.Appearance` and
-    /// `ScenePresence.LocalId` do beside the pin's dictionary. Nothing here
-    /// is persisted: the pin's `CreateNPC`, `DeleteNPC`, `CloseAgent` and
-    /// `RemoveClient` contain no persistence call.
-    npcs: HashMap<Uuid, crate::npc::NpcRecord>,
-    /// The attachments door the NPC paths reach through
-    /// ([`crate::npc::NpcAttachments`]). `None` until the attachments rows
-    /// (P2.13a–g, Q571) install one: the create and the appearance change
-    /// then run the pin's null-module case (`NPCModule.cs` 132–133,
-    /// 142–143; `ScenePresence.cs` 2531–2546).
-    npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
-    /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
-    /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
-    /// record: the seat each record describes rides the presence's
-    /// [`Avatar::npc`] as an NPC's does (Q628), and the scene the pin's record
-    /// carries (`BotData.BotScene`) is this frame, one region per frame. Nothing
-    /// here is persisted — the pin's `CreateBotIn` and `RemoveBot` contain no
-    /// persistence call, and the remove's one persistence statement
-    /// (`m_persistence?.OnBotRemoved`, 573) reaches a manager P5.45a builds.
-    bots: crate::bot::BotSession,
-    /// `BotManager.m_navPollTimer`'s next fire (161–162, 190–193, Q634): the
-    /// pin's 500 ms `System.Timers.Timer` on a thread-pool thread, which the
-    /// frame's tick stands in for as it does for every other driver (D6), each
-    /// pass firing at the first tick past its deadline. Seeded half a second
-    /// past the scene's own start, as the timer is seeded when `Initialise`
-    /// starts it.
-    nav_poll_next: Instant,
-    /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
-    /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
-    /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
-    /// the check carries no `IsNPC` gate. The seed is the pin's field initial;
-    /// at the pin the value is per-region — `RegionInfo`'s config constructor
-    /// reads a `DefaultLanding` key with the parse default `<128, 128, 30>`
-    /// and sanity-clamps it (`RegionInfo.cs` 637–648, 711–758) — while the
-    /// shipped ini carries no such key, so the stock region lands on the seed.
-    /// Ferroan has no writer: the region's local-teleport construction
-    /// hardcodes the same initial (`crates/ferroan-region/src/main.rs`), and
-    /// the row that owns region configuration installs a configured value
-    /// here for both paths (docs/found/Q628.md).
-    default_landing: [f32; 3],
-    /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
-    groups: Arc<Vec<ObjectGroup>>,
-    /// `LandObject.m_lastSeqId` for each local id, shared by every client.
-    parcel_seq: HashMap<i32, i32>,
-    /// `LandObject.m_listTransactions` (LandObject.cs 64) for each local id:
-    /// the transaction ids a stored update recorded at 1128-1130, so the next
-    /// packet on that flags word appends instead of clearing the parcel's access
-    /// and ban lists (Q651). An update the cap refuses records nothing, because
-    /// the pin's `Add` runs on the one path that then assigns
-    /// `ParcelAccessList` (1155-1171). The pin holds one cache per land object;
-    /// the frame holds one per local id, which outlives a parcel replace the
-    /// same way the pin's land object does.
-    access_transactions: HashMap<i32, crate::parcels::access::ListTransactions>,
-    objects: Arc<StoredScene>,
-    /// The region's local dynamic-texture assets (Q604), the frame side of
-    /// the `Arc` the handle gives the region's `GetTexture` binding. The
-    /// pin's `iac.Cache` (DynamicTextureModule.cs 534) fills it.
-    dynamic_assets: Arc<crate::dynamic_texture::DynamicTextureAssets>,
-    /// The in-flight dynamic-texture updaters (Q604): the pin's `Updaters`
-    /// dictionary (70), bounded by
-    /// [`crate::dynamic_texture::MAX_DYNAMIC_UPDATERS`] with the oldest
-    /// registration evicted.
-    dynamic_updaters: HashMap<Uuid, DynamicUpdaterEntry>,
-    /// The registration order of [`Self::dynamic_updaters`], the eviction
-    /// key when the map is full.
-    dynamic_seq: u64,
-    /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
-    fly_slow: bool,
-    /// `PhloxEngine.AllowGodFunctions` (`PhloxEngine.cs` 164-165, read at
-    /// 294-298 from `[InWorldz.Phlox]` then `[YEngine]`), the god-function
-    /// switch `llSetObjectPermMask` gates on (D222). False until the region
-    /// installs it, as the engine's own default is false and the shipped ini
-    /// carries neither key uncommented.
-    allow_god_functions: bool,
-    /// `ScenePresence.LegacySitOffsets` (182), read from the scene at 1205: the
-    /// legacy sit pose lifts the seat by a fixed 0.05, the other by the avatar's
-    /// height. The pin reads `[Startup] LegacySitOffsets` into its scene field
-    /// (`Scene.cs` 985) over a true default (236), and the region installs the
-    /// configured value here before logins (`set_legacy_sit_offsets`), the
-    /// shape the `fly_slow` flag rides; `seat_avatar` reads it at the seat.
-    legacy_sit_offsets: bool,
-    /// Each part UUID whose sit target an avatar claimed
-    /// (`SceneObjectPart.SitTargetAvatar`, set by `AddSittingAvatar`
-    /// 5867-5868), mapped to the claiming agent, so
-    /// `FindNextAvailableSitTarget` skips a full target. Cleared on a stand.
-    /// Both sit pipelines record and release through this one map (Q629):
-    /// the viewer's `seat_avatar`, and the NPC door's `AddSittingAvatar`
-    /// (5863–5875) when the target is set and free and its
-    /// `RemoveSittingAvatar` (5892–5901), read by the availability tests
-    /// at 3445, 3463, 3503 and 3819.
-    ///
-    /// The pin stores it on the part. Ferroan's admitted parts are one `Arc`
-    /// shared with the simulation service, so a write there would copy every
-    /// group in the region per sit, as [docs/found/Q608.md] records for the
-    /// media read; the scene holds the map instead and the part stays read-only.
-    /// A claim whose owner is no longer a presence reads free (D203), the
-    /// read-side guard the removal paths that do not evict rely on.
-    ///
-    /// [docs/found/Q608.md]: ../../../docs/found/Q608.md
-    sit_claims: HashMap<Uuid, Uuid>,
-    /// `Scene.m_useTrashOnDelete`, `[Startup] UseTrashOnDelete`, true by
-    /// default (`Scene.cs` 272). A `Delete` joins the deleter queue with
-    /// trash on, or when a god deletes another owner's object
-    /// (`Scene.Inventory.cs` 2962); with the key off and neither holding,
-    /// `DeleteSceneObject(g, false)` removes the group at once.
-    use_trash_on_delete: bool,
-    /// `[InterestManagement]`. Off unless the ini turns culling on.
-    interest: CullSettings,
-    /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
-    water_height: f32,
-    /// `RegionInfo.RegionSettings.AllowLandResell`, which
-    /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
-    /// a stored row is installed: the pin's field initializer is true
-    /// (`RegionSettings.cs` 162).
-    allow_land_resell: bool,
-    /// `RegionInfo.RegionSettings.AllowLandJoinDivide`, which
-    /// `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads before
-    /// `Subdivide` (1230) and `Join` (1348) do anything else. True until a
-    /// stored row is installed: the pin's field initializer is true
-    /// (`RegionSettings.cs` 169).
-    allow_land_join_divide: bool,
-    /// The permissions module's mode the parcel edit gate reads (Q647), which
-    /// the region installs from `StaffPermissions`: enforcement keeps the
-    /// folded rules, bypass and no module answer through the edit's mode arms
-    /// (`PermissionsModule.cs` 1407-1408, 641-643; the handler-less
-    /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
-    /// as the module's own initializer is.
-    permission_mode: PermissionMode,
-    /// A water height a `WaterHeight` request stored that the worker has not
-    /// taken yet. The hand-off pushes it, as `SetWaterLevel`
-    /// (`JoltScene.cs` 3691-3695) pushes the backend.
-    water_pending: Option<f32>,
-    /// Inertia overrides a `SetInertiaData` post stored that the worker has
-    /// not taken yet, as `(root, data)` pairs. The hand-off pushes them to
-    /// `Physics::set_inertia_data`, where the Jolt module's empty virtual
-    /// writes nothing. Q530's `osSetInertia*` and `osClearInertia` handlers
-    /// feed this queue from the frame's own request loop, as the Q573 posts
-    /// do.
-    inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
-    /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
-    /// to the worker, in hand-off order. The worker accepts each value and
-    /// writes nothing, so this record is the only observation that the
-    /// hand-off ran.
-    #[cfg(test)]
-    inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
-    /// Tests only: every `(root, on)` pair the `osSetPrimFloatOnWater` handler
-    /// (Q533) has forwarded to the worker's
-    /// [`ferroan_physics::Physics::set_scene_prim_float_on_water`], in call
-    /// order, `on` carrying the pin's `floatYN == 1` conversion. The seam
-    /// stores the flag nowhere (P3.88, Q575), so like [`submit_inertia`]'s
-    /// record this is the only observation that the handler ran the forward —
-    /// the pin's own backend command, the actor's set-only no-op setter
-    /// (`PhysicsActor.cs` 541), leaves nothing to read.
-    #[cfg(test)]
-    float_on_water_forwarded: Vec<(u32, bool)>,
-    /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
-    /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
-    allow_damage: bool,
-    /// The installed damage delivery, or `None` for the pin's null-handler case.
-    damage_listener: Option<Arc<dyn DamageListener>>,
-    /// The remote-data door the five remote-data scene-call handlers and the
-    /// frame's pump reach the region's XML-RPC module through (Q443). `None`
-    /// is the pin's null-module case — `RequestModuleInterface<IXMLRPC>`
-    /// answers null and every body runs its absent-module path
-    /// (`LSLSystemAPI.cs` 15489-15490, 15515-15517, 15540-15542,
-    /// 15555-15557 at Pin10). Nothing installs one until the transport row
-    /// mounts the module and its listener (`docs/found/Q568.md`).
-    remote_data: Option<Arc<dyn RemoteDataDoor>>,
-    /// The instant-message door `llInstantMessage`'s scene-call handler reaches
-    /// the region's transfer module through (Q369). `None` is the pin's
-    /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
-    /// answers null and the body returns (`LSLSystemAPI.cs` 1684-1685 at Pin10)
-    /// — and nothing installs one until a row mounts the module and the transport
-    /// that puts its message on the wire (P4.30 leaves both pending, and
-    /// `docs/found/Q369.md` records the deferral).
-    instant_message: Option<Arc<dyn InstantMessageDoor>>,
-    /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
-    /// chat they computed to (Q364). `None` is the pin's null-delivery case:
-    /// the cut line is computed and dropped, as `HostSimChat` drops a chat the
-    /// scene never raises. The region installs one over the viewer audience
-    /// and the listen manager.
-    chat_sink: Option<Arc<dyn ScriptChatSink>>,
-    /// Rezzed prims whose one follow-up is not yet offered. The instant is
-    /// the earliest frame that may send it, so the rez's own tick does not
-    /// merge it into the block still waiting.
-    rez_follow: Mutex<Vec<(u32, Instant)>>,
-    /// While set, only an explicit schedule sends the follow-up.
-    #[cfg(test)]
-    rez_follow_hold: bool,
-    /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
-    /// and console keys change it through [`console_physics`].
-    physics_enabled: bool,
-    /// Script rays waiting for the next simulate (`JoltScene.cs` 2802–2811).
-    /// A disabled frame leaves them. A failed heartbeat puts them back.
-    held_rays: Vec<oneshot::Sender<Result<RayReply, Refusal>>>,
-    /// Bodies inserted before that simulate. The reply is the post-step view.
-    held_bodies: Vec<(PlacedBody, oneshot::Sender<Result<StepView, Refusal>>)>,
-    /// `PhysicsScene.SupportsRayCast()`, read from the worker when it starts.
-    camera_supported: bool,
-    /// Camera rays `checkCameraCollision` made since the last submit. Each
-    /// viewer has at most one ray in flight (`m_doingCamRayCast`).
-    camera_out: Vec<(Uuid, u32, ferroan_physics::CameraRay)>,
-    /// Submitted camera rays the worker has not answered yet. At most
-    /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
-    /// once is delivered at once, and the worker queues no more than that.
-    camera_waiting: Vec<CameraWait>,
-    /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
-    physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
-    /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
-    /// a successful heartbeat clears them. This is not a queued simulator ray.
-    #[cfg(test)]
-    pending_rays: u32,
-    /// The pose of the last heartbeat that answered a held ray or body.
-    /// A test reads which heartbeat answered without racing the next one.
-    #[cfg(test)]
-    held_answered_pose: Option<Pose>,
-    /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
-    time_dilation: Arc<AtomicU32>,
-    /// `Scene.ScriptRezzedObjectsDieAtEdge` (`Scene.cs` 269), read from
-    /// `[EntityTransfer] ScriptRezzedObjectsDieAtEdge` at construction with a
-    /// false default (`Scene.cs` 1172) and false in the shipped ini
-    /// (`RegionServerDefaults.ini` 1023). Ferroan's config reads no
-    /// `[EntityTransfer]` section, so a script rez keeps the pin's default
-    /// until a row supplies the section; the field is the seam that row sets.
-    script_rez_die_at_edge: AtomicBool,
-    /// A clone of the handle [`TerrainFrame::script_rez`] sends on: the frame
-    /// thread admits a script rez job into the region's script-rez queue from
-    /// here, because the checks that decide whether to admit it run here (Q450d).
-    script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
-    /// Installed by the region. Off until then, so a bare scene does not back up.
-    backup: crate::persist::BackupPolicy,
-    backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
-    /// Keeps the channel open when no region task has taken the receiver.
-    /// The value is held for its drop, so nothing reads it.
-    _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
-    /// Set by the shutdown backup so a later tick does not queue an older batch.
-    backup_stopped: bool,
-    /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
-    /// at the Pin8 this row cites). The pin's terrain check and tick handlers
-    /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,
-    /// `client_OnModifyTerrain` (1371–1541): a handler that finds the lock
-    /// held is skipped, and its taint or save flag stays for the next due
-    /// frame. Ferroan's scene state lives on the frame thread (D39) and every
-    /// map mutation would run there, so no other holder exists today; the
-    /// gate keeps the pin's shape for the row that adds a terrain editor
-    /// (P5.18k, Q624). The `Arc` is the pin's reachability: the lock outlives
-    /// any one handler's borrow of the scene, which is what a holder outside
-    /// the frame's own calls needs.
-    terrain_modify: Arc<Mutex<()>>,
-    /// `TerrainModule.NextModifyTerrainTime` (`TerrainModule.cs` 1363, Q624):
-    /// the 20 ms cooldown the brush handler's `finally` (1537-1541) stamps
-    /// after every block it took the lock for. A brush that arrives before
-    /// the stamp returns without touching the map (1369-1370), and the stamp
-    /// is a monotonic reading — the pin's `Util.GetTimeStamp` is
-    /// `Stopwatch.GetTimestamp` (Util.cs 3678-3681), so `Instant` is its
-    /// counterpart. `None` before the first brush, as the pin's
-    /// `double.MinValue` leaves every first brush admitted.
-    next_modify_terrain: Option<Instant>,
-    /// `TerrainModule.m_baked` (`TerrainModule.cs` 80, Q624): the pin's
-    /// `Scene.Bakedmap`, the estate-limit baseline (`LimitChannelChanges`
-    /// 1078-1114) and the `Revert` brush's revert map (714). The region
-    /// installs the store's `bakedterrain` row through
-    /// [`TerrainFrame::set_baked_terrain`]; until it lands, and when the
-    /// store has no row, the frame thread holds the startup map's copy — the
-    /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
-    /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
-    baked: Option<Heightmap>,
-    /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
-    /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
-    /// open, default 1000.
-    update_terrain_every_n_frames: u64,
-    /// Heightmaps bound for the region's store worker: one per due tick
-    /// that found the save flag set, and one baked copy per bake (Q739).
-    terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
-    /// Keeps the terrain channel open when no region task has taken the
-    /// receiver. The value is held for its drop, so nothing reads it.
-    _terrain_hold: Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>,
-    /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
-    take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
-    /// Keeps the take channel open when no region task has taken the receiver.
-    /// The value is held for its drop, so nothing reads it.
-    _take_hold: Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>,
-    /// Take jobs accepted and not yet taken by the copy worker — the
-    /// `region.take-jobs` count. A [`TakeSlot`] is reserved before the frame
-    /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
-    /// takes the job.
-    take_waiting: Arc<AtomicUsize>,
-    /// Admitted Copy and Contents buy jobs bound for the region's buy worker.
-    buy_tx: tokio::sync::mpsc::Sender<crate::buy::BuyJob>,
-    /// Keeps the buy channel open when no region task has taken the
-    /// receiver. The value is held for its drop, so nothing reads it.
-    _buy_hold: Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>,
-    /// Buy jobs accepted and not yet taken by the buy worker — the
-    /// `region.buy-jobs` count. A [`BuySlot`] is reserved before the frame
-    /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
-    /// takes the job.
-    buy_waiting: Arc<AtomicUsize>,
-    /// Cache-missed notecard fetches bound for the region's notecard worker
-    /// (Q375).
-    notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
-    /// Keeps the notecard channel open when no region task has taken the
-    /// receiver. The value is held for its drop, so nothing reads it.
-    _notecard_hold: Option<tokio::sync::mpsc::Receiver<NotecardJob>>,
-    /// Notecard fetch jobs accepted and not yet taken by the worker — the
-    /// `region.notecard-fetch-jobs` count. A [`NotecardSlot`] is reserved
-    /// before the frame queues the job; [`NotecardInbox`] frees one as the
-    /// worker takes it.
-    notecard_waiting: Arc<AtomicUsize>,
-    /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
-    /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
-    notecard_cfg: NotecardConfig,
-    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
-    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
-    notecard_chat_throttle: bool,
-    /// The region's parsed-notecard cache (Q375): the pin's
-    /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
-    notecard_cache: NotecardCache,
-    /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
-    /// bounded by [`NOTECARD_ASSET_JOBS`].
-    notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
-    /// Keeps the notecard-asset channel open when no region task has taken
-    /// the receiver. The value is held for its drop, so nothing reads it.
-    _notecard_asset_hold: Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
-    /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
-    /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
-    /// or row write. An entry leaves when both its instants have fired.
-    appearance: HashMap<Uuid, AppearanceTiming>,
-    /// Appearance save jobs bound for the region's save worker. `None` until the
-    /// region installs it, so a bare scene queues the broadcast and drops the row.
-    save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
-    /// Crossings bound for the region's crossing worker.
-    cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
-    /// Keeps the crossing channel open when no region task has taken the
-    /// receiver, so a crossing the frame cannot hand on stays here. The value
-    /// is held for its drop, so nothing reads it.
-    _cross_hold: Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>,
-    /// Crossings in transit, by root local id: the root uuid and every part's
-    /// local id. At most [`crate::crossing::CROSS_JOBS`].
-    crossings: HashMap<u32, (Uuid, Vec<u32>)>,
-    /// `SoundModule.MaxDistance`, `[Sounds] MaxDistance`. A triggered sound
-    /// with no part, or a part whose `SoundRadius` is 0, uses this and the
-    /// part keeps what it was given (`SoundModule.cs` 175, 191–196).
-    /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
-    /// ini value.
-    sound_max_distance: f32,
-    /// The reporter's frame sums and the script thread they reach.
-    script_clock: FrameScriptClock,
-    /// Remote-load starts bound for the region's remote-load worker (Q452),
-    /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
-    /// handler posts one per admitted start, after the copied item has
-    /// landed; the receiver goes to the region once through
-    /// [`TerrainFrame::remote_load_inbox`].
-    remote_load_tx: tokio::sync::mpsc::Sender<crate::remote_load::RemoteLoadRez>,
-    /// The next `Command::Rez` key a remote-load post allocates (Q452): the
-    /// thread's API carries a `u64` and not the item UUID, and a destination
-    /// part's local id would collide when a second script loads into the same
-    /// part. One allocation per post, never reused; the production rez flow
-    /// owns the field that would carry the item itself.
-    next_remote_load_id: u64,
-    /// The script thread's run-time state (Q510): the shared clock
-    /// [`ScriptThread::set_region_clock`] freezes and the per-session
-    /// run-time marks the thread publishes, which the Time row's scene
-    /// calls are answered from — the thread is blocked inside the call, so
-    /// the frame computes the answer from what the thread published (D181).
-    /// `None` until the worker starts the thread, and `None` after a thread
-    /// that failed to start: its scene calls are refused as every scene
-    /// call of a thread without a bridge is.
-    script_runtime: Option<Arc<SharedRuntime>>,
-    /// The zone `llGetWallclock` reports in: `GetWallclockTimeZone` from
-    /// `[InWorldz.Phlox]`, else the same key from `[YEngine]`, resolved once
-    /// at open (`LSLSystemAPI.cs` 1895-1910 at Pin10). `None` is UTC — the
-    /// key absent, or an unknown id, which the pin answers with its warning
-    /// (`WallclockZone.cs` 38-40) logged here at open.
-    wallclock_zone: Option<WallclockZone>,
-    /// The wall-clock verification cell (Q510): a fixed instant, Unix
-    /// nanos, the four "now" getters read when a test injects one — the
-    /// pin's `WallclockUtcNow` seam (`LSLSystemAPI.cs` 1886) — and `None`
-    /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
-    /// as `time_dilation` is shared with the region.
-    wall_override: Arc<Mutex<Option<i64>>>,
-    /// The attached-sound seam's record sink (Q612's first-pass review,
-    /// check 4): the six arguments [`Self::send_sound`]'s attached branch
-    /// passes to [`Self::play_attached_sound`], recorded by the seam's
-    /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
-    /// pin them while the body is Q613's. The same [`Arc`] the frame's
-    /// handle holds, as `wall_override` is shared. Tests only: the
-    /// production build carries no field and no write, so nothing bounds
-    /// the sink from outside — its bound is the test's own post count.
-    #[cfg(test)]
-    attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
-    /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
-    /// region ini at open and ticked with the frame. The frame thread owns it.
-    wind: crate::wind::WindModule,
-    /// The cast-refusal log's throttle state, by the session that made the
-    /// call (Q471): the pin's `CountRefusedCastRay` counters
-    /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
-    /// script casting in a loop can force to one line per script per
-    /// `CastRayRefusedLineIntervalMs`. Shared with [`TerrainFrame`] for the
-    /// tests' read side, as `wall_override` is, and bounded by
-    /// [`CAST_REFUSED_LOGS`] (`script.cast-refused-logs`): the pin's counters
-    /// die with their script's API object and the frame's map has no such
-    /// owner, so a past-the-bound session clears the state rather than let
-    /// retired sessions accumulate.
-    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
-}
-
 /// The cast-refusal throttle's retained-entry bound
 /// (`script.cast-refused-logs`): twice the sum of the script thread's two
 /// session bounds (`script.region-held` and `script.rezzed`, 64 each), so
@@ -4034,16 +2989,6 @@ struct CastRefusedLog {
     due_on: Instant,
     /// The refusals since the line before, counted while the window is shut.
     since_line: u64,
-}
-
-/// One agent's deferred appearance broadcast and row write
-/// (`m_sendqueue` / `m_savequeue`). An instant of `None` has fired or was never
-/// queued; `QueueAppearanceSend` overwrites `send`, `QueueAppearanceSave` sets
-/// `save` only when something changed.
-#[derive(Clone, Copy, Debug)]
-struct AppearanceTiming {
-    send: Option<Instant>,
-    save: Option<Instant>,
 }
 
 /// Default-script rezzes the frame has accepted and not yet handed to the
@@ -4111,248 +3056,6 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 /// worker. A full queue answers the read the fetch-failure shape — the
 /// query key, the fetch's pause, the miss shout — and reports.
 pub const NOTECARD_JOBS: usize = 16;
-
-/// One `script.rez-requests` slot. Dropping it, when the frame has handled
-/// the request or the channel is gone, frees the slot. `pub(crate)`: the
-/// `Request::RezScript` variant carries it, and the request enum is
-/// crate-visible for the simulator-data lane body's facts request (Q460).
-pub(crate) struct RezTicket(Arc<AtomicUsize>);
-
-impl RezTicket {
-    /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
-    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
-        let held = waiting.fetch_add(1, Ordering::AcqRel);
-        if held < REZ_REQUESTS {
-            return Some(Self(Arc::clone(waiting)));
-        }
-        waiting.fetch_sub(1, Ordering::AcqRel);
-        refuse(
-            SCRIPT_REZ_REQUESTS,
-            Kind::Hard,
-            REZ_REQUESTS as u64,
-            held as u64 + 1,
-            "script rez",
-        );
-        None
-    }
-}
-
-impl Drop for RezTicket {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// One `region.take-jobs` slot. The frame reserves it before it snapshots any
-/// admitted group, so a call the queue refuses allocates nothing. Dropping it
-/// — the call sent nothing, or the queue dropped the job — frees the slot;
-/// [`TakeSlot::keep`] hands it to the queued job, whose
-/// [`crate::take::TakeInbox`] frees it when the copy worker takes the job.
-struct TakeSlot(Option<Arc<AtomicUsize>>);
-
-impl TakeSlot {
-    /// Take a slot, or refuse and report when [`TAKE_JOBS`] jobs are already
-    /// accepted and untaken.
-    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
-        let held = waiting.fetch_add(1, Ordering::AcqRel);
-        if held < TAKE_JOBS {
-            return Some(Self(Some(Arc::clone(waiting))));
-        }
-        waiting.fetch_sub(1, Ordering::AcqRel);
-        refuse(
-            REGION_TAKE_JOBS,
-            Kind::Hard,
-            TAKE_JOBS as u64,
-            held as u64 + 1,
-            "take",
-        );
-        None
-    }
-
-    /// Hand the slot to the queued job: the copy worker's inbox frees it on
-    /// receipt, so the frame keeps nothing.
-    fn keep(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for TakeSlot {
-    fn drop(&mut self) {
-        if let Some(waiting) = self.0.as_ref() {
-            waiting.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
-/// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
-/// The frame reserves it before it snapshots a copy group or an item list,
-/// so a refused caller allocates nothing. Dropping it — the block sent
-/// nothing, or the queue dropped the job — frees the slot;
-/// [`BuySlot::keep`] hands it to the queued job, whose
-/// [`crate::buy::BuyInbox`] frees it when the buy worker takes the job.
-struct BuySlot(Option<Arc<AtomicUsize>>);
-
-impl BuySlot {
-    /// Take a slot, or refuse and report when [`BUY_JOBS`] jobs are already
-    /// accepted and untaken.
-    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
-        let held = waiting.fetch_add(1, Ordering::AcqRel);
-        if held < BUY_JOBS {
-            return Some(Self(Some(Arc::clone(waiting))));
-        }
-        waiting.fetch_sub(1, Ordering::AcqRel);
-        refuse(
-            REGION_BUY_JOBS,
-            Kind::Hard,
-            BUY_JOBS as u64,
-            held as u64 + 1,
-            "buy",
-        );
-        None
-    }
-
-    /// Hand the slot to the queued job: the buy worker's inbox frees it on
-    /// receipt, so the frame keeps nothing.
-    fn keep(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for BuySlot {
-    fn drop(&mut self) {
-        if let Some(waiting) = self.0.as_ref() {
-            waiting.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
-/// One `region.notecard-fetch-jobs` slot, the [`BuySlot`] pattern for the
-/// notecard queue (Q375). The frame reserves it before it queues the fetch
-/// job, so a refused read allocates nothing. Dropping it — the job sent
-/// nothing, or the queue dropped the job — frees the slot;
-/// [`NotecardSlot::keep`] hands it to the queued job, whose region-side
-/// notecard worker's inbox frees it on receipt.
-struct NotecardSlot(Option<Arc<AtomicUsize>>);
-
-impl NotecardSlot {
-    /// Take a slot, or refuse and report when [`NOTECARD_JOBS`] jobs are
-    /// already accepted and untaken.
-    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
-        let held = waiting.fetch_add(1, Ordering::AcqRel);
-        if held < NOTECARD_JOBS {
-            return Some(Self(Some(Arc::clone(waiting))));
-        }
-        waiting.fetch_sub(1, Ordering::AcqRel);
-        refuse(
-            REGION_NOTECARD_FETCH_JOBS,
-            Kind::Hard,
-            NOTECARD_JOBS as u64,
-            held as u64 + 1,
-            "notecard-fetch",
-        );
-        None
-    }
-
-    /// Hand the slot to the queued job: the notecard worker's inbox frees it
-    /// on receipt, so the frame keeps nothing.
-    fn keep(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for NotecardSlot {
-    fn drop(&mut self) {
-        if let Some(waiting) = self.0.as_ref() {
-            waiting.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
-/// The script thread, the stats reporter's shared sums, and its timer.
-/// `llGetRegionFPS` reads the unrounded FPS of the last closed interval, and
-/// `llGetRegionTimeDilation` reads the physics dilation of the last frame.
-/// The frame does not compute a second dilation.
-struct FrameScriptClock {
-    /// The reporter's timer. It holds its own handle on the script thread.
-    reporter: Option<Reporter>,
-    thread: Option<Arc<ScriptThread>>,
-    stats: Arc<Mutex<StatsShared>>,
-    /// `RegionInfo.RegionLocX` and `RegionLocY`, installed by the region.
-    location: [u32; 2],
-}
-
-impl FrameScriptClock {
-    fn idle() -> Self {
-        Self {
-            reporter: None,
-            thread: None,
-            stats: Arc::new(Mutex::new(StatsShared::new(
-                statistics_fps_factor(true, FRAME_TIME),
-                Instant::now(),
-            ))),
-            location: [0, 0],
-        }
-    }
-}
-
-/// The scene-call bridge the region frame installs on the script thread at
-/// startup (Q432c): every call a script makes inline goes on the frame's own
-/// request channel and the answer comes back on the script thread's wait —
-/// the `object_say` shape, run from the other side. One call is in flight:
-/// the script thread is one, so a second concurrent caller is a misuse the
-/// bridge refuses rather than queues, the one-in-flight rule
-/// (`TerrainError::SayInFlight`) states for the object say. The refusal
-/// answers `Failed`, which stops the script with the text the way the pin's
-/// kill stops it; a frame that stopped answers the same.
-struct FrameBridge {
-    tx: Sender<Request>,
-    in_flight: AtomicBool,
-}
-
-impl SceneBridge for FrameBridge {
-    fn call(&self, call: SceneCall) -> SceneAnswer {
-        if self.in_flight.swap(true, Ordering::AcqRel) {
-            return SceneAnswer::Failed("a scene call is already in flight".into());
-        }
-        let answer = self.deliver(call);
-        self.in_flight.store(false, Ordering::Release);
-        answer
-    }
-}
-
-/// The scene-call refusal for a session with no run-time mark (Q510): the
-/// thread's admission and retirement rules make the shape unreachable —
-/// every session whose scene calls reach the frame holds a mark — so the
-/// frame refuses the internal mismatch rather than answer a guess from.
-/// The refusal stops the script with its text, as a scene refusal does.
-const NO_RUNTIME_MARK: &str = "the calling session holds no run-time mark";
-
-impl FrameBridge {
-    /// One call on the frame's request channel, blocked for the answer. The
-    /// frame answers every request on its own loop and never waits on the
-    /// script thread while a scene call is in flight (the fresh-start,
-    /// derez and clock handlers answer by completion, Q432c), so the wait
-    /// ends: an answer, or the frame's drop of the reply when it stopped.
-    fn deliver(&self, call: SceneCall) -> SceneAnswer {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        if self
-            .tx
-            .send(Request::ScriptScene {
-                call,
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            return SceneAnswer::Failed("the region frame has stopped".into());
-        }
-        match reply_rx.recv() {
-            Ok(answer) => answer,
-            Err(_) => {
-                SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
-            }
-        }
-    }
-}
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
@@ -8200,14 +6903,6 @@ fn frame_wait() -> Duration {
     Duration::from_secs_f32(FRAME_TIME)
 }
 
-/// The next tick is one frame after the last one was due, as `Scene.Update`
-/// sleeps for what is left of `FrameTime`. A tick that started more than a
-/// frame late runs the next one at once and does not try to catch up further.
-fn next_tick(due: Instant, started: Instant) -> Instant {
-    let next = due + frame_wait();
-    if next < started { started } else { next }
-}
-
 fn drain_inbound(
     rx: &Receiver<Inbound>,
     wake: &AtomicBool,
@@ -8222,290 +6917,6 @@ fn drain_inbound(
         apply_inbound(post, scene, map.as_deref_mut());
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
-    }
-}
-
-/// The tests' two-argument entry: a post with no heightmap, as every post
-/// but Q624's `ModifyTerrain` takes. A test that writes terrain goes through
-/// [`apply_inbound`] with the map.
-#[cfg(test)]
-fn apply(post: Inbound, scene: &mut Scene) {
-    apply_inbound(post, scene, None);
-}
-
-/// One inbound post, with or without the frame's heightmap. The map rides
-/// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
-/// posts do not, and [`apply`] is their two-argument entry.
-fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
-    let presences = &mut scene.presences;
-    match post {
-        Inbound::Child { agent, child } => {
-            // Provisional `IsChildAgent` (`EntityTransferModule.cs` 1418).
-            // The parcel stays: `HasMovedAway` still reads it (1461), and a
-            // failed hop restores the flag (1435). `MakeChildAgent` is what
-            // zeroes it (`ScenePresence.cs` 1787–1790), after that check.
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.set_child(child);
-            }
-            if child && let Some(viewer) = scene.viewers.get_mut(&agent) {
-                viewer.initial.made_child();
-            }
-        }
-        Inbound::HandshakeReply { agent, flags } => {
-            if let Some(viewer) = scene.viewers.get_mut(&agent) {
-                viewer.cache_empty = flags & CACHE_EMPTY != 0;
-                // `HandlerRegionHandshakeReply` (`LLClientView.cs`
-                // 9311–9323): the viewer keeps the region's flags only while
-                // the region object cache is on, and reads 0 otherwise.
-                let handshake = if scene.interest.viewer_cache {
-                    flags
-                } else {
-                    0
-                };
-                viewer.link.feed.set_handshake_flags(handshake);
-                viewer.initial.handshake_reply();
-            }
-        }
-        Inbound::Agent { agent, update } => {
-            let applied = scene
-                .presences
-                .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
-            // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
-            // pin's full `StandUp`, which releases the object seat and its
-            // claim and broadcasts the corrected block (3420-3426). The body's
-            // CONTROL_STAND_UP branch clears only the body's flags, so a
-            // stand-up that left the seat reference bound is reconciled here —
-            // after `apply`, whose drop and movement-significance gates decide
-            // whether the branch ran at all. A ground sitter, a dropped
-            // update and a standing avatar all match the seat state, and the
-            // reconciliation does nothing for them.
-            if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
-                scene.release_object_seat_after_stand(agent);
-            }
-            // `HandleAgentUpdate` (2842–2843) checks when only the movement
-            // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
-            // the camera half was: `NeedsCameraCollision` is set on both
-            // (`LLClientView.cs` 8879 and 8892). Neither half reaches either
-            // handler for a child or an agent in transit.
-            if applied.is_some_and(|applied| applied.movement || applied.camera) {
-                scene.check_camera_collision(agent);
-            }
-        }
-        Inbound::Animations { agent, changes } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.viewer_animations(&changes);
-            }
-        }
-        Inbound::AlwaysRun { agent, always_run } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.set_always_run(always_run);
-            }
-        }
-        Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
-        Inbound::PropertiesFamily {
-            agent,
-            object_id,
-            request_flags,
-        } => scene.enqueue_family(agent, object_id, request_flags),
-        Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
-        Inbound::DeRezDelete {
-            agent,
-            destination_id,
-            local_ids,
-        } => scene.derez_objects(
-            agent,
-            crate::take::DerezAction::Delete,
-            destination_id,
-            &local_ids,
-        ),
-        Inbound::DeRezTake {
-            agent,
-            take_copy,
-            destination_id,
-            local_ids,
-        } => {
-            let action = if take_copy {
-                crate::take::DerezAction::TakeCopy
-            } else {
-                crate::take::DerezAction::Take
-            };
-            scene.derez_objects(agent, action, destination_id, &local_ids)
-        }
-        Inbound::DeleteRights { agent, rights } => {
-            if let Some(viewer) = scene.viewers.get_mut(&agent) {
-                viewer.link.rights = rights;
-            }
-        }
-        Inbound::ObjectAdd { agent, request } => scene.add_prim(agent, &request),
-        Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
-        Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
-        Inbound::ObjectSaleInfo { agent, blocks } => scene.set_sale_info(agent, &blocks),
-        Inbound::ObjectBuy {
-            agent,
-            category,
-            blocks,
-        } => scene.buy_object(agent, category, &blocks),
-        Inbound::ParcelPropertiesUpdate {
-            agent,
-            local_id,
-            args,
-        } => scene.apply_parcel_properties(agent, local_id, &args),
-        Inbound::ParcelMediaUpdate(request) => scene.send_parcel_media_update(&request),
-        Inbound::ParcelMediaCommand(request) => scene.send_parcel_media_command(&request),
-        Inbound::ParcelBuy { args } => scene.apply_parcel_buy(args),
-        Inbound::ParcelCleanTime {
-            agent,
-            local_id,
-            seconds,
-        } => scene.apply_parcel_clean_time(agent, local_id, seconds),
-        Inbound::ParcelDwellRequest { agent, local_id } => {
-            scene.answer_parcel_dwell(agent, local_id)
-        }
-        Inbound::ParcelDivide {
-            agent,
-            west,
-            south,
-            east,
-            north,
-        } => scene.apply_parcel_divide(agent, west, south, east, north),
-        Inbound::ParcelInfoRequest { agent, parcel_id } => {
-            scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
-        }
-        Inbound::ParcelReturnObjects {
-            agent,
-            local_id,
-            return_type,
-            owner_ids,
-            task_ids,
-        } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
-        Inbound::ParcelAccessUpdate {
-            agent,
-            flags,
-            transaction_id,
-            local_id,
-            entries,
-        } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
-        Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
-        Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
-        Inbound::ParcelSelectObjects {
-            agent,
-            local_id,
-            request_type,
-            return_ids,
-        } => scene.apply_parcel_select_objects(agent, local_id, request_type, &return_ids),
-        Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
-        Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
-        Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
-        Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
-        Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
-        #[cfg(test)]
-        Inbound::SetInertiaData { local_id, data } => {
-            // `SetInertiaData` writes the root's stored override and forwards
-            // the value to the worker's actor at the next hand-off. It does
-            // not dirty the group: the C# method leaves `HasGroupChanged`
-            // false (the probe in `fixtures/regionstore/inertia.json`), so
-            // the stored value reaches a backup only after another edit.
-            if let Some(root) = scene.objects.set_inertia_data(local_id, &data) {
-                scene.inertia_pending.push((
-                    root,
-                    ferroan_physics::InertiaData {
-                        mass: data.mass,
-                        center: data.center,
-                        inertia: data.inertia,
-                        rotation: data.rotation,
-                    },
-                ));
-            }
-        }
-        Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
-        Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::LoopSound(sound) => scene.loop_sound(&sound),
-        Inbound::SendSound(sound) => scene.send_sound(&sound),
-        Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
-        Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
-        Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
-        Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
-        Inbound::ObjectLink {
-            agent,
-            parent,
-            children,
-        } => scene.link_objects(agent, parent, &children),
-        Inbound::ObjectDelink { agent, local_ids } => scene.delink_objects(agent, &local_ids),
-        Inbound::ObjectDuplicate {
-            agent,
-            group_id,
-            offset,
-            flags,
-            local_ids,
-        } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
-        Inbound::EconomyDataRequest { agent } => {
-            // `EconomyDataRequestHandler` (698–706) reads the module's fields
-            // and `RegionInfo.ObjectCapacity`. An unregistered module left no
-            // subscriber (`OnNewClient` 295–305 runs only inside `AddRegion`'s
-            // guard), so nothing goes out.
-            if let Some(data) = scene
-                .money
-                .economy_data(scene.parcel_region.object_capacity)
-            {
-                scene.send(&agent, AvatarPacket::EconomyData(data));
-            }
-        }
-        Inbound::MoneyBalanceRequest {
-            agent,
-            client_session,
-            request_agent,
-            request_session,
-            transaction_id,
-        } => match scene.money.send_money_balance(
-            agent,
-            client_session,
-            request_agent,
-            request_session,
-            transaction_id,
-        ) {
-            MoneyAction::Reply(reply) => {
-                scene.send(&agent, AvatarPacket::MoneyBalanceReply(reply));
-            }
-            MoneyAction::Alert(text) => {
-                scene.send(&agent, AvatarPacket::Alert(text.to_owned()));
-            }
-            MoneyAction::None => {}
-        },
-        Inbound::RequestPayPrice { agent, object_id } => {
-            // `LocateSceneClientIn` (615–627): the answer comes from the
-            // scene where the agent is a live root presence — not deleted,
-            // not a child. A departure removes the presence, so membership
-            // is the liveness half; the frame is the agent's scene here,
-            // the circuit's own region, so the search collapses to this.
-            let rooted = presences
-                .get(&agent)
-                .is_some_and(|avatar| !avatar.body.is_child());
-            // `GetSceneObjectPart(objectID)` (Scene.cs 5894) matches the
-            // part by its full id and drops a deleted group (SceneGraph.cs
-            // 1316–1334). `root_of_uuid` resolves the root whichever part
-            // was asked, as `enqueue_family` does for the properties
-            // family, and `parts_of` hides a removed one the same way.
-            if rooted
-                && let Some(root) = scene
-                    .objects
-                    .root_of_uuid(object_id)
-                    .and_then(|root| scene.objects.parts_of(root).map(|(_, root)| root))
-            {
-                match scene.money.request_pay_price(object_id, root.pay_price) {
-                    PayPriceAction::Reply(reply) => {
-                        scene.send(&agent, AvatarPacket::PayPriceReply(reply));
-                    }
-                    PayPriceAction::None => {}
-                }
-            }
-        }
-        Inbound::SitRequest {
-            agent,
-            target,
-            offset,
-        } => scene.sit_request(agent, target, offset),
-        Inbound::AgentSit { agent } => scene.agent_sit(agent),
     }
 }
 
@@ -10076,39 +8487,6 @@ fn answer(
     true
 }
 
-impl Avatar {
-    fn new(agent: Uuid, pose: Presence, fly_slow: bool) -> Self {
-        let mut body = Body::new(&pose);
-        body.set_agent(agent);
-        body.set_fly_slow(fly_slow);
-        let interest = Interest {
-            busy: true,
-            last_position: pose.position,
-            last_draw: -1000.0,
-            last_ms: 0,
-        };
-        Self {
-            body,
-            pose,
-            overrides: AnimationOverrides::default(),
-            // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
-            // `FrameTime` as `Scene.FrameTime` (1047–1048).
-            health: AvatarHealth::new(FRAME_TIME),
-            gate: ChildGate::default(),
-            presence: crate::npc::PresenceType::default(),
-            npc: None,
-            parcel: None,
-            parcel_hide: false,
-            last_move: pose.position,
-            interest,
-            owner: Uuid::nil(),
-            seat: None,
-            attachments: AttachmentList::default(),
-            got_attachments_data: false,
-        }
-    }
-}
-
 /// `UpdateChildAgent(AgentPosition)` on the frame: store the shifted pose,
 /// then `checkRePrioritization`. A root presence does not move. God state
 /// and the throttle scale are outside this call.
@@ -10803,106 +9181,6 @@ fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
     }
 }
 
-/// `AddPrimShape` and `RemovePrim` for the restored and rezzed groups that
-/// changed since the last call, or for every live group when `all` is set.
-/// The worker's region scene is what the camera ray casts against. A root
-/// whose parts would make the bodies it already has keeps them: an edit that
-/// does not touch the actor (a name or a description,
-/// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
-/// fallen. A root whose parts changed only friction or restitution gives the
-/// bodies the new material in place (`JoltPrim.cs` 1382–1432). A root whose
-/// parts changed only their size or shape re-cooks them where they are
-/// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
-/// welded part keeps its place in its root's compound, and the old shape's
-/// contacts go with the swap. Any other changed root loses the bodies it had
-/// and gets the ones its parts make now.
-fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
-    let roots = if all {
-        scene.objects.physics_roots()
-    } else {
-        scene.objects.take_physics_dirty()
-    };
-    if roots.is_empty() {
-        return;
-    }
-    let mut remove = Vec::new();
-    let mut place = Vec::new();
-    let mut materials = Vec::new();
-    let mut recook = Vec::new();
-    for root in roots {
-        let prims = scene.objects.physics_prims(root);
-        if let Some(old) = scene.physics_placed.remove(&root) {
-            if old == prims {
-                scene.physics_placed.insert(root, old);
-                continue;
-            }
-            if material_only(&old, &prims) {
-                materials.extend(
-                    old.iter()
-                        .zip(&prims)
-                        .filter(|(was, now)| was != now)
-                        .map(|(_, now)| (now.local, now.friction, now.restitution)),
-                );
-                scene.physics_placed.insert(root, prims);
-                continue;
-            }
-            if shape_only(&old, &prims) {
-                // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
-                // the part where it is: a lone part keeps its body and its
-                // handle, and a welded part keeps its place in its root's
-                // compound, whose rebuild replaces the root's body. The old
-                // shape's contacts go with the swap, so what the old geometry
-                // was touching is reported no more.
-                recook.extend(
-                    old.iter()
-                        .zip(&prims)
-                        .filter(|(was, now)| was.shape != now.shape)
-                        .map(|(_, now)| *now),
-                );
-                scene.physics_placed.insert(root, prims);
-                continue;
-            }
-            remove.extend(old.iter().map(|prim| prim.local));
-        }
-        if !prims.is_empty() {
-            scene.physics_placed.insert(root, prims.clone());
-        }
-        place.extend(prims);
-    }
-    if !materials.is_empty()
-        && let Err(error) = physics.set_scene_prim_materials(materials)
-    {
-        log::error!("ferroan-scene: physics materials: {error}");
-    }
-    if !recook.is_empty() {
-        // The re-cook's own count is the readout for a part the guard refused:
-        // `JoltPrim.Size` returns before the assignment, so that part keeps the
-        // geometry the worker placed it with while `physics_placed` above already
-        // carries the new shape. The warning is what the placement below makes for
-        // the same shortfall, so a refused re-cook is not silent.
-        let wanted = recook.len();
-        match physics.recook_scene_prims(recook) {
-            Ok(applied) if applied < wanted => log::warn!(
-                "ferroan-scene: {applied} of {wanted} prims re-cooked in place; \
-                 the rest keep the geometry the physics scene placed them with"
-            ),
-            Ok(_) => {}
-            Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
-        }
-    }
-    if remove.is_empty() && place.is_empty() {
-        return;
-    }
-    let wanted = place.len();
-    match physics.sync_scene_prims(remove, place) {
-        Ok(placed) if placed < wanted => {
-            log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene")
-        }
-        Ok(_) => {}
-        Err(error) => log::error!("ferroan-scene: physics prims: {error}"),
-    }
-}
-
 /// Whether `now` is `was` with only parts' friction or restitution changed.
 fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
     was.len() == now.len()
@@ -10933,15 +9211,6 @@ fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::SceneP
                     ..*was
                 } == *now
         })
-}
-
-/// Bring the worker's prims up to date, then hand it the new camera rays.
-fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
-    sync_prim_bodies(physics, scene, false);
-    apply_complexity_refusals(physics, scene);
-    submit_camera_rays(physics, scene);
-    submit_scene_water(physics, scene);
-    submit_inertia(physics, scene);
 }
 
 /// Push the inertia overrides a `SetInertiaData` post stored to the worker,
@@ -11168,231 +9437,6 @@ struct FramePhysics {
     stock_heartbeat: Option<f32>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run(
-    mut map: Option<Heightmap>,
-    mut scene: Scene,
-    rx: Receiver<Request>,
-    inbound: Receiver<Inbound>,
-    wake: Arc<AtomicBool>,
-    ready: Sender<()>,
-    frame_physics: FramePhysics,
-    ossl: Arc<OsslGate>,
-    throttles: EngineThrottles,
-    bridge_tx: Sender<Request>,
-) {
-    let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
-    // `TerrainModule.UpdateBakedMap` (`TerrainModule.cs` 752-758, Q624): when
-    // `Scene.Bakedmap` is null the pin copies the loaded channel into
-    // `m_baked`. The region installs the store's `bakedterrain` row through
-    // `set_baked_terrain` when it has one; this copy is the no-row baseline
-    // and covers the window before a row lands.
-    if scene.baked.is_none() {
-        scene.baked = map.as_ref().map(Heightmap::baked_copy);
-    }
-    // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
-    // first frame runs, and `llGetEnv`'s `region_start_time` and
-    // `region_up_time` read it (Q460). The top of the run loop is the same
-    // instant: the scripts start below, and the clock the getters read is
-    // the same one the difference comes from.
-    scene.unix_start = scene.wall_now().secs;
-    // The frame's own period, not `[Startup] FrameTime`. The region's ini
-    // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
-    // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
-    // empty, so the drop box is not placed.
-    let started = if let Some(heartbeat) = frame_physics.stock_heartbeat {
-        Physics::for_stock_drop(heartbeat)
-    } else {
-        Physics::start(&frame_physics.config, FRAME_TIME)
-    };
-    let Ok(physics) = started else {
-        return;
-    };
-    scene.camera_supported = physics.supports_camera_ray();
-    // `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122): the region's
-    // field and water are on the physics scene before the first request, so
-    // the scene never steps without them. A map the worker refuses — not the
-    // 256 m cell count, or a non-finite cell — leaves the region without a
-    // field and is logged, as the C# module logs the refused terrain body.
-    if let Some(map) = map.as_ref()
-        && let Err(error) = physics.set_scene_terrain(map.cells())
-    {
-        log::error!("ferroan-scene: the startup terrain did not reach the worker: {error}");
-    }
-    if let Err(error) = physics.set_scene_water(scene.water_height) {
-        log::error!("ferroan-scene: the startup water did not reach the worker: {error}");
-    }
-    // `ApplyPhysics` for each restored group as it joins the scene, before
-    // the first viewer can attach.
-    sync_prim_bodies(&physics, &mut scene, true);
-    // `[Startup] Normalized55FPS` defaults to true (`Scene.cs` 1148).
-    let normalized = frame_physics
-        .config
-        .get("Startup", "Normalized55FPS")
-        .is_none_or(|raw| !raw.trim().eq_ignore_ascii_case("false"));
-    let factor = statistics_fps_factor(normalized, FRAME_TIME);
-    *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
-    match ScriptThread::start() {
-        Ok(thread) => {
-            install_ossl_gate(&thread, ossl);
-            install_engine_throttles(&thread, throttles);
-            // The scene-call bridge (Q432c): the script thread answers every
-            // inline scene call of a session with an owner through this, on
-            // the frame's own request channel. Installed before the first
-            // request, as the gate is: a thread without one refuses every
-            // scene call with the entry's own text.
-            let facts_tx = bridge_tx.clone();
-            let bridge = FrameBridge {
-                tx: bridge_tx,
-                in_flight: AtomicBool::new(false),
-            };
-            if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
-                log::error!(
-                    "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
-                );
-            }
-            // The `llRequestSimulatorData` service body (Q460): the first
-            // production lane body, installed before the first request as
-            // the gate and the bridge are. The body runs on a lane worker
-            // and reads the region's live facts through the frame's own
-            // request channel — the clone above — because the frame thread
-            // owns the scene state (D39) and a worker must not hold it.
-            let lane = crate::simulator_data::registration(facts_tx);
-            if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
-                log::error!(
-                    "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
-                );
-            }
-            let thread = Arc::new(thread);
-            // The run-time state the Time row's scene calls are answered
-            // from (Q510): the shared clock and the per-session marks,
-            // published by the thread at session admission and retired
-            // where the session ends. The frame computes the answers while
-            // the thread is blocked inside the call (D181).
-            scene.script_runtime = Some(thread.shared_runtime());
-            // The reporter's own timer (`SimStatsReporter.cs` 185–189).
-            match Reporter::start(
-                Arc::clone(&scene.script_clock.stats),
-                Arc::clone(&thread),
-                STATS_INTERVAL,
-            ) {
-                Ok(reporter) => scene.script_clock.reporter = Some(reporter),
-                Err(error) => log::error!("ferroan-scene: sim stats reporter: {error}"),
-            }
-            scene.script_clock.thread = Some(thread);
-        }
-        Err(error) => log::error!("ferroan-scene: script thread: {error}"),
-    }
-    if ready.send(()).is_err() {
-        return;
-    }
-    let mut frames = 0u64;
-    let mut physics_pose = Pose {
-        ready: false,
-        last_count: 0,
-        total_steps: 0,
-        time_dilation_bits: 1.0f32.to_bits(),
-        stock_box: None,
-    };
-    let mut next = Instant::now() + frame_wait();
-    loop {
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
-        hand_to_physics(&physics, &mut scene);
-        let now = Instant::now();
-        let wait = next.saturating_duration_since(now);
-        if wait.is_zero() {
-            // Pose after the reply, then the stand-in. The reply carries the
-            // stock drop box only when that scenario is running. An ordinary
-            // region leaves it absent. P3.76 is what removes the stand-in. A refused
-            // heartbeat is logged and leaves the queued ray and body in place.
-            // The time is not dropped without a trace. Physics off skips the
-            // worker and keeps the last dilation word. Objects and presences
-            // still run. The next successful heartbeat answers the queued ray
-            // and inserts the queued body before the step.
-            if scene.physics_enabled {
-                match take_physics_heartbeat(&physics, &mut scene) {
-                    Ok(pose) => {
-                        scene
-                            .time_dilation
-                            .store(pose.time_dilation_bits, Ordering::Release);
-                        physics_pose = pose;
-                    }
-                    Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
-                }
-            }
-            // `DrainCameraRays` answers before the step, inside `Simulate`.
-            // Physics off answers nothing queued, but a worker that has gone
-            // is still a miss here, so no reply waits on a paused region.
-            deliver_camera_replies(&mut scene);
-            frames = tick(&mut scene, map.as_mut(), frames);
-            // The `llGetEnv` handler's mirror of the counter (Q460): the
-            // handler runs inside `answer`, which the request arms read the
-            // counter through, and the loop's own copy stays for
-            // `Request::Frames`.
-            scene.frame_count = frames;
-            note_script_frame(&mut scene);
-            pump_remote_data(&mut scene);
-            next = next_tick(next, now);
-            continue;
-        }
-        let request = match rx.recv_timeout(wait) {
-            Ok(request) => request,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        // A call sees every post its caller made before it.
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
-        hand_to_physics(&physics, &mut scene);
-        // A sample goes to the worker even when the heartbeat is skipped.
-        #[cfg(test)]
-        let request = match request {
-            Request::SamplePhysics { reply } => {
-                let _ = reply.send(physics.sample());
-                continue;
-            }
-            Request::SceneWaterHeight { reply } => {
-                let _ = reply.send(physics.scene_water_height());
-                continue;
-            }
-            Request::SceneTerrainHeight { x, y, reply } => {
-                let _ = reply.send(physics.scene_terrain_height_at(x, y));
-                continue;
-            }
-            Request::GetInertiaData { local_id, reply } => {
-                let _ = reply.send(scene.inertia_answer(&physics, local_id));
-                continue;
-            }
-            Request::InertiaState { root, reply } => {
-                let _ = reply.send(inertia_observation_for_test(&scene, root));
-                continue;
-            }
-            Request::TaintTerrain { x, y, value, reply } => {
-                if let Some(map) = map.as_mut() {
-                    map.assign_cell(x, y, value);
-                }
-                let _ = reply.send(());
-                continue;
-            }
-            other => other,
-        };
-        if !answer(
-            request,
-            &mut scene,
-            map.as_ref(),
-            &layers,
-            frames,
-            physics_pose,
-            Some(&physics),
-        ) {
-            break;
-        }
-        // An edit, rez or delete the request made reaches the worker now.
-        hand_to_physics(&physics, &mut scene);
-        // A local teleport stands a sitter up (`StandUp`), which sends.
-        scene.send_animation_packs();
-    }
-}
-
 /// The scene inputs one inventory rez reads, on the frame thread.
 struct FrameRez<'a> {
     scene: &'a Scene,
@@ -11503,62 +9547,6 @@ fn pump_remote_data(scene: &mut Scene) {
             );
         }
     }
-}
-
-/// One frame: step every avatar, run `ScenePresence.Update` on each, count
-/// the frame, and send the minimap dots on every 50th. Returns the count.
-fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
-    scene.schedule_rez_follow_ups(false);
-    step_avatars(&mut scene.presences, map.as_deref());
-    consider_children(scene, scene_now_ms());
-    // The delayed stop's `AddNewMovement` can change the movement state.
-    scene.send_animation_packs();
-    // `EventManagerOnClientMovement` after the avatar has moved. A teleport
-    // only stores the new position; this is the send on the next tick.
-    note_parcel_crossings(scene);
-    update_presences(scene);
-    heartbeat_end(scene);
-    scene.send_animation_packs();
-    // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
-    // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
-    // in for it, so each fires at the first tick past its deadline.
-    scene.appearance_due(Instant::now());
-    // `BotManager`'s nav poll (Q634): the same 500 ms stand-in for the pin's
-    // timer (BotManager.cs 161-162, 190-193), reading the poses `step_avatars`
-    // integrated above and advancing waypoints, waits and follows.
-    scene.nav_poll_due(Instant::now(), map.as_deref());
-    // `ExpiringCacheOS`'s 10 s purge timer (`ExpiringCacheOS.cs` 65-68,
-    // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
-    // stand-in, each purge running at the first tick past its deadline.
-    scene.parcel_info.purge(Instant::now());
-    // `Scene.Update` counts the frame first, then tests it.
-    let frames = frames.saturating_add(1);
-    // `Scene.MainTask`'s terrain wiring (`Scene.cs` 1769-1777 at Pin10,
-    // 1768-1776 at the Pin8 this row cites; the same loop in both): the
-    // check runs on `Frame % 4 == 0`, the tick on
-    // `Frame % m_update_terrain == 0`, the check first when a frame is due
-    // for both. A region without a heightmap has no terrain to check or
-    // store, as the pin's module never runs without its channel.
-    if let Some(map) = map {
-        if frames.is_multiple_of(TERRAIN_CHECK_EVERY_FRAMES) {
-            scene.terrain_check(map);
-        }
-        if frames.is_multiple_of(scene.update_terrain_every_n_frames) {
-            scene.terrain_tick(map);
-        }
-    }
-    if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
-        scene.send_coarse_locations();
-    }
-    // The frame's OnFrame (`Scene.cs` 1871–1878), which `WindModule.WindUpdate`
-    // subscribes to: the rate gate, the prune, the generation and the packet
-    // every open viewer gets.
-    scene.send_wind();
-    scene.note_occupancy();
-    if !scene.backup_stopped {
-        scene.maybe_backup(frames);
-    }
-    frames
 }
 
 /// `Monitor.TryEnter(_modifyLock)` (`TerrainModule.cs` 898, 951): the gate
@@ -11742,19 +9730,6 @@ fn consider_culling(scene: &mut Scene) {
             },
         );
     }
-}
-
-/// `PhloxEngine.cs` 1877: the bounded wait after `on_damage` is skipped when the
-/// thread that raised the damage IS the script thread, because a handler posted to
-/// that thread could never run while the door waits for it. `script` is the script
-/// thread's id when one is installed and `None` otherwise, in which case there is
-/// no delivery that could post a handler either, so the door waits.
-///
-/// The comparison takes the caller's id rather than reading the current thread:
-/// the frame thread answers the request, and reading `std::thread::current()`
-/// there could never answer the question.
-fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
-    script.is_none_or(|thread| caller != thread)
 }
 
 /// What a script's colour or alpha call asks one part's texture entry to do
@@ -18620,6 +16595,14 @@ impl Scene {
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
             SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
             SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
+            // Q365's three: region say, region say to and owner say. Each has
+            // its own body rather than `scene_chat`'s, because the pin's three
+            // differ in the cut (`CapCharacters` against `CapChatBytes` against
+            // none), in the two refusals and in the fact that the last two
+            // never reach `Scene.SimChat` at all.
+            SCENE_REGION_SAY => self.scene_region_say(call),
+            SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
+            SCENE_OWNER_SAY => self.scene_owner_say(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
@@ -18636,6 +16619,17 @@ impl Scene {
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
             SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
             SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
+            // Q557's other seven of the row's nine getters, the same
+            // `GetLinkParts` walk and the same stored task inventory the two
+            // above read (P4.G27.2's `iwRemoveLinkInventory` is the write and
+            // is not this row's).
+            SCENE_GET_LINK_INVENTORY_NUMBER => self.scene_get_link_inventory_number(call),
+            SCENE_GET_LINK_INVENTORY_TYPE => self.scene_get_link_inventory_type(call),
+            SCENE_GET_LINK_INVENTORY_PERM_MASK => self.scene_get_link_inventory_perm_mask(call),
+            SCENE_GET_LINK_INVENTORY_NAME => self.scene_get_link_inventory_name(call),
+            SCENE_GET_LAST_OWNER => self.scene_get_last_owner(call),
+            SCENE_GET_LINK_INVENTORY_DESC => self.scene_get_link_inventory_desc(call),
+            SCENE_GET_LINK_INVENTORY_LAST_OWNER => self.scene_get_link_inventory_last_owner(call),
             SCENE_REMOVE_LINK_INVENTORY => self.scene_remove_link_inventory(call),
             SCENE_SEARCH_INVENTORY => self.scene_search_inventory(call),
             SCENE_SEARCH_LINK_INVENTORY => self.scene_search_link_inventory(call),
@@ -18885,6 +16879,38 @@ impl Scene {
             name,
             position,
             owner,
+            // Q364's three speak through `Scene.SimChat`, so the chat module's
+            // audience rule is theirs, and none of them is addressed.
+            viewers: ChatViewers::Audience,
+            destination: Uuid::nil(),
+        })
+    }
+
+    /// One computed chat line for the part `source` names, from text that has
+    /// already taken its own cut or none (Q365's three: `llRegionSay` cuts with
+    /// [`cap_region_say`], `llRegionSayTo` with [`cap_object_say`] and
+    /// `llOwnerSay` takes no API cut). `None` when the part is gone or hidden —
+    /// the pin's null host, where nothing is spoken and the call still answers.
+    fn spoken_line(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        text: &str,
+        viewers: ChatViewers,
+        destination: Uuid,
+    ) -> Option<ScriptChat> {
+        let (position, name, owner) = self.objects.speaker(source)?;
+        Some(ScriptChat {
+            kind,
+            channel,
+            message: text.to_owned(),
+            speaker: source,
+            name,
+            position,
+            owner,
+            viewers,
+            destination,
         })
     }
 
@@ -18957,6 +16983,235 @@ impl Scene {
             && let Some(sink) = self.chat_sink.as_ref()
         {
             sink.deliver(chat);
+        }
+        void()
+    }
+
+    /// `llRegionSay` (Q365, the P4.F3.2 row): the pin's body at
+    /// `LSLSystemAPI.cs` 1607-1617 at Pin10 `7dbaf74dd6`, in its order.
+    ///
+    /// Channel 0 is a refusal — `ScriptShoutError("llRegionSay: cannot use
+    /// channel 0")` (1608-1612), which is `ShoutError` (269-272 over
+    /// 658-663): the line's own `"Script error: "` prefix, `CapChatBytes` over
+    /// the whole of it, spoken as `ChatTypeEnum.Say` on `DEBUG_CHANNEL`, then
+    /// `ChatSleep` and `return`. Nothing else is sent, so the answer carries
+    /// the shout and no chat. The 15 ms `ChatSleep` is the P4.19o recording
+    /// (`fixtures/script-oracle/sleeps.txt`) and its implementation is P4.23
+    /// (Q275), so this call carries no pause, as Q364's whisper and shout
+    /// carry none.
+    ///
+    /// Any other channel cuts the text with [`cap_region_say`] — the pin's
+    /// `CapCharacters` (1585-1591), 1024 UTF-16 code units and not
+    /// `CapChatBytes`'s bytes — and speaks it as `ChatTypeEnum.Region` through
+    /// the same sink the three typed calls use (1614-1615). Region chat has no
+    /// range on either side, so the whole region hears it: the viewers on
+    /// channel 0 and `DEBUG_CHANNEL` alone (`ChatModule.cs` 189-195, where
+    /// `DEBUG_CHANNEL` is rewritten to type 6 and the speaking part's owner is
+    /// its only recipient, 212 and 289-301), and every listen on the channel.
+    ///
+    /// The pin's `ChatToWorldComm(Region, channel, msg)` (1625-1633) is the
+    /// core WorldComm's delivery to YEngine's listeners and is not ported, the
+    /// same absence Q364 records for the three typed calls;
+    /// `docs/found/Q365.md` carries it.
+    fn scene_region_say(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("region say arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("region say arrived without its message".into());
+        };
+        if *channel == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout("llRegionSay: cannot use channel 0")),
+            };
+        }
+        // The pin's encoding, not the engine's, for the reason `scene_chat`
+        // records: `CapCharacters` counts the UTF-16 units of the one .NET
+        // string the pin's VM holds, so the conversion runs before the cut.
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        let text = cap_region_say(&message);
+        if let Some(chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_REGION,
+            *channel,
+            &text,
+            ChatViewers::Audience,
+            Uuid::nil(),
+        ) && let Some(sink) = self.chat_sink.as_ref()
+        {
+            sink.deliver(chat);
+        }
+        void()
+    }
+
+    /// `llRegionSayTo` (Q365): the pin's body at `LSLSystemAPI.cs`
+    /// 1640-1676 at Pin10 `7dbaf74dd6`, in its order.
+    ///
+    /// A null host returns at 1641 with no shout and no sleep. `DEBUG_CHANNEL`
+    /// is a refusal — `ScriptShoutError("Cannot use llRegionSayTo() on
+    /// DEBUG_CHANNEL.")` (1644-1647), the same `ShoutError` shape as
+    /// [`Self::scene_region_say`]'s — and the destination is never parsed. A
+    /// key that does not parse, or is `NULL_KEY`, returns at 1649 with no shout
+    /// and no sleep; the parse is the pin's `UUID.TryParse`, which
+    /// [`try_parse_uuid`] already is, and a string argument crosses the
+    /// boundary as its own text, so a malformed key reaches this body as the
+    /// pin's body receives it.
+    ///
+    /// Otherwise the text takes [`cap_object_say`] — the pin's `CapChatBytes`
+    /// (1550, 1570-1582) — and the chat is addressed: `ChatTypeEnum.Direct`,
+    /// the destination key, and the viewer packet on channel 0 to a present
+    /// non-child avatar alone (1652-1659), which is a direct
+    /// `SendChatMessage` to that client and not a chat-module broadcast, so it
+    /// carries no channel gate, no distance and no parcel hide. The pin does
+    /// not call `DeliverMessageTo` on that path either (1668). Every channel
+    /// then reaches the listens through `ListenManager.DeliverChat`
+    /// (1661-1662), whole region, and only a destination that matches hears it
+    /// (`PhloxListenManager.cs` 540-557, `DestIdMatches` 589-596).
+    ///
+    /// The presence test is the frame's own: `World.GetScenePresence` is the
+    /// frame's `presences` map, and `IsChildAgent` is the child-agent flag
+    /// alone — [`Self::presence_is_child`], not [`Self::presence_is_root`],
+    /// whose extra "not yet arrived" leg is a Ferroan question the pin's flag
+    /// does not carry (`docs/found/Q515.md`). An avatar the frame does not
+    /// hold, and a child it holds, get nothing.
+    fn scene_region_say_to(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(dest) = call.args.texts.first() else {
+            return SceneAnswer::Failed("region say to arrived without its destination".into());
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("region say to arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed("region say to arrived without its message".into());
+        };
+        if *channel == DEBUG_CHANNEL {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "Cannot use llRegionSayTo() on DEBUG_CHANNEL.",
+                )),
+            };
+        }
+        let dest_text = String::from_utf8_lossy(dest);
+        let Some(target) = try_parse_uuid(&dest_text) else {
+            return void();
+        };
+        if target.is_nil() {
+            return void();
+        }
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        let text = cap_object_say(&message);
+        let viewers = if *channel == 0
+            && self.presences.contains_key(&target)
+            && !self.presence_is_child(target)
+        {
+            ChatViewers::Agent(target)
+        } else {
+            ChatViewers::Nobody
+        };
+        if let Some(mut chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_DIRECT,
+            *channel,
+            text,
+            viewers,
+            target,
+        ) {
+            // The pin passes `m_host.UUID` as the source id **and** as the
+            // owner id (`LSLSystemAPI.cs` 1657-1659), so the packet's owner
+            // field is the speaking prim and not the part's `OwnerID`, which
+            // is what the chat module's packet carries. TB174.
+            chat.owner = source;
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
+        }
+        void()
+    }
+
+    /// `llOwnerSay` (Q365): the pin's body at `LSLSystemAPI.cs` 1594-1605 at
+    /// Pin10 `7dbaf74dd6`, and its whole of it.
+    ///
+    /// `UUID ownerID = m_host?.OwnerID ?? UUID.Zero` (1595); when it is not
+    /// zero the pin reads the presence and sends to its client (1596-1601):
+    /// `SendChatMessage(msg, ChatTypeEnum.Owner, m_host.AbsolutePosition,
+    /// m_host.Name, m_host.UUID, m_host.UUID, ChatSourceType.Object,
+    /// ChatAudibleLevel.Fully)`. The source id and the owner id are both the
+    /// prim's UUID — TB174, and the row's own words — and the packet is a
+    /// direct send with no channel gate, no distance and no parcel hide,
+    /// because `HostSimChat` never runs. A missing owner sends nothing, and a
+    /// group-owned prim's `OwnerID` *is* the group, which no presence carries,
+    /// so it sends nothing too; the row names that case.
+    ///
+    /// No listen hears it: the chat never reaches `Scene.SimChat`, so
+    /// `PhloxEngine.OnChatFromWorld` never runs and `DeliverChat` is never
+    /// called. The line is still handed to the sink with the owner's type,
+    /// which `ListenManager::deliver_chat` refuses at its `default: return`
+    /// (`PhloxListenManager.cs` 508 at Pin10), so the refusal is the pin's own
+    /// arm and not a special case here.
+    ///
+    /// The text takes no API cut — the pin cuts nothing on this path — so it
+    /// runs to the packet's own 1024-byte message field
+    /// (`LLClientView.SendChatMessage` 1135-1148). `ChatSleep` (1603) runs
+    /// whether or not the owner hears it; like the other two it is the P4.19o
+    /// recording and P4.23's implementation, so this call carries no pause.
+    fn scene_owner_say(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("owner say arrived without its message".into());
+        };
+        let Some((_, _, owner)) = self.objects.speaker(source) else {
+            return void();
+        };
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        // `ownerID != UUID.Zero` (1596) and then the presence at 1597. A
+        // group-owned prim passes the first test and fails the second, which
+        // is the pin's own two-step and the row's group-owned case. No
+        // `IsChildAgent` arm: `ScenePresence` is a child as much as a root in
+        // `m_scenePresenceMap`, and this test asks only for it.
+        let viewers = if owner.is_nil() || !self.presences.contains_key(&owner) {
+            ChatViewers::Nobody
+        } else {
+            ChatViewers::Agent(owner)
+        };
+        // The pin's packet carries no channel: `SendChatMessage` does not take
+        // one (`LLClientView.cs` 1115-1116 at Pin10). Zero is this line's own,
+        // and the delivery reads it nowhere — the viewer route is `viewers` and
+        // the listen route refuses the owner's type at its `default` arm
+        // (`PhloxListenManager.cs` 508).
+        if let Some(mut chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_OWNER,
+            0,
+            &message,
+            viewers,
+            Uuid::nil(),
+        ) {
+            // `SendChatMessage(msg, Owner, pos, name, m_host.UUID, m_host.UUID, …)`
+            // (`LSLSystemAPI.cs` 1600-1602): the source id and the owner id are
+            // both the prim, so the packet's owner field is not the part's
+            // `OwnerID`. TB174.
+            chat.owner = source;
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
         }
         void()
     }
@@ -20419,6 +18674,292 @@ impl Scene {
             sleep_ms: 0,
             shout: Some(script_error_shout(&body)),
         }
+    }
+
+    /// `iwGetLinkInventoryNumber` (`LSLSystemAPI.cs` 5972-5979 at Pin10):
+    /// the count of the task-inventory items every part
+    /// `GetLinkParts(linknumber)` selects (7050-7080) holds whose asset type
+    /// is the second argument, every item of every selected prim for `-1`
+    /// (`INVENTORY_ALL`, the same value as `INVENTORY_NONE`). The count runs
+    /// over the whole selection and not over its first prim, so a linkset's
+    /// answer is the sum of its prims', and a selection holding no prim
+    /// counts nothing, as a gone host's does (7052-7053). The frame walks the
+    /// selected parts in link order and each part's items in admission order;
+    /// the pin walks its dictionaries' own order — the distinction
+    /// `inventory_animation` documents — and a count does not depend on it.
+    /// The sum cannot leave `i32`: the items of a region's prims are bounded
+    /// by the store's own caps, far below 2^31.
+    fn scene_get_link_inventory_number(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryNumber arrived without its link number".into(),
+            );
+        };
+        let Some(&type_) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryNumber arrived without its type".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut count = 0i32;
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            count += part
+                .items
+                .iter()
+                .filter(|item| type_ == -1 || item.asset_type == type_)
+                .count() as i32;
+        }
+        SceneAnswer::Value(SceneValue::Int(count))
+    }
+
+    /// `iwGetLinkInventoryType` (`LSLSystemAPI.cs` 5981-5988 at Pin10): the
+    /// asset type of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and `-1` when no selected prim
+    /// holds the name and when the selection holds no prim at all, as a gone
+    /// host's does (7052-7053). The field is the item's `Type`, the asset type
+    /// the same walk answers for one prim at 5431-5438 and Q447 already ports;
+    /// the name test is ordinal and case-sensitive, as the pin's `==` is, and
+    /// a part with no match lets the walk carry on to the next selected prim,
+    /// so a child's item answers from the root's script.
+    fn scene_get_link_inventory_type(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(-1));
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryType arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryType arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Int(item.asset_type));
+            }
+        }
+        gone
+    }
+
+    /// `iwGetLinkInventoryPermMask` (`LSLSystemAPI.cs` 5993-6012 at Pin10,
+    /// under its own summary at 5989-5992): the permission word the selected
+    /// prims have in common for the named item. `rc` starts at `-1`, every
+    /// part `GetLinkParts(linknumber)` selects contributes its *first* item
+    /// of that name — the pin's inner walk breaks on the match — and `rc &=`
+    /// the word the mask index names (0 Base, 1 Current, 2 Group, 3 Everyone,
+    /// 4 Next), each crossing the pin's unchecked `(int)` cast, which wraps
+    /// past 2^31 as `as i32` does. A mask outside 0..4 has no arm and
+    /// contributes nothing to any prim, so the answer stays `-1` however many
+    /// prims hold the item, and so does a selection holding none. That is the
+    /// whole difference from `llGetInventoryPermMask` (5495-5516), which
+    /// answers one prim's word: this one ANDs across the selection, and the
+    /// row's recording carries two prims holding one name under different
+    /// masks so the AND is the answer and not either prim's.
+    fn scene_get_link_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its item name".into(),
+            );
+        };
+        let Some(&mask) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its mask".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut rc: i32 = -1;
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            // The pin's switch has no default arm: an index outside 0..4
+            // leaves `rc` as it was for this prim and for every one after it.
+            let word = match mask {
+                0 => Some(item.base_permissions as i32),
+                1 => Some(item.current_permissions as i32),
+                2 => Some(item.group_permissions as i32),
+                3 => Some(item.everyone_permissions as i32),
+                4 => Some(item.next_permissions as i32),
+                _ => None,
+            };
+            if let Some(word) = word {
+                rc &= word;
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(rc))
+    }
+
+    /// `iwGetLinkInventoryName` (`LSLSystemAPI.cs` 6013-6015 at Pin10, its
+    /// summary line and `InventoryNameAt(GetLinkParts(linknumber), type,
+    /// number)`): the `number`th name of `type` (`-1` any) over every part
+    /// `GetLinkParts` selects, in the LSL order, and `""` for an index outside
+    /// `0..count` and for a selection holding nothing. One list comes out of
+    /// the whole selection and not one per prim — `SortedInventoryNames`
+    /// (5412-5424) gathers every selected prim's names and sorts the
+    /// collection — so a name in a child sorts among the root's, which is what
+    /// tells this read from a per-prim one. The order is
+    /// [`lsl_name_order`](crate::inventory_order::lsl_name_order), the port of
+    /// `InvNameComparer` (5385-5409) Q447's `llGetInventoryName` uses, and the
+    /// names are owned as the pin's `List<string>` holds them: the walk reads
+    /// one part at a time.
+    fn scene_get_link_inventory_name(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryName arrived without its link number".into(),
+            );
+        };
+        let Some(&type_) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryName arrived without its type".into());
+        };
+        let Some(&number) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryName arrived without its number".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut names: Vec<String> = Vec::new();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            for item in &part.items {
+                if type_ == -1 || item.asset_type == type_ {
+                    names.push(item.name.clone());
+                }
+            }
+        }
+        names.sort_by(|a, b| crate::inventory_order::lsl_name_order(a, b));
+        let answer = if number >= 0 && (number as usize) < names.len() {
+            names[number as usize].as_str()
+        } else {
+            ""
+        };
+        SceneAnswer::Value(SceneValue::Text(answer.as_bytes().to_vec()))
+    }
+
+    /// `iwGetLastOwner` (`LSLSystemAPI.cs` 5125 at Pin10, the whole of it:
+    /// `return m_host.LastOwnerID.ToString();`): the calling prim's own last
+    /// owner, not an item's and not its owner's. `SceneObjectPart.LastOwnerID`
+    /// (SceneObjectPart.cs 1547-1555) is seeded from the owner when the part
+    /// is built (486) and written by a transfer, so a part nobody transferred
+    /// from answers its owner and the two fields stay apart in the recording.
+    /// The pin has no null-host arm — `m_host.` would throw — and a call with
+    /// no host context answers the zero key here the way the row's other two
+    /// link reads answer an empty selection, the divergence
+    /// `docs/found/Q557.md` records.
+    fn scene_get_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(last_owner) = self.objects.part_last_owner(host) else {
+            return Self::nil_key_answer();
+        };
+        SceneAnswer::Value(SceneValue::Key(last_owner.to_string().into_bytes()))
+    }
+
+    /// `iwGetLinkInventoryDesc` (`LSLSystemAPI.cs` 6258-6265 at Pin10): the
+    /// description of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and the empty text for a selection
+    /// holding no match and for one holding no prim. The miss says nothing:
+    /// unlike `llGetInventoryDesc` (5472-5480), whose miss runs `ShoutError`,
+    /// this body answers `string.Empty` and no shout rides it, so the row's
+    /// recording carries the miss's silence beside its answer. This body has no
+    /// null arm of its own, though: it returns `kvp.Value.Description` as it
+    /// stands (6263) where `llGetInventoryDesc` defaults the same field at
+    /// 5477, and `TaskInventoryItem` leaves the field null unless a caller set
+    /// it (112), so an item the add path never gave a description pushes a
+    /// null operand and stops the script. Ferroan's stored row is never null
+    /// and answers the stored text; the divergence is recorded in
+    /// `D-Q557-the-link-inventory-desc-null-divergence` under
+    /// `docs/decisions/`, the bug shape in TB397 under `docs/tranquillity-bugs/`
+    /// and the run in `docs/found/Q557.md`, and no recorded case reaches it
+    /// because the pin's own run does not survive it.
+    fn scene_get_link_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryDesc arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryDesc arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Text(item.description.as_bytes().to_vec()));
+            }
+        }
+        SceneAnswer::Value(SceneValue::Text(Vec::new()))
+    }
+
+    /// `iwGetLinkInventoryLastOwner` (`LSLSystemAPI.cs` 6266-6273 at Pin10):
+    /// the last owner of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and the zero key for a selection
+    /// holding no match and for one holding no prim, silently. The item's
+    /// `LastOwnerID` is its own field, written by a transfer and kept apart
+    /// from the item's owner and from the prim's — `iwGetLastOwner` (5125)
+    /// answers that one — so the recording sets the three apart on one item.
+    fn scene_get_link_inventory_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryLastOwner arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryLastOwner arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Key(
+                    item.last_owner_id.to_string().into_bytes(),
+                ));
+            }
+        }
+        Self::nil_key_answer()
     }
 
     // ── The Q558 inventory and link search bindings ─────────────────────────
@@ -26150,6 +24691,20 @@ impl Scene {
             .is_some_and(|avatar| !avatar.body.is_child())
     }
 
+    /// The pin's `IsChildAgent` and nothing more (Q365): the child-agent flag
+    /// alone, which [`Body::child_agent`] (`crates/ferroan-scene/src/motion.rs`
+    /// 550-554) is documented as. [`Self::presence_is_root`] asks a different
+    /// question — it adds "not yet arrived", and the pin's flag does not carry
+    /// that; `docs/found/Q515.md` records where the two part company. A freshly
+    /// logged-in presence therefore reads child to `presence_is_root` and root
+    /// to this one, which is the whole reason `llRegionSayTo`'s test at
+    /// `LSLSystemAPI.cs` 1652 reads this one and not the other.
+    fn presence_is_child(&self, agent: Uuid) -> bool {
+        self.presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.child_agent())
+    }
+
     /// The owner's look as the [`crate::npc::NpcAppearance`] that stands in for
     /// the pin's `new AvatarAppearance(ownerSP.Appearance, true)`
     /// (`BotManager.cs` 1610): the viewer link's look or a seated NPC's, the two
@@ -29928,6 +28483,7 @@ mod tests {
     mod iw_inventory_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod link_inventory_getters_replay;
     mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;
@@ -30833,8 +29389,8 @@ mod tests {
     /// one computed chat line. Object chat on `DEBUG_CHANNEL` is rewritten to
     /// `ChatTypeEnum.DebugChannel` (6) before the owner test reads it
     /// (`ChatModule.cs` 212), and every other channel carries the spoken kind.
-    /// The source is the object, the owner the part's `OwnerID`, and the name
-    /// and message the same fields the say path builds.
+    /// The source is the object, the owner the line carries, and the name and
+    /// message the same fields the say path builds.
     #[test]
     fn object_chat_packet_rewrites_debug_and_carries_the_spoken_type() {
         let speaker = Uuid::from_u128(0x4443);
@@ -30848,6 +29404,8 @@ mod tests {
             name: "Speaker".to_owned(),
             position: at,
             owner,
+            viewers: ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // Channel 0 carries the spoken type: whisper 0, say 1, shout 2.
@@ -30986,6 +29544,437 @@ mod tests {
             assert_eq!(chat.owner, owner);
             assert_eq!(chat.position, at);
         }
+    }
+
+    // ---- Q365: llRegionSay, llRegionSayTo and llOwnerSay ----
+
+    /// Q365's sink, in the shape Q364's two tests beside it use: every line the
+    /// frame hands over, in call order.
+    struct Q365Collect(Arc<Mutex<Vec<ScriptChat>>>);
+    impl ScriptChatSink for Q365Collect {
+        fn deliver(&self, chat: ScriptChat) {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(chat);
+        }
+    }
+
+    /// One frame with a single speaking prim, a sink collecting every line, and
+    /// three seated avatars: the owner the prim is given, a second root it is
+    /// not owned by, and a child. The seats are posted and drained before the
+    /// rig is returned, so a scene call reads the flags it was given and not an
+    /// in-flight one; `set_child` is inbound and answers nothing, which is why
+    /// the drain is here and not at each call site.
+    struct Q365Rig {
+        frame: TerrainFrame,
+        collected: Arc<Mutex<Vec<ScriptChat>>>,
+        part_id: Uuid,
+        owner: Uuid,
+        bystander: Uuid,
+        child: Uuid,
+    }
+
+    impl Q365Rig {
+        /// A frame whose prim is owned by `owner`, with the owner seated a
+        /// root, a second root seated and a child seated.
+        fn new(owner: Uuid) -> Self {
+            Self::seat_owner(true, owner)
+        }
+
+        /// The same frame with the owner **not** seated, which is the pin's
+        /// `World?.GetScenePresence(ownerID)` answering null and `sp?.`
+        /// producing nothing at `LSLSystemAPI.cs` 1597-1601.
+        fn unseated(owner: Uuid) -> Self {
+            Self::seat_owner(false, owner)
+        }
+
+        fn seat_owner(seat_owner: bool, owner: Uuid) -> Self {
+            let part_id = Uuid::from_u128(0x6501);
+            let item_id = Uuid::from_u128(0x6503);
+            let bystander = Uuid::from_u128(0x6504);
+            let child = Uuid::from_u128(0x6505);
+            let at = [12.5, 40.0, 23.0];
+            let mut part = crate::xml::blank_part();
+            part.uuid = part_id;
+            part.name = "Speaker".to_owned();
+            part.owner_id = owner;
+            part.group_position = at;
+            let mut item = crate::xml::blank_item(1);
+            item.item_id = item_id;
+            item.inv_type = INV_TYPE_LSL;
+            item.running = true;
+            part.items.push(item);
+            let frame = TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap();
+            let seats: Vec<(Uuid, bool)> = std::iter::once((owner, false))
+                .filter(|&(agent, _)| seat_owner && agent != Uuid::nil())
+                .chain([(bystander, false), (child, true)])
+                .collect();
+            for (agent, is_child) in seats {
+                let _ = login(&frame, agent, pose_at([23.5, 141.0, 23.0]));
+                if is_child {
+                    frame.set_child(agent, true).unwrap();
+                    wait_frames(&frame, 2);
+                }
+            }
+            let collected = Arc::new(Mutex::new(Vec::new()));
+            frame
+                .set_chat_sink(Some(Arc::new(Q365Collect(Arc::clone(&collected)))))
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            Self {
+                frame,
+                collected,
+                part_id,
+                owner,
+                bystander,
+                child,
+            }
+        }
+
+        /// Run one script through the region-start drive, then answer with the
+        /// outcome and the lines the sink took.
+        fn say(&self, source: &str) -> (RegionScriptOutcome, Vec<ScriptChat>) {
+            let started = self
+                .frame
+                .start_region_script(
+                    RegionScriptItem {
+                        item_id: Uuid::from_u128(0x6503),
+                        part_id: self.part_id,
+                        asset_id: Uuid::nil(),
+                    },
+                    source.as_bytes(),
+                    true,
+                    Box::new(|_| {}),
+                    shipped_layout(),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let mut guard = self
+                .collected
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (started, std::mem::take(&mut *guard))
+        }
+    }
+
+    /// Q365: `llRegionSay` on a private channel speaks the pin's
+    /// `ChatTypeEnum.Region` (`LSLSystemAPI.cs` 1607-1618 through `HostSimChat`
+    /// 670-683) with the speaking part's own identity, unaddressed and with no
+    /// destination — the chat module's audience rule is the pin's own for it,
+    /// and the whole region's listens hear it.
+    #[test]
+    fn a_region_say_reaches_the_sink_as_an_unaddressed_region_line() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        let owner = rig.owner;
+        let (started, chats) =
+            rig.say("default { state_entry() { llRegionSay(7, \"region say\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "one line, the region say");
+        let chat = &chats[0];
+        assert_eq!(chat.kind, ferroan_scripting::CHAT_REGION);
+        assert_eq!(chat.channel, 7);
+        assert_eq!(chat.message, "region say");
+        assert_eq!(chat.speaker, rig.part_id);
+        assert_eq!(chat.name, "Speaker");
+        assert_eq!(chat.owner, owner);
+        assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+        assert_eq!(chat.viewers, ChatViewers::Audience);
+        assert_eq!(chat.destination, Uuid::nil());
+    }
+
+    /// Q365: channel 0 is the pin's refusal — `ScriptShoutError` at
+    /// `LSLSystemAPI.cs` 1609-1613, which is `ShoutError`'s `"Script error: "`
+    /// line on `DEBUG_CHANNEL` (658-663) — and no chat line is spoken at all,
+    /// so neither the region nor any listen hears the message.
+    #[test]
+    fn ll_region_say_on_channel_zero_is_the_refusal_and_no_line() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        let (started, chats) = rig.say("default { state_entry() { llRegionSay(0, \"nope\"); } }");
+        assert!(chats.is_empty(), "the refusal spoke a chat line: {chats:?}");
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "the refusal is one debug-channel shout");
+                assert_eq!(says[0].channel, DEBUG_CHANNEL);
+                assert_eq!(
+                    &says[0].message,
+                    b"Script error: llRegionSay: cannot use channel 0"
+                );
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+    }
+
+    /// Q365: `llRegionSayTo`'s two refusals that reach the body, in the pin's
+    /// order (`LSLSystemAPI.cs` 1640-1650). `DEBUG_CHANNEL` is the shout; a
+    /// `NULL_KEY` destination returns at 1649 with no shout, no line and no
+    /// send. A destination that does not parse takes the same arm, and the
+    /// recording's `saytobad` section is where the pin measures it: the LSL
+    /// compiler's own reading of a malformed key literal is the pin's question
+    /// there, not this test's.
+    #[test]
+    fn ll_region_say_to_answers_its_refusals_with_nothing() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        // The source carries the pin's literal `2147483647` — `SlConst.cs` 77
+        // at Pin10 `7dbaf74dd6`, the recording's `debug` row and the
+        // `saytodebug` section's own compiled call — and not `{DEBUG_CHANNEL}`:
+        // the assertion below reads the crate's constant, so a wrong
+        // `DEBUG_CHANNEL` leaves the refusal's `*channel == DEBUG_CHANNEL` test
+        // unfired and this test red, where a source built from the constant
+        // feeds the trigger and the assertion from one value and passes with
+        // any.
+        let source = "default { state_entry() { \
+             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", 2147483647, \"debug\"); \
+             llRegionSayTo(NULL_KEY, 7, \"null\"); } }";
+        let (started, chats) = rig.say(source);
+        assert!(chats.is_empty(), "a refusal spoke a chat line: {chats:?}");
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "only the DEBUG_CHANNEL refusal shouts");
+                assert_eq!(says[0].channel, DEBUG_CHANNEL);
+                assert_eq!(
+                    &says[0].message,
+                    b"Script error: Cannot use llRegionSayTo() on DEBUG_CHANNEL."
+                );
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+    }
+
+    /// Q365: `llRegionSayTo`'s one viewer send and its two silences. Channel 0
+    /// to a present root avatar is `ChatViewers::Agent` with the destination as
+    /// the listen address (1652-1659); the same call to an avatar the frame
+    /// holds as a child gets `Nobody`, because the pin tests `!sp.IsChildAgent`
+    /// while `SceneGraph.GetScenePresence` (995-1018) reads a child as readily
+    /// as a root; and a private channel to a prim the frame does not hold gets
+    /// `Nobody` with that prim as the destination, so only its listens hear it.
+    /// Every one of the three carries `ChatTypeEnum.Direct`, and the speaking
+    /// prim as **both** the source and the owner id (1655-1659; TB174) — not
+    /// the part's owner, which is what the chat module's packet carries.
+    #[test]
+    fn ll_region_say_to_addresses_its_destination_and_sends_to_an_avatar_alone() {
+        let owner = Uuid::from_u128(0x6502);
+        let rig = Q365Rig::new(owner);
+        let child = rig.child;
+        let stranger = Uuid::from_u128(0x6506);
+        let bystander = rig.bystander;
+        let source = format!(
+            "default {{ state_entry() {{ \
+             llRegionSayTo((key)\"{owner}\", 0, \"to a root\"); \
+             llRegionSayTo((key)\"{child}\", 0, \"to a child\"); \
+             llRegionSayTo((key)\"{stranger}\", 7, \"to a prim\"); \
+             llRegionSayTo((key)\"{bystander}\", 0, \"to another root\"); }} }}"
+        );
+        let (started, chats) = rig.say(&source);
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 4, "one line per call");
+        for chat in &chats {
+            assert_eq!(chat.kind, ferroan_scripting::CHAT_DIRECT);
+            assert_eq!(chat.speaker, rig.part_id);
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+            assert_eq!(
+                chat.owner, rig.part_id,
+                "the pin passes m_host.UUID as the owner id too"
+            );
+        }
+        assert_eq!(chats[0].channel, 0);
+        assert_eq!(chats[0].message, "to a root");
+        assert_eq!(chats[0].destination, owner);
+        assert_eq!(chats[0].viewers, ChatViewers::Agent(owner));
+
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "to a child");
+        assert_eq!(chats[1].destination, child);
+        assert_eq!(chats[1].viewers, ChatViewers::Nobody);
+
+        assert_eq!(chats[2].channel, 7);
+        assert_eq!(chats[2].message, "to a prim");
+        assert_eq!(chats[2].destination, stranger);
+        assert_eq!(chats[2].viewers, ChatViewers::Nobody);
+
+        // A second root avatar is served exactly as the first: the pin's test
+        // is the presence, not the part's owner.
+        assert_eq!(chats[3].channel, 0);
+        assert_eq!(chats[3].message, "to another root");
+        assert_eq!(chats[3].destination, bystander);
+        assert_eq!(chats[3].viewers, ChatViewers::Agent(bystander));
+    }
+
+    /// Q365: `llOwnerSay` resolves the part's `OwnerID` and sends to that
+    /// presence alone (`LSLSystemAPI.cs` 1594-1605), with the prim as both the
+    /// source and the owner id (TB174), and the packet carries no channel
+    /// because `SendChatMessage` does not take one (1115-1116). The presence
+    /// test has **no** `IsChildAgent` arm, so the owner below — seated a child —
+    /// is served, which is the one way this call differs from
+    /// `llRegionSayTo`'s. The text takes no API cut: the pin cuts nothing on
+    /// this path, and the packet's own 1024-byte message field is the only
+    /// bound (`LLClientView.cs` 1135-1148).
+    #[test]
+    fn ll_owner_say_reaches_its_owner_alone_even_as_a_child() {
+        let child = Uuid::from_u128(0x6505);
+        let rig = Q365Rig::new(child);
+        let long = "o".repeat(2000);
+        let (started, chats) = rig.say(&format!(
+            "default {{ state_entry() {{ llOwnerSay(\"{long}\"); }} }}"
+        ));
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "one line, the owner say");
+        let chat = &chats[0];
+        assert_eq!(chat.kind, ferroan_scripting::CHAT_OWNER);
+        assert_eq!(chat.channel, 0);
+        assert_eq!(
+            chat.message.len(),
+            2000,
+            "the pin cuts no text on this path, so the frame cuts none"
+        );
+        assert_eq!(chat.speaker, rig.part_id);
+        assert_eq!(chat.name, "Speaker");
+        assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+        assert_eq!(chat.owner, rig.part_id, "the packet's owner is the prim");
+        assert_eq!(chat.destination, Uuid::nil());
+        assert_eq!(
+            chat.viewers,
+            ChatViewers::Agent(child),
+            "a child owner is served: GetScenePresence reads m_scenePresenceMap"
+        );
+
+        // The pin cuts no text on this path, so the packet's own field is the
+        // bound: `Util.StringToBytes1024` (`LLClientView.cs` 1137), which is
+        // `Utils.StringToBytes(str, 1024)` (`Util.cs` 2913-2916 at Pin10
+        // `7dbaf74dd6`), and on Ferroan `message_field`'s cut, which reports on
+        // `script.chat-bytes`. That 1024 counts the terminator: the oracle's
+        // compiled conversion of an over-length text returns 1023 bytes of text
+        // and the NUL (`fixtures/object-say/wire-over.bin`, whose length
+        // `wire.txt` records as 1024).
+        //
+        // The expectation below is built from that literal and **not** from
+        // `OBJECT_SAY_FIELD`, the crate's copy of it. The cut in
+        // `message_field` and this assertion would otherwise read one value, so
+        // a drifted `OBJECT_SAY_FIELD` would move both together and leave this
+        // green — the coupling the debug-channel refusal's trigger breaks by
+        // carrying the pin's `2147483647` of its own (`SlConst.cs` 77).
+        let packet = object_chat_packet(chat);
+        let mut expected = long.as_bytes()[..1023].to_vec();
+        expected.push(0);
+        assert_eq!(
+            packet.chat_data.message, expected,
+            "the field is exactly at its bound: the first 1023 bytes are the \
+             text and the last the terminator"
+        );
+    }
+
+    /// Q365: `llOwnerSay`'s two silences. An owner id no presence carries sends
+    /// nothing (`sp?.` at 1597), and so does a `NULL_KEY` owner, which fails
+    /// the pin's `ownerID != UUID.Zero` test at 1596 before the presence is
+    /// read. A group-owned prim takes the first silence: its `OwnerID` *is* the
+    /// group, and no presence carries a group.
+    #[test]
+    fn ll_owner_say_sends_to_no_one_without_a_presence() {
+        let absent = Uuid::from_u128(0x6507);
+        let rig = Q365Rig::unseated(absent);
+        let (started, chats) = rig.say("default { state_entry() { llOwnerSay(\"nobody\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "the line still reaches the sink");
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_OWNER);
+        assert_eq!(chats[0].viewers, ChatViewers::Nobody);
+        assert_eq!(chats[0].destination, Uuid::nil());
+
+        let rigged = Q365Rig::new(Uuid::nil());
+        let (started, chats) = rigged.say("default { state_entry() { llOwnerSay(\"nil\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].viewers, ChatViewers::Nobody);
+    }
+
+    /// Q365: the pin's `CapCharacters` (`LSLSystemAPI.cs` 1585-1591) counts
+    /// UTF-16 code units and backs one off when the cut would split a pair,
+    /// which is a different cut from `CapChatBytes`' 1024 UTF-8 bytes
+    /// (1570-1582) that the other four chat calls take. 1022 ASCII and one
+    /// supplementary character is 1024 code units and 1026 bytes: this cut
+    /// keeps all of it and the byte cut would keep 1022. The densest text it can
+    /// leave is wider still — 1024 code units at three UTF-8 bytes each is 3072
+    /// — and that is the width the delivered-text bound has to admit, because on
+    /// a channel that is neither 0 nor `DEBUG_CHANNEL` the listen is the whole
+    /// delivery (`ChatModule.cs` 192) and the pin copies the text with no cap
+    /// (`PhloxListenManager.cs` 751-789).
+    ///
+    /// A lone surrogate cannot reach this function in a Rust `String` at all —
+    /// `String` holds no unpaired unit, and `strict_utf8_text` converts the
+    /// engine's three-byte form before the lossy read — so the conversion's own
+    /// evidence is the recording's `regioncut` section, not this test.
+    #[test]
+    fn cap_region_say_counts_code_units_and_not_bytes() {
+        let ascii = "a".repeat(1022);
+        let paired = format!("{ascii}\u{1F600}");
+        assert_eq!(paired.encode_utf16().count(), 1024);
+        assert_eq!(paired.len(), 1026);
+        assert_eq!(
+            cap_region_say(&paired),
+            paired,
+            "1024 code units is at the cap, not over it, however many bytes"
+        );
+
+        // 1025 units with the pair whole at 1022-1023: nothing to back off.
+        let over = format!("{paired}x");
+        assert_eq!(cap_region_say(&over), paired);
+
+        // 1025 units with the pair straddling the cut: dropped whole.
+        let straddling = format!("{}\u{1F600}", "a".repeat(1023));
+        assert_eq!(straddling.encode_utf16().count(), 1025);
+        assert_eq!(cap_region_say(&straddling), "a".repeat(1023));
+
+        assert_eq!(cap_region_say(&"a".repeat(1024)), "a".repeat(1024));
+        assert_eq!(cap_region_say(&"a".repeat(1025)), "a".repeat(1024));
+        assert_eq!(cap_region_say("short"), "short");
+        assert_eq!(cap_region_say(""), "");
+
+        // The densest legal line, which is what `script.listen-text-bytes` is
+        // grounded on: 1024 code units outside the surrogate range are three
+        // UTF-8 bytes each, so the cut leaves 3072 bytes and a delivered-text
+        // bound under that drops a line the pin speaks and delivers to a listen.
+        // A supplementary character is the less dense of the two, four bytes for
+        // two units, which is why the multiplier is three and not four.
+        let dense = "\u{4E00}".repeat(REGION_SAY_CHARACTERS);
+        assert_eq!(dense.encode_utf16().count(), REGION_SAY_CHARACTERS);
+        assert_eq!(dense.len(), REGION_SAY_CHARACTERS * 3);
+        assert_eq!(
+            cap_region_say(&dense),
+            dense,
+            "1024 three-byte code units is at the cap, however many bytes"
+        );
+        let over_dense = format!("{dense}x");
+        assert_eq!(
+            cap_region_say(&over_dense).len(),
+            REGION_SAY_CHARACTERS * 3,
+            "one unit over the cap leaves the densest prefix"
+        );
     }
 
     /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed
