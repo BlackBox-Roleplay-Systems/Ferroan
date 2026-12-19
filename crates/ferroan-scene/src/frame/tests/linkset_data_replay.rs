@@ -41,10 +41,15 @@
 //! overlay's absence alike.
 //!
 //! The compare runs the whole trace, as the on-rez replay's does: every say
-//! of every script, every event each drive ran, every detect count, the
-//! store and the queues. Nothing is subtracted — the pin's recording and the
-//! replay run the same sources, and the digests and script hashes tie the
-//! run to them.
+//! of every script, every event each drive ran, the store and the queues.
+//! The detect counts and the args lines are recording-side ties, not run
+//! compares: every detect line is asserted to be the empty array the engine
+//! builds from the null `DetectParams`, and the first section's five args
+//! lines are matched against the row's sequence as literals — the post's
+//! action, name and value reach the compare through the handlers' own said
+//! lines, no note carrying them. Nothing is subtracted — the pin's recording
+//! and the replay run the same sources, and the digests and script hashes
+//! tie the run to them.
 
 use super::*;
 use ferroan_scripting::{RanEvent, RegionNote};
