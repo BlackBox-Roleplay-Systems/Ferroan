@@ -966,6 +966,18 @@ fn write_item<W: Write, I: IarSaveInventory>(
         // are read before and after, as the pin reads them, so the deltas are
         // this item's own — an id an earlier item already failed counts again
         // here, which is the pin's behavior too (`note_failed` at 333–340).
+        // The pin's own deltas are the plain `int` differences of the same two
+        // readings (230–231), and neither counter can move backwards across a
+        // drain: the pin assigns them nowhere but `UuidGatherer`'s constructor
+        // (`UuidGatherer.cs` 288–289; the public setter on
+        // `possibleNotAssetCount` has no writer outside that constructor),
+        // while the port's two fields are private to `UuidGatherer`, set to 0
+        // in `new` and thereafter only `+= 1` — `note_failed` and the fetch
+        // paths of `get_asset_uuids` in `oar/save_assets.rs`, the drain below
+        // being the only code between the two readings. The subtractions that
+        // follow cannot therefore underflow, and the plain form stands: a
+        // saturating one would answer a silent 0 where the debug build's
+        // panic would witness a regression, in a state neither side can reach.
         let before_errors = writer.gatherer.error_count();
         let before_possible = writer.gatherer.possible_not_asset_count();
         {
