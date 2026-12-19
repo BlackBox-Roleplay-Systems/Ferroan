@@ -1,6 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The two table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.",
+  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The \u0060float_to_string\u0060 section measures the raw \u0060float.ToString()\u0060 and the \u0060Vector3.ToString()\u0060 compound the launch\u0027s two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain \u2014 the uri branch\u0027s decimal texts, the stored rows\u0027 bits, the band boundaries and the specials. The table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.",
   "real_string": [
     {
       "value": "0",
@@ -441,6 +441,238 @@
     {
       "value": "NaN",
       "text": "NaN.0"
+    }
+  ],
+  "float_to_string": [
+    {
+      "value": "0",
+      "spelling": "0",
+      "vector": "\u003C0, 0, 0\u003E"
+    },
+    {
+      "value": "-0",
+      "spelling": "-0",
+      "vector": "\u003C-0, 0, 0\u003E"
+    },
+    {
+      "value": "1",
+      "spelling": "1",
+      "vector": "\u003C1, 0, 0\u003E"
+    },
+    {
+      "value": "-1",
+      "spelling": "-1",
+      "vector": "\u003C-1, 0, 0\u003E"
+    },
+    {
+      "value": "0.5",
+      "spelling": "0.5",
+      "vector": "\u003C0.5, 0, 0\u003E"
+    },
+    {
+      "value": "128",
+      "spelling": "128",
+      "vector": "\u003C128, 0, 0\u003E"
+    },
+    {
+      "value": "127.5",
+      "spelling": "127.5",
+      "vector": "\u003C127.5, 0, 0\u003E"
+    },
+    {
+      "value": "129.25",
+      "spelling": "129.25",
+      "vector": "\u003C129.25, 0, 0\u003E"
+    },
+    {
+      "value": "511.5",
+      "spelling": "511.5",
+      "vector": "\u003C511.5, 0, 0\u003E"
+    },
+    {
+      "value": "0.3",
+      "spelling": "0.3",
+      "vector": "\u003C0.3, 0, 0\u003E"
+    },
+    {
+      "value": "0.8",
+      "spelling": "0.8",
+      "vector": "\u003C0.8, 0, 0\u003E"
+    },
+    {
+      "value": "1.85",
+      "spelling": "1.85",
+      "vector": "\u003C1.85, 0, 0\u003E"
+    },
+    {
+      "value": "16777216",
+      "spelling": "16777216",
+      "vector": "\u003C16777216, 0, 0\u003E"
+    },
+    {
+      "value": "16777218",
+      "spelling": "16777218",
+      "vector": "\u003C16777218, 0, 0\u003E"
+    },
+    {
+      "value": "1234567",
+      "spelling": "1234567",
+      "vector": "\u003C1234567, 0, 0\u003E"
+    },
+    {
+      "value": "0.0001",
+      "spelling": "0.0001",
+      "vector": "\u003C0.0001, 0, 0\u003E"
+    },
+    {
+      "value": "5E-05",
+      "spelling": "5E-05",
+      "vector": "\u003C5E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E-05",
+      "spelling": "1E-05",
+      "vector": "\u003C1E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E-06",
+      "spelling": "1E-06",
+      "vector": "\u003C1E-06, 0, 0\u003E"
+    },
+    {
+      "value": "1E-45",
+      "spelling": "1E-45",
+      "vector": "\u003C1E-45, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B14",
+      "spelling": "1E\u002B14",
+      "vector": "\u003C1E\u002B14, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B15",
+      "spelling": "1E\u002B15",
+      "vector": "\u003C1E\u002B15, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B16",
+      "spelling": "1E\u002B16",
+      "vector": "\u003C1E\u002B16, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B17",
+      "spelling": "1E\u002B17",
+      "vector": "\u003C1E\u002B17, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B20",
+      "spelling": "1E\u002B20",
+      "vector": "\u003C1E\u002B20, 0, 0\u003E"
+    },
+    {
+      "value": "3.4028235E\u002B38",
+      "spelling": "3.4028235E\u002B38",
+      "vector": "\u003C3.4028235E\u002B38, 0, 0\u003E"
+    },
+    {
+      "value": "-1E-05",
+      "spelling": "-1E-05",
+      "vector": "\u003C-1E-05, 0, 0\u003E"
+    },
+    {
+      "value": "-1E\u002B20",
+      "spelling": "-1E\u002B20",
+      "vector": "\u003C-1E\u002B20, 0, 0\u003E"
+    },
+    {
+      "value": "NaN",
+      "spelling": "NaN",
+      "vector": "\u003CNaN, 0, 0\u003E"
+    },
+    {
+      "value": "Infinity",
+      "spelling": "\u221E",
+      "vector": "\u003C\u221E, 0, 0\u003E"
+    },
+    {
+      "value": "-Infinity",
+      "spelling": "-\u221E",
+      "vector": "\u003C-\u221E, 0, 0\u003E"
+    },
+    {
+      "value": "1200",
+      "spelling": "1200",
+      "vector": "\u003C1200, 0, 0\u003E"
+    },
+    {
+      "value": "12340",
+      "spelling": "12340",
+      "vector": "\u003C12340, 0, 0\u003E"
+    },
+    {
+      "value": "10000000",
+      "spelling": "10000000",
+      "vector": "\u003C10000000, 0, 0\u003E"
+    },
+    {
+      "value": "100000000",
+      "spelling": "100000000",
+      "vector": "\u003C100000000, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B13",
+      "spelling": "1E\u002B13",
+      "vector": "\u003C1E\u002B13, 0, 0\u003E"
+    },
+    {
+      "value": "12345678",
+      "spelling": "12345678",
+      "vector": "\u003C12345678, 0, 0\u003E"
+    },
+    {
+      "value": "0.00012345",
+      "spelling": "0.00012345",
+      "vector": "\u003C0.00012345, 0, 0\u003E"
+    },
+    {
+      "value": "1.2345E-05",
+      "spelling": "1.2345E-05",
+      "vector": "\u003C1.2345E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B09",
+      "spelling": "1E\u002B09",
+      "vector": "\u003C1E\u002B09, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B10",
+      "spelling": "1E\u002B10",
+      "vector": "\u003C1E\u002B10, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B11",
+      "spelling": "1E\u002B11",
+      "vector": "\u003C1E\u002B11, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B12",
+      "spelling": "1E\u002B12",
+      "vector": "\u003C1E\u002B12, 0, 0\u003E"
+    },
+    {
+      "value": "120000000",
+      "spelling": "120000000",
+      "vector": "\u003C120000000, 0, 0\u003E"
+    },
+    {
+      "value": "1.2E\u002B09",
+      "spelling": "1.2E\u002B09",
+      "vector": "\u003C1.2E\u002B09, 0, 0\u003E"
+    },
+    {
+      "value": "123450000",
+      "spelling": "123450000",
+      "vector": "\u003C123450000, 0, 0\u003E"
     }
   ]
 }

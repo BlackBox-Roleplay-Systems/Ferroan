@@ -597,8 +597,10 @@ static class FlowOracle
     }
 
     /// <summary>
-    /// The two launch cases: the failure the create's answer scripts, and the
-    /// retry order through the grid's fallback list. Both drive the pin's real
+    /// The three launch cases: the failure the create's answer scripts, the
+    /// retry order through the grid's fallback list, and the uri
+    /// start-location's parsed position riding both vector members at an
+    /// exponent past the fixed band. All drive the pin's real
     /// <c>LLLoginService</c> over the pin's real connector to the failure
     /// path at 645-651 — the success path past 654 is the reply's row
     /// (P1.13f) — so what the recording carries is the launch's requests, in
@@ -660,6 +662,37 @@ static class FlowOracle
                 rig.Start = "home";
                 rig.HomeAt(sink);
                 rig.FallbackSink(sink);
+            });
+
+        // The uri branch's parsed coordinates at an exponent past the fixed
+        // band in each direction: 0.00001 answers 1e-5f and the twenty-one
+        // digits answer 1e20f, both under the regex at 699 and the parse at
+        // 811-813, and both ride the question's position (316) and the
+        // create's start_pos (AgentCircuitData.cs 214) at the raw float
+        // rule's spelling — the recording's own witness for
+        // osd-numbers.json's float_to_string rows, and the wire the fold
+        // cannot mask: a component spelled by Rust's Display differs in the
+        // body's text and in the access question's byte count alike.
+        yield return ("launch-uri-position-wire",
+            "the uri start-location's parsed coordinates ride both vector members past the fixed band, spelled the raw float rule answers",
+            rig =>
+            {
+                var (sink, _) = rig.WireSim(
+                    new WireAnswer(200, "application/json", Answered),
+                    new WireAnswer(200, "application/json", Refused));
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.WithAvatar(
+                    ("Serial", "42"),
+                    ("AvatarHeight", "1.85"),
+                    ("BodyItem", AvatarItemId.ToString()),
+                    ("BodyAsset", AvatarAssetId.ToString()));
+                rig.Start = "uri:Named Region&0.00001&100000000000000000000&30";
+                rig.NamedAt(sink, "Named Region", NamedRegionId);
             });
     }
 
@@ -1596,6 +1629,17 @@ static class FlowOracle
         public Rig NamedRegion(string name, UUID id)
         {
             m_recorders.Grid.AnswerByName(name, Row(id, name));
+            return this;
+        }
+
+        /// <summary>
+        /// The region the <c>uri:</c> form names at the sink, so the launch
+        /// posts to it the way <see cref="HomeAt"/> answers the home decision
+        /// (Q36d's launch case drives the uri branch).
+        /// </summary>
+        public Rig NamedAt(Loopback sink, string name, UUID id)
+        {
+            m_recorders.Grid.AnswerByName(name, SinkRow(id, name, sink));
             return this;
         }
 

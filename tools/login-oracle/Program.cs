@@ -2525,7 +2525,7 @@ static class Program
             json.WriteStartObject();
             json.WriteString("revision", revision);
             json.WriteString("note",
-                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The two table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.");
+                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The `float_to_string` section measures the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain — the uri branch's decimal texts, the stored rows' bits, the band boundaries and the specials. The table tests in crates/ferroan-services/src/login/launch.rs read their expected values from this recording and nowhere else.");
             json.WriteStartArray("real_string");
             foreach (var value in reals)
             {
@@ -2597,6 +2597,53 @@ static class Program
                 json.WriteStartObject();
                 json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
                 json.WriteString("text", serialized[memberPrefix.Length..^1]);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The float-spelling table: the launch's two vector members ride
+            // the raw float.ToString() inside Vector3.ToString() — 316's
+            // position.ToString() for the access question and
+            // AgentCircuitData.cs 214's startpos.ToString() for the create —
+            // under the culture the pin installs, so the section measures the
+            // runtime's own spelling rather than resting on either neighbour
+            // (AsString's lower-case exponent form, the writer's ".0"). The
+            // values are the reachable domain: the uri branch's non-negative
+            // decimal texts (the regex at 699 admits digits and at most one
+            // dot, and 811-813 parses them under Culture.NumberFormatInfo),
+            // the stored rows' bits the home and last branches carry, the
+            // boundaries the shortest-round-trip digits cross, and the three
+            // specials. Each row records the value's round-trip text, the raw
+            // spelling and the compound the member carries.
+            float[] floats =
+            {
+                0f, -0.0f, 1f, -1f, 0.5f, 128f, 127.5f, 129.25f, 511.5f,
+                0.3f, 0.8f, 1.85f, 16777216f, 16777218f, 1234567f, 0.0001f,
+                0.00005f, 1e-5f, 1e-6f, 1e-45f, 1e14f, 1e15f, 1e16f, 1e17f,
+                1e20f, float.MaxValue, -1e-5f, -1e20f, float.NaN,
+                float.PositiveInfinity, float.NegativeInfinity,
+                // The fixed-notation side's boundary rows: the exponent the
+                // digit count reaches (1200's e=3 over n=2, 12340's e=4 over
+                // n=4), the single-digit mantissas past the measured 16777218
+                // (1e7 through 1e13), the eight-digit integer below it
+                // (12345678) and the two decimal edges (e=-4 fixed, e=-5
+                // scientific with digits behind the point). The second
+                // boundary row set narrows the exponent the single-digit
+                // mantissas switch at (1e9 through 1e12) and asks whether the
+                // digit count moves it (120000000 at e=8 over n=2,
+                // 1200000000 at e=9, 123450000 at e=8 over n=5).
+                1200f, 12340f, 1e7f, 1e8f, 1e13f, 12345678f,
+                0.00012345f, 0.000012345f,
+                1e9f, 1e10f, 1e11f, 1e12f,
+                120000000f, 1200000000f, 123450000f,
+            };
+            json.WriteStartArray("float_to_string");
+            foreach (var value in floats)
+            {
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("spelling", value.ToString());
+                json.WriteString("vector", new Vector3(value, 0f, 0f).ToString());
                 json.WriteEndObject();
             }
             json.WriteEndArray();
