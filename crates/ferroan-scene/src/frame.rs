@@ -131,7 +131,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
     SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
     SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME,
+    SCENE_RETURN_OBJECTS_BY_ID, SCENE_RETURN_OBJECTS_BY_OWNER, SCENE_ROT_LOOK_AT,
     SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY,
     SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME,
     SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
@@ -257,6 +258,12 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q456's return-object bindings. Not a Q795c move: no banner group left this
+// file for it, and the row added no method here — the two `impl Scene`
+// handlers and the region's return charge are all in the child, and this file
+// carries only the declaration, the two `scene_ids` names the dispatch below
+// matches on and the two arms themselves.
+mod scene_return_objects;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -16704,6 +16711,13 @@ impl Scene {
             SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
             SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
+            // Q456's two returns. They are `&mut self` and their bodies live in
+            // `scene_return_objects.rs`: the selection, the grant and the
+            // region's hourly charge are all there, and the return itself rides
+            // `return_objects`, the derez-copy door Q657's parcel return and the
+            // autoreturn sweep use.
+            SCENE_RETURN_OBJECTS_BY_OWNER => self.scene_return_objects_by_owner(call),
+            SCENE_RETURN_OBJECTS_BY_ID => self.scene_return_objects_by_id(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -25924,6 +25938,7 @@ mod tests {
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
+            return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
         }
     }
 
@@ -48515,6 +48530,7 @@ mod tests {
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
+            return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
         }
     }
 
