@@ -40,13 +40,20 @@
 //! with `UserProfilesServiceConnector` in its `[ServiceList]`, whose handler
 //! name the loader logs is the class (`GridServiceConnectorLoader.cs`
 //! 93-123); the Rust side is `ferroan-robust` with the `[UserProfilesService]`
-//! section that selects its connector. Both name their `[UserAccountService]`
-//! — the plugin the profiles service loads for the preference email lookups
-//! (`UserProfilesService.cs` 49-60, `UserAccountServiceBase.cs` 38-67) — over
-//! copies of the same account fixture, which carries no rows, so the lookups
-//! answer the miss on both sides exactly as they did in the recording. The
-//! compare needs `cargo xtask live build` (the pinned GridServer) and the
-//! oracle build (the dump), and takes the grid state claim, like the others.
+//! section that selects its connector. Both sides name the account plugin the
+//! profiles service loads for the preference email lookups
+//! (`UserProfilesService.cs` 49-60) over copies of the same account fixture,
+//! which carries no rows, so the lookups answer the miss on both sides exactly
+//! as they did in the recording — but the plugin's storage sits under
+//! different sections on the two sides, because robust selects the account
+//! connector on the `[UserAccountService]` section's presence while the pin
+//! selects connectors from `[ServiceList]` alone: the C# side writes
+//! `[UserAccountService]` (the section the pin's `UserAccountServiceBase`
+//! reads, `UserAccountServiceBase.cs` 43-62), and the Rust side writes the
+//! `[DatabaseService]` fallback both readers honour instead, so the compare
+//! runs the profiles connector alone on both. The compare needs
+//! `cargo xtask live build` (the pinned GridServer) and the oracle build (the
+//! dump), and takes the grid state claim, like the others.
 
 use std::process::ExitCode;
 
@@ -540,6 +547,9 @@ fn start_profiles_csharp(
 /// and the same keys the service reads (`profiles/http.rs`'s open: the
 /// section's `Enabled` gate, the module name, the store's provider and
 /// connection string, and the account plugin the preference lookups load).
+/// The plugin's storage goes under `[DatabaseService]`, not
+/// `[UserAccountService]`: robust selects the account connector on that
+/// section's presence, and the compare runs the profiles connector alone.
 #[cfg(target_os = "linux")]
 fn start_profiles_robust(
     port: u16,
@@ -554,10 +564,10 @@ fn start_profiles_robust(
         .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
     let ini_path = run.join("profiles-rust.ini");
     let profiles = profiles_section(profiles_db)?;
-    let accounts = accounts_section(accounts_db)?;
+    let database = database_section(accounts_db)?;
     let ini = format!(
         "[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
-         {profiles}{accounts}",
+         {profiles}{database}",
     );
     live::write_secret(&ini_path, &ini)?;
     spawn_running(
@@ -595,11 +605,14 @@ fn profiles_section(profiles_db: &Path) -> Result<String, String> {
     ))
 }
 
-/// The `[UserAccountService]` section: the account plugin the profiles
-/// service loads reads `StorageProvider` and `ConnectionString` here
-/// (`UserAccountServiceBase.cs` 38-67) over the same fixture both sides copy,
-/// which carries no account rows, so the preference steps' email lookups
-/// answer the miss on both sides exactly as the recording answered it.
+/// The C# side's `[UserAccountService]` section: the account plugin the
+/// profiles service loads reads `StorageProvider`, `ConnectionString` and
+/// `Realm` here (`UserAccountServiceBase.cs` 43-62) over the side's copy of
+/// the account fixture, which carries no account rows, so the preference
+/// steps' email lookups answer the miss on both sides exactly as the recording
+/// answered it. On the pin the section is only the plugin's configuration —
+/// connectors come from `[ServiceList]` alone, and this ini lists none for
+/// accounts.
 #[cfg(target_os = "linux")]
 fn accounts_section(accounts_db: &Path) -> Result<String, String> {
     let db = accounts_db
@@ -609,6 +622,25 @@ fn accounts_section(accounts_db: &Path) -> Result<String, String> {
         "[UserAccountService]\n    \
          StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
          ConnectionString = \"Data Source={db};Version=3;\"\n    Realm = \"UserAccounts\"\n"
+    ))
+}
+
+/// The Rust side's account-plugin storage, under the `[DatabaseService]`
+/// fallback instead: robust selects the account connector on the
+/// `[UserAccountService]` section's presence, and `open_accounts` reads the
+/// very same fallback the pin's base reads before the section's keys
+/// (`profiles/http.rs`, `UserAccountServiceBase.cs` 43-55). The realm
+/// defaults to `UserAccounts` there, the fixture's own, so the section carries
+/// the two storage keys and nothing else.
+#[cfg(target_os = "linux")]
+fn database_section(accounts_db: &Path) -> Result<String, String> {
+    let db = accounts_db
+        .to_str()
+        .ok_or("the account database path is not utf-8")?;
+    Ok(format!(
+        "[DatabaseService]\n    \
+         StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+         ConnectionString = \"Data Source={db};Version=3;\"\n"
     ))
 }
 
