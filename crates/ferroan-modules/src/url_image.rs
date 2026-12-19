@@ -78,7 +78,9 @@
 //! on every arm that reaches it. 284's `[LOADIMAGEURLMODULE] No data returned`
 //! is written on [`Failure::NoData`], which is Ferroan's arm for both the pin's
 //! null-stream test at 210 and a stream read that fails — the pin's 209
-//! `.Result` would have thrown that one into the catch at 290.
+//! `.Result` would have thrown that one into the catch at 290. The substitution
+//! — 284 written where the pin writes 292 on that path — is a recorded decision:
+//! [D-Q605-the-read-failure-arm-substitutes-284-for-292](../../../docs/decisions/D-Q605-the-read-failure-arm-substitutes-284-for-292.md).
 //!
 //! The other two are not written here, and neither is a truncation of them:
 //!
