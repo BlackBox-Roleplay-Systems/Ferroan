@@ -583,10 +583,14 @@ impl Scene {
     /// the value through [`crate::object_properties::cut_stored_text`] at
     /// `DESCRIPTION_LIMIT` — `osutf8_len`'s `floor_char_boundary`, the same
     /// drop, and the cut every other script field write takes. Cutting here as
-    /// well would leave the stored value inside the bound, so the report
-    /// `object.update-field` carries would never fire and a 200-byte write
-    /// would truncate in silence; the handler hands over the text as it
-    /// arrived and the store's bound is the row's one description bound. The
+    /// well would leave the stored value inside the bound, and whether the
+    /// report then fires is the cut's doing and not its place: a cut here that
+    /// does not report would leave a 200-byte write truncating in silence,
+    /// while `cut_stored_text` here would report from this call and leave the
+    /// count the same. The handler hands over the text as it arrived and the
+    /// store's bound is the row's one description bound, and
+    /// `crates/ferroan-scene/tests/identity_desc_cap_readout.rs` measures the
+    /// count the past-cap writes leave. The
     /// name setter keeps its own cut because the store has no bound to take it:
     /// `Name`'s getter serves the uncapped `osUTF8LargeName` and
     /// [`ScriptFieldEdit::Name`] stores what it is given.

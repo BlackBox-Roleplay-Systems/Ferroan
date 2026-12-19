@@ -1853,13 +1853,16 @@ pub(crate) enum ScriptFieldEdit {
     /// the property block is encoded (`object_properties.rs`), so no cut runs
     /// here and the caller's cap is the whole of it.
     Name { name: String },
-    /// `llSetObjectDesc` (Q495): the part's description, already cut by the
-    /// pin's `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) to 127 UTF-8 bytes
-    /// with a split character dropped whole. `SceneObjectPart.Description`'s
-    /// setter (`SceneObjectPart.cs` 1156-1157) applies the same 127 through
-    /// `osUTF8(value, 127)` for every writer, so the cut runs here too and is
-    /// a no-op on the value the row's body brings; an empty one is stored as
-    /// the pin stores null and read back as the empty string.
+    /// `llSetObjectDesc` (Q495): the part's description, handed over as the
+    /// script wrote it and cut here. `SceneObjectPart.Description`'s setter
+    /// (`SceneObjectPart.cs` 1156-1157) applies `osUTF8(value, 127)` for every
+    /// writer, so this is the row's one description bound; the LSL body's
+    /// `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) is the same 127 UTF-8 bytes
+    /// with a split character dropped whole, and a handler applying it too —
+    /// one that does not report, which is the shape this handler carried before
+    /// the cut moved here — would leave the value inside this bound and the
+    /// truncation unreported. An empty one is stored as the pin stores null and
+    /// read back as the empty string.
     Description { desc: String },
     /// `llSetSitText`: the context-menu sit label.
     SitText { text: String },
