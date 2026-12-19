@@ -73,8 +73,9 @@ above the injected terrain: the pin's `BeginUpdate` ground-penetration lift
 (`VehicleController.cs` 1062-1088) samples it before the hover does and answers
 for the hover when a body is under it.
 Its attract cases (Q164, P3.21b) tilt the balloon the scenario's own 30 degrees
-on its own axis at the scenario's own 2 s — `AttractTilt` and `AttractStart`,
-`Harness.cs` 1607 and 1611, `Tilt` 1613-1620 — with the scenario's effective
+on its own axis — `AttractTilt`, `Harness.cs` 1607 — before the rig's first
+Update, the scenario itself releasing the tilt at 2 s (`AttractStart` and
+`Tilt`, `Harness.cs` 1611 and 1613-1620), with the scenario's effective
 attraction and buoyancy restored through the controller's own processors, and
 let the attractor alone right it over the recording's own 30 s as the channel's
 1350 Updates: roll then pitch, under both behaviours. The two InWorldz cases
