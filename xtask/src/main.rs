@@ -304,6 +304,18 @@
 //! `verify`. No step names this command, and the module's unit tests over the
 //! comparison's logic are the only part of it any gate runs.
 //!
+//! `llraw generate` and `verify` rebuild the LLRAW oracle at the pin
+//! (P5.18o, Q731). It calls the pinned `LLRAW.LoadStream` and `SaveStream`
+//! over the committed bodies and maps, `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over a real scene, and reads the pin's own lookup table back
+//! through reflection: the arrangement `Array.Sort` leaves it in, and the index
+//! every outcome class of the save's binary search picks. The four files under
+//! `fixtures/llraw/` that are inputs are committed and read in both modes, so
+//! a fixture cannot be regenerated against bytes the run invented. The clone
+//! it builds against has to carry history far enough back for
+//! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
+//! arrange. It does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -595,6 +607,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
+       cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -1271,6 +1284,8 @@ fn main() -> ExitCode {
         ["terrain-terragen", "verify"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", false)
         }
+        ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
+        ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
