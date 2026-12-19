@@ -672,14 +672,16 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
 /// that reordered the arm's four blocks would still match every row, and the
 /// scene tests above drive `estate_ban_delta` itself rather than the arm.
 /// These four deltas are the shapes the pin produces with more than one group
-/// populated: the two the fixture records — `bans enforce
-/// manager-ban-and-manager-add` (177), the owner-only refusal beside a
-/// committed ban, and `bans bypass manager-ban-and-manager-add` (196), the
-/// administrator refusal beside a manager list — and the two a duplicate
-/// target reaches at bits 64|256, beside a manager reply and beside the
-/// owner-only refusal, which no recorded row carries. Each case reads the
-/// whole feed as one sequence and the lists' ids with it, so an adjacent swap
-/// of the arm's blocks turns it red.
+/// populated: the two the fixture records at bits 320 — `bans enforce
+/// manager-ban-and-manager-add`, the owner-only refusal beside a committed
+/// ban, and `bans bypass manager-ban-and-manager-add`, the administrator
+/// refusal beside a manager list — and the two a duplicate target reaches at
+/// bits 64|256, beside a manager reply and beside the owner-only refusal,
+/// which no recorded row carries. Each case reads the whole feed as one
+/// sequence and the lists' ids with it, so an adjacent swap of the arm's
+/// blocks turns it red; and each mirrored row's own alert text and
+/// manager-list presence is asserted before the cases run, so a case cannot
+/// drift from the row it mirrors.
 ///
 /// The gate never hands the arm an `alert` beside a `managers` reply: the
 /// owner-only refusal (1206–1210) `continue`s before the manager add runs,
@@ -688,7 +690,7 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
 /// manager group's place relative to the owner-only alert's, and no case here
 /// claims to.
 #[test]
-fn the_ban_delta_answers_every_group_in_the_pins_order() {
+fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     let frame = TerrainFrame::start_region(
         None,
         Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
@@ -696,11 +698,44 @@ fn the_ban_delta_answers_every_group_in_the_pins_order() {
     .unwrap();
     let requester = Uuid::from_u128(7);
     let (_, feed, _) = attach(&frame, requester);
+    // The arrival's own packets are not what these cases read.
+    feed.take_avatar_packets(usize::MAX);
 
-    /// The owner-only gate's alert (1208), the text the region's gate carries
-    /// and the fixture records on `bans enforce
-    /// manager-ban-and-manager-add`.
+    // The owner-only gate's alert (1208) and the ban branch's administrator
+    // refusal (1071), the two texts the cases answer with. The region's gate
+    // carries the first as a private constant (`ferroan-region/src/staff.rs`
+    // 99), so the literal is tied to the recording rather than to it: each row
+    // a case mirrors records the alert it answers with, and each carries the
+    // manager list the other does not — the gate's refusal at 1206–1210
+    // continues before the manager add runs.
     const PERMISSIONS: &str = "Method EstateAccess Failed, you don't have permissions";
+    let cases = include_str!("../../../../../fixtures/estate-delta/cases.txt");
+    let recorded = |row: &str| -> String {
+        let prefix = format!("bans {row} ");
+        cases
+            .lines()
+            .find(|line| line.starts_with(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the fixture records no {row} row"))
+            .to_owned()
+    };
+    let enforce_row = recorded("enforce manager-ban-and-manager-add");
+    let bypass_row = recorded("bypass manager-ban-and-manager-add");
+    assert!(
+        enforce_row.contains(PERMISSIONS),
+        "case A answers the alert `bans enforce manager-ban-and-manager-add` recorded"
+    );
+    assert!(
+        !enforce_row.contains("code=8"),
+        "case A's row answers no manager list, the gate having refused the add"
+    );
+    assert!(
+        bypass_row.contains(BAN_ADMIN_ALERT),
+        "case B answers the alert `bans bypass manager-ban-and-manager-add` recorded"
+    );
+    assert!(
+        bypass_row.contains("code=8"),
+        "case B's row answers the manager list the gate committed"
+    );
 
     // The model one case seeds: the estate the fixture's ban rows seed — the
     // owner, the one manager — and the ban list the case's duplicate or its
