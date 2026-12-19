@@ -270,6 +270,14 @@ void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
 /// Both strings are NUL terminated and live for the duration of the call.
 void ferroan_limit_refuse(const char *id, unsigned long long configured,
                           unsigned long long observed, const char *route);
+/// Q349's codec sleep channel. `ferroan_codec_sleep_take` answers the
+/// milliseconds the last `iwStringCodec` call wrote, or -1 for none, and clears
+/// the channel; `ferroan_codec_sleep_clear` only clears it, so a call the
+/// generated arm refuses on its argument count cannot leave the previous call's
+/// number behind. Both run on the script thread inside a run and neither keeps
+/// anything. See `bindings/string_codec.cpp`.
+int32_t ferroan_codec_sleep_take(void);
+void ferroan_codec_sleep_clear(void);
 }
 
 // ---------------------------------------------------------------------------
@@ -3649,9 +3657,9 @@ void register_intconv(lua_State *L, const char *table) {
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
 // the four `iw` functions of P4.F1.7, the three local-time functions of
-// P4.G27.11, the one of P4.F1.11 and the two of P4.F1.12 (Q346) whose marker
-// carries the `IW_` prefix, each under two keys: the cut name SLua scripts call
-// (`iw.ReverseString`,
+// P4.G27.11, the one of P4.F1.11, the two of P4.F1.12 (Q346) and the one of
+// P4.F1.14 (Q349) whose markers carry the `IW_` prefix, each under two keys:
+// the cut name SLua scripts call (`iw.ReverseString`,
 // `iw.FormatTime`), and the full name the patched LSL compiler imports
 // (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an LSL call reaches the
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
@@ -3700,6 +3708,10 @@ void register_iw(lua_State *L) {
     pure_set(L, "ValidateURL", ll_iw_validate_url);
     pure_set(L, "iwReplaceString", ll_iw_replace_string);
     pure_set(L, "iwValidateURL", ll_iw_validate_url);
+    // Q349's codec: the pure entry the generated `register_pure` also puts on
+    // `ll`, under both of this table's keys.
+    pure_set(L, "StringCodec", iw_string_codec);
+    pure_set(L, "iwStringCodec", iw_string_codec);
     // Q432d's need 4: the two `iwGetLinkInventory*` reads are scene calls,
     // so their keys go in through `scene_set` — the same cut and full name
     // pairs, the frame answering.
