@@ -1662,11 +1662,32 @@ pub fn profiles_trust_verify() -> ExitCode {
 /// recorded at the pin this build checked, and the step counts must agree;
 /// then every field of every step is exact, the stamped steps have their two
 /// epoch numbers masked with each side's own recorded `clock` and the
-/// expiration arithmetic compared, and the unstamped steps have their reply
-/// compared as recorded.
+/// expiration arithmetic compared within the two runs' recorded write
+/// intervals, and the unstamped steps have their reply compared as recorded.
 fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Result<(), String> {
     let fresh = read_capture(fresh_path)?;
     let committed = read_capture(committed_path)?;
+    compare_captures_values(pin, &fresh, &committed)
+}
+
+/// `compare_captures` over captures already read.
+///
+/// The arithmetic a stamped step's two epoch numbers carry is the pin's
+/// behavior except where the recording's own timing reaches it: the MySQL
+/// classifieds upsert re-stamps `expirationdate` and leaves `creationdate` at
+/// the row's first write — its `ON DUPLICATE KEY UPDATE` list omits the column
+/// — so an info query echoing a twice-written row answers the base span plus
+/// the seconds between the two writes, which differ from run to run. SQLite
+/// (`INSERT OR REPLACE`) and PostgreSQL (whose UPDATE names `creationdate`)
+/// re-stamp both and their spans are constant. Each side's write interval —
+/// the spread of the clocks it recorded — bounds what a drift can add, since
+/// both writes of a row carry their clock in the capture, so a difference the
+/// two intervals cannot explain is still a failure.
+fn compare_captures_values(
+    pin: &str,
+    fresh: &serde_json::Value,
+    committed: &serde_json::Value,
+) -> Result<(), String> {
     for (side, capture) in [("fresh", &fresh), ("committed", &committed)] {
         if capture["pin"].as_str() != Some(pin) {
             return Err(format!(
@@ -1688,6 +1709,8 @@ fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Resu
             committed_steps.len()
         ));
     }
+    let fresh_spread = stamp_clock_spread(fresh_steps);
+    let committed_spread = stamp_clock_spread(committed_steps);
     for (index, (fresh, committed)) in fresh_steps.iter().zip(committed_steps.iter()).enumerate() {
         let label = committed["label"].as_str().unwrap_or("?");
         for field in [
@@ -1710,11 +1733,19 @@ fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Resu
                 let committed_expiration = committed["expiration"].as_i64().ok_or_else(|| {
                     format!("step {index} ({label}): the committed stamp has no expiration")
                 })?;
-                if fresh_expiration - fresh_clock != committed_expiration - committed_clock {
+                let fresh_span = fresh_expiration - fresh_clock;
+                let committed_span = committed_expiration - committed_clock;
+                // Both spreads are max − min of the recorded clocks and so
+                // non-negative; the comparison happens in `u64`.
+                let allowed = (fresh_spread + committed_spread).unsigned_abs();
+                if fresh_span != committed_span
+                    && (fresh_span - committed_span).unsigned_abs() > allowed
+                {
                     return Err(format!(
-                        "step {index} ({label}): the expiration arithmetic differs ({} seconds fresh, {} seconds committed)",
-                        fresh_expiration - fresh_clock,
-                        committed_expiration - committed_clock
+                        "step {index} ({label}): the expiration arithmetic differs \
+                         ({fresh_span} seconds fresh, {committed_span} seconds committed, \
+                         more than the {allowed} seconds the two runs' recorded write \
+                         intervals allow)"
                     ));
                 }
                 let fresh_reply = decode_reply(&fresh["reply"], index, label)?;
@@ -1738,6 +1769,21 @@ fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Resu
         }
     }
     Ok(())
+}
+
+/// One side's recorded write interval: the spread of its stamped steps'
+/// clocks. Every write a row receives carries its clock in the capture, so
+/// the seconds between a row's first and last write — the most a frozen
+/// `creationdate` echo's span can exceed the base by — cannot pass this.
+fn stamp_clock_spread(steps: &[serde_json::Value]) -> i64 {
+    let clocks: Vec<i64> = steps
+        .iter()
+        .filter_map(|step| step["clock"].as_i64())
+        .collect();
+    match (clocks.iter().max(), clocks.iter().min()) {
+        (Some(max), Some(min)) => max - min,
+        _ => 0,
+    }
 }
 
 fn read_capture(path: &Path) -> Result<serde_json::Value, String> {
@@ -2527,6 +2573,101 @@ mod tests {
             )
             .is_err(),
             "an SSL Mode with no sqlx spelling"
+        );
+    }
+
+    /// The reply hex of a stamped step's text, as the captures record it.
+    fn hex_of_text(text: &str) -> String {
+        text.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// One stamped step as the oracle records it.
+    fn stamped_step(label: &str, clock: i64, expiration: i64, reply: &str) -> serde_json::Value {
+        serde_json::json!({
+            "label": label,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\"}",
+            "status": 200,
+            "contentType": "text/html; charset=UTF-8",
+            "reply": reply,
+            "clock": clock,
+            "expiration": expiration,
+        })
+    }
+
+    /// A capture over the steps given.
+    fn capture_at(pin: &str, steps: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!({ "pin": pin, "backend": "mysql", "steps": steps })
+    }
+
+    /// The MySQL classifieds upsert re-stamps `expirationdate` and leaves
+    /// `creationdate` at the row's first write, so the fresh run's echo of a
+    /// twice-written row carries the seconds between the two writes — the
+    /// recording's timing, and within what the runs' own recorded clocks
+    /// bound. The compare passes the drift; dropping the bound fails this,
+    /// and so does widening it past the recorded interval in the next test.
+    #[test]
+    fn the_frozen_creationdate_drift_within_the_recorded_interval_passes() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let committed = capture_at(
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1000 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        let fresh = capture_at(
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1001, 1001 + BASE, &reply),
+                // The echo reads the row the second write re-stamped: its
+                // creationdate is still the first write's clock.
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1001 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        compare_captures_values("the-pin", &fresh, &committed)
+            .expect("a one-second drift inside the recorded write interval");
+    }
+
+    /// A span the two runs' write intervals cannot explain is the stamp
+    /// computation moving, which is the failure the arithmetic check exists
+    /// for: every clock identical, the echo's expiration five seconds past
+    /// the base the committed side recorded.
+    #[test]
+    fn a_span_beyond_the_recorded_write_interval_fails() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let steps = |expiration: i64| {
+            vec![
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    expiration,
+                    &reply,
+                ),
+            ]
+        };
+        let committed = capture_at("the-pin", &steps(1000 + BASE));
+        let fresh = capture_at("the-pin", &steps(1000 + BASE + 5));
+        let error = compare_captures_values("the-pin", &fresh, &committed)
+            .expect_err("five seconds past the base with no recorded interval to cover it");
+        assert!(
+            error.contains("the expiration arithmetic differs"),
+            "the failure names the arithmetic: {error}"
         );
     }
 }
