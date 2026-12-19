@@ -230,9 +230,26 @@ fn the_decode_is_the_pins_own_decode_of_the_same_body() {
 }
 
 #[test]
-fn the_ladder_is_the_rung_the_pin_took() {
+fn the_rust_ladder_takes_the_rung_the_recording_holds() {
     // 218-247, over the twenty-two committed inputs: every rung, both
     // no-resize boundaries, and the `&&` predicate's two fall-throughs.
+    //
+    // This is the one comparison in this file that is not a measurement of the
+    // pin's raster stack. The six ladder comparisons are integer arithmetic over
+    // two dimensions with nothing for Skia to answer, so no call can measure
+    // them: `tools/load-image-url-oracle/Program.cs` reproduces them clause for
+    // clause in its own `Ladder`, with the pin's line ranges as comments, and
+    // the recording's rungs are what that transcription returned. What this test
+    // proves is that Rust's `ladder` and the oracle's agree on all 22 inputs and
+    // that 249's predicate follows from them — not that the rung is the pin's.
+    // That the transcription is faithful is a reading, recorded in
+    // docs/found/Q605.md: each of the six `if`s was compared against
+    // `LoadImageURLModule.cs` 218-247 at Pin10, bounds 64/128/256/512/1024 with
+    // `&&` between the two edges, rungs 32/64/128/256/512/1024 and the
+    // fall-through to 1024. Nothing downstream supplies an independent check on
+    // it — the surface is created at the rung the transcription chose, so a
+    // wrong rung is measured consistently wrong — and that is why the reading is
+    // the evidence and the test is not.
     let value = fixture();
     let mut resized = 0usize;
     let mut not_resized = 0usize;
@@ -249,7 +266,7 @@ fn the_ladder_is_the_rung_the_pin_took() {
         assert_eq!(
             ladder(width, height),
             want,
-            "{name}: {width}x{height} took a different rung than the pin's"
+            "{name}: {width}x{height} took a different rung than the recording's"
         );
         assert_eq!(
             case["resized"].as_bool().expect("a resized flag"),
