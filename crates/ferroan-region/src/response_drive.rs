@@ -2106,8 +2106,10 @@ mod tests {
             );
         }
         assert!(
-            case["expected"]["bulkFolder"].is_null(),
-            "the recording carries no bulk folder for this case"
+            case["expected"]
+                .get("bulkFolder")
+                .is_some_and(serde_json::Value::is_null),
+            "the recording's bulkFolder key is absent or not null, so this case is no longer the missing copy"
         );
         let actor = fixture_uuid(RECIPIENT_ID);
         let copy = fixture_uuid(COPY_ID);
