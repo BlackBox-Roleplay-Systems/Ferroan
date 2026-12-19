@@ -4365,14 +4365,16 @@ mod tests {
     /// pin answers the undef, or created on a refused POST goes red on the row it
     /// diverges from.
     ///
-    /// The content type is compared only on the `registered` rows. Those are the
-    /// wiring the Q643 and Q644 documents recorded and this module's
-    /// [`CONTENT_TYPE`] answers; the two POST caps' recorded type is the one
+    /// The content type is compared on the `registered` rows and measured on
+    /// the `served` ones: the two POST caps' recorded type is the one
     /// `BaseHttpServer` 729 assigns from the handler's `ContentType`
-    /// (`BaseRequestHandler` 36-39: `application/xml`), which is a difference on
-    /// the wire this item records in [docs/found/Q669.md] and does not fix,
-    /// because every cap in the family answers through the same constant and
-    /// moving it moves the two merged captures.
+    /// (`BaseRequestHandler` 36-39: `application/xml`), and this side answers
+    /// this module's [`CONTENT_TYPE`], which is a difference on the wire this
+    /// item records in [docs/found/Q669.md] and does not fix, because every
+    /// cap in the family answers through the same constant and moving it moves
+    /// the two merged captures. [`WRITE_CONTENT_TYPE`] names both values and
+    /// the replay asserts each side, so the field the served rows used to skip
+    /// is measured rather than only described.
     #[tokio::test]
     async fn every_recorded_write_row_answers_the_pinned_values() {
         let fixture = write_fixture();
@@ -4546,6 +4548,27 @@ mod tests {
                                     .as_str()
                                     .unwrap_or_else(|| panic!("{step_label}: no content type")),
                                 "{step_label}: the content type differs"
+                            );
+                        } else {
+                            // The served rows' field is measured, not compared:
+                            // the pin's layer answers the wire value the table
+                            // names and this side answers the constant, and the
+                            // difference between them is the recorded deviation
+                            // the family decision has not made. Both sides are
+                            // asserted so neither can move unmeasured.
+                            let (pin_wire, ours) = WRITE_CONTENT_TYPE;
+                            assert_eq!(
+                                step["content_type"]
+                                    .as_str()
+                                    .unwrap_or_else(|| panic!("{step_label}: no content type")),
+                                pin_wire,
+                                "{step_label}: the capture's served wire is not the value the \
+                                 table names"
+                            );
+                            assert_eq!(
+                                answer.content_type, ours,
+                                "{step_label}: this side no longer answers the value the table \
+                                 names"
                             );
                         }
                         posted.extend(stub.take_forms());
@@ -4911,4 +4934,17 @@ mod tests {
          JSON parser (deviation recorded in docs/found/Q616.md and Q669.md)",
         500,
     )];
+
+    /// The per-field wire difference the served rows carry, named beside
+    /// [`WRITE_DEVIATIONS`] and measured instead of compared: the two POST
+    /// caps are served over the loopback `BaseHttpServer`, whose 729 assigns
+    /// the response's content type from the handler's `ContentType` before it
+    /// dispatches and `BaseRequestHandler` 36–39 defaults that to
+    /// `application/xml`, while every answer in this module carries
+    /// [`CONTENT_TYPE`], `OSHttpServer.HttpResponse`'s own default. The pair
+    /// is (the value the capture records on the served rows, the value this
+    /// side answers), and the replay asserts both: a capture that recorded
+    /// another pin wire, or a constant moved, reddens the replay until the
+    /// family decision — open question (b) in [docs/found/Q669.md] — is made.
+    const WRITE_CONTENT_TYPE: (&str, &str) = ("application/xml", CONTENT_TYPE);
 }
