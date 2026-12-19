@@ -141,6 +141,21 @@ fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> 
         })
 }
 
+/// The `ExperienceID` one task-inventory row carries, as
+/// `GetMetadataPostHandler` 1007 reads it (Q669): the row with the given item
+/// id and nothing else, with no asset-type check — `GetInventoryItem`'s only
+/// refusal is a row the part does not hold, the same resolution
+/// [`gate_item_facts`]'s read makes. A held row answers its id even when that
+/// id is the zero UUID; the handler's empty map for a zero id is the
+/// capability's, not the row's. An item the part does not hold is the pin's
+/// null item, whose undef the handler answers at 1017.
+fn item_experience_of(items: &[InventoryItem], item_id: Uuid) -> Option<Uuid> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| item.experience_id)
+}
+
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
 /// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
 /// the stored media list against it before `live_part` copies the part, so a
@@ -3393,6 +3408,40 @@ impl StoredScene {
             }
         }
         gate_item_facts(&entry.snapshot.items, item_id)
+    }
+
+    /// The `ExperienceID` of one task-inventory item of the addressed part,
+    /// as `GetMetadataPostHandler` 996-1010 reads it (Q669):
+    /// `m_Scene.GetSceneObjectPart(object_id)` and then
+    /// `scene_object.Inventory.GetInventoryItem(item_id)`. The part resolves
+    /// with [`Self::local_of_uuid`], the `GetSceneObjectPart` resolution
+    /// (`Scene.cs` 5894), and the item reads in [`Self::script_item_facts`]'s
+    /// layer order — runtime first, then the posed overlay over the admitted
+    /// snapshot, then the snapshot — through [`item_experience_of`], whose
+    /// read makes no asset-type check. `None` is the pin's undef: a part the
+    /// scene does not hold (998) or an item the part does not hold (1002), a
+    /// hidden part included. A held row answers its id even when the id is the
+    /// zero UUID; the capability's empty map for a zero id is not this read's.
+    pub(crate) fn item_experience(&self, object: Uuid, item: Uuid) -> Option<Uuid> {
+        let local_id = self.local_of_uuid(object)?;
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return item_experience_of(&prim.part.items, item);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return item_experience_of(&posed.part.items, item);
+            }
+        }
+        item_experience_of(&entry.snapshot.items, item)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
