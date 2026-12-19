@@ -1473,9 +1473,9 @@ static class WriteRunner
     /// verified byte for byte against another run. The preferences document
     /// carries the registered path — also `UUID.Random()` — the same way, as its
     /// `{registered_path}` token. What is lost is the value and nothing else:
-    /// the row records `created_count`, `created_ids_differ` and
-    /// `created_id_versions` beside it, and the replay normalises its own answer
-    /// the same way before it compares.
+    /// the row records `created_count` and `created_id_versions` beside it, the
+    /// replay normalises its own answer the same way before it compares, and it
+    /// asserts those two facts against the ids its own client posted.
     /// </summary>
     static void Normalise(JsonObject obj, List<UUID> created)
     {

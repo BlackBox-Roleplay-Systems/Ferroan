@@ -3062,6 +3062,11 @@ mod tests {
         /// The id a Q669 create row's POST posted, which is the id the recorded
         /// replies carry where the pin's `UUID.Random()` (293) put its own.
         generated: std::sync::Mutex<Option<Uuid>>,
+        /// Every id the create forms posted during the row, in posting order:
+        /// the shape facts the row records beside its token (`created_count`,
+        /// `created_id_versions`) are compared against this list and not only
+        /// published, because the answer comparison above tokenises the id away.
+        created: std::sync::Mutex<Vec<Uuid>>,
     }
 
     impl CapsStub {
@@ -3116,6 +3121,7 @@ mod tests {
                 groups: std::sync::Mutex::new(groups),
                 group_forms: std::sync::Mutex::new(Vec::new()),
                 generated: std::sync::Mutex::new(None),
+                created: std::sync::Mutex::new(Vec::new()),
             });
             let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = socket.local_addr().unwrap().port();
@@ -3130,6 +3136,7 @@ mod tests {
                             state.forms.lock().unwrap().push(body.clone());
                             if let Some(id) = state.created_id(&body) {
                                 *state.generated.lock().unwrap() = Some(id);
+                                state.created.lock().unwrap().push(id);
                             }
                             match state.lookup(&body) {
                                 Some(reply) => (
@@ -3198,6 +3205,10 @@ mod tests {
 
         fn generated(&self) -> Option<Uuid> {
             *self.generated.lock().unwrap()
+        }
+
+        fn created_ids(&self) -> Vec<Uuid> {
+            self.created.lock().unwrap().clone()
         }
     }
 
@@ -4335,9 +4346,12 @@ mod tests {
     /// over a client pointed at the recorded service and a groups client pointed
     /// at the recorded powers, driven through `service` with the recorded name,
     /// path, method, query, body and agent. The status, the content type, the
-    /// whole body and its digest are compared with the pin's, and the forms the
+    /// whole body and its digest are compared with the pin's, the forms the
     /// client posted across the row are compared with the forms the pin's own
-    /// connector posted for the same data.
+    /// connector posted for the same data, and the shape facts a create row
+    /// records beside its id token — `created_count` and `created_id_versions` —
+    /// are asserted against the ids this run's client posted, so the generated
+    /// id's version nibble is compared and not only tokenised away.
     ///
     /// A port that answered the miss for a PUT, built the answer from the cache
     /// instead of the body, clamped the maturity on one side only, replaced
@@ -4619,6 +4633,45 @@ mod tests {
                      posted for the same data"
                 );
             }
+            // The shape facts the tokenisation erases. The answer comparison
+            // above runs with this run's created id substituted by the token,
+            // so the generated id's own shape is compared nowhere else; the row
+            // records it beside the token (`WriteCases.cs` 1413–1420, "the facts
+            // a replay can check"), the pin's count being its service's own
+            // `LastWritten` record (1620) and this run's being the create forms
+            // its client posted. `created_id_versions` is the version nibble at
+            // the position a dashed uuid puts it (index 14), which is what says
+            // whether this side's `Uuid::new_v4()` (851) is the same shape as
+            // the pin's `UUID.Random()` (293).
+            let created_count = case["created_count"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{label}: the row carries no created_count"));
+            let created_versions: Vec<String> = case["created_id_versions"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{label}: the row carries no created_id_versions"))
+                .iter()
+                .map(|version| {
+                    version
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{label}: a version nibble that is not a string"))
+                        .to_owned()
+                })
+                .collect();
+            let run_created = stub.created_ids();
+            assert_eq!(
+                run_created.len(),
+                created_count as usize,
+                "{label}: the pin's run created {created_count} id(s) and this run created {}",
+                run_created.len()
+            );
+            let run_versions: Vec<String> = run_created
+                .iter()
+                .map(|id| id.to_string()[14..15].to_owned())
+                .collect();
+            assert_eq!(
+                run_versions, created_versions,
+                "{label}: the ids this run created are not the shape the pin's run created"
+            );
             if deviation.is_some() {
                 deviated += 1;
             }
