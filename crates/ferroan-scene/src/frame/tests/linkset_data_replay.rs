@@ -1262,8 +1262,7 @@ fn assert_witness_quiet(witness: &FanoutWitness) {
         );
     }
     assert!(
-        drain_notes(&witness.writer_rx).is_empty()
-            && drain_notes(&witness.listener_rx).is_empty(),
+        drain_notes(&witness.writer_rx).is_empty() && drain_notes(&witness.listener_rx).is_empty(),
         "a script said or ran more after the window"
     );
 }
@@ -1392,7 +1391,8 @@ fn a_linkset_exactly_as_wide_as_the_fanout_bound_is_posted_to_in_full() {
 
     let after = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
     assert_eq!(
-        after, before, "a linkset exactly as wide as the bound is not a refusal"
+        after, before,
+        "a linkset exactly as wide as the bound is not a refusal"
     );
 
     assert_witness_quiet(&witness);
