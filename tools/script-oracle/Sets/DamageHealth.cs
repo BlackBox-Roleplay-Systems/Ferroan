@@ -266,6 +266,8 @@ internal static partial class Program
             h.Scene.RegionInfo.RegionSettings.AllowDamage = true;
             Require(h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region did not enable damage");
             Line(sb, "allow-damage true");
+            Line(sb, "script " + ScriptHash(AdjustHudScript));
+            Line(sb, "script " + ScriptHash(DamageCallerScript));
 
             var (sp, client) = Vulnerable(h, Target);
             SceneObjectPart hud = Wear(h, sp, "hud", Hud);
@@ -321,6 +323,8 @@ internal static partial class Program
             Line(sb, "engine " + h.Engine.Name);
             Require(!h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region enabled damage");
             Line(sb, "allow-damage false");
+            Line(sb, "script " + ScriptHash(AdjustHudScript));
+            Line(sb, "script " + ScriptHash(DamageCallerScript));
 
             var (sp, client) = Vulnerable(h, Target);
             SceneObjectPart hud = Wear(h, sp, "hud", Hud);
@@ -366,6 +370,8 @@ internal static partial class Program
             h.Scene.RegionInfo.RegionSettings.AllowDamage = true;
             Require(h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region did not enable damage");
             Line(sb, "allow-damage true");
+            Line(sb, "script " + ScriptHash(RangeHudScript));
+            Line(sb, "script " + ScriptHash(DamageCallerScript));
 
             var (sp, client) = Vulnerable(h, Target);
             SceneObjectPart hud = Wear(h, sp, "hud", Hud);

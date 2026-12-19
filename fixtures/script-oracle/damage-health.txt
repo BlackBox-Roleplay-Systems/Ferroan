@@ -34,6 +34,8 @@ health 100
 section damage-enabled
 engine InWorldz.Phlox
 allow-damage true
+script ddac8faaf3c74f9d2a65bd7936a38130219666cf8d3313328555d28cb629af1d
+script be5fc16b94e2d4e1bd9a850c9ab61de23a932f19b1b403ef5100717e13b0798b
 said 0 6f6e5f64616d6167652031
 said 0 61646a7573746564
 said 0 66696e616c5f64616d6167652031
@@ -56,6 +58,8 @@ send 75
 section damage-disabled
 engine InWorldz.Phlox
 allow-damage false
+script ddac8faaf3c74f9d2a65bd7936a38130219666cf8d3313328555d28cb629af1d
+script be5fc16b94e2d4e1bd9a850c9ab61de23a932f19b1b403ef5100717e13b0798b
 said-count 0
 runstate Waiting
 health 100
@@ -69,6 +73,8 @@ health 100
 section adjust-range
 engine InWorldz.Phlox
 allow-damage true
+script c97a975dca33a3fcedd6f9c8ba3306515095f829b7a79bb9e194ddddf7d7980f
+script be5fc16b94e2d4e1bd9a850c9ab61de23a932f19b1b403ef5100717e13b0798b
 said 0 6f6e5f64616d6167652031
 said 0 706173742d7468652d656e64
 said 0 6e656761746976652d696e646578

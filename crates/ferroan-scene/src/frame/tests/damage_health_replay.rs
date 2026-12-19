@@ -55,7 +55,9 @@
 //! set's `Inputs`, read beside the recording, and each recorded `script` line is
 //! checked against the SHA-256 of the source it names — so a recording of a
 //! different script, or a source that drifted from the one a section ran, fails
-//! here by name.
+//! here by name. All ten sources are tied that way: the nine sections that run a
+//! script record the thirteen hashes between them, in the order the section rez's
+//! them, and `scene` records none because it runs none.
 //!
 //! # Three rigs, and why
 //!
@@ -1552,10 +1554,11 @@ fn the_damage_enabled_section_lands_the_adjusted_amount() {
     let recording = dh_recording();
     let section = recording.section("damage-enabled");
     assert_eq!(section.allow_damage, Some(true), "the section's gate");
-    assert!(
-        section.scripts.is_empty(),
-        "the damage-enabled section records {:?}, and the pin's harness records no script line for it",
-        section.scripts
+    assert_eq!(
+        section.scripts,
+        vec![dh_script_hash("hud"), dh_script_hash("damager")],
+        "the damage-enabled section is not the recording of damage-health-hud.lsl \
+         and damage-health-damager.lsl, in the order the section rez's them"
     );
 
     let (mut scene, script) = dh_worn_scene(
@@ -1704,6 +1707,13 @@ fn the_damage_disabled_section_is_a_silent_no_op() {
     let section = recording.section("damage-disabled");
     assert_eq!(section.allow_damage, Some(false), "the section's gate");
     assert_eq!(
+        section.scripts,
+        vec![dh_script_hash("hud"), dh_script_hash("damager")],
+        "the damage-disabled section is not the recording of the same two sources \
+         the enabled one runs, which is what makes the refusal the section's only \
+         difference"
+    );
+    assert_eq!(
         section.said_count,
         Some(0),
         "the section's said-count is not zero"
@@ -1844,6 +1854,13 @@ fn the_adjust_range_section_lets_the_amount_land_unadjusted() {
     let recording = dh_recording();
     let section = recording.section("adjust-range");
     assert_eq!(section.allow_damage, Some(true), "the section's gate");
+    assert_eq!(
+        section.scripts,
+        vec![dh_script_hash("range-hud"), dh_script_hash("damager")],
+        "the adjust-range section is not the recording of damage-health-range-hud.lsl \
+         and damage-health-damager.lsl; the range hud is the one that refuses both \
+         indices, so its source has to be the one that ran"
+    );
     assert_eq!(section.says.len(), 4, "the section's four says");
 
     let (mut scene, script) = dh_worn_scene(
