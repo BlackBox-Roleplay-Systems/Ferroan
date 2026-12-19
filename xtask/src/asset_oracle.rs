@@ -1350,9 +1350,14 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
     }
 }
 
-/// `cargo xtask profiles service-verify`: the 61-step capture re-recorded
-/// from the pin as it runs today, replayed through the Rust service, and
-/// compared with the committed fixture with the wall-clock stamps normalised.
+/// `cargo xtask profiles service-verify [sqlite|mysql|postgres]`: the 61-step
+/// capture re-recorded from the pin as it runs today, replayed through the
+/// Rust service, and compared with the committed fixture with the wall-clock
+/// stamps normalised. The bare form is the SQLite recording
+/// (`fixtures/profiles/service.json`); `mysql` and `postgres` record and verify
+/// over a dedicated database of this run's on the shared server container,
+/// against `fixtures/profiles/service-mysql.json` and
+/// `fixtures/profiles/service-postgres.json` (Q34f).
 ///
 /// The pin stamps `DateTime.Now` into the classifieds writes, so the oracle's
 /// own `verify` mode — a whole-file string compare — can never pass against
@@ -1363,7 +1368,18 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
 /// and then compares the fresh capture with the committed one step by step:
 /// every field exact, the two stamp numbers masked with each side's own
 /// recorded `clock`, and the expiration arithmetic compared.
-pub fn profiles_service_verify() -> ExitCode {
+pub fn profiles_service_verify(backend: &str) -> ExitCode {
+    match backend {
+        "sqlite" => profiles_service_sqlite_verify(),
+        "mysql" | "postgres" => profiles_service_server_verify(backend),
+        other => {
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn profiles_service_sqlite_verify() -> ExitCode {
     let root = crate::repo_root();
     let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
         Ok(result) => result,
@@ -1422,6 +1438,143 @@ pub fn profiles_service_verify() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `cargo xtask profiles service-verify mysql|postgres` (Q34f): the same
+/// re-record, replay and compare flow as the SQLite one, over a dedicated
+/// database of this run's on the shared server container.
+///
+/// The database is this run's own: the recording's step ids are fixed — the
+/// capture's AgentA and AgentB and their families — so the shared `ferroan`
+/// database the cross tasks scope their rows in cannot carry the recording
+/// without colliding with rows another run owns there. The oracle's recording
+/// migrates the empty database through the pinned plugin's own constructor
+/// (`MySQLUserProfilesData.cs` 69-70, `PGSQLUserProfilesData.cs` 72-73), then
+/// the run empties the six tables again — the state the recording started from,
+/// and the state the Rust replay must start from to answer the capture's reads
+/// byte for byte — and the replay opens the same database over the connection
+/// string the task carries in `FERROAN_PROFILES_SERVICE_MYSQL` or
+/// `FERROAN_PROFILES_SERVICE_POSTGRES`. The database is dropped when the run
+/// ends, failure or not.
+fn profiles_service_server_verify(backend: &str) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        match profiles_service_server_verify_linux(backend) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("profiles: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = backend;
+        eprintln!("profiles: service-verify {backend} runs on Linux");
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
+    use crate::form_compare::{
+        Engine, create_database, csharp_connection, docker_mysql_db, docker_psql, drop_database,
+        ferroan_connection,
+    };
+    let engine = if backend == "mysql" {
+        Engine::Mysql
+    } else {
+        Engine::Postgres
+    };
+    let name = format!(
+        "q34f_svc{}{}",
+        if backend == "mysql" { "my" } else { "pg" },
+        std::process::id()
+    );
+    create_database(engine, &name)?;
+    let outcome = (|| {
+        let root = crate::repo_root();
+        let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+            Ok(result) => result,
+            Err(code) => return Err(format!("the profiles oracle build failed: {code:?}")),
+        };
+        let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+            Ok(port) => port,
+            Err(error) => return Err(error.to_string()),
+        };
+        // The fresh capture this run owns; the committed fixture is the durable
+        // record and this task only reads it.
+        let fresh = root
+            .join(".scratch/profiles-oracle")
+            .join(format!("service-{backend}-fresh.json"));
+        let mode = if backend == "mysql" {
+            "service-mysql"
+        } else {
+            "service-postgres"
+        };
+        let ado_key = if backend == "mysql" {
+            "FERROAN_PROFILES_ADO_MYSQL"
+        } else {
+            "FERROAN_PROFILES_ADO_POSTGRES"
+        };
+        let status = crate::dotnet_ci::command("dotnet")
+            .arg(&dll)
+            .args([mode, "generate", &pin, &port.to_string()])
+            .arg(&fresh)
+            .env(ado_key, csharp_connection(engine, &name))
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            return Err(format!("the {backend} service capture failed: {status:?}"));
+        }
+        // Empty the six tables the recording wrote, so the replay starts from
+        // the state the recording started from. The oracle's own Clear ran
+        // before the plugin's migration created the tables; this runs after it.
+        let sql = "DELETE FROM classifieds; DELETE FROM userpicks; DELETE FROM usernotes; \
+                   DELETE FROM userprofile; DELETE FROM userdata; DELETE FROM usersettings;";
+        match engine {
+            Engine::Mysql => docker_mysql_db(&name, sql)?,
+            Engine::Postgres => docker_psql(&name, sql)?,
+        }
+        // The replay: every test in the target, over the capture this run
+        // recorded and the database this run owns.
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
+            .env(
+                if backend == "mysql" {
+                    "FERROAN_PROFILES_SERVICE_MYSQL"
+                } else {
+                    "FERROAN_PROFILES_SERVICE_POSTGRES"
+                },
+                ferroan_connection(engine, &name),
+            )
+            .args([
+                "test",
+                "-p",
+                "ferroan-services",
+                "--test",
+                "profiles_service",
+                "--",
+                "--nocapture",
+            ]);
+        println!("$ cargo test -p ferroan-services --test profiles_service");
+        match command.status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                return Err(format!("the profiles_service replay exited with {status}"));
+            }
+            Err(error) => return Err(format!("could not run cargo: {error}")),
+        }
+        let fixture = root
+            .join("fixtures/profiles")
+            .join(format!("service-{backend}.json"));
+        compare_captures(&pin, &fresh, &fixture)
+    })();
+    if let Err(error) = drop_database(engine, &name) {
+        eprintln!("profiles: cleanup {name}: {error}");
+    }
+    outcome
 }
 
 /// `cargo xtask profiles trust-verify`: the seventeen observations

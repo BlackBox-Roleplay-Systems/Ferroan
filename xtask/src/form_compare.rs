@@ -1559,7 +1559,7 @@ pub(crate) fn docker_mysql_query(database: &str, sql: &str) -> Result<String, St
 }
 
 #[cfg(target_os = "linux")]
-fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
+pub(crate) fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-postgres",
         &[

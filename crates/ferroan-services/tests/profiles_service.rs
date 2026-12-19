@@ -21,6 +21,15 @@
 //! two runs took (the oracle records the field for exactly this,
 //! `ServiceCases.cs` 236-238).
 //!
+//! The capture's `backend` field picks the store the replay runs over (Q34f):
+//! SQLite over copies of the committed fixtures, MySQL and PostgreSQL over the
+//! dedicated database the `cargo xtask profiles service-verify mysql|postgres`
+//! task recorded on and cleared back to empty — the state the recording started
+//! from — whose connection string the task carries in
+//! `FERROAN_PROFILES_SERVICE_MYSQL` or `FERROAN_PROFILES_SERVICE_POSTGRES`. The
+//! account service stays the SQLite fixture copy on all three backends: the
+//! oracle records against an empty one there too.
+//!
 //! The tests below the replay cover the paths the capture does not: the trust
 //! gate from a caller outside the trust list (every captured call comes from
 //! the loopback) across all eighteen registered names, the section checks the
@@ -78,12 +87,20 @@ fn capture() -> Value {
         "{} was recorded at another pin",
         path.display()
     );
-    assert_eq!(
-        value["backend"].as_str(),
-        Some("sqlite"),
-        "{}",
-        path.display()
-    );
+    let backend = value["backend"].as_str().unwrap_or_default();
+    if std::env::var("FERROAN_PROFILES_SERVICE_CAPTURE").is_ok() {
+        // The task points at a fresh capture of one of the three backends;
+        // which one picks the store `fresh` opens below.
+        assert!(
+            ["sqlite", "mysql", "postgres"].contains(&backend),
+            "{}: the capture records the unknown backend {backend:?}",
+            path.display()
+        );
+    } else {
+        // Without a task, the committed fixture is the SQLite recording and
+        // nothing else.
+        assert_eq!(backend, "sqlite", "{}", path.display());
+    }
     value
 }
 
@@ -103,25 +120,37 @@ fn config(profiles_db: &Path, accounts_db: &Path) -> Config {
 /// the degradation `open_accounts` documents, and the connection string beside
 /// it is then never read.
 fn config_with_accounts(profiles_db: &Path, accounts_db: &Path, account_provider: &str) -> Config {
+    store_config(
+        "OpenSim.Data.SQLite.dll",
+        &connection(profiles_db),
+        accounts_db,
+        account_provider,
+    )
+}
+
+/// The section the oracle's `ServiceCases.Run` builds: enabled, the plugin
+/// name, the profiles store on the provider and connection the caller names —
+/// the SQLite fixture file on the sqlite capture, the task's dedicated database
+/// on the server captures (Q34f) — and the account service the profiles service
+/// loads for the empty-email lookups over the SQLite fixture copy on all three.
+fn store_config(
+    profiles_provider: &str,
+    profiles_connection: &str,
+    accounts_db: &Path,
+    account_provider: &str,
+) -> Config {
     let mut config = Config::default();
-    // The section the oracle's `ServiceCases.Run` builds: enabled, the plugin
-    // name, the SQLite provider and connection, and the account service the
-    // profiles service loads for the empty-email lookups.
     config.set("UserProfilesService", "Enabled", "true");
     config.set(
         "UserProfilesService",
         "LocalServiceModule",
         "OpenSim.Services.UserProfilesService.dll:UserProfilesService",
     );
-    config.set(
-        "UserProfilesService",
-        "StorageProvider",
-        "OpenSim.Data.SQLite.dll",
-    );
+    config.set("UserProfilesService", "StorageProvider", profiles_provider);
     config.set(
         "UserProfilesService",
         "ConnectionString",
-        &connection(profiles_db),
+        profiles_connection,
     );
     config.set(
         "UserProfilesService",
@@ -203,27 +232,65 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// A fresh service over copies of the committed schema fixtures: migrated and
-/// empty, the state the oracle's fresh temp files reach through the plugins'
-/// own migrations. The guard drops last, after the caller closes the pools.
+/// A fresh service over the store the capture's `backend` names: SQLite over a
+/// copy of the committed schema fixture, MySQL and PostgreSQL over the
+/// dedicated database the `cargo xtask profiles service-verify mysql|postgres`
+/// task just recorded on and cleared back to empty — the state the recording
+/// started from — whose connection string the task carries. All three start
+/// migrated and empty, the state the oracle's fresh temp files reach through
+/// the plugins' own migrations, and the account service stays the SQLite
+/// fixture copy. The guard drops last, after the caller closes the pools.
 async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
     let dir = ferroan_testkit::TempDir::new(prefix);
-    let profiles_db = dir.path().join("UserProfiles.db");
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserProfiles.db"),
-        &profiles_db,
-    )
-    .unwrap();
     let accounts_db = dir.path().join("UserAccount.db");
     std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserAccount.db"),
         &accounts_db,
     )
     .unwrap();
-    let http = ProfilesHttp::open(&config(&profiles_db, &accounts_db))
-        .await
-        .unwrap();
+    let config = match capture()["backend"].as_str() {
+        Some("sqlite") => {
+            let profiles_db = dir.path().join("UserProfiles.db");
+            std::fs::copy(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/db/sqlite/UserProfiles.db"),
+                &profiles_db,
+            )
+            .unwrap();
+            config(&profiles_db, &accounts_db)
+        }
+        Some("mysql") => server_config(
+            "OpenSim.Data.MySQL.dll",
+            "FERROAN_PROFILES_SERVICE_MYSQL",
+            &accounts_db,
+        ),
+        Some("postgres") => server_config(
+            "OpenSim.Data.PGSQL.dll",
+            "FERROAN_PROFILES_SERVICE_POSTGRES",
+            &accounts_db,
+        ),
+        other => panic!("the capture records the unknown backend {other:?}"),
+    };
+    let http = ProfilesHttp::open(&config).await.unwrap();
     (dir, http)
+}
+
+/// The server-backed replay's config: the profiles store on the provider the
+/// caller names, over the connection the task's dedicated database carries in
+/// the named variable, and the account service on the SQLite fixture copy.
+fn server_config(provider: &str, connection_var: &str, accounts_db: &Path) -> Config {
+    let connection = std::env::var(connection_var).unwrap_or_else(|error| {
+        panic!(
+            "{connection_var} is unset: the {provider} replay runs over the \
+             task's dedicated database ({error})"
+        )
+    });
+    store_config(
+        provider,
+        &connection,
+        accounts_db,
+        "OpenSim.Data.SQLite.dll",
+    )
 }
 
 /// One call through the real router from one peer: the status, the content
