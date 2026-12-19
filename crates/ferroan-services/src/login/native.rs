@@ -2415,6 +2415,28 @@ mod tests {
         value["teleport_flags"].as_str().unwrap().parse().unwrap()
     }
 
+    /// The writer's member text for one of the recording's Real values:
+    /// `fixtures/login/osd-numbers.json`'s `json_writer` rows carry the
+    /// pin's serializer's own text beside the value's round-trip form, and a
+    /// test that asserts a body's spelling reads its expected text from
+    /// there rather than from a literal — the same source the launch row's
+    /// table tests take, so the two cannot drift apart.
+    fn writer_text(value: &str) -> String {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/login/osd-numbers.json");
+        let text = std::fs::read_to_string(&path).expect("the recording");
+        let recording: serde_json::Value =
+            serde_json::from_str(&text).expect("osd-numbers.json is JSON");
+        let rows = recording["json_writer"]
+            .as_array()
+            .expect("the writer rows");
+        rows.iter()
+            .find(|row| row["value"].as_str() == Some(value))
+            .and_then(|row| row["text"].as_str())
+            .unwrap_or_else(|| panic!("the recording carries no row for {value}"))
+            .to_string()
+    }
+
     /// The count of one limit's refusals, so a test reads the delta its own
     /// run made: the counter is process-wide and tests share the executable.
     fn refuse_count(snapshot: &str, limit: &str) -> u64 {
@@ -2781,6 +2803,80 @@ mod tests {
             Some(FailedLoginResponse::new("key", "no"))
         );
         assert_eq!(launch.sends().len(), 1);
+    }
+
+    /// The negotiated context is the one the create packs: the access
+    /// answer's negotiated versions and wearable count reach
+    /// `CreateAgent`'s body — the write-back at 364–381 and the negotiation
+    /// at 427–433 feeding the pack at 126–130 — not the fresh 0.8/0.8/-1
+    /// defaults the question carries. Every other answer in this file
+    /// programs no version member, so a regression that handed
+    /// `create_agent` a fresh context, or that dropped the write-back,
+    /// differs here and nowhere else; the two bodies' contexts are compared
+    /// against each other and against the recording's own spellings, and
+    /// the appearance form the negotiated outbound picks (806–843) rides
+    /// with them.
+    #[tokio::test]
+    async fn the_create_packs_the_negotiated_context() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        // 0.3 in, 0.55 out: both pass the failure test at 388–412, and the
+        // outbound's 0.5–0.6 band answers the wearable count 16 (427–433,
+        // `LEGACY_VERSION_MAX_WEARABLES` + 1) while picking the pre-0.8
+        // appearance forms.
+        launch.answer_query(b"{\"success\":true,\"reason\":\"\",\"negotiated_inbound_version\":0.3,\"negotiated_outbound_version\":0.55}");
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(..) = login.admit(&login_request()).await else {
+            panic!("the answer's versions pass the failure test");
+        };
+        // The question went before the write-back (326) and carries the
+        // fresh context: both maxima at the writer's widened spelling and
+        // the count at -1 (34–39).
+        let query = launch
+            .sends_of(launch::LaunchMethod::QueryAccess)
+            .into_iter()
+            .next()
+            .expect("the question");
+        let query: serde_json::Value = serde_json::from_slice(&query.body).unwrap();
+        let max = writer_text("0.800000011920929");
+        assert_eq!(query["context"]["InboundVersion"].to_string(), max);
+        assert_eq!(query["context"]["OutboundVersion"].to_string(), max);
+        assert_eq!(query["context"]["WearablesCount"].as_i64(), Some(-1));
+        // The create went after it (1161) and carries the negotiated
+        // context at the writer's own spellings — the recording's
+        // `json_writer` rows for `(double)0.3f` and `(double)0.55f`, the
+        // widths the answer's numbers narrow to through `osd_real`.
+        let create = launch
+            .sends_of(launch::LaunchMethod::Post)
+            .into_iter()
+            .next()
+            .expect("the create post");
+        let value: serde_json::Value = serde_json::from_slice(&create.body).unwrap();
+        assert_eq!(
+            value["context"]["InboundVersion"].to_string(),
+            writer_text("0.30000001192092896")
+        );
+        assert_eq!(
+            value["context"]["OutboundVersion"].to_string(),
+            writer_text("0.550000011920929")
+        );
+        assert_eq!(value["context"]["WearablesCount"].as_i64(), Some(16));
+        // 837–843: below 0.8 the pack synthesizes the texture entry's
+        // `textures` form — one face UUID per slot, 29 of them — where 0.8
+        // answers `te8` (832–836), and the `wrbls8` tail (811–819) is the
+        // 0.8 form alone.
+        let appearance = value["packed_appearance"]
+            .as_object()
+            .expect("the packed appearance");
+        assert!(appearance.get("te8").is_none(), "0.55 picks no te8");
+        assert!(appearance.get("wrbls8").is_none(), "no 0.8 tail");
+        let textures = appearance["textures"].as_array().expect("the textures");
+        assert_eq!(textures.len(), 29, "one face UUID per slot");
+        let first = textures[0].as_str().expect("the face id");
+        assert!(
+            textures.iter().all(|id| id.as_str() == Some(first)),
+            "every slot carries the synthesized default entry"
+        );
     }
 
     /// The transport failures, as the pin's error map answers them: the
