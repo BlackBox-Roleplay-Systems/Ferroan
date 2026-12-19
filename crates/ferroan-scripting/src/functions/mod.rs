@@ -148,6 +148,10 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+/// The .NET `int.TryParse` integer grammar, re-exported for the state
+/// document reader's `<Permissions>` mask (P4.13d, Q250), which parses it
+/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064).
+pub(crate) use net::try_parse_integer;
 pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
@@ -238,6 +242,17 @@ pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
     ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
+
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
 };
 use std::collections::HashSet;
 
