@@ -395,6 +395,17 @@ impl Scene {
     /// own name — `ScenePresence.Name`, "firstname lastname"
     /// (`ScenePresence.cs` 1200-1202) — or `nullKey`.
     ///
+    /// The table's numbers are the engine's own and not the SL wiki's:
+    /// `LINK_ROOT` 1, `LINK_SET` -1, `LINK_ALL_OTHERS` -2, `LINK_ALL_CHILDREN`
+    /// -3 and `LINK_THIS` **-4** (`SlConst.cs` 134-138, the compiler's table at
+    /// `DefaultConstants.cs` 291-295 — which is what an LSL script's `LINK_THIS`
+    /// resolves to — and `LSLSystemAPI.cs` 6931-6933's own comment, "(-1 is
+    /// LINK_SET, not LINK_THIS.)"). `0` and `LINK_THIS` are therefore different
+    /// numbers here, and the `link == 0` leg is live rather than shadowed by the
+    /// `LINK_THIS` test above it: the recording holds both, `linkname_this`
+    /// answering the root's name against `linkname_0`'s zero key's text in the
+    /// linkset section and `IdentityChild` against `IdentityRoot` in the child's.
+    ///
     /// The pin's table is `Tests/InWorldz.Phlox.Tests/LinksetNameNumberBreakTests.cs`
     /// 90-130, which asserts all of it, and `SeatedAvatarLinkTests.cs`
     /// 135-136 and 313-327 for the sitter legs.
