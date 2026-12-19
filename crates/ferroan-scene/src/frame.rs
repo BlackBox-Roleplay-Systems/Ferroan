@@ -8254,6 +8254,19 @@ fn answer(
             scene.schedule_rez_follow_ups(true);
             let _ = reply.send(());
         }
+        #[cfg(test)]
+        Request::ScriptBrushProbe {
+            owner,
+            pushes,
+            reply,
+        } => {
+            // The cap's own boundary (Q458): `pushes` brushes through the
+            // handler's own cap path, and the answer is the queue's shape
+            // after — how many wait and how many the cap refused. The
+            // loop's drain below applies what waited, so the test reads
+            // the map the queued brushes painted next.
+            let _ = reply.send(scene.probe_script_brushes(owner, pushes));
+        }
         Request::ScriptChatSink { sink, reply } => {
             scene.chat_sink = sink;
             let _ = reply.send(());
@@ -8314,19 +8327,6 @@ fn answer(
             // answers that read the way the worker-less requests above do.
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
-        }
-        #[cfg(test)]
-        Request::ScriptBrushProbe {
-            owner,
-            pushes,
-            reply,
-        } => {
-            // The cap's own boundary (Q458): `pushes` brushes through the
-            // handler's own cap path, and the answer is the queue's shape
-            // after — how many wait and how many the cap refused. The
-            // loop's drain below applies what waited, so the test reads
-            // the map the queued brushes painted next.
-            let _ = reply.send(scene.probe_script_brushes(owner, pushes));
         }
         #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
