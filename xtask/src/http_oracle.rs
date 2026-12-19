@@ -33,6 +33,16 @@ pub fn auth_verify() -> ExitCode {
     run("auth-verify", "auth-edges", None)
 }
 
+/// The estate handler's own answers from the pin's real
+/// `EstateSimpleRequestHandler` (Q663), over an empty scene list.
+pub fn estate_generate() -> ExitCode {
+    run("estate-generate", "estate-handler", None)
+}
+
+pub fn estate_verify() -> ExitCode {
+    run("estate-verify", "estate-handler", None)
+}
+
 fn run(action: &str, suite: &str, fixture_dir: Option<PathBuf>) -> ExitCode {
     let root = crate::repo_root();
     let reference = match reference_root().and_then(crate::oracle_reference::prepare) {

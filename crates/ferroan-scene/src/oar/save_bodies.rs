@@ -77,6 +77,7 @@ use uuid::Uuid;
 use crate::Heightmap;
 use crate::objects::{ObjectGroup, ObjectPart};
 use crate::prim_flags::TEMPORARY_ON_REZ;
+use crate::raw32;
 use crate::xml::{part_creator, to_xml2_in_region};
 
 use super::save::SaveObject;
@@ -85,7 +86,10 @@ use super::save::SaveObject;
 /// `TerrainModule.SaveToStream` (562–578) selects for a `.r32` member name:
 /// one little-endian float per cell, Y outer and X inner — the order
 /// [`Heightmap`] stores — each the cell's own bits, as `(float)map[x, y]`
-/// writes them.
+/// writes them. The encoder is [`raw32::save_raw32`], the one the save
+/// dispatch calls; the pin's single `RAW32.SaveStream` serves both that
+/// dispatch and this member, so this is that function under the archive's
+/// name and not a second copy of the three lines.
 ///
 /// TB198, D180: the pin's gate is `SupportedHeight > MaxHeight` (566–571) and
 /// `MaxHeight` is `(int)max + 1` (TerrainChannel.cs 174–186), so a region
@@ -96,11 +100,7 @@ use super::save::SaveObject;
 /// reads back, which is the deviation D180 records. Every other region takes
 /// the same bytes the pin writes, the gate passing for it.
 pub fn terrain_body(map: &Heightmap) -> Vec<u8> {
-    let mut body = Vec::with_capacity(map.cells().len() * 4);
-    for value in map.cells() {
-        body.extend_from_slice(&value.to_le_bytes());
-    }
-    body
+    raw32::save_raw32(map)
 }
 
 /// `IPermissionsModule.PermissionClass` (IPermissionsModule.cs 32–41): which

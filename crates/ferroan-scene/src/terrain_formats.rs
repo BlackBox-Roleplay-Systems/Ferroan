@@ -1,0 +1,1432 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//     (LoadFromStream 440-448 and 450-478, SaveToStream 562-580, the loader
+//      table 735-745 inside InstallDefaultEffects 706-750, AddRegion 236-274
+//      and the LoadPlugins self-scan 627-682)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/GenericSystemDrawing.cs
+//     (the `.gsd` row's loader: FileExtension 44-47, SupportedHeight 49-52,
+//      SaveStream 156-165, ToString 247-250, SupportsTileSave 253-256)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The terrain loader table and its two dispatch methods (Q733, P5.18i).
+//!
+//! `TerrainModule.InstallDefaultEffects` (735-745) registers eleven extension
+//! keys over eight loader instances — `.f32`, `.jpeg` and `.tiff` are aliases
+//! that hold the same instance as `.r32`, `.jpg` and `.tif` — and `AddRegion`
+//! (236-274) ends with `LoadPlugins()` (274). Its parameterless overload
+//! (627-650) scans `Assembly.GetCallingAssembly()` — this module's own
+//! assembly, `AddRegion` being its caller — and re-registers a fresh instance
+//! of every **public** `ITerrainLoader` type under the *interface*
+//! `FileExtension` (658 skips abstract and non-public types; BMP, PNG, GIF,
+//! TIFF and Terragen are `internal`). The table the three dispatch loops walk
+//! therefore holds **twelve** keys — 735-745's eleven plus `.gsd`: `.r32`,
+//! `.raw` and `.jpg` carry the self-scan's fresh instances while `.f32` and
+//! `.jpeg` keep the registration's, and `GenericSystemDrawing` itself
+//! registers under its own `.gsd` (44-47). The fixture measures the split —
+//! `.f32`/`.r32` and `.jpeg`/`.jpg` are different instances, `.tiff`/`.tif`
+//! still one — and the loaders being stateless, a fresh instance behaves as
+//! its class does. The port's table holds the recorded order and the recorded
+//! per-row facts; the shared [`Loader`] variants carry the behaviour the
+//! instances share.
+//!
+//! The two methods the row cites walk that table:
+//!
+//! * [`load_from_stream`] is `LoadFromStream` (440-443), the thin overload
+//!   every production caller uses (`EstateManagementModule.cs` 1751,
+//!   `RemoteAdminPlugin.cs` 2687, `ArchiveReadRequest.cs` 1284); it delegates
+//!   to the five-argument form (450-478) with zero displacement and rotation,
+//!   which [`load_from_stream_displaced`] ports in full: the first row whose
+//!   key the filename ends with decodes the body and [`crate::merge::merge`]
+//!   installs it. A loader's `NotImplementedException` becomes the wrap at
+//!   465-468, [`TerrainError::ParserUnsupported`], with the loader's
+//!   `ToString()` name; the default table's only such loader is `JPEG`, whose
+//!   loader-level refusal [`TerrainError::JpegLoadUnsupported`] the dispatch
+//!   maps. A name no key matches logs 476 and throws the `TerrainException`
+//!   at 477, [`TerrainError::NoLoader`] here, with the channel untouched.
+//!   Every other loader error propagates as the pin's own catch lets it.
+//! * [`save_to_stream`] is `SaveToStream` (562-580): the first row whose key
+//!   matches **and** whose `SupportedHeight` is above the channel's
+//!   [`Heightmap::max_height`] (568, strict — a channel of exactly 256 m
+//!   writes nothing through a 256 loader) writes the bytes; a table that
+//!   selects no loader writes nothing and throws nothing, which is `None`.
+//!   The pin's `catch (NotImplementedException)` at 575-579 has no observable
+//!   case in the default table: the two savers the pin's Skia cannot run
+//!   throw `NullReferenceException` instead, which that catch does not cover
+//!   and which reaches the caller (the fixture records both through the
+//!   module, TB391 and TB393), and Ferroan's own savers write bodies for them
+//!   (D263, D267). The gate's other recorded edge is the cast: `MaxHeight()`
+//!   over a 3e9 channel saturates to `int.MaxValue` and the `+ 1` wraps to
+//!   `int.MinValue`, so every gate opens again — the fixture holds the value.
+//!
+//! The `.gsd` row's loader is `GenericSystemDrawing` itself: its `LoadStream`
+//! is the image family's decode (SKBitmap → brightness × 128) and its
+//! `SaveStream` (156-165) encodes the grayscale bitmap as PNG at quality 100,
+//! which no descendant overrides — so all five image rows write the pin's one
+//! body, which the fixture's identical save shas measure. `JPEG` re-declares
+//! `ITerrainLoader` (JPEG.cs 33) and `new`s `FileExtension` to `.jpg` (37-40);
+//! the recording's interface-typed read answers `.jpg` for both JPEG rows and
+//! `.gsd` for the four internal descendants. `SupportsTileSave` is true for
+//! JPEG and PNG alone (JPEG.cs 182-185, PNG.cs 80-83); the tile lists these
+//! flags feed are not this row's.
+//!
+//! The match is the pin's `String.EndsWith`, which is culture-sensitive; the
+//! suffix is matched ordinally and a name that matches only through an ICU
+//! ignorable code point is refused, as [`crate::raw32::is_raw32_name`] records
+//! for `.r32` (TB214, D153). At most one key can end a given filename — no
+//! key is a suffix of another, `.gsd` included — so the walk's order decides
+//! nothing about which loader runs; the recorded order is still the table's,
+//! and the port holds it.
+//!
+//! What the port does **not** carry: `UpdateBakedMap` (462, 752-759) and the
+//! `lock(m_scene)` around the merge are the frame's — the baked copy is
+//! `Heightmap::baked_copy`'s and the store row write is Q739's
+//! `apply_bake_terrain`, and the `&mut` channel is the lock's type-system
+//! half. The log lines (467, 472, 476, 577) are the frame's diagnostics. The
+//! file-level siblings — `LoadFromFile` (355), `SaveToFile` (406), the tile
+//! forms (769, 810, 867) and the bounding overload (480-501, whose merge
+//! [`crate::merge::merge_with_bounding`] already carries) — belong to Q734
+//! and the OAR rows, not this one. No bound is new: the sizes come from the
+//! loaders, each of which keeps its own limit row, and the table is static.
+//!
+//! The evidence channel is [fixtures/terrain-formats](../../../fixtures/terrain-formats/README.md),
+//! recorded at Pin10 by [tools/terrain-formats-oracle](../../../tools/terrain-formats-oracle/README.md).
+
+use crate::error::TerrainError;
+use crate::height::Heightmap;
+use crate::{llraw, merge, raw32, terrain_image, terrain_terragen};
+
+/// One of the loader classes the table's twelve rows map to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loader {
+    /// `RAW32` (`.r32`, `.f32`), supported height 4096.
+    Raw32,
+    /// `Terragen` (`.ter`), supported height 4096.
+    Terragen,
+    /// `LLRAW` (`.raw`), supported height 4096.
+    Llraw,
+    /// `JPEG` (`.jpg`, `.jpeg`), supported height 256; the pin refuses its load
+    /// and its save is dead without the palette file (TB391).
+    Jpeg,
+    /// `BMP` (`.bmp`), supported height 256.
+    Bmp,
+    /// `PNG` (`.png`), supported height 256.
+    Png,
+    /// `GIF` (`.gif`), supported height 256.
+    Gif,
+    /// `TIFF` (`.tif`, `.tiff`), supported height 256.
+    Tiff,
+    /// `GenericSystemDrawing` itself — the `.gsd` row's loader, public and the
+    /// one key the self-scan adds rather than replaces
+    /// (GenericSystemDrawing.cs 40).
+    /// Its `LoadStream` is the image family's decode and its `SaveStream`
+    /// (156-165) encodes the grayscale bitmap as PNG at quality 100, which no
+    /// descendant overrides; `ToString()` answers `"SYS.DRAWING"` (247-250).
+    SysDrawing,
+}
+
+/// One row of the table `AddRegion` leaves (the registration 735-745 plus the
+/// self-scan 627-682): the dictionary key, the loader class it maps to, and
+/// the identity facts the pin publishes through `ITerrainLoader` and the
+/// recording reads back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoaderRow {
+    /// The dictionary key, matched with `EndsWith`.
+    pub key: &'static str,
+    /// The loader the key maps to — the dispatch target. The three alias
+    /// rows' instance facts the fixture measures (`.f32` and `.jpeg` keep the
+    /// registration's instances while `.r32` and `.jpg` hold the self-scan's
+    /// fresh ones, and `.tiff` still shares `.tif`'s); the loaders are
+    /// stateless, so the shared [`Loader`] variant carries the behaviour each
+    /// pair shares.
+    pub loader: Loader,
+    /// The loader's runtime type name (`GetType().Name`).
+    pub loader_type: &'static str,
+    /// The loader's `ToString()` — the name the pin's `TerrainException` at
+    /// 468 interpolates. `LLRAW` overrides it to `"LL/SL RAW"` (LLRAW.cs
+    /// 272-275) and `GenericSystemDrawing` to `"SYS.DRAWING"`
+    /// (GenericSystemDrawing.cs 247-250), which the `.gsd` row carries; every
+    /// other loader's `ToString` is its own name.
+    pub loader_name: &'static str,
+    /// The loader's `FileExtension` property — **not** the dispatch key.
+    /// `RAW32` publishes `.r32` (RAW32.cs 38-41), `Terragen` `.ter`
+    /// (Terragen.cs 306-309), `LLRAW` `.raw` (LLRAW.cs 252-255) and
+    /// `GenericSystemDrawing` `.gsd` (44-47), which its four `internal`
+    /// descendants inherit; `JPEG` re-declares `ITerrainLoader` (JPEG.cs 33)
+    /// and `new`s the property to `.jpg` (37-40), and the recording's
+    /// interface-typed read answers `.jpg` for both JPEG rows and `.gsd` for
+    /// the four internal descendants.
+    pub file_extension: &'static str,
+    /// The loader's `SupportedHeight`: 4096 for `RAW32` (RAW32.cs 43-46),
+    /// `Terragen` (Terragen.cs 44-47) and `LLRAW` (LLRAW.cs 256-259); 256 for
+    /// the five `GenericSystemDrawing` rows, which inherit the base's 256
+    /// (49-52) — `BMP`, `PNG` and `GIF` override it with the same 256
+    /// (BMP.cs 41-44, PNG.cs 39-42, GIF.cs 40-43) and `JPEG` and `TIFF` do
+    /// not override it at all. The save gate at 568 compares it against the
+    /// channel's `MaxHeight()`, strictly.
+    pub supported_height: i32,
+    /// `SupportsTileSave()` — `true` for `JPEG` (JPEG.cs 182-185) and `PNG`
+    /// (PNG.cs 80-83), false for the rest: the base virtual answers false
+    /// (GenericSystemDrawing.cs 253-256), and the tile lists these flags feed
+    /// are not this row's.
+    pub tile_save: bool,
+    /// `SupportsExtendedTileSave()` — false for every registered row (the
+    /// base's 258-261 and PNG's 85-88).
+    pub extended_tile_save: bool,
+}
+
+/// The pin's loader table as `AddRegion` leaves it, in the dictionary's
+/// iteration order — the order the recording reads back and the three dispatch
+/// loops walk. The twelve rows are 735-745's eleven in registration order
+/// with the self-scan's `.gsd` row last, the position its key took; `.f32`,
+/// `.jpeg` and `.tiff` repeat their loader class on purpose, and the port's
+/// table repeats the variant.
+pub const LOADER_TABLE: &[LoaderRow] = &[
+    LoaderRow {
+        key: ".r32",
+        loader: Loader::Raw32,
+        loader_type: "RAW32",
+        loader_name: "RAW32",
+        file_extension: ".r32",
+        supported_height: 4096,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".f32",
+        loader: Loader::Raw32,
+        loader_type: "RAW32",
+        loader_name: "RAW32",
+        file_extension: ".r32",
+        supported_height: 4096,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".ter",
+        loader: Loader::Terragen,
+        loader_type: "Terragen",
+        loader_name: "Terragen",
+        file_extension: ".ter",
+        supported_height: 4096,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".raw",
+        loader: Loader::Llraw,
+        loader_type: "LLRAW",
+        loader_name: "LL/SL RAW",
+        file_extension: ".raw",
+        supported_height: 4096,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".jpg",
+        loader: Loader::Jpeg,
+        loader_type: "JPEG",
+        loader_name: "JPEG",
+        file_extension: ".jpg",
+        supported_height: 256,
+        tile_save: true,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".jpeg",
+        loader: Loader::Jpeg,
+        loader_type: "JPEG",
+        loader_name: "JPEG",
+        file_extension: ".jpg",
+        supported_height: 256,
+        tile_save: true,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".bmp",
+        loader: Loader::Bmp,
+        loader_type: "BMP",
+        loader_name: "BMP",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".png",
+        loader: Loader::Png,
+        loader_type: "PNG",
+        loader_name: "PNG",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: true,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".gif",
+        loader: Loader::Gif,
+        loader_type: "GIF",
+        loader_name: "GIF",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".tif",
+        loader: Loader::Tiff,
+        loader_type: "TIFF",
+        loader_name: "TIFF",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".tiff",
+        loader: Loader::Tiff,
+        loader_type: "TIFF",
+        loader_name: "TIFF",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+    LoaderRow {
+        key: ".gsd",
+        loader: Loader::SysDrawing,
+        loader_type: "GenericSystemDrawing",
+        loader_name: "SYS.DRAWING",
+        file_extension: ".gsd",
+        supported_height: 256,
+        tile_save: false,
+        extended_tile_save: false,
+    },
+];
+
+/// `TerrainModule.LoadFromStream` (440-448), the thin overload: it delegates
+/// to the five-argument form at 450-478 with `Vector3.Zero`, `0f` and
+/// `Vector2.Zero`, so the loaded channel is merged cell for cell into
+/// `channel` — the write is `TerrainData`'s setter, an equal cell is skipped
+/// and a changed one taints its 16 m patch.
+///
+/// `bytes` is the stream the pin reads; each loader keeps its own bounds and
+/// its own refusal ([`crate::raw32::load_raw32`],
+/// [`crate::terrain_terragen::load_terrain_terragen`],
+/// [`crate::llraw::load_llraw`], [`terrain_image::load_terrain_image`], and
+/// the JPEG loader's refusal, which the dispatch wraps). A filename no key
+/// matches is [`TerrainError::NoLoader`], the `TerrainException` at 477, and
+/// the channel is untouched.
+pub fn load_from_stream(
+    filename: &str,
+    bytes: &[u8],
+    channel: &mut Heightmap,
+) -> Result<(), TerrainError> {
+    load_from_stream_displaced(filename, bytes, channel, [0.0; 3], 0.0, [0.0; 2])
+}
+
+/// `TerrainModule.LoadFromStream` (450-478) in full: the first row whose key
+/// `filename` ends with decodes the body and [`crate::merge::merge`] installs
+/// it at the given displacement, radian rotation and rotation displacement.
+/// The rotation branch's smoothing and its final write without the Z are the
+/// pin's (TerrainChannel.cs 244-290).
+///
+/// The pin holds `lock(m_scene)` across the load and the merge (457-470);
+/// the exclusive borrow of `channel` is the same guarantee here. The pin
+/// updates the baked map at 462 — that half belongs to the frame's wiring
+/// (Q739's `apply_bake_terrain` carries the mechanism), not to this function.
+pub fn load_from_stream_displaced(
+    filename: &str,
+    bytes: &[u8],
+    channel: &mut Heightmap,
+    displacement: [f32; 3],
+    radian_rotation: f32,
+    rotation_displacement: [f32; 2],
+) -> Result<(), TerrainError> {
+    for row in LOADER_TABLE {
+        if !filename.ends_with(row.key) {
+            continue;
+        }
+        let loaded = match row.loader {
+            Loader::Raw32 => raw32::load_raw32(bytes),
+            Loader::Terragen => terrain_terragen::load_terrain_terragen(bytes),
+            Loader::Llraw => llraw::load_llraw(bytes),
+            Loader::Jpeg => terrain_image::load_terrain_jpeg(bytes).map_err(|error| {
+                // `JPEG.LoadStream` (52-55) throws
+                // `NotImplementedException` as its first statement; 465-468
+                // wraps it, interpolating the loader's `ToString()`.
+                match error {
+                    TerrainError::JpegLoadUnsupported => {
+                        TerrainError::ParserUnsupported(row.loader_name.to_owned())
+                    }
+                    other => other,
+                }
+            }),
+            Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
+                terrain_image::load_terrain_image(bytes)
+            }
+        };
+        let loaded = loaded?;
+        merge::merge(
+            channel,
+            &loaded,
+            displacement,
+            radian_rotation,
+            rotation_displacement,
+        );
+        return Ok(());
+    }
+    // 476-477: log, then the TerrainException the pin throws.
+    Err(TerrainError::NoLoader)
+}
+
+/// `TerrainModule.SaveToStream` (562-580): the first row whose key `filename`
+/// ends with **and** whose `SupportedHeight` is above the channel's
+/// [`Heightmap::max_height`] writes the bytes — the gate at 568, strict: a
+/// channel whose maximum cell is 255 m has `MaxHeight()` 256 and writes
+/// nothing through a 256 loader, and a channel whose maximum cell is 4095 m
+/// has `MaxHeight()` 4096 and writes nothing through a 4096 loader, while a
+/// maximum past the cast's range saturates — 3e9 m answers `int.MaxValue`,
+/// plus one wraps to `int.MinValue`, the recorded `3e9` scene — and every
+/// gate opens again. A table that selects no loader — an unknown extension,
+/// or the gate closed — writes nothing and throws nothing, which is `Ok(None)`;
+/// that is the pin's silent fall-through, the loop at 566-573 selecting
+/// nothing and the method returning at 580, and the `Terrain error` a
+/// download caller reports for it is Q737's.
+///
+/// The savers are the rows' own ports: [`raw32::save_raw32`] (the OAR writer's
+/// `terrain_body` calls it),
+/// [`terrain_terragen::save_terrain_terragen`], [`llraw::save_llraw`] and the
+/// image family — `save_terrain_image` is the body of the TIFF, PNG, GIF and
+/// `.gsd` saves (the pin's `GenericSystemDrawing.SaveStream` 156-165 encodes
+/// the grayscale bitmap as PNG and no descendant overrides it, and SkiaSharp
+/// carries no TIFF or GIF encoder, Q729/Q730), `save_terrain_bmp` writes the
+/// BMP the pin's encoder cannot (TB393, D267) and
+/// [`terrain_image::save_terrain_jpeg`] writes the JPEG the pin's palette file
+/// kills (TB391, D263): for those two the pin throws `NullReferenceException`
+/// through this method and the port writes the body its own row recorded
+/// instead.
+pub fn save_to_stream(filename: &str, map: &Heightmap) -> Result<Option<Vec<u8>>, TerrainError> {
+    let maximum = map.max_height();
+    for row in LOADER_TABLE {
+        if filename.ends_with(row.key) && row.supported_height > maximum {
+            let bytes = match row.loader {
+                Loader::Raw32 => raw32::save_raw32(map),
+                Loader::Terragen => terrain_terragen::save_terrain_terragen(map)?,
+                Loader::Llraw => llraw::save_llraw(map),
+                Loader::Jpeg => terrain_image::save_terrain_jpeg(map)?,
+                Loader::Bmp => terrain_image::save_terrain_bmp(map)?,
+                Loader::Png => terrain_image::save_terrain_png(map)?,
+                Loader::Gif => terrain_image::save_terrain_gif(map)?,
+                Loader::Tiff | Loader::SysDrawing => terrain_image::save_terrain_image(map)?,
+            };
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::height::{double_to_i32, float_to_i32};
+
+    // -----------------------------------------------------------------------
+    // The recording. `fixtures/terrain-formats/cases.txt` is what the pin's
+    // module answered at Pin10 `7dbaf74dd6`, written by
+    // `cargo xtask terrain-formats generate`; `bmp-body.bmp` is the committed
+    // hand-built input and `body.r32`, `body.ter`, `body.raw` and `body.png`
+    // are the pin's own savers' bytes over the ladder map, committed whole.
+    // Every assertion below compares Ferroan with that recording; none
+    // compares Ferroan with Ferroan, except where the pin's own bytes cannot
+    // exist — the image savers' encoders are not Skia's (D263) — and there
+    // the assertion is the recorded verdict plus the routing to the row's own
+    // saver, which is what the table decides.
+    // -----------------------------------------------------------------------
+
+    const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/terrain-formats")
+            .join(name)
+    }
+
+    fn cases() -> String {
+        std::fs::read_to_string(fixture("cases.txt"))
+            .unwrap_or_else(|error| panic!("cases.txt: {error}"))
+    }
+
+    fn input(name: &str) -> Vec<u8> {
+        std::fs::read(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The recording's whitespace-separated fields on the line that starts with
+    /// `prefix`. Panics when no line does, so a renamed or dropped measurement
+    /// fails the test instead of quietly skipping it.
+    fn recorded(cases: &str, prefix: &str) -> Vec<String> {
+        cases
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the recording has no line starting {prefix:?}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every line of the recording whose first field is `tag`, in order.
+    fn lines_tagged(cases: &str, tag: &str) -> Vec<Vec<String>> {
+        cases
+            .lines()
+            .map(|line| {
+                line.split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|fields| fields.first().map(String::as_str) == Some(tag))
+            .collect()
+    }
+
+    /// `Oracle.ChannelDigest`: SHA-256 over every cell's little-endian float
+    /// bits, y outer and x inner, which is the order [`Heightmap::cells`] keeps.
+    fn channel_digest(map: &Heightmap) -> String {
+        let mut bytes = Vec::with_capacity(map.cells().len() * 4);
+        for value in map.cells() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        sha256_hex(&bytes)
+    }
+
+    /// Compare a channel's cells with the `(x,y)=value` entries a recording
+    /// line wrote. The values are the oracle's `"R"` format — the shortest
+    /// spelling that round-trips the exact float — so parsing them back
+    /// reproduces the pin's bits and the comparison is on values; the digest
+    /// beside it carries the bits, including the sign of a zero. The sample
+    /// points are a fixed twelve and a small body's channel answers the
+    /// getter's 0 for the points past its edge, which `cell_height` models.
+    fn assert_recorded_cells(map: &Heightmap, entries: &[String]) {
+        assert!(!entries.is_empty(), "the recording named no cells");
+        for entry in entries {
+            let (point, value) = entry
+                .split_once('=')
+                .unwrap_or_else(|| panic!("cell {entry} has no '='"));
+            let (x, y) = point
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split_once(',')
+                .unwrap_or_else(|| panic!("point {point} has no ','"));
+            let x: i32 = x.parse().unwrap_or_else(|error| panic!("x {x}: {error}"));
+            let y: i32 = y.parse().unwrap_or_else(|error| panic!("y {y}: {error}"));
+            let expected: f32 = value
+                .parse()
+                .unwrap_or_else(|error| panic!("value {value}: {error}"));
+            assert_eq!(
+                map.cell_height(x, y),
+                expected,
+                "cell ({x},{y}) is not the {value} the pin answered"
+            );
+        }
+    }
+
+    /// The cells entry group of a recorded line: everything from the first
+    /// `(x,y)=value` entry on. The two families differ in where `cells` sits
+    /// — a trailing token on the `load … channel … cells …` lines and the
+    /// leading one on `module cells after … load …` — so the group is found
+    /// by the entries' own shape, not by the word.
+    fn cells_after(fields: &[String]) -> Vec<String> {
+        let at = fields
+            .iter()
+            .position(|field| field.starts_with('('))
+            .unwrap_or_else(|| panic!("the recording line has no cells"));
+        fields[at..].to_vec()
+    }
+
+    /// A channel tiling `values` at (x + 2y) mod values.Length — the tiling
+    /// `Oracle.Map` writes and the recording's `map` lines pin.
+    fn tiled(width: i32, height: i32, values: &[f32]) -> Heightmap {
+        let mut cells = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                cells.push(values[((x + 2 * y) as usize) % values.len()]);
+            }
+        }
+        Heightmap::from_cells(width, height, cells)
+    }
+
+    /// The values a `ladder-values` or `low-ladder-values` line records: the
+    /// colon-joined field, parsed back as floats.
+    fn recorded_values(cases: &str, prefix: &str) -> Vec<f32> {
+        let fields = recorded(cases, prefix);
+        fields[1]
+            .split(':')
+            .map(|value| {
+                value
+                    .parse()
+                    .unwrap_or_else(|error| panic!("value {value}: {error}"))
+            })
+            .collect()
+    }
+
+    /// The merge scene's channel: every cell at the recorded fill.
+    fn merge_scene(cases: &str) -> Heightmap {
+        let fill: f32 = recorded(cases, "merge scene fill ")[3]
+            .parse()
+            .unwrap_or_else(|error| panic!("fill: {error}"));
+        Heightmap::from_cells(256, 256, vec![fill; 256 * 256])
+    }
+
+    /// The merge scene, held to the digest the recording carries for it.
+    fn recorded_merge_scene(cases: &str) -> Heightmap {
+        let scene = merge_scene(cases);
+        assert_eq!(
+            recorded(cases, "merge scene channel before ")[4],
+            channel_digest(&scene),
+            "the Rust merge scene is not the pin's"
+        );
+        scene
+    }
+
+    /// The recorded merge-case parameters, in the order the line names them:
+    /// displacement, the radian rotation, the rotation displacement.
+    fn merge_case(cases: &str, tag: &str) -> ([f32; 3], f32, [f32; 2]) {
+        let fields = recorded(cases, &format!("merge case {tag} "));
+        let at = fields
+            .iter()
+            .position(|field| field == "disp")
+            .expect("the case line has no disp");
+        let number = |field: &str| -> f32 {
+            field
+                .parse()
+                .unwrap_or_else(|error| panic!("value {field}: {error}"))
+        };
+        (
+            [
+                number(&fields[at + 1]),
+                number(&fields[at + 2]),
+                number(&fields[at + 3]),
+            ],
+            number(&fields[at + 5]),
+            [number(&fields[at + 7]), number(&fields[at + 8])],
+        )
+    }
+
+    /// The tail of a recorded `module load`, `module save` or `load jpg` line
+    /// after its `prefix`: the verdict, exception text and all.
+    fn verdict_after(cases: &str, prefix: &str) -> String {
+        let line = cases
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the recording has no line starting {prefix:?}"));
+        line[prefix.len()..].trim().to_owned()
+    }
+
+    /// The sha of a recorded `wrote` verdict.
+    fn recorded_wrote_sha(cases: &str, prefix: &str) -> String {
+        let tail = verdict_after(cases, prefix);
+        let rest = tail
+            .strip_prefix("wrote ")
+            .unwrap_or_else(|| panic!("{prefix} did not write: {tail}"));
+        rest.split_whitespace()
+            .next_back()
+            .expect("a sha")
+            .to_owned()
+    }
+
+    /// A zeroed scene channel, the shape the load sweep's scenes start from.
+    fn zero_scene() -> Heightmap {
+        Heightmap::from_cells(256, 256, vec![0.0; 256 * 256])
+    }
+
+    /// A flat scene channel at `value`.
+    fn flat_scene(value: f32) -> Heightmap {
+        Heightmap::from_cells(256, 256, vec![value; 256 * 256])
+    }
+
+    /// The saver the row dispatches to, for the routing assertions: the
+    /// recorded verdict says which loader ran at the pin, and the dispatch's
+    /// bytes must be the row's own class's saver's bytes.
+    fn direct_save(ext: &str, map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+        let row = LOADER_TABLE
+            .iter()
+            .find(|row| row.key == ext)
+            .unwrap_or_else(|| panic!("the table has no {ext} row"));
+        match row.loader {
+            Loader::Raw32 => Ok(raw32::save_raw32(map)),
+            Loader::Terragen => terrain_terragen::save_terrain_terragen(map),
+            Loader::Llraw => Ok(llraw::save_llraw(map)),
+            Loader::Jpeg => terrain_image::save_terrain_jpeg(map),
+            Loader::Bmp => terrain_image::save_terrain_bmp(map),
+            Loader::Png => terrain_image::save_terrain_png(map),
+            Loader::Gif => terrain_image::save_terrain_gif(map),
+            Loader::Tiff | Loader::SysDrawing => terrain_image::save_terrain_image(map),
+        }
+    }
+
+    /// The extensions whose save bytes the pin's own savers and Ferroan's
+    /// produce identically — the formats with no encoder in the picture: the
+    /// float dump, the Terragen chunk walk and the LLRAW lookup-table write.
+    const BYTE_COMPARABLE: [&str; 4] = [".r32", ".f32", ".ter", ".raw"];
+
+    /// The five rows whose saves the pin wrote as one body: the shared
+    /// `GenericSystemDrawing.SaveStream` encodes PNG and no descendant
+    /// overrides it. Their bytes are not comparable (D263); the assertion is
+    /// the routing plus the recorded identity.
+    const IMAGE_GROUP: [&str; 5] = [".png", ".gif", ".tif", ".tiff", ".gsd"];
+
+    // -----------------------------------------------------------------------
+    // The recording itself.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_recording_is_at_the_pin() {
+        let cases = cases();
+        let fields = recorded(&cases, "pin ");
+        assert_eq!(fields[1], PIN, "the recording was not generated at Pin10");
+    }
+
+    /// The inputs' integrity: every body file on disk is the bytes the
+    /// recording names, the committed BMP is the layout its README writes out,
+    /// and the two ladder maps reconstruct to the digests the recording holds.
+    /// A body swapped after the commit, or a recording regenerated at another
+    /// pin, reddens here and not only in the oracle's verify.
+    #[test]
+    fn the_bodies_are_the_bytes_the_recording_names() {
+        let cases = cases();
+        for (tag, file) in [
+            ("r32", "body.r32"),
+            ("ter", "body.ter"),
+            ("raw", "body.raw"),
+            ("png", "body.png"),
+            ("bmp", "bmp-body.bmp"),
+        ] {
+            let fields = recorded(&cases, &format!("body {tag} "));
+            let body = input(file);
+            assert_eq!(
+                fields[2].parse::<usize>().expect("a length"),
+                body.len(),
+                "{file} is not the length the pin's run recorded"
+            );
+            assert_eq!(
+                fields[3],
+                sha256_hex(&body),
+                "{file} is not the bytes the pin's run recorded"
+            );
+        }
+        // The BMP is the layout `fixtures/terrain-formats/README.md` writes
+        // out: a 16x16 24-bit BI_RGB file, rows bottom-up, the pixel at image
+        // row fy and column x gray (x + 15*fy) mod 256 in BGR order — a
+        // bijection over the 256 pixels, asymmetric in x and in fy.
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"BM");
+        expected.extend_from_slice(&(54 + 16 * 48u32).to_le_bytes());
+        expected.extend_from_slice(&0u16.to_le_bytes());
+        expected.extend_from_slice(&0u16.to_le_bytes());
+        expected.extend_from_slice(&54u32.to_le_bytes());
+        expected.extend_from_slice(&40u32.to_le_bytes());
+        expected.extend_from_slice(&16i32.to_le_bytes());
+        expected.extend_from_slice(&16i32.to_le_bytes());
+        expected.extend_from_slice(&1u16.to_le_bytes());
+        expected.extend_from_slice(&24u16.to_le_bytes());
+        expected.extend_from_slice(&0u32.to_le_bytes());
+        expected.extend_from_slice(&(16 * 48u32).to_le_bytes());
+        expected.extend_from_slice(&2835i32.to_le_bytes());
+        expected.extend_from_slice(&2835i32.to_le_bytes());
+        expected.extend_from_slice(&0u32.to_le_bytes());
+        expected.extend_from_slice(&0u32.to_le_bytes());
+        for fy in (0..16).rev() {
+            for x in 0..16 {
+                let gray = (x + 15 * fy) % 256;
+                expected.extend_from_slice(&[gray as u8; 3]);
+            }
+        }
+        assert_eq!(
+            input("bmp-body.bmp"),
+            expected,
+            "the committed BMP is not the layout the README writes out"
+        );
+        // The two ladder maps, rebuilt from the recorded values.
+        let ladder = recorded_values(&cases, "ladder-values ");
+        assert_eq!(ladder.len(), 20, "the ladder lost a value");
+        let map = tiled(256, 256, &ladder);
+        let fields = recorded(&cases, "map ladder ");
+        assert_eq!(fields[2], map.width().to_string());
+        assert_eq!(fields[3], map.height().to_string());
+        assert_eq!(
+            fields[4],
+            channel_digest(&map),
+            "the Rust ladder map is not the pin's"
+        );
+        let low = recorded_values(&cases, "low-ladder-values ");
+        assert_eq!(low.len(), 20, "the low ladder lost a value");
+        let low_map = tiled(256, 256, &low);
+        assert_eq!(
+            recorded(&cases, "map low ")[4],
+            channel_digest(&low_map),
+            "the Rust low map is not the pin's"
+        );
+    }
+
+    /// The table: twelve rows in the pin's iteration order, each with the
+    /// loader class, type, `FileExtension`, `SupportedHeight`, both tile-save
+    /// flags and `ToString()` the recording reads back, and the three alias
+    /// pairs' measured instance facts.
+    #[test]
+    fn the_table_is_the_pins_registration() {
+        let cases = cases();
+        let rows_line = recorded(&cases, "table rows ");
+        let rows: usize = rows_line[2].parse().expect("a row count");
+        assert_eq!(rows, LOADER_TABLE.len(), "the table lost or gained a row");
+        assert_eq!(rows, 12, "the pin's table holds twelve keys");
+        // The key lines are the twelve after the `rows` line; the three alias
+        // lines follow them.
+        let mut keys = Vec::new();
+        for fields in lines_tagged(&cases, "table") {
+            if fields.len() > 2 && fields[1].starts_with('.') && fields[2] == "type" {
+                keys.push(fields);
+            }
+        }
+        assert_eq!(keys.len(), rows, "the recording holds a row per key");
+        for (row, fields) in LOADER_TABLE.iter().zip(&keys) {
+            assert_eq!(fields[1], row.key, "the table's order moved");
+            assert_eq!(fields[3], row.loader_type, "row {}'s type", row.key);
+            assert_eq!(fields[5], row.file_extension, "row {}'s extension", row.key);
+            assert_eq!(
+                fields[7].parse::<i32>().expect("a height"),
+                row.supported_height,
+                "row {}'s supported height",
+                row.key
+            );
+            assert_eq!(fields[8], "tile-save");
+            assert_eq!(fields[9], if row.tile_save { "true" } else { "false" });
+            assert_eq!(fields[10], "extended-tile-save");
+            assert_eq!(
+                fields[11],
+                if row.extended_tile_save {
+                    "true"
+                } else {
+                    "false"
+                }
+            );
+            assert_eq!(fields[12], "tostring");
+            assert_eq!(
+                fields[13..].join(" "),
+                row.loader_name,
+                "row {}'s ToString",
+                row.key
+            );
+            // The type name decides the dispatch variant: the self-scan's
+            // fresh instances and the registration's are one class, and the
+            // class is the variant.
+            let expected = match row.loader_type {
+                "RAW32" => Loader::Raw32,
+                "Terragen" => Loader::Terragen,
+                "LLRAW" => Loader::Llraw,
+                "JPEG" => Loader::Jpeg,
+                "BMP" => Loader::Bmp,
+                "PNG" => Loader::Png,
+                "GIF" => Loader::Gif,
+                "TIFF" => Loader::Tiff,
+                "GenericSystemDrawing" => Loader::SysDrawing,
+                other => panic!("the recording names an unknown loader {other}"),
+            };
+            assert_eq!(row.loader, expected, "row {}'s loader", row.key);
+        }
+        // The three alias pairs, measured: `.f32` and `.jpeg` kept the
+        // registration's instances while the self-scan replaced `.r32` and
+        // `.jpg`, and `.tiff` still shares `.tif`'s — the internal classes
+        // were never re-registered. The loaders are stateless, so the ported
+        // rows of each pair carry one behaviour between them.
+        for (alias, original, same) in [
+            (".f32", ".r32", "false"),
+            (".jpeg", ".jpg", "false"),
+            (".tiff", ".tif", "true"),
+        ] {
+            let fields = recorded(
+                &cases,
+                &format!("table alias {alias} same-instance {original} "),
+            );
+            assert_eq!(fields[5], same, "the pin's {alias} instance fact");
+            let held = LOADER_TABLE
+                .iter()
+                .find(|row| row.key == alias)
+                .unwrap_or_else(|| panic!("the table has no {alias}"));
+            let first = LOADER_TABLE
+                .iter()
+                .find(|row| row.key == original)
+                .unwrap_or_else(|| panic!("the table has no {original}"));
+            assert_eq!(
+                held.loader, first.loader,
+                "{alias} behaves as another loader"
+            );
+            assert_eq!(
+                held.loader_type, first.loader_type,
+                "{alias} is another class"
+            );
+            assert_eq!(
+                held.supported_height, first.supported_height,
+                "{alias} gates at another height"
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The load dispatch.
+    // -----------------------------------------------------------------------
+
+    /// A name no key matches fails the load with the pin's `TerrainException`
+    /// text — an unknown extension, the same extension in upper case (the
+    /// match is case-sensitive) and a name with no extension at all — and
+    /// leaves the channel untouched, which the recorded channel and cells
+    /// after each refusal hold.
+    #[test]
+    fn an_unknown_extension_fails_the_load() {
+        let cases = cases();
+        for (tag, name, body) in [
+            (".xyz", "terrain.xyz", "body.png"),
+            (".TER", "terrain.TER", "body.ter"),
+            ("terrain", "terrain", "body.ter"),
+        ] {
+            let verdict = verdict_after(&cases, &format!("module load {tag} "));
+            assert_eq!(
+                verdict,
+                format!(
+                    "TerrainException: unable to load heightmap from file {name}: \
+                     no loader available for that format"
+                ),
+                "the pin's refusal for {name} is not the recorded text"
+            );
+            let mut channel = zero_scene();
+            let error = load_from_stream(name, &input(body), &mut channel)
+                .expect_err("a name no key matches must fail the load");
+            assert!(
+                matches!(error, TerrainError::NoLoader),
+                "the refusal is {error:?}, not NoLoader"
+            );
+            assert_eq!(
+                channel_digest(&channel),
+                recorded(&cases, &format!("module channel after {tag} load "))[5],
+                "the refusal moved the channel the pin left still"
+            );
+            assert_recorded_cells(
+                &channel,
+                &cells_after(&recorded(
+                    &cases,
+                    &format!("module cells after {tag} load "),
+                )),
+            );
+        }
+    }
+
+    /// Every registered extension loads through its row: the verdict is the
+    /// recorded one, and the channel the merge leaves is the recorded channel
+    /// — digest and cells — over a fresh zeroed scene. The JPEG rows answer
+    /// the module's wrap of the loader's `NotImplementedException`, naming the
+    /// loader the recording interpolates.
+    #[test]
+    fn every_registered_extension_loads_through_its_row() {
+        let cases = cases();
+        for row in LOADER_TABLE {
+            let ext = row.key;
+            let body = match row.loader {
+                Loader::Raw32 => "body.r32",
+                Loader::Terragen => "body.ter",
+                Loader::Llraw => "body.raw",
+                Loader::Jpeg | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
+                    "body.png"
+                }
+                Loader::Bmp => "bmp-body.bmp",
+            };
+            let verdict = verdict_after(&cases, &format!("module load {ext} "));
+            let mut channel = zero_scene();
+            let result = load_from_stream(&format!("terrain{ext}"), &input(body), &mut channel);
+            match row.loader {
+                Loader::Jpeg => {
+                    assert_eq!(
+                        verdict,
+                        "TerrainException: unable to load heightmap: parser JPEG does not \
+                         support loading",
+                        "the pin's JPEG wrap is not the recorded text"
+                    );
+                    let error =
+                        result.expect_err("the JPEG row must fail the load through the wrap");
+                    assert!(
+                        matches!(&error, TerrainError::ParserUnsupported(name) if name == "JPEG"),
+                        "the refusal is {error:?}, not the JPEG wrap"
+                    );
+                }
+                _ => {
+                    assert_eq!(verdict, "loaded", "the pin's verdict for {ext}");
+                    result.unwrap_or_else(|error| panic!("the load of {ext} failed: {error}"));
+                }
+            }
+            assert_eq!(
+                channel_digest(&channel),
+                recorded(&cases, &format!("module channel after {ext} load "))[5],
+                "the channel after {ext} is not the one the pin's merge left"
+            );
+            assert_recorded_cells(
+                &channel,
+                &cells_after(&recorded(
+                    &cases,
+                    &format!("module cells after {ext} load "),
+                )),
+            );
+        }
+    }
+
+    /// The bodies decode to the recorded channels straight at the loaders —
+    /// the routing evidence beside the module lines: a body that decoded to a
+    /// different channel would move the module's digest too, and a row that
+    /// routed to another loader would move both.
+    #[test]
+    fn the_bodies_decode_to_the_recorded_channels() {
+        // The five decoders the recording names, behind one fn-pointer type so
+        // the table's annotation stays inside clippy's type-complexity bound.
+        type Decode = fn(&[u8]) -> Result<Heightmap, TerrainError>;
+        let cases = cases();
+        let decodes: &[(&str, &str, Decode)] = &[
+            ("r32", "body.r32", raw32::load_raw32),
+            ("ter", "body.ter", terrain_terragen::load_terrain_terragen),
+            ("raw", "body.raw", llraw::load_llraw),
+            ("png", "body.png", terrain_image::load_terrain_image),
+            ("bmp", "bmp-body.bmp", terrain_image::load_terrain_image),
+        ];
+        for (tag, file, decode) in decodes {
+            let fields = recorded(&cases, &format!("load {tag} channel "));
+            let size: Vec<&str> = fields[3].split('x').collect();
+            let map = decode(&input(file)).unwrap_or_else(|error| panic!("load {tag}: {error}"));
+            assert_eq!(map.width().to_string(), size[0], "the {tag} body's width");
+            assert_eq!(map.height().to_string(), size[1], "the {tag} body's height");
+            assert_eq!(fields[4], channel_digest(&map), "the {tag} body's channel");
+            assert_recorded_cells(&map, &cells_after(&fields));
+        }
+        // The JPEG loader's throw, over a body it never reads: the loader-level
+        // refusal the dispatch wraps. `Oracle.Load` renders the exception raw,
+        // without the `threw` the outcome lines carry.
+        let verdict = verdict_after(&cases, "load jpg ");
+        assert!(
+            verdict.starts_with("NotImplementedException:"),
+            "the pin's JPEG loader threw {verdict:?}"
+        );
+        assert!(matches!(
+            terrain_image::load_terrain_jpeg(&input("body.png")),
+            Err(TerrainError::JpegLoadUnsupported)
+        ));
+    }
+
+    // -----------------------------------------------------------------------
+    // The merge, through the dispatch.
+    // -----------------------------------------------------------------------
+
+    /// The zero-rotation branch: the copy at the displacement, the clip where
+    /// the destination ends, the wrap that skips a 3e9 displacement entirely
+    /// and the Z the cell carries. Each case is a fresh scene, the recorded
+    /// parameters and the 16x16 BMP body, and the recorded channel after.
+    #[test]
+    fn a_merge_copies_with_displacement_and_clips() {
+        let cases = cases();
+        let before = recorded_merge_scene(&cases);
+        let before_digest = channel_digest(&before);
+        for tag in ["disp16x8", "disp250x250", "disp-neg", "disp3e9", "z10"] {
+            let (displacement, radians, rotation_displacement) = merge_case(&cases, tag);
+            assert_eq!(radians, 0.0, "{tag} is not a zero-rotation case");
+            assert_eq!(
+                rotation_displacement,
+                [0.0, 0.0],
+                "{tag} rotates about a centre"
+            );
+            assert_eq!(
+                verdict_after(&cases, &format!("module load {tag} ")),
+                "loaded",
+                "the pin's verdict for {tag}"
+            );
+            let mut channel = recorded_merge_scene(&cases);
+            load_from_stream_displaced(
+                "terrain.bmp",
+                &input("bmp-body.bmp"),
+                &mut channel,
+                displacement,
+                radians,
+                rotation_displacement,
+            )
+            .unwrap_or_else(|error| panic!("{tag}: {error}"));
+            assert_eq!(
+                channel_digest(&channel),
+                recorded(&cases, &format!("module channel after {tag} load "))[5],
+                "the channel after {tag} is not the one the pin's merge left"
+            );
+            assert_recorded_cells(
+                &channel,
+                &cells_after(&recorded(
+                    &cases,
+                    &format!("module cells after {tag} load "),
+                )),
+            );
+            if tag == "disp3e9" {
+                assert_eq!(
+                    channel_digest(&channel),
+                    before_digest,
+                    "the wrapping displacement moved a cell"
+                );
+            }
+        }
+    }
+
+    /// The rotation branch: the rotation about the recorded centre at the
+    /// pin's own promotions — the offset terms in single precision, the
+    /// products and sums in double — the smoothing window, and the final
+    /// write without the Z the smoothing carried. The `rot90-z` case holds
+    /// that quirk beside the `rot90` case it differs from only by the Z;
+    /// `rot90-tenth` differs from `rot90` only by the centre, and holds the
+    /// single-precision step a representable centre hides — with the offset
+    /// terms computed in double instead, this test reddens on that case
+    /// alone. `rot90-disp` is the one rotation case with a nonzero X and Y
+    /// displacement, (2.5, -1.25), so the branch's composition — the
+    /// truncating cast of the displacement, then the wrapping add of the
+    /// rotated cell — is pinned against the pin: with the add dropped or the
+    /// displacement folded inside the cast, this test reddens on that case
+    /// alone, the other four carrying a zero X and Y displacement.
+    #[test]
+    fn a_merge_rotates_and_smooths() {
+        let cases = cases();
+        for tag in ["rot90", "rot45", "rot90-z", "rot90-tenth", "rot90-disp"] {
+            let (displacement, radians, rotation_displacement) = merge_case(&cases, tag);
+            assert_ne!(radians, 0.0, "{tag} is not a rotation case");
+            assert_eq!(
+                verdict_after(&cases, &format!("module load {tag} ")),
+                "loaded",
+                "the pin's verdict for {tag}"
+            );
+            let mut channel = recorded_merge_scene(&cases);
+            load_from_stream_displaced(
+                "terrain.bmp",
+                &input("bmp-body.bmp"),
+                &mut channel,
+                displacement,
+                radians,
+                rotation_displacement,
+            )
+            .unwrap_or_else(|error| panic!("{tag}: {error}"));
+            assert_eq!(
+                channel_digest(&channel),
+                recorded(&cases, &format!("module channel after {tag} load "))[5],
+                "the channel after {tag} is not the one the pin's merge left"
+            );
+            assert_recorded_cells(
+                &channel,
+                &cells_after(&recorded(
+                    &cases,
+                    &format!("module cells after {tag} load "),
+                )),
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The save gate.
+    // -----------------------------------------------------------------------
+
+    /// `MaxHeight()` on every recorded scene, and the scan's corners the
+    /// recording's scenes cannot reach. The cast is the measured one — it
+    /// saturates and a NaN casts to 0 (Q570's rule, re-measured for Q733) —
+    /// and the `+ 1` wraps, which is how the recorded `3e9` scene answers
+    /// `int.MinValue`: `int.MaxValue` plus one.
+    #[test]
+    fn max_height_is_the_pins_scan_plus_one() {
+        let cases = cases();
+        let recorded_max = |prefix: &str, at: usize| -> i32 {
+            recorded(&cases, prefix)[at]
+                .parse()
+                .unwrap_or_else(|error| panic!("max-height: {error}"))
+        };
+        assert_eq!(
+            merge_scene(&cases).max_height(),
+            recorded_max("merge scene max-height ", 3)
+        );
+        let low = tiled(256, 256, &recorded_values(&cases, "low-ladder-values "));
+        assert_eq!(
+            low.max_height(),
+            recorded_max("save scene low max-height ", 4)
+        );
+        assert_eq!(
+            flat_scene(255.0).max_height(),
+            recorded_max("save scene 255 max-height ", 4)
+        );
+        assert_eq!(
+            flat_scene(4095.0).max_height(),
+            recorded_max("save scene 4095 max-height ", 4)
+        );
+        assert_eq!(
+            flat_scene(3e9).max_height(),
+            recorded_max("save scene 3e9 max-height ", 4)
+        );
+        // The corners, against the scan's own semantics.
+        assert_eq!(
+            Heightmap::from_cells(0, 0, Vec::new()).max_height(),
+            i32::MIN + 1,
+            "an empty map keeps float.MinValue through the cast"
+        );
+        assert_eq!(
+            Heightmap::from_cells(2, 2, vec![f32::NAN; 4]).max_height(),
+            i32::MIN + 1,
+            "an all-NaN map never replaces the maximum"
+        );
+        assert_eq!(
+            flat_scene(f32::INFINITY).max_height(),
+            i32::MIN,
+            "an infinity wins the scan and saturates the cast; plus one wraps"
+        );
+        assert_eq!(
+            flat_scene(f32::NEG_INFINITY).max_height(),
+            i32::MIN + 1,
+            "a negative infinity never wins the scan"
+        );
+        assert_eq!(
+            flat_scene(-0.5).max_height(),
+            1,
+            "-0.5 truncates toward zero"
+        );
+        assert_eq!(
+            flat_scene(255.5).max_height(),
+            256,
+            "255.5 truncates to 255"
+        );
+        assert_eq!(flat_scene(-100.0).max_height(), -99);
+        // The measured cast contract itself.
+        assert_eq!(float_to_i32(3e9), i32::MAX);
+        assert_eq!(float_to_i32(f32::NAN), 0);
+        assert_eq!(float_to_i32(f32::INFINITY), i32::MAX);
+        assert_eq!(float_to_i32(f32::NEG_INFINITY), i32::MIN);
+        assert_eq!(float_to_i32(f32::MIN), i32::MIN);
+        assert_eq!(float_to_i32(255.5), 255);
+        assert_eq!(float_to_i32(-0.5), 0);
+        assert_eq!(double_to_i32(3e9), i32::MAX);
+        assert_eq!(double_to_i32(f64::NAN), 0);
+        assert_eq!(double_to_i32(255.5), 255);
+    }
+
+    /// The gate, from four sides: `low` (MaxHeight 252) opens both gates and
+    /// every registered saver runs; `255` closes the 256 gate strictly and
+    /// opens the 4096 one; `4095` closes both; `3e9` — whose `MaxHeight()` is
+    /// `int.MinValue` because the saturating cast wraps through its plus one —
+    /// opens every gate again and reaches the savers the tall map refuses.
+    /// Each scene sweeps all twelve keys; the byte-comparable rows' saves are
+    /// the pin's bytes, and the image rows' are the verdict plus the routing,
+    /// their encoders not being the pin's (D263).
+    #[test]
+    fn the_save_gate_is_strictly_above_the_channel_maximum() {
+        let cases = cases();
+        let scenes: [(&str, Heightmap); 4] = [
+            (
+                "low",
+                tiled(256, 256, &recorded_values(&cases, "low-ladder-values ")),
+            ),
+            ("255", flat_scene(255.0)),
+            ("4095", flat_scene(4095.0)),
+            ("3e9", flat_scene(3e9)),
+        ];
+        for (tag, map) in &scenes {
+            assert_eq!(
+                recorded(&cases, &format!("save scene {tag} channel "))[4],
+                channel_digest(map),
+                "the Rust {tag} scene is not the pin's"
+            );
+            for row in LOADER_TABLE {
+                let ext = row.key;
+                let tail = verdict_after(&cases, &format!("module save {tag} {ext} "));
+                let result = save_to_stream(&format!("terrain{ext}"), map);
+                if let Some(rest) = tail.strip_prefix("wrote ") {
+                    let mut words = rest.split_whitespace();
+                    let length: usize = words.next().expect("a length").parse().expect("a length");
+                    let sha = words.next_back().expect("a sha").to_owned();
+                    let bytes = result
+                        .unwrap_or_else(|error| panic!("{tag} {ext}: {error}"))
+                        .expect("the gate selected no loader");
+                    if BYTE_COMPARABLE.contains(&ext) {
+                        assert_eq!(bytes.len(), length, "{tag} {ext} wrote another length");
+                        assert_eq!(
+                            sha256_hex(&bytes),
+                            sha,
+                            "{tag} {ext} wrote bytes the pin did not"
+                        );
+                        assert_eq!(
+                            bytes,
+                            direct_save(ext, map).expect("the direct save"),
+                            "{tag} {ext} dispatched elsewhere"
+                        );
+                    } else {
+                        // The image savers: the pin's bytes are Skia's (D263),
+                        // so the assertion is the routing — the dispatch's
+                        // bytes are the row's own class's saver's — and that a
+                        // body was written.
+                        assert_eq!(
+                            bytes,
+                            direct_save(ext, map).expect("the direct save"),
+                            "{tag} {ext} dispatched elsewhere"
+                        );
+                        assert!(!bytes.is_empty(), "{tag} {ext} wrote an empty body");
+                    }
+                } else if tail.starts_with("gate wrote nothing") {
+                    assert!(
+                        result
+                            .unwrap_or_else(|error| panic!("{tag} {ext}: {error}"))
+                            .is_none(),
+                        "{tag} {ext} wrote where the pin's gate wrote nothing"
+                    );
+                } else if tail.starts_with("threw NullReferenceException") {
+                    // TB391 and TB393: the pin's JPEG and BMP savers throw for
+                    // every map, and the catch at 575 does not cover it; the
+                    // gate opened, so the row ran. Ferroan's savers write
+                    // bodies (D263, D267), so the dispatch answers the row's
+                    // own class's saver's bytes.
+                    let bytes = result
+                        .unwrap_or_else(|error| panic!("{tag} {ext}: {error}"))
+                        .expect("the gate selected no loader");
+                    assert_eq!(
+                        bytes,
+                        direct_save(ext, map).expect("the direct save"),
+                        "{tag} {ext} did not run its own saver"
+                    );
+                } else if tail.starts_with("threw OverflowException") {
+                    // The 3e9 scene's Terragen save: the base does not fit the
+                    // conversion, as Q732 measured and the recording's Int32
+                    // message shows; the port refuses in the same place.
+                    assert!(
+                        matches!(result, Err(TerrainError::TerragenRange(_))),
+                        "{tag} {ext}: the pin's overflow became {result:?}"
+                    );
+                } else {
+                    panic!("{tag} {ext}: the verdict {tail:?} is not a shape this test reads");
+                }
+            }
+        }
+        // The five image rows are one operation at the pin: the recorded low
+        // and 3e9 scenes' five image saves each carry one sha between them
+        // (Q729, and the `.gsd` row joins the group). The identity is mirrored
+        // on Ferroan's side below, through the same production dispatch the
+        // pin's gate runs: the per-row `direct_save` check above is a copy of
+        // `save_to_stream`'s own match, so it only proves the routing and the
+        // pin's shas only prove the recording — neither sees a divergence
+        // among the three savers the table reaches (`save_terrain_png`,
+        // `save_terrain_gif` and `save_terrain_image`), which the pin writes as
+        // one grayscale PNG body. A saver that stopped falling back to the
+        // shared encoder reddens here.
+        for tag in ["low", "3e9"] {
+            let shas: Vec<String> = IMAGE_GROUP
+                .iter()
+                .map(|ext| recorded_wrote_sha(&cases, &format!("module save {tag} {ext} ")))
+                .collect();
+            assert!(
+                shas.windows(2).all(|pair| pair[0] == pair[1]),
+                "the pin's image saves are not one body on {tag}: {shas:?}"
+            );
+        }
+        for (tag, map) in &scenes {
+            // Only the two scenes whose five image saves the recording carries
+            // as written; in the others the gate is closed for some rows.
+            if *tag != "low" && *tag != "3e9" {
+                continue;
+            }
+            let mut bodies: Vec<Vec<u8>> = Vec::new();
+            for ext in IMAGE_GROUP {
+                bodies.push(
+                    save_to_stream(&format!("terrain{ext}"), map)
+                        .unwrap_or_else(|error| panic!("{tag} {ext}: {error}"))
+                        .expect("the gate selected no loader"),
+                );
+            }
+            assert!(
+                bodies.windows(2).all(|pair| pair[0] == pair[1]),
+                "Ferroan's five image saves are not one body on {tag}"
+            );
+        }
+    }
+
+    /// Every recorded line belongs to a family a test above reads, at the
+    /// count the recording's own structure implies: a line added without a
+    /// reader, or a reader left behind by a renamed line, reddens here.
+    #[test]
+    fn every_recorded_line_is_read() {
+        let cases = cases();
+        let all: Vec<Vec<String>> = cases
+            .lines()
+            .map(|line| line.split_whitespace().map(str::to_owned).collect())
+            .collect();
+        assert_eq!(all.len(), 176, "the recording grew or shrank");
+        let count = |tag: &str| {
+            all.iter()
+                .filter(|fields| fields.first().map(String::as_str) == Some(tag))
+                .count()
+        };
+        assert_eq!(count("pin"), 1);
+        assert_eq!(count("ladder-values"), 1);
+        assert_eq!(count("low-ladder-values"), 1);
+        assert_eq!(count("map"), 2, "the two ladder maps");
+        assert_eq!(count("table"), 16, "rows, twelve keys, three aliases");
+        assert_eq!(count("body"), 5);
+        assert_eq!(count("load"), 6, "the five bodies and the JPEG throw");
+        assert_eq!(
+            count("module"),
+            123,
+            "12 loads x3, 3 unknown x3, 10 merge x3, 48 saves"
+        );
+        assert_eq!(count("merge"), 13, "fill, before, max-height, ten cases");
+        assert_eq!(count("save"), 8, "four scenes x max-height and channel");
+        for fields in &all {
+            assert!(
+                matches!(
+                    fields[0].as_str(),
+                    "pin"
+                        | "ladder-values"
+                        | "low-ladder-values"
+                        | "map"
+                        | "table"
+                        | "body"
+                        | "load"
+                        | "module"
+                        | "merge"
+                        | "save"
+                ),
+                "an unlabelled line: {:?}",
+                fields[0]
+            );
+        }
+    }
+}

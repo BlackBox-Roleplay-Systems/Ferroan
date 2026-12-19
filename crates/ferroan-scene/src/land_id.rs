@@ -24,15 +24,17 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Framework/Util.cs (BuildFakeParcelID, BytesToUInt64Big)
+//   Source/OpenSim.Framework/Util.cs (BuildFakeParcelID, BytesToUInt64Big,
+//     UIntsToLong, RegionHandleToWorldLoc)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs (GetLandObjectClippedXY)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs (UpdateGeometryValues)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The fake parcel id and the two land lookups the `RemoteParcelRequest` cap
-//! resolves a point with, at Pin10 `7dbaf74dd6`.
+//! The fake parcel id, the two land lookups and the region-handle arithmetic
+//! the `RemoteParcelRequest` cap resolves a point with, at Pin10
+//! `7dbaf74dd6`.
 //!
 //! `build_fake_parcel_id` packs a region handle and a metre position into the
 //! sixteen bytes `Util.BuildFakeParcelID` builds (`Util.cs` 2484-2495): the
@@ -41,6 +43,13 @@
 //! the same string the pinned `OpenMetaverse.UUID` does — the probe in
 //! `tools/parcel-id-oracle` confirms the big-endian rendering, so the cap's
 //! LLSD reply matches `LLSDxmlEncode2` byte for byte.
+//!
+//! `uints_to_long` and `region_handle_to_world_loc` are the two handle reads
+//! the cap's remote branches run (Q701c): `Util.UIntsToLong` (`Util.cs`
+//! 398-401), which `GridRegion.RegionHandle` (`IGridService.cs` 496-499) is
+//! over a region's two loc cells, and `Util.RegionHandleToWorldLoc` (`Util.cs`
+//! 426-430), which `LandManagementModule.cs` 2235 splits a requested
+//! `region_handle` with before the `GetRegionByPosition` lookup.
 //!
 //! `clipped_cell` is `GetLandObjectClippedXY`'s index arithmetic
 //! (`LandManagementModule.cs` 985-1018): round each axis to a whole metre,
@@ -104,6 +113,26 @@ pub fn bytes_to_u64_big(bytes: &[u8]) -> u64 {
         | ((bytes[5] as u64) << 16)
         | ((bytes[6] as u64) << 8)
         | (bytes[7] as u64)
+}
+
+/// `Util.UIntsToLong(uint, uint)`, `Util.cs` 398-401: the high word over the
+/// low. `GridRegion.RegionHandle` (`IGridService.cs` 496-499) is this over a
+/// region's two loc cells, so the handle a cap remote branch packs is computed
+/// from the grid reply's `locX`/`locY` and is not itself a reply field. The
+/// oracle's `l2h` lines record the packing, transposed pairs included, so a
+/// packer that swaps the cells differs.
+pub fn uints_to_long(x: u32, y: u32) -> u64 {
+    ((x as u64) << 32) | (y as u64)
+}
+
+/// `Util.RegionHandleToWorldLoc(ulong, out uint, out uint)`, `Util.cs`
+/// 426-430: the handle's high half is the world X, the low half the world Y.
+/// `LandManagementModule.cs` 2235 splits the requested `region_handle` with it
+/// before the `GetRegionByPosition` lookup at 2236. The oracle's `r2w` lines
+/// record the split for the fixture handles, so a swapped or little-endian
+/// reader differs on every one.
+pub fn region_handle_to_world_loc(handle: u64) -> (u32, u32) {
+    ((handle >> 32) as u32, (handle & 0xffff_ffff) as u32)
 }
 
 /// `Util.ParseFakeParcelID`, `Util.cs` 2509-2519: the inverse read of
@@ -310,6 +339,47 @@ mod tests {
             bytes_to_u64_big(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x0A, 0x0B]),
             72_623_859_790_382_856
         );
+    }
+
+    /// `Util.RegionHandleToWorldLoc` and `Util.UIntsToLong`, `Util.cs`
+    /// 426-430 and 398-401, as `tools/parcel-id-oracle` records them: the
+    /// `r2w` and `l2h` lines of `fixtures/parcel-id/cases.txt` (Q701c),
+    /// printed by the transcription of the pin in that tool and not computed
+    /// here. Each fixture handle splits into its own world coordinates and the
+    /// three handles are not half-palindromic, so a swapped-halves or
+    /// little-endian reader differs on all three; the transposed `l2h` pair
+    /// packs into different handles, so a packer that swaps the loc cells
+    /// differs on both.
+    #[test]
+    fn handle_world_loc_and_packing_match_the_pin() {
+        // r2w handle=281474976776192 x=65536 y=65536
+        assert_eq!(region_handle_to_world_loc(281474976776192), (65536, 65536));
+        // r2w handle=1099511628032256 x=256000 y=256256
+        assert_eq!(
+            region_handle_to_world_loc(1099511628032256),
+            (256000, 256256)
+        );
+        // r2w handle=1125899907104768 x=262144 y=262144
+        assert_eq!(
+            region_handle_to_world_loc(1125899907104768),
+            (262144, 262144)
+        );
+
+        // l2h locX=512 locY=256 handle=2199023255808, and the transpose
+        // l2h locX=256 locY=512 handle=1099511628288.
+        assert_eq!(uints_to_long(512, 256), 2199023255808);
+        assert_eq!(uints_to_long(256, 512), 1099511628288);
+        // The three fixture handles pack back from their own loc cells.
+        assert_eq!(uints_to_long(65536, 65536), 281474976776192);
+        assert_eq!(uints_to_long(256000, 256256), 1099511628032256);
+        assert_eq!(uints_to_long(262144, 262144), 1125899907104768);
+
+        // The two reads are inverses on every fixture handle: the world
+        // split packs back to the handle it came from.
+        for handle in [281474976776192u64, 1099511628032256, 1125899907104768] {
+            let (x, y) = region_handle_to_world_loc(handle);
+            assert_eq!(uints_to_long(x, y), handle);
+        }
     }
 
     #[test]

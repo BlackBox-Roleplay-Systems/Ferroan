@@ -10,6 +10,15 @@ publish.workspace = true
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-outbound = { path = "../ferroan-outbound" }
+# Two of the pin's four log lines on the fetch path are this module's to write:
+# 279's conversion failure and 284's no-data warning. 292's unexpected-exception
+# line has no analogue in structured errors, and 295's debug line carries
+# `state.RequestID`, which this crate does not hold, so the caller that owns the
+# updater writes it; `src/url_image.rs`'s module document records all four and
+# which two are missing. Q604's `render_vector` writes the same way through the
+# crate the scene already uses
+# (`crates/ferroan-scene/src/dynamic_texture.rs` 371, 388).
+log = "0.4"
 # Default features off, and only the six formats the pin's Skia decodes for
 # `SKImage.FromEncodedData` (`VectorRenderModule.cs` 1020): measured against
 # SkiaSharp 4.157.0's own linux-x64 native asset, which decodes PNG, JPEG,

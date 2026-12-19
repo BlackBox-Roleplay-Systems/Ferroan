@@ -52,8 +52,11 @@
 //! the state index the name table resolves the document's state name to, the
 //! `Running` flag, the encoded globals blob for the shim to place, the
 //! per-entry [`Outcome`]s the recording's `global`/`refused` lines carry,
-//! and the [`Perms`] grant the `<Permissions>` case leaves the reader
-//! holding (P4.13d, Q250).
+//! the [`Perms`] grant the `<Permissions>` case leaves the reader holding
+//! (P4.13d, Q250), and the [`crate::events::RestoredEvent`] queue the
+//! `<Queue>` case accumulates — the restored script's events in the
+//! document's order with their typed parameters and detect records
+//! (P4.13b, Q248).
 //!
 //! The pin's reader never refuses a start: `SetXMLState` refuses the
 //! document's form before the `.state` file is written, and a read failure
@@ -106,10 +109,13 @@ use ferroan_diag::{
 };
 use uuid::Uuid;
 
+use crate::detect::RestoredDetectRecord;
+use crate::events::{RestoredEvent, RestoredParam};
 use crate::functions::omv;
 use crate::object::Global;
 use crate::slots::GlobalArray;
 use crate::snapshot::SNAPSHOT_BYTES;
+use crate::state_doc::ParamValue;
 
 /// The bytes one state document may carry.
 ///
@@ -395,7 +401,10 @@ enum Clr {
 }
 
 /// What a document reads to: the restore's whole plan.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// No `Eq`: the document's `<Queue>` carries the pin's `LSL_Types` doubles
+/// (P4.13b, Q248), and a float is `PartialEq` and not `Eq`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     /// The document's `<State>` text, verbatim.
     pub state_name: String,
@@ -419,6 +428,14 @@ pub struct Plan {
     /// read (`XMRInstCtor.cs` 1107-1110), the zero key and 0 where the
     /// element's two gates reject the grant.
     pub perms: Perms,
+    /// The document's `<Queue>`: the events the restored script's queue
+    /// holds, in the document's order, each with its typed parameters and
+    /// its detect records (P4.13b, Q248) — what the pin's Queue case
+    /// accumulates on its local `eventQueue` and hands to the item's
+    /// `m_EventQueue` at the end of the read (`XMRInstCtor.cs` 821, 959-1050,
+    /// 1128-1141). A document with no `<Queue>` element leaves the pin's
+    /// local empty, and this is empty with it.
+    pub queue: Vec<RestoredEvent>,
 }
 
 /// The grant a document's `<Permissions>` element leaves the reader holding,
@@ -602,12 +619,12 @@ pub fn plan_document(
     }
 
     // The switch over <ScriptState>'s children (XMRInstCtor.cs 875-1085).
-    // State, Running and Permissions are read here and the Variables entries
-    // follow, in the order the switch reaches them. Queue, Plugins,
-    // MinEventDelay and ExperienceKey belong to the later rows (P4.19j-1)
-    // and are skipped without their content read, and an unknown element
-    // takes the switch's silent default. A text child is skipped here as
-    // the switch skips it: #text takes no case.
+    // State, Running, Permissions and the Queue are read here and the
+    // Variables entries follow, in the order the switch reaches them.
+    // Plugins, MinEventDelay and ExperienceKey belong to the later rows
+    // (P4.13c and beyond) and are skipped without their content read, and
+    // an unknown element takes the switch's silent default. A text child is
+    // skipped here as the switch skips it: #text takes no case.
     let mut state_name = String::new();
     let mut running = false;
     // The grant the reader ends up holding (P4.13d, Q250): the zero key and
@@ -616,6 +633,13 @@ pub fn plan_document(
     // the item unconditionally at the end of the read (1107-1110).
     let mut perms_granter = Uuid::nil();
     let mut perms_mask = 0i32;
+    // The document's queue (P4.13b, Q248): the pin's local `eventQueue` the
+    // Queue case appends to (`XMRInstCtor.cs` 821), handed to the item's
+    // `m_EventQueue` at the end of the read (1128-1141) after the events
+    // already waiting there — which a document start's session does not have
+    // yet, so the plan carries the document's events alone, in the document's
+    // order. Two `<Queue>` elements accumulate as the switch reaches them.
+    let mut restored: Vec<RestoredEvent> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     for piece in &script_state.content {
         let Content::Node(node) = piece else {
@@ -631,6 +655,7 @@ pub fn plan_document(
                     .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
             }
             "Variables" => read_variables(node, globals, &mut entries)?,
+            "Queue" => read_queue(node, &mut restored)?,
             "Permissions" => read_permissions(node, &mut perms_granter, &mut perms_mask)?,
             _ => {}
         }
@@ -688,6 +713,7 @@ pub fn plan_document(
             granter: perms_granter,
             mask: perms_mask,
         },
+        queue: restored,
     })
 }
 
@@ -740,6 +766,292 @@ fn read_permissions(node: &Node, granter: &mut Uuid, mask: &mut i32) -> Result<(
     Ok(())
 }
 
+/// The `<Queue>` case (`XMRInstCtor.cs` 959-1050), read the way the pin's
+/// switch reads it: every child of the element is an event item — the reader
+/// never checks a child's name — appended to the queue in the document's
+/// order, and the pin's local `eventQueue` is what the item's `m_EventQueue`
+/// becomes at the end of the read (1128-1141).
+///
+/// The whitespace-only text children are the document's own newlines: the
+/// pin's `XmlDocument` drops them at load (`PreserveWhitespace` left off),
+/// its DOM never carries them, and this skips them as `read_variables` skips
+/// the same run. A text child with content is not whitespace the load drops:
+/// it reaches the item's `event` attribute read and the null dereference the
+/// bare catch turns into the whole document's `Xstate fail decode`
+/// (966, 1087-1090) — the same failure a child element without the attribute
+/// makes, and one reason the pin's own writer's output is the only shape this
+/// case has to survive.
+fn read_queue(node: &Node, queue: &mut Vec<RestoredEvent>) -> Result<(), DocumentError> {
+    for piece in &node.content {
+        match piece {
+            Content::Text(text) if is_xml_whitespace(text) => {}
+            Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
+            Content::Node(item) => queue.push(read_queue_event(item)?),
+        }
+    }
+    Ok(())
+}
+
+/// The whitespace set the pin's `XmlDocument` drops at load: the XML
+/// whitespace production — #x20, #x9, #xD and #xA, and nothing else. The
+/// loader was measured on this host's .NET (`XmlDocument`,
+/// `PreserveWhitespace` off): a text node of only those four characters is
+/// dropped, while a node of U+00A0, U+2028 or U+3000 survives as a `#text`
+/// child and reaches the attribute read the way a content text node does.
+/// The 2026-12-18 re-measurement walks every code point of the Unicode
+/// `White_Space` property outside the four — U+0085, U+00A0, U+1680, U+2000
+/// through U+200A, U+2028, U+2029, U+202F, U+205F and U+3000 — and each
+/// survives as a `#text` child where each of the four drops, a node mixing
+/// one of them with a newline surviving too. Rust's `str::trim` answers that
+/// same `White_Space` property, which counts all of them as whitespace, so
+/// the five skips of a document's text children — this row's `<Queue>`,
+/// `<Params>` and `<Detected>` levels, and the `read_variables` and
+/// `read_list` arms below — test this set and not `trim`. A document
+/// carrying either whitespace fails the whole document here the way the
+/// pin's null dereference fails it there: `XMRInstCtor.cs` 890-893 and
+/// 1155-1163 hand every child to the attribute reads at 1166-1168 and
+/// 1188-1193, whose `GetNamedItem` answers null for a `#text` node, and the
+/// bare catch at 1087-1089 turns the throw into `Xstate fail decode`.
+fn is_xml_whitespace(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
+/// One `<event>` item of the `<Queue>` case: its name, its parameters and its
+/// detect records (`XMRInstCtor.cs` 962-1048).
+///
+/// The name is the `event` attribute's text, verbatim and unvalidated — the
+/// reader adds the `EventParams` to the queue without asking whether the
+/// state has a handler for it, or whether the name is one the run loop's
+/// `m_eventCodeMap` knows (1045-1048, `XMRInstMain.cs` 207-249); the filter
+/// is the delivery's, and the recording's `timer` — queued, dequeued, and run
+/// by nothing — is the case that tells a reader that filtered the queue
+/// apart. A missing `event` attribute is the null dereference the bare catch
+/// turns into the whole document's `Xstate fail decode`.
+///
+/// The inner switch takes a name: `Params` and `Detected` read, and every
+/// other child — every other element and every text child, whose name is
+/// `#text` — takes no case and is skipped (971-1046).
+fn read_queue_event(node: &Node) -> Result<RestoredEvent, DocumentError> {
+    let name = node
+        .attr("event")
+        .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?
+        .to_owned();
+    let mut params = Vec::new();
+    let mut detect = Vec::new();
+    for piece in &node.content {
+        let Content::Node(child) = piece else {
+            // A text child takes no case in the switch, whitespace or not.
+            continue;
+        };
+        if child.namespaced {
+            // The switch matches the qualified name, and a prefixed element
+            // is not the element's name.
+            continue;
+        }
+        match child.name.as_str() {
+            "Params" => read_queue_params(child, &mut params)?,
+            "Detected" => read_queue_detects(child, &mut detect)?,
+            _ => {}
+        }
+    }
+    Ok(RestoredEvent {
+        name,
+        params,
+        detect,
+    })
+}
+
+/// The `<Params>` child's items (`XMRInstCtor.cs` 972-978): every child is
+/// one `ReadXTypedValue` answers and the case adds to the parameter list —
+/// including the null an unallow-listed type answers, which the pin adds like
+/// any other answer and the delivery's cast is what refuses. The whitespace
+/// the pin's DOM drops at load is skipped, as in [`read_queue`]; a text child
+/// with content reaches the item's `type` attribute read and the null
+/// dereference that fails the whole document.
+fn read_queue_params(node: &Node, params: &mut Vec<RestoredParam>) -> Result<(), DocumentError> {
+    for piece in &node.content {
+        match piece {
+            Content::Text(text) if is_xml_whitespace(text) => {}
+            Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
+            Content::Node(item) => {
+                let type_attr = item
+                    .attr("type")
+                    .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?
+                    .to_owned();
+                let read = read_typed(item)?;
+                params.push(RestoredParam {
+                    type_attr,
+                    value: param_value_of(read),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `<Detected>` child's records (`XMRInstCtor.cs` 979-1043): every child
+/// is read as one detect record — the reader never checks the element's name
+/// — and the two zero-detect shapes of the row both leave the array empty:
+/// the empty `<Detected/>` element and no `<Detected>` element at all. The
+/// whitespace the pin's DOM drops at load is skipped, as in [`read_queue`]; a
+/// text child with content reaches the record's `pos` attribute read and the
+/// null dereference that fails the whole document.
+fn read_queue_detects(
+    node: &Node,
+    detect: &mut Vec<RestoredDetectRecord>,
+) -> Result<(), DocumentError> {
+    for piece in &node.content {
+        match piece {
+            Content::Text(text) if is_xml_whitespace(text) => {}
+            Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
+            Content::Node(record) => detect.push(read_detect(record)?),
+        }
+    }
+    Ok(())
+}
+
+/// One `<detect>` element (`XMRInstCtor.cs` 979-1043), read the way the
+/// pin's reader reads it.
+///
+/// The `pos` attribute is the one of the nine the reader does not protect
+/// (982-983, TB295 and TB318): read before
+/// the guarded block and its vector built there, so an absent
+/// attribute's null dereference and the trailing-separator text's
+/// `ArgumentOutOfRangeException` both leave the loop into `processXstate`'s
+/// bare catch, which fails the whole document (1087-1090). Any other
+/// malformed text answers the zero vector (`LSL_Types.cs` 95-165) and the
+/// record keeps it.
+///
+/// The eight guarded attributes (994-1020) start from the constructor's
+/// defaults (985-992) inside **one** try block, so the guard is per block and
+/// not per attribute: an absent one throws mid-block, the empty catch
+/// ("Old version XML", 1021-1023) abandons that attribute and every later one
+/// in the block's order, and the record is still added (1040). A malformed
+/// text mostly softens that — the four `TryParse` reads answer false and
+/// leave 0 and the zero key, the plain `name` read throws for none, the
+/// vector constructors answer the zero vector and the rotation constructor
+/// the **identity** quaternion, which for `rotation` is not the declared
+/// default's zero quaternion — and the one shape that throws is the trailing
+/// separator, which costs the attribute and every later one as an absent one
+/// does (`Q266`'s found doc measures both halves against the pin's compiled
+/// assemblies).
+///
+/// The key is the element's text (`InnerText`), `UUID.TryParse`'d outside the
+/// guard (1025-1026): a failed parse answers the zero key, `new UUID()` and
+/// the out parameter agreeing on it.
+fn read_detect(node: &Node) -> Result<RestoredDetectRecord, DocumentError> {
+    let pos_text = node
+        .attr("pos")
+        .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
+    let offset = vector3_construct(pos_text)?;
+    // The record starts at the constructor's defaults (985-992) with the one
+    // field the unguarded read answers; every guarded block assignment below
+    // is conditional, the pin's.
+    let mut record = RestoredDetectRecord {
+        offset_pos: [offset.0, offset.1, offset.2],
+        ..Default::default()
+    };
+    // The guarded block, in the pin's order: the `break` is the empty catch,
+    // and once an attribute abandoned itself every later attribute keeps its
+    // default and the block reaches the record's addition.
+    'guarded: {
+        // `linkNum` (998-999): `int.TryParse`, a refused text answering 0.
+        match node.attr("linkNum") {
+            None => break 'guarded,
+            Some(text) => record.link_num = crate::functions::try_parse_integer(text).unwrap_or(0),
+        }
+        // `group` (1001-1002): `UUID.TryParse`, a failed parse answering the
+        // zero key.
+        match node.attr("group") {
+            None => break 'guarded,
+            Some(text) => record.group = uuid_attribute(text),
+        }
+        // `name` (1004): the plain read, verbatim.
+        match node.attr("name") {
+            None => break 'guarded,
+            Some(text) => record.name = text.to_owned(),
+        }
+        // `owner` (1006-1007): `UUID.TryParse`, as `group`.
+        match node.attr("owner") {
+            None => break 'guarded,
+            Some(text) => record.owner = uuid_attribute(text),
+        }
+        // `position` (1009-1010): the `Vector3` span constructor; the
+        // trailing separator's throw is the empty catch's.
+        match node.attr("position") {
+            None => break 'guarded,
+            Some(text) => match vector3_construct(text) {
+                Ok(value) => record.position = [value.0, value.1, value.2],
+                Err(_) => break 'guarded,
+            },
+        }
+        // `rotation` (1012-1013): the `Quaternion` span constructor, its
+        // malformed text answering the identity quaternion and its trailing
+        // separator throwing into the empty catch.
+        match node.attr("rotation") {
+            None => break 'guarded,
+            Some(text) => match quaternion_construct(text) {
+                Ok(value) => record.rotation = [value.0, value.1, value.2, value.3],
+                Err(_) => break 'guarded,
+            },
+        }
+        // `type` (1015-1016): `int.TryParse`, as `linkNum`.
+        match node.attr("type") {
+            None => break 'guarded,
+            Some(text) => record.kind = crate::functions::try_parse_integer(text).unwrap_or(0),
+        }
+        // `velocity` (1018-1019): the `Vector3` span constructor, as
+        // `position`.
+        match node.attr("velocity") {
+            None => break 'guarded,
+            Some(text) => match vector3_construct(text) {
+                Ok(value) => record.velocity = [value.0, value.1, value.2],
+                Err(_) => break 'guarded,
+            },
+        }
+    }
+    // The key (1025-1026), read after the block: the element's text, the
+    // parse's failure answering the zero key.
+    record.key = uuid_attribute(&node.inner_text());
+    Ok(record)
+}
+
+/// `UUID.TryParse` as the Queue case's three reads take it
+/// (`XMRInstCtor.cs` 1001-1007, 1025-1026): the canonical text the port
+/// answers, a failed parse the zero key the out parameter holds.
+fn uuid_attribute(text: &str) -> Uuid {
+    omv::uuid_try_parse(text)
+        .and_then(|canonical| Uuid::parse_str(&canonical).ok())
+        .unwrap_or_else(Uuid::nil)
+}
+
+/// One parameter's [`Read`] as the [`ParamValue`] the plan's queue carries:
+/// the two readers' value spaces are the pin's one shape (`ReadXTypedValue`
+/// at `XMRInstCtor.cs` 1188-1229 and `ExtractXMLObjectValue` at 1332-1364),
+/// so the mapping is the vocabulary change and nothing else. The `Uuid`
+/// answer's canonical text parses; the `nil` behind it is the net for a text
+/// the parse already answered.
+fn param_value_of(read: Read) -> ParamValue {
+    match read {
+        Read::Lsl(Lsl::Int(value)) => ParamValue::Integer(value),
+        Read::Lsl(Lsl::Float(value)) => ParamValue::Float(value),
+        Read::Lsl(Lsl::Str(value)) => ParamValue::Text(value),
+        Read::Lsl(Lsl::Vector(x, y, z)) => ParamValue::Vector([x, y, z]),
+        Read::Lsl(Lsl::Rotation(x, y, z, w)) => ParamValue::Rotation([x, y, z, w]),
+        Read::Lsl(Lsl::List(items)) => {
+            ParamValue::List(items.into_iter().map(param_value_of).collect())
+        }
+        Read::Uuid(text) => ParamValue::Uuid(uuid_attribute(&text)),
+        Read::Clr(Clr::Int(value)) => ParamValue::Integer(value),
+        Read::Clr(Clr::Long(value)) => ParamValue::Long(value),
+        Read::Clr(Clr::Double(value)) => ParamValue::Float(value),
+        Read::Clr(Clr::Single(value)) => ParamValue::Single(value),
+        Read::Clr(Clr::Str(value)) => ParamValue::Text(value),
+        Read::Clr(Clr::Bool(value)) => ParamValue::Bool(value),
+        Read::Null => ParamValue::Null,
+    }
+}
+
 /// Read the `<Variables>` element's entries into `entries`, in document
 /// order.
 fn read_variables(
@@ -749,11 +1061,16 @@ fn read_variables(
 ) -> Result<(), DocumentError> {
     for piece in &variables.content {
         match piece {
-            // The whitespace-only text children are the oracle document's
-            // own newlines, which the pin's reader steps over; a text child
-            // with content reaches ReadXTypedValue's attribute read and the
-            // null dereference its catch turns into the fail decode.
-            Content::Text(text) if text.trim().is_empty() => {}
+            // The pin's `Variables` case hands every child to
+            // `ReadXTypedValue` (XMRInstCtor.cs 890-893), which reads the
+            // `name` attribute at 1166-1168: a `#text` child's is null, and
+            // its throw the bare catch's fail decode. The pin's DOM never
+            // carries the children that are only the XML whitespace
+            // production, so the skip is that four-character set and not
+            // `trim`'s Unicode one — a U+00A0 child survives the pin's load
+            // and fails the document here as it does there
+            // ([`is_xml_whitespace`], measured 2026-12-18).
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
             Content::Node(node) => {
                 let name = node
@@ -1120,15 +1437,18 @@ fn read_typed(node: &Node) -> Result<Read, DocumentError> {
 
 /// Read one `<Variable type="list">` the way `ReadXList` reads it
 /// (`XMRInstCtor.cs` 1155-1165): every child element is an item read
-/// through the same walk. A non-whitespace text child reaches the item's
-/// attribute read and the null dereference the catch turns into the fail
-/// decode.
+/// through the same walk, and the loop takes a text child as one item too —
+/// it reaches `ReadXTypedValue`'s `type` read (1193) and the null
+/// dereference the catch turns into the fail decode. The skip is the XML
+/// whitespace production the pin's loader drops, and not `trim`'s Unicode
+/// set: a U+00A0 child survives that load and fails the document here as it
+/// does there ([`is_xml_whitespace`]).
 fn read_list(node: &Node) -> Result<Vec<Read>, DocumentError> {
     let mut items = Vec::new();
     for child in &node.content {
         match child {
             Content::Node(item) => items.push(read_typed(item)?),
-            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
         }
     }

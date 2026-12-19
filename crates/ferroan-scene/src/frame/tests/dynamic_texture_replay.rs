@@ -525,6 +525,77 @@ fn the_chat_arm_writes_the_pins_error_chat_and_caches_nothing() {
     );
 }
 
+/// TB228's arm and the operator diagnostic the 27 November 2026 decision
+/// names: the pin's `DataReceived` tests `part == null` and then reads
+/// `part.ParentGroup` in the error chat, so a prim deleted while the image is
+/// in flight throws there (477-484), and Ferroan sends nothing and logs
+/// instead (Q605). The prim below is the recording's, admitted into this scene
+/// and removed from it before the data arrives — the shape the unwired URL
+/// path carries, the vector path having resolved the part before the updater
+/// registered and so never reaching the arm.
+///
+/// The ring assertion is exact here, not best-effort, on the three properties
+/// `crates/ferroan-scripting/tests/yengine_report.rs` names. The diagnostic's
+/// slot keys on `error:region.dynamic-texture` (`ferroan_diag::log_boundary`);
+/// the limit family keys on the limit id (`ferroan_diag::hit`), so the
+/// URL-bound refusals beside this file raise a different slot and neither
+/// consumes nor is consumed by this one; and the crate's other `log_boundary`
+/// is on `bot::SAVE_ROUTE` (`frame.rs` 24494). No sibling in this binary emits
+/// under this key, so the route's first line of the process is always due, and
+/// the needle carries this call's random updater id, so no other line can
+/// satisfy the count. Without the `log_boundary` call in the arm the count
+/// stays 0 and this test fails.
+#[test]
+fn the_deleted_prim_arm_sends_nothing_and_logs_the_operator_diagnostic() {
+    let document = recording();
+    let (mut scene, prim) = recorded_scene(&document);
+    let local_id = local_id_of(&scene, prim);
+    assert!(
+        scene.objects.remove_group(local_id),
+        "the recorded part leaves the scene"
+    );
+
+    let updater = DynamicTextureUpdater {
+        prim,
+        content_type: "image".to_owned(),
+        url: "https://example.test/deleted-prim.png".to_owned(),
+        params: String::new(),
+        updater_id: Uuid::new_v4(),
+        blend: false,
+        front_alpha: 255,
+        face: 0,
+        disp: 0,
+    };
+    let needle = format!("updater {} and prim {}", updater.updater_id, updater.prim);
+    let before = ferroan_diag::render();
+    assert!(
+        !before.contains(&needle),
+        "the diagnostic is not in the ring before the call"
+    );
+
+    let (asset, chat) = scene.data_received(&updater, Vec::new());
+
+    assert_eq!(asset, Uuid::nil(), "the arm answers the zero");
+    assert_eq!(
+        chat, None,
+        "the arm writes no chat: the position it would name is read from the group the pin cannot"
+    );
+    let after = ferroan_diag::render();
+    assert_eq!(
+        after.matches(&needle).count(),
+        1,
+        "the ring carries the diagnostic exactly once"
+    );
+    let line = after
+        .lines()
+        .find(|line| line.contains(&needle))
+        .expect("the diagnostic is in the ring");
+    assert!(
+        line.contains(crate::dynamic_texture::ROUTE),
+        "the line names the route: {line}"
+    );
+}
+
 /// A refused walk leaves nothing registered: the pin keeps its updater when
 /// `Draw` throws out of `AsyncConvertData` (281-293); Ferroan refuses before
 /// registering, and the answer the script gets is the throw's either way.

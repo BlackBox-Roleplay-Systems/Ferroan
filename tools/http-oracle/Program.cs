@@ -28,9 +28,9 @@ static class Program
     {
         if (args.Length != 4
             || args[2] != "--revision"
-            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify"))
+            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify" && args[0] != "estate-generate" && args[0] != "estate-verify"))
         {
-            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify <directory> --revision <40 hex>");
+            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify|estate-generate|estate-verify <directory> --revision <40 hex>");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);
@@ -45,6 +45,15 @@ static class Program
             if (args[0].StartsWith("auth-", StringComparison.Ordinal))
             {
                 AuthCases.Run(directory, revision, args[0] == "auth-generate");
+                return 0;
+            }
+            if (args[0].StartsWith("estate-", StringComparison.Ordinal))
+            {
+                EstateCases.Run(directory, revision, args[0] == "estate-generate");
+                // The estate handler's two home methods end at a pre-start
+                // whose flag byte is the pin's `ViaLocation`; that value is
+                // measured here beside the handler's answers (Q663).
+                TeleportFlagValues.Run(directory, revision, args[0] == "estate-generate");
                 return 0;
             }
             if (args[0].StartsWith("status-", StringComparison.Ordinal))

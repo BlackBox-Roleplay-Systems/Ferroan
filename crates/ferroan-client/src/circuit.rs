@@ -4209,6 +4209,18 @@ impl State {
             ServerTeleportCommand::Resolved(outcome) => {
                 self.teleport_home_resolved(sock, to, expect, outcome).await
             }
+            // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
+            // is the pin's queue-and-send on the prey's own client
+            // (`EstateRequestHandler.cs` 162 and 196 at Pin10
+            // `7dbaf74dd6`), with no checks of its own — the caller gated the
+            // presence before it queued, and the packet goes out reliable,
+            // the way `HopCommand::Start` sends the transfer's own start.
+            ServerTeleportCommand::PreStart(flags) => {
+                let _sent = self
+                    .send_reliable(sock, &teleport::start_packet(flags))
+                    .await?;
+                Ok(())
+            }
         }
     }
 

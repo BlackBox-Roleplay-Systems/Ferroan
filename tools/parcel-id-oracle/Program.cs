@@ -1,23 +1,30 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Ground truth for Q701a (P5.11a), the cap parcel_id resolution.
+// Ground truth for Q701a (P5.11a) and Q701c (P5.11c), the cap parcel_id
+// resolution and its two remote branches.
 //
-// The byte packing, the clipped-lookup arithmetic, the lastX/lastY extent walk
-// and the region_handle read are copied verbatim from the pin below; the UUID
-// rendering and the LLSD XML reply come from the real UtopiaSkye.OpenMetaverse
-// 1.2.9 assemblies the pin references, so the recorded bytes are the pinned ones
-// and not a Ferroan round trip. The Rust ports assert these values in
-// crates/ferroan-scene/src/land_id.rs and crates/ferroan-region/src/parcel_id.rs.
+// The byte packing, the clipped-lookup arithmetic, the lastX/lastY extent walk,
+// the region_handle read and the remote-branch arithmetic are copied verbatim
+// from the pin below; the UUID rendering and the LLSD XML reply come from the
+// real UtopiaSkye.OpenMetaverse 1.2.9 assemblies the pin references, so the
+// recorded bytes are the pinned ones and not a Ferroan round trip. The Rust
+// ports assert these values in crates/ferroan-scene/src/land_id.rs and
+// crates/ferroan-region/src/parcel_id.rs.
 //
 //   pin (arithmetic copied from)
 //     OpenSim.Framework/Util.cs                BuildFakeParcelID        2484-2495
 //     OpenSim.Framework/Util.cs                BytesToUInt64Big         2476-2481
+//     OpenSim.Framework/Util.cs                UIntsToLong              398-401
+//     OpenSim.Framework/Util.cs                RegionHandleToWorldLoc   426-430
 //     OpenSim.Region.CoreModules/World/Land/
 //         LandManagementModule.cs              GetLandObjectClippedXY   985-1018
 //         LandManagementModule.cs              RemoteParcelRequest      2212-2292
+//         (the remote branches                 2233-2258, 2268-2274)
 //     OpenSim.Region.CoreModules/World/Land/
 //         LandObject.cs                        UpdateGeometryValues     1203-1253
+//     OpenSim.Services.Interfaces/IGridService.cs  GridRegion fields and the
+//         RegionHandle property                229-248, 496-499
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //
 // usage: ParcelIdOracle generate|verify <directory>
@@ -109,8 +116,62 @@ static (int lastX, int lastY) LastCell(bool[,] bitmap, int w, int h)
     return (lastX, lastY);
 }
 
+// Verbatim from OpenSim.Framework/Util.cs RegionHandleToWorldLoc(ulong, out
+// uint, out uint), 426-430: the handle's high half is the world X, the low
+// half the world Y. LandManagementModule.cs 2235 splits the requested
+// region_handle with it before the GetRegionByPosition lookup at 2236.
+static (uint x, uint y) RegionHandleToWorldLoc(ulong handle)
+{
+    uint X = (uint)(handle >> 32);
+    uint Y = (uint)(handle & 0xfffffffful);
+    return (X, Y);
+}
+
+// Verbatim from OpenSim.Framework/Util.cs UIntsToLong(uint, uint), 398-401.
+// GridRegion.RegionHandle (IGridService.cs 496-499) is this over the region's
+// two loc cells, so the handle a remote branch packs is computed from the
+// reply's locX/locY and is not itself a reply field.
+static ulong UIntsToLong(uint X, uint Y)
+{
+    return ((ulong)X << 32) | (ulong)Y;
+}
+
+// Verbatim arithmetic from LandManagementModule.RemoteParcelRequest's remote
+// region_handle branch, 2235-2256: the handle's world point (2235), the
+// region the grid named's loc off it (2239-2240), the request point on
+// (2241-2242), and the pair reset to the request point when either axis
+// reaches the region's size (2243-2247). The loc and size cells are GridRegion's
+// int fields (IGridService.cs 229-248): 2239-2240 cast them to uint, and the
+// 2243 comparison reads uint against int, which C# widens to long — the same
+// order as the unsigned comparison for the non-negative sizes a grid answers.
+// C#'s arithmetic context is unchecked by default, so the subtraction and the
+// addition wrap; the `unchecked` block keeps that when the oracle itself is
+// built with overflow checks on. The `(int)wx` cast at 2236 is the lookup's
+// argument, not part of the answered id, so it is not recorded here.
+static (uint wx, uint wy, bool clamped) RemoteAdjust(
+    ulong handle, int locX, int locY, int sizeX, int sizeY, uint x, uint y)
+{
+    unchecked
+    {
+        (uint ax, uint ay) = RegionHandleToWorldLoc(handle);
+        uint wx = ax;
+        uint wy = ay;
+        wx -= (uint)locX;
+        wy -= (uint)locY;
+        wx += x;
+        wy += y;
+        if ((long)wx >= sizeX || (long)wy >= sizeY)
+        {
+            wx = x;
+            wy = y;
+            return (wx, wy, true);
+        }
+        return (wx, wy, false);
+    }
+}
+
 var sb = new StringBuilder();
-sb.Append("# Q701a parcel-id oracle\n");
+sb.Append("# Q701a/Q701c parcel-id oracle\n");
 sb.Append($"# pin {Pin}\n");
 sb.Append("# UUID + LLSDxmlEncode2 from UtopiaSkye.OpenMetaverse 1.2.9\n");
 
@@ -210,6 +271,125 @@ foreach (byte[] input in reads)
         $"b2u len={input.Length} " +
         $"bytes={BitConverter.ToString(input).Replace("-", "").ToLowerInvariant()} " +
         $"value={BytesToUInt64Big(input)}\n");
+}
+
+// --- 6. the remote branches (Q701c) -------------------------------------------
+// LandManagementModule.RemoteParcelRequest 2233-2258 (the remote
+// region_handle branch) and 2268-2274 (the remote region_id branch). The two
+// grid reads themselves — GetRegionByPosition (GridServicesConnector.cs
+// 257-291) and GetRegionByUUID (219-249) — are Q29c's, and their wire forms
+// are asserted in crates/ferroan-region/src/grid.rs; what this section records
+// is the arithmetic the cap runs on the region the grid answers: the handle's
+// world split, the handle GridRegion packs from the reply's loc cells, the
+// subtract/add/clamp sequence under C#'s wrapping uint arithmetic, and the
+// fake id each branch assembles. A region the grid does not answer is the
+// connector's null (248, 290) and the zero id of section 1, not an error.
+
+// 6a. The world split, LandManagementModule.cs 2235: each of the three
+// fixture handles splits into its own world coordinates, so a reader that
+// swaps the halves, reads them little-endian or shifts by 24 differs on all
+// three.
+foreach (ulong h in handles)
+{
+    var (split_x, split_y) = RegionHandleToWorldLoc(h);
+    sb.Append($"r2w handle={h} x={split_x} y={split_y}\n");
+}
+
+// 6b. The loc cells pack into the handle GridRegion answers: the property is
+// UIntsToLong(RegionLocX, RegionLocY) (IGridService.cs 496-499). The two
+// transposed pairs differ, so a packer that swaps the cells differs on both;
+// the three round trips bind the fixture handles to their own locs.
+foreach ((uint pack_x, uint pack_y) in new[]
+{
+    ((uint)512, (uint)256),
+    ((uint)256, (uint)512),
+    ((uint)65536, (uint)65536),
+    ((uint)256000, (uint)256256),
+    ((uint)262144, (uint)262144),
+})
+{
+    sb.Append($"l2h locX={pack_x} locY={pack_y} handle={UIntsToLong(pack_x, pack_y)}\n");
+}
+
+// 6c. The remote region_handle branch. Each case names the requested handle,
+// the region the grid answers for it and the request point, and records the
+// adjusted pair, whether the clamp reset it, the handle the branch packs and
+// the fake id the answer carries. The cases between them fix the arithmetic:
+//
+// R1's handle sits 20 m inside the answered region's Y edge, so the loc
+// subtraction is load-bearing: a port that drops it reads wy as 296, clamps,
+// and answers (10, 20) where the pin answers (10, 40).
+// R2's wy passes the region size, so the clamp resets both axes to the request
+// point: a per-axis clamp answers (10, 255), no clamp (10, 300).
+// R3's handle sits west of the answered region's loc, so the uint subtraction
+// wraps; the wrapped value passes the size and the clamp resets the pair to
+// (4, 8) the same as a saturating subtraction would — the case pins the wrap
+// against a checked build, which throws where the pin wraps.
+// R4 wraps and lands below the size, so no clamp runs and the recorded pair is
+// the wrapped sum: a saturating subtraction answers (12, 8) where the pin
+// answers (4, 8).
+// R5's handle names the fixture region from inside it but is not the region's
+// own handle, so the grid answers this region back and the branch takes the
+// clipped lookup at the adjusted point (2248-2252): the recorded cell is where
+// the lookup lands, and the recorded fake id the synthetic one the sub-branch
+// answers when no parcel is there — a frame test answers the parcel's own fake
+// id instead, and the cell fixes which point the lookup runs at.
+// R0 is the short-handle shape Q701a's found doc pins: a 0- to 7-byte
+// region_handle binary reads as handle 0 (Util.cs 2476-2481), takes this
+// branch, and splits to the world origin — a grid with a region at (0, 0)
+// answers it, and the recorded id packs the request point over the zero
+// handle. A port that answered the zero id on sight of handle 0, or that took
+// the local branch for it, differs here.
+// R6 is the per-axis contrast R2 cannot make: ax sits in range with a nonzero
+// offset (30, because the handle's world X is 20 m inside the region) while ay
+// clamps, so the pin's reset-both-axes answers (10, 100) where a per-axis
+// clamp answers (30, 100).
+// R7 and R8 sit exactly on the region size — ay 256 and ax 256 — where the
+// pin's `>=` clamps and a `>` port answers the unclamped pair: R7's ax is the
+// request point's 7, R8's reset replaces a 256 with the request point's 200.
+var remote_cases = new (string name, ulong handle, int locX, int locY, int sizeX, int sizeY, uint x, uint y)[]
+{
+    ("R0", 0ul, 0, 0, 256, 256, 4, 8),
+    ("R1", UIntsToLong(512, 276), 512, 256, 256, 256, 10, 20),
+    ("R2", UIntsToLong(512, 456), 512, 256, 256, 256, 10, 100),
+    ("R3", UIntsToLong(300, 300), 512, 512, 256, 256, 4, 8),
+    ("R4", UIntsToLong(248, 512), 256, 512, 256, 256, 12, 8),
+    ("R5", UIntsToLong(65536, 65736), 65536, 65536, 256, 256, 10, 20),
+    ("R6", UIntsToLong(532, 456), 512, 256, 256, 256, 10, 100),
+    ("R7", UIntsToLong(512, 500), 512, 256, 256, 256, 7, 12),
+    ("R8", UIntsToLong(568, 300), 512, 256, 256, 256, 200, 0),
+};
+foreach (var c in remote_cases)
+{
+    var (wx, wy, clamped) = RemoteAdjust(c.handle, c.locX, c.locY, c.sizeX, c.sizeY, c.x, c.y);
+    ulong infohandle = UIntsToLong((uint)c.locX, (uint)c.locY);
+    sb.Append(
+        $"remote case={c.name} handle={c.handle} locX={c.locX} locY={c.locY} " +
+        $"sizeX={c.sizeX} sizeY={c.sizeY} x={c.x} y={c.y} " +
+        $"wx={wx} wy={wy} clamped={clamped.ToString().ToLowerInvariant()} " +
+        $"infohandle={infohandle} fake={BuildFakeParcelID(infohandle, wx, wy)}\n");
+    if (c.name == "R5")
+    {
+        var (cx, cy) = ClippedCell((float)wx, (float)wy, c.sizeX, c.sizeY);
+        sb.Append(
+            $"remote-self case=R5 handle={c.handle} x={c.x} y={c.y} " +
+            $"cell={cx},{cy} fake={BuildFakeParcelID(handles[0], wx, wy)}\n");
+    }
+}
+
+// 6d. The remote region_id branch, 2268-2274: the region the grid answers
+// under the requested id contributes only its handle, and the request point
+// packs into the fake id as sent — this branch has no adjustment and no clamp,
+// so I2's point past the region size packs as written where a port that clamped
+// or adjusted would answer 255 or a shifted pair.
+foreach ((int ilx, int ily, uint ix, uint iy) in new[]
+{
+    (512, 768, 100u, 50u),
+    (512, 768, 300u, 260u),
+})
+{
+    ulong ih = UIntsToLong((uint)ilx, (uint)ily);
+    sb.Append($"remote-id locX={ilx} locY={ily} x={ix} y={iy} handle={ih} fake={BuildFakeParcelID(ih, ix, iy)}\n");
 }
 
 byte[] encoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(sb.ToString());
