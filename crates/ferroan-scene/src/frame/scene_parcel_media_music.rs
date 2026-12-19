@@ -135,8 +135,8 @@ impl Scene {
     }
 
     /// `World.LandChannel.GetLandObject(m_host.AbsolutePosition.X,
-    /// m_host.AbsolutePosition.Y)` (10887-10888, 10897-10898, 10906-10907 and
-    /// 11066): the lookup truncates to the integer metre and answers nothing
+    /// m_host.AbsolutePosition.Y)` (10888-10889, 10898-10899, 10906-10907 and
+    /// 11065-11066): the lookup truncates to the integer metre and answers nothing
     /// outside the region or outside every band, which
     /// [`crate::parcels::ParcelMap::at_metres`] does the same way.
     fn parcel_media_land(&self, host: &ParcelMediaHost) -> Option<&crate::parcels::Parcel> {

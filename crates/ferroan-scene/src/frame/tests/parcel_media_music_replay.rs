@@ -1816,6 +1816,225 @@ fn the_group_membership_leg_admits_a_holder_and_refuses_the_rest() {
     }
 }
 
+/// The pin's null host, which no recording carries: a scene call whose
+/// `SceneOwner::Part` names no live part.
+///
+/// `m_host` is the part the drive runs in, and the pin's four bodies read
+/// `m_host.AbsolutePosition` (10889, 10899, 10907 and 11065) with no null
+/// test of their own, so a call whose owner names nothing throws there. Ferroan
+/// answers each body's neutral instead — nothing spoken, no stored write, no
+/// sleep — which is a divergence and not a port, and [docs/found/Q491.md](../../../../../docs/found/Q491.md) names
+/// it beside the four answers.
+///
+/// `no_parcel_under_the_part_refuses_and_reads_empty` covers the exit beside
+/// this one, where the part is live and the *land* is missing; the two are
+/// different branches with different answers and only the second had a test.
+/// The frame here holds a part and a band and the calls name a uuid it holds no
+/// part for, so the only thing they can do is answer, and the last call reads
+/// the real part's band to prove the four made no write on the way.
+#[test]
+fn a_call_naming_no_live_part_answers_the_four_neutrals() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-music");
+    let (frame, _viewers) = pmm_frame(section);
+    // A part uuid the frame holds nothing for: `scene_owner_local` resolves it
+    // through `objects.local_id_of_uuid`, which answers `None`, and so does
+    // every branch after it in `parcel_media_host`.
+    let ghost = |func: i32, args: SceneArgs| SceneCall {
+        func,
+        owner: SceneOwner::Part(Uuid::from_u128(0x49fe)),
+        session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+        item: Some(Uuid::from_u128(PMM_ITEM)),
+        args,
+    };
+
+    let set = pmm_answer(
+        &frame,
+        ghost(
+            SCENE_SET_PARCEL_MUSIC_URL,
+            SceneArgs {
+                texts: vec![b"http://oracle.invalid/ghost".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(&set, SceneAnswer::Value(SceneValue::Void)),
+        "llSetParcelMusicURL on a part the frame holds nothing for answered {set:?}; the pin \
+         throws on `m_host.AbsolutePosition` at 10889 and Ferroan answers the neutral, which is \
+         a void and not a delay"
+    );
+
+    let get = pmm_answer(
+        &frame,
+        ghost(SCENE_GET_PARCEL_MUSIC_URL, SceneArgs::default()),
+    );
+    assert!(
+        matches!(&get, SceneAnswer::Value(SceneValue::Text(bytes)) if bytes.is_empty()),
+        "llGetParcelMusicURL on a part the frame holds nothing for answered {get:?}; 10896-10902 \
+         reads no gate, so the answer is the empty text and not a void"
+    );
+
+    let walked = pmm_answer(
+        &frame,
+        ghost(
+            SCENE_PARCEL_MEDIA_COMMAND_LIST,
+            SceneArgs {
+                lists: vec![vec![ListValue::Int(0)]],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(&walked, SceneAnswer::Value(SceneValue::Void)),
+        "llParcelMediaCommandList on a part the frame holds nothing for answered {walked:?}; \
+         10906-10909 is the same null host as 10889 and the body returns before the sleep"
+    );
+
+    let queried = pmm_answer(
+        &frame,
+        ghost(
+            SCENE_PARCEL_MEDIA_QUERY,
+            SceneArgs {
+                lists: vec![vec![ListValue::Int(5)]],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(&queried, SceneAnswer::Value(SceneValue::List(items)) if items.is_empty()),
+        "llParcelMediaQuery on a part the frame holds nothing for answered {queried:?}; \
+         throws at 11065 and 11067-11068 answers the same empty list"
+    );
+
+    // No write: the real part's band still holds the url the recording read off
+    // it before the rez, which is the only band the four calls could have
+    // reached had they resolved a host.
+    let real = pmm_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_PARCEL_MUSIC_URL,
+            owner: SceneOwner::Part(Uuid::from_u128(PMM_PART)),
+            session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+            item: Some(Uuid::from_u128(PMM_ITEM)),
+            args: SceneArgs::default(),
+        },
+    );
+    let SceneAnswer::Value(SceneValue::Text(bytes)) = real else {
+        panic!("the real part's own read answered {real:?}, which is not text");
+    };
+    assert_eq!(
+        bytes,
+        section
+            .bands
+            .first()
+            .expect("the section records a band")
+            .music_url,
+        "the four calls on a part the frame holds nothing for wrote the band's music url"
+    );
+}
+
+/// The named-agent leg's child term, which the recording cannot show: the set
+/// seats roots, and [docs/found/Q491.md](../../../../../docs/found/Q491.md) recorded the term as ported and not
+/// recorded. It is measurable on the frame, and this is where.
+///
+/// 11029-11030 refuses a named presence that is
+/// `IsChildAgent || IsDeleted || IsInTransit || currentParcelUUID !=
+/// landData.GlobalID`. Ferroan holds no deleted-presence state — a departure
+/// removes the presence — and represents no `IsInTransit`, so the filter here is
+/// `!is_child() && parcel == Some(id)` and the child term is the one of the four
+/// with a Ferroan counterpart a test can reach.
+///
+/// `TerrainFrame::set_child` pushes `Inbound::Child`, whose handler
+/// (`frame/inbound.rs` 570-576) sets the body's flag and leaves `avatar.parcel`
+/// alone, unlike `Request::MakeChild` (frame.rs 7735-7742), which mirrors
+/// `MakeChildAgent` and zeroes the stamp. So the agent driven here is still
+/// stamped on the part's parcel, the parcel term passes, and only the child term
+/// can refuse it — which is what keeps the witness from passing on a presence
+/// that went away. The drives are the recording's own `cmd-agent-one` and
+/// `cmd-agent-two` cases.
+///
+/// **The first drive is the one that makes the rest a witness, and it is here
+/// because the recording lost it.** Both cases name a seated agent, and the walk
+/// branch would send to the part's parcel's only root either way, so a packet
+/// count cannot tell "the named leg resolved and refused" from "nothing resolved
+/// and the walk ran". `cmd-agent-two` can: it names the second seated agent, who
+/// is a root stamped on the *other* band, so 11030's parcel term refuses it and
+/// the walk does not run — and the observable is that the part's own parcel hears
+/// nothing at all. Until this round the recording's three agent cases all named
+/// the nil key, a C# static field initialiser reading a `static readonly` field
+/// declared below the array as `default(UUID)`, so `presence` was never
+/// `Some` in any recorded case, this test's middle read was empty because of
+/// `parcel_media_recipients`'s own child filter and not because of the term it
+/// names, and `receiver-drops-the-child-term` survived all thirteen tests.
+/// [docs/found/Q491.md](../../../../../docs/found/Q491.md) records the measurement.
+#[test]
+fn the_named_agent_leg_refuses_a_child_and_admits_the_same_agent_as_a_root() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-commands");
+    let (frame, viewers) = pmm_frame(section);
+    let viewer = viewers.first().expect("the section seats an agent");
+    let agent = viewer.agent;
+    let drive_case = |frame: &TerrainFrame, name: &str| {
+        let case = section
+            .cases
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("the command section records no {name} case"));
+        pmm_answer(
+            frame,
+            pmm_call(case.calls.first().expect("the case makes a call")),
+        )
+    };
+    // Drain whatever the seating left, so each read below is this drive's alone.
+    let _ = pmm_sent_lines(agent, &viewer.feed);
+
+    // The named leg resolves, which is what the three drives below measure.
+    drive_case(&frame, "cmd-agent-two");
+    let refused = pmm_sent_lines(agent, &viewer.feed);
+    assert!(
+        refused.is_empty(),
+        "`cmd-agent-two`, which names the second seated agent, received {refused:?} on the part's \
+         own parcel; 11030 refuses a presence stamped on another band and the walk at 11033 does \
+         not run, so this root hears nothing — and a frame that never resolved `presence` would \
+         have sent it here"
+    );
+
+    drive_case(&frame, "cmd-agent-one");
+    let root = pmm_sent_lines(agent, &viewer.feed);
+    assert_eq!(
+        root.len(),
+        1,
+        "the root the recording's own `cmd-agent-one` case names received {root:?}, and 11057 \
+         sends one `ParcelMediaCommandMessage` to it"
+    );
+    assert!(
+        root[0].starts_with(&format!("sent command {agent} ")),
+        "the packet went to {root:?}, which is not `sent command {agent} ...`"
+    );
+
+    frame.set_child(agent, true).expect("the frame is running");
+    wait_frames(&frame, 2);
+    drive_case(&frame, "cmd-agent-one");
+    let child = pmm_sent_lines(agent, &viewer.feed);
+    assert!(
+        child.is_empty(),
+        "the same agent, made a child, received {child:?}; 11029 refuses `IsChildAgent` and the \
+         parcel term alone cannot be what refused it, because `Inbound::Child` leaves the stamp"
+    );
+
+    frame.set_child(agent, false).expect("the frame is running");
+    wait_frames(&frame, 2);
+    drive_case(&frame, "cmd-agent-one");
+    let again = pmm_sent_lines(agent, &viewer.feed);
+    assert_eq!(
+        again.len(),
+        1,
+        "the agent received {again:?} after being made a root again, so the empty read above was \
+         the child term and not a presence the frame had dropped"
+    );
+}
+
 /// No agent seated: the receiver filter answers nobody, the walk still writes
 /// the land, and every `sent` line is absent while every `stored` line moves.
 #[test]

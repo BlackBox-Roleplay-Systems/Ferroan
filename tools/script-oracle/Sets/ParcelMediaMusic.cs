@@ -122,6 +122,57 @@ internal static partial class Program
             };
     }
 
+    // ── The identifiers the recording pins ────────────────────────────────────
+    //
+    // These come before the case arrays and not after them because a C# static
+    // field initialiser reads the fields the text it builds names in
+    // *declaration* order: a `Case[]` initialiser that interpolates a
+    // `static readonly UUID` declared below it encodes `default(UUID)`, and the
+    // recording then carries the nil key where an agent belongs. The run checks
+    // the three agent cases against the constants they name, so reordering this
+    // block cannot put that back silently.
+
+    /// <summary>The part's owner: the agent every gate asks about.</summary>
+    private static readonly UUID PmmOwner = new("00000000-0000-0000-0000-000000004911");
+
+    /// <summary>An owner that is not the part's, and the group a group-owned band carries.</summary>
+    private static readonly UUID PmmOther = new("00000000-0000-0000-0000-000000004912");
+    private static readonly UUID PmmHostGroup = new("00000000-0000-0000-0000-000000004913");
+
+    /// <summary>The two parcels' `GlobalID`s, which the receiver filter compares.</summary>
+    private static readonly UUID ParcelA = new("00000000-0000-0000-0000-000000004914");
+    private static readonly UUID ParcelB = new("00000000-0000-0000-0000-000000004915");
+
+    /// <summary>The two seated agents and one the scene holds no presence for.</summary>
+    private static readonly UUID PmmAgentOne = new("00000000-0000-0000-0000-000000004916");
+    private static readonly UUID AgentTwo = new("00000000-0000-0000-0000-000000004917");
+    private static readonly UUID AgentStray = new("00000000-0000-0000-0000-000000004918");
+
+    /// <summary>The texture the command walk writes, a key no other case uses.</summary>
+    private const string TextureKey = "00000000-0000-0000-0000-000000004919";
+
+    /// <summary>The part's name and the position it rezzes at, inside band A.</summary>
+    private const string PmmPrimName = "Q491 parcel media prim";
+    private static readonly UUID PartUuid = new("00000000-0000-0000-0000-00000000491a");
+    private static readonly Vector3 PmmPrimAt = new(12.5f, 12.5f, 23.0f);
+
+    /// <summary>
+    /// `ParcelFlags.AllowOtherScripts` (0x2), the bit
+    /// `PhloxEngine.ParcelAllowsScripts` (1487-1494) reads: a band the part
+    /// rezzes in must be owned by the part or carry it, or the script starts
+    /// paused and never runs (`PhloxExecutionScheduler.cs` 404, 592-594).
+    /// </summary>
+    private const uint AllowOtherScripts = 0x2;
+
+    /// <summary>The stored media state every band starts at: the eight fields
+    /// Q661 records and this row reads and writes.</summary>
+    private const string StartMusicUrl = "http://oracle.invalid/start";
+    private const string StartMediaUrl = "http://oracle.invalid/start-media";
+    private const string StartMediaType = "none/none";
+    private const string StartMediaDesc = "starting description";
+    private const int StartMediaWidth = 100;
+    private const int StartMediaHeight = 200;
+
     // ── The cases ─────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -132,6 +183,15 @@ internal static partial class Program
     /// frozen clock past the wake.
     /// </summary>
     private readonly record struct Case(string Name, string Statements);
+
+    /// <summary>The statements one command case holds, or the empty text for a
+    /// name no case carries, which the run's own check then reports.</summary>
+    private static string CaseStatements(string name)
+    {
+        foreach (var one in CommandCases)
+            if (one.Name == name) return one.Statements;
+        return "";
+    }
 
     /// <summary>One indented statement.</summary>
     private static string PmmStep(string statement) => "        " + statement + ";";
@@ -597,49 +657,6 @@ internal static partial class Program
         Says("q-code-tab", Dump("llParcelMediaQuery([\"\t7\"])")),
     };
 
-    // ── The identifiers the recording pins ────────────────────────────────────
-
-    /// <summary>The part's owner: the agent every gate asks about.</summary>
-    private static readonly UUID PmmOwner = new("00000000-0000-0000-0000-000000004911");
-
-    /// <summary>An owner that is not the part's, and the group a group-owned band carries.</summary>
-    private static readonly UUID PmmOther = new("00000000-0000-0000-0000-000000004912");
-    private static readonly UUID PmmHostGroup = new("00000000-0000-0000-0000-000000004913");
-
-    /// <summary>The two parcels' `GlobalID`s, which the receiver filter compares.</summary>
-    private static readonly UUID ParcelA = new("00000000-0000-0000-0000-000000004914");
-    private static readonly UUID ParcelB = new("00000000-0000-0000-0000-000000004915");
-
-    /// <summary>The two seated agents and one the scene holds no presence for.</summary>
-    private static readonly UUID PmmAgentOne = new("00000000-0000-0000-0000-000000004916");
-    private static readonly UUID AgentTwo = new("00000000-0000-0000-0000-000000004917");
-    private static readonly UUID AgentStray = new("00000000-0000-0000-0000-000000004918");
-
-    /// <summary>The texture the command walk writes, a key no other case uses.</summary>
-    private const string TextureKey = "00000000-0000-0000-0000-000000004919";
-
-    /// <summary>The part's name and the position it rezzes at, inside band A.</summary>
-    private const string PmmPrimName = "Q491 parcel media prim";
-    private static readonly UUID PartUuid = new("00000000-0000-0000-0000-00000000491a");
-    private static readonly Vector3 PmmPrimAt = new(12.5f, 12.5f, 23.0f);
-
-    /// <summary>
-    /// `ParcelFlags.AllowOtherScripts` (0x2), the bit
-    /// `PhloxEngine.ParcelAllowsScripts` (1487-1494) reads: a band the part
-    /// rezzes in must be owned by the part or carry it, or the script starts
-    /// paused and never runs (`PhloxExecutionScheduler.cs` 404, 592-594).
-    /// </summary>
-    private const uint AllowOtherScripts = 0x2;
-
-    /// <summary>The stored media state every band starts at: the eight fields
-    /// Q661 records and this row reads and writes.</summary>
-    private const string StartMusicUrl = "http://oracle.invalid/start";
-    private const string StartMediaUrl = "http://oracle.invalid/start-media";
-    private const string StartMediaType = "none/none";
-    private const string StartMediaDesc = "starting description";
-    private const int StartMediaWidth = 100;
-    private const int StartMediaHeight = 200;
-
     // ── The run ───────────────────────────────────────────────────────────────
 
     /// <summary>Q491's recording: the `owned` group over one state and the five
@@ -647,6 +664,18 @@ internal static partial class Program
     private static string RunParcelMediaMusic(string revision, bool yengine)
     {
         Require(!yengine, "the parcel media recording runs Phlox only, and YEngine is up on the scene");
+        // The three agent cases interpolate a uuid, and an initialiser reads a
+        // `static readonly` field declared below the array as `default(UUID)`.
+        // Each is checked against the constant it names.
+        Require(CaseStatements("cmd-agent-one").Contains(PmmAgentOne.ToString()),
+            "cmd-agent-one does not name PmmAgentOne: the case is missing, or its "
+            + "array read a `static readonly` field declared below it as the nil key");
+        Require(CaseStatements("cmd-agent-two").Contains(AgentTwo.ToString()),
+            "cmd-agent-two does not name AgentTwo: the case is missing, or its "
+            + "array read a `static readonly` field declared below it as the nil key");
+        Require(CaseStatements("cmd-agent-stray").Contains(AgentStray.ToString()),
+            "cmd-agent-stray does not name AgentStray: the case is missing, or its "
+            + "array read a `static readonly` field declared below it as the nil key");
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
         // The engine clock is the pin's own test seam
