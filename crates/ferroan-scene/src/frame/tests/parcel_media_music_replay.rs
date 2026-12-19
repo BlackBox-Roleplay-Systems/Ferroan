@@ -1626,6 +1626,196 @@ fn the_group_id_section_matches_the_pin() {
     pmm_run(&frame, &viewers, section);
 }
 
+/// The membership leg of the gate, which no recording can reach and which the
+/// ninth self-review's check-4 finding named.
+///
+/// `HasParcelPowers` at 11157 asks `powers.HasValue && !land.GroupID.IsZero() &&
+/// HasGroupPower(land.GroupID, user, powers.Value)`, and `HasGroupPower` at
+/// 11167-11172 is `GroupMembershipData m =
+/// World.RequestModuleInterface<IGroupsModule>()?.GetMembershipData(group,
+/// user); if (m == null) return false; return powers == 0 || (m.GroupPowers &
+/// powers) != 0;`. The oracle harness registers no groups module —
+/// `SceneHelpers.SetupSceneModules` is handed a `ChatModule` and the pin's own
+/// `DefaultPermissionsModule` and nothing else (`ParcelMediaMusic.cs` 908-911)
+/// — so the `?.` answers null and the pin refuses every agent on that leg. That
+/// is why `group-id` reaches 11156 and stops there, and why the leg is driven
+/// here instead, on the frame's own channel, with its expectations read off
+/// those two lines and not off a Ferroan round trip.
+///
+/// The part's owner is a third uuid: not the band's owner, so 11153 is false,
+/// and not the band's group, so 11156 is false, and the agent is seated as a
+/// viewer whose login membership — the map `Scene::login_groups` reads, which
+/// `parcel_has_group_power` answers from — carries either `ChangeMedia`, a
+/// different power, or nothing at all. The first admits and
+/// writes; the other two refuse and the band keeps its starting url. Both
+/// observables are the bodies' own: an admitted write leaves the pin's two-second
+/// wake (10893) where a refused one answers before it (10890), and
+/// `llGetParcelMusicURL` reads no gate at all (10896-10902), so its text is the
+/// band's stored url whatever the write did.
+///
+/// The three cases together are what make the leg measurable rather than merely
+/// reached. A port that dropped 11157 reddens the first; one that admitted any
+/// member, or a member with no powers, reddens the second and the third; and one
+/// that reached 11156 or 11153 instead reddens all three, because neither of
+/// those legs depends on the membership map at all.
+#[test]
+fn the_group_membership_leg_admits_a_holder_and_refuses_the_rest() {
+    use crate::parcels::edit::powers::{CHANGE_MEDIA, SET_LANDING_POINT};
+
+    /// The band's owner, which is not the part's.
+    const OWNER: u128 = 0x4920;
+    /// The band's group, which is not the part's either.
+    const GROUP: u128 = 0x4921;
+    /// The part's owner: the agent every gate asks about, and the one seated.
+    const MEMBER: u128 = 0x4922;
+    const START: &str = "http://oracle.invalid/starting";
+    const WRITTEN: &str = "http://oracle.invalid/member";
+
+    let cases = [
+        ("a member holding ChangeMedia", Some(CHANGE_MEDIA), true),
+        (
+            "a member holding another power",
+            Some(SET_LANDING_POINT),
+            false,
+        ),
+        ("an agent with no membership", None, false),
+    ];
+    for (name, held, admitted) in cases {
+        let band = crate::parcels::ParcelMediaBand {
+            min_x: 0,
+            max_x: 128,
+            id: Uuid::from_u128(0x4914),
+            owner: Uuid::from_u128(OWNER),
+            group: Uuid::from_u128(GROUP),
+            group_owned: true,
+            music_url: START.to_owned(),
+            ..Default::default()
+        };
+        let parcels = Some(crate::parcels::test_parcel_media_bands(&[band]));
+
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(PMM_PART);
+        part.owner_id = Uuid::from_u128(MEMBER);
+        part.group_position = [64.0, 128.0, 25.0];
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(PMM_ITEM);
+        row.inv_type = INV_TYPE_LSL;
+        row.running = true;
+        part.items.push(row);
+
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            parcels,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .expect("the frame builds");
+
+        let member = Uuid::from_u128(MEMBER);
+        let feed = frame.new_feed();
+        let seeds = Arc::new(AtomicBool::new(false));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::clone(&seeds),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(name),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights {
+                groups: match held {
+                    Some(power) => {
+                        std::collections::HashMap::from([(Uuid::from_u128(GROUP), power)])
+                    }
+                    None => std::collections::HashMap::new(),
+                },
+                ..DeleteRights::default()
+            },
+            viewer_god: false,
+        };
+        frame
+            .attach(member, link)
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the attach answered");
+        seeds.store(true, Ordering::Release);
+
+        // The shape the reading turns on, read back off the frame's own map
+        // rather than off the band this test built: a band whose owner or group
+        // equalled the part's would let 11153 or 11156 admit every case, and the
+        // two refusing ones would then pass on a leg that never consults the
+        // membership map.
+        let land = frame
+            .parcels()
+            .expect("the frame holds a parcel map")
+            .at_metres(64.0, 128.0)
+            .unwrap_or_else(|| panic!("{name}: no parcel under the part"));
+        assert!(land.group_owned, "{name}: the band is not group-owned");
+        assert_ne!(
+            land.owner, member,
+            "{name}: 11153 admits and 11157 never runs"
+        );
+        assert_ne!(
+            land.group, member,
+            "{name}: 11156 admits and 11157 never runs"
+        );
+        assert_eq!(
+            land.id,
+            Uuid::from_u128(0x4914),
+            "{name}: the part stands in no band"
+        );
+
+        let written = pmm_answer(
+            &frame,
+            SceneCall {
+                func: SCENE_SET_PARCEL_MUSIC_URL,
+                owner: SceneOwner::Part(Uuid::from_u128(PMM_PART)),
+                session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+                item: Some(Uuid::from_u128(PMM_ITEM)),
+                args: SceneArgs {
+                    texts: vec![WRITTEN.as_bytes().to_vec()],
+                    ..SceneArgs::default()
+                },
+            },
+        );
+        assert_eq!(
+            matches!(written, SceneAnswer::ValueDelayed { .. }),
+            admitted,
+            "{name}: an admitted write leaves the pin's two-second wake (10893) and a \
+             refused one answers before it (10890), and the answer was {written:?}"
+        );
+
+        let read = pmm_answer(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_PARCEL_MUSIC_URL,
+                owner: SceneOwner::Part(Uuid::from_u128(PMM_PART)),
+                session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+                item: Some(Uuid::from_u128(PMM_ITEM)),
+                args: SceneArgs::default(),
+            },
+        );
+        let SceneAnswer::Value(SceneValue::Text(bytes)) = read else {
+            panic!(
+                "{name}: llGetParcelMusicURL reads no gate and always answers text, and it answered {read:?}"
+            );
+        };
+        assert_eq!(
+            String::from_utf8(bytes).expect("a url is utf-8"),
+            if admitted { WRITTEN } else { START },
+            "{name}: the gate's membership leg answered {admitted}, and the band's url is \
+             what the write did"
+        );
+    }
+}
+
 /// No agent seated: the receiver filter answers nobody, the walk still writes
 /// the land, and every `sent` line is absent while every `stored` line moves.
 #[test]
