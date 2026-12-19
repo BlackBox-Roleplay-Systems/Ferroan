@@ -366,14 +366,31 @@ mod tests {
     /// other, measured against the zero word.
     ///
     /// Per field and not as one struct compare: a whole-struct compare cannot
-    /// say which field moved, and a decode that **dropped** a bit would pass
-    /// whenever the zero word already held that field's value. `tax_free` is
-    /// the row that catches the inversion — its bit set stores `false`
-    /// (2226-2227, "note the negate"), so a decode that read the bit straight
-    /// would leave the zero word's `true` in place and this test would see no
-    /// movement at all.
+    /// say which field moved, and a decode that **dropped** one of the nine
+    /// leaves that field equal in the zero word and in every single-bit word
+    /// alike, which the loop reads as "did not move" and refuses.
+    ///
+    /// What the loop cannot see is a decode that inverts a field at **both**
+    /// ends. 2226-2227 stores `TaxFree` as the negation of its bit, so reading
+    /// the bit straight moves `tax_free` on every row the pin's read moves it
+    /// on, and every comparison against the zero word still agrees — measured,
+    /// not argued: the battery's `taxfree-negate` ran green against the loop
+    /// alone. The two whole-word anchors below are the recorded rows that catch
+    /// it, and they are 2226-2227's own two branches.
     #[test]
     fn each_bit_alone_moves_exactly_its_own_field() {
+        // `estatechange zero` (p1=0) stores `taxfree=True`, the bit clear's
+        // branch, and `estatechange max` (p1=4294967295) stores `taxfree=
+        // False`, the bit set's. An inverted read answers the other one to
+        // each, and no comparison inside the loop below can tell the two.
+        assert!(
+            EstateFlagWrite::from_parms(0).tax_free,
+            "2226-2227's else branch stores TaxFree true on the zero word"
+        );
+        assert!(
+            !EstateFlagWrite::from_parms(u32::MAX).tax_free,
+            "2226-2227's then branch stores TaxFree false on the all-ones word"
+        );
         let zero = EstateFlagWrite::from_parms(0);
         for (mask, index) in BITS {
             let got = EstateFlagWrite::from_parms(mask);
