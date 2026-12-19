@@ -273,10 +273,9 @@ impl Scene {
             thread,
             items: self.worn_script_items(agent),
         };
-        let installed = std::mem::replace(
-            &mut self.damage_listener,
-            Some(Arc::new(delivery) as Arc<dyn DamageListener>),
-        );
+        let installed = self
+            .damage_listener
+            .replace(Arc::new(delivery) as Arc<dyn DamageListener>);
         let outcome = self.apply_damage(agent, batch, announce, caller);
         self.damage_listener = installed;
         outcome
