@@ -46,6 +46,12 @@ default
         llSay(0, "cmd-auto-align-bad-arg " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
         llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TYPE, 5]);
         llSay(0, "cmd-type-bad-arg " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
+        llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_AGENT, 5]);
+        llSay(0, "cmd-agent-bad-arg " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
+        llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TEXTURE, 5]);
+        llSay(0, "cmd-texture-bad-arg " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
+        llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_DESC, 5]);
+        llSay(0, "cmd-desc-bad-arg " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
         llParcelMediaCommandList([13]);
         llSay(0, "cmd-unsupported " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_TEXTURE, PARCEL_MEDIA_COMMAND_TYPE, PARCEL_MEDIA_COMMAND_DESC, PARCEL_MEDIA_COMMAND_SIZE]), "|"));;
         llParcelMediaCommandList([99]);

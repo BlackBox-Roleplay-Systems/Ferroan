@@ -354,13 +354,23 @@ impl Scene {
     ///
     /// The walk's argument arms read the list's own element kinds the way the
     /// pin's `is string`, `is int` and `is float` do, and a key element counts
-    /// as the pin's `string`: Phlox holds an LSL key as a `string`
-    /// (`LSL_Types.cs` has no key type), while the engine this crate links
-    /// stores it under its own type, so [`ListValue::Key`] is accepted beside
+    /// as the pin's `string`. Phlox's `commandList` is its own `LSLList`
+    /// (`LSLList.cs` 35 and 46), whose `Data` is an `object[]` over
+    /// `List<object>` filled by `Op_BuildList` from the operand stack
+    /// (`Interpreter.Actions.cs` 1539-1551), and no file under
+    /// `Source/InWorldz.Phlox/` names `LSL_Types.key` — zero references,
+    /// measured, against the `public struct key` that `LSL_Types.cs` 2258 does
+    /// declare. A quoted uuid arrives as a `string`, and the recording says so:
+    /// `cmd-agent-one` names one and carries no DEBUG shout, so 10933's
+    /// `is string` was true and 10938 did not fire, while `cmd-agent-bad-arg`
+    /// passes `5` and 10938 fires. The engine this crate links stores a key
+    /// under its own type, so [`ListValue::Key`] is accepted beside
     /// [`ListValue::Text`] at every arm the pin spells `is string`.
     ///
     /// One shout rides the answer. The pin shouts once per bad argument
-    /// (`ScriptShoutError`, 10938 and the seven arms beside it), and
+    /// (`ScriptShoutError`, 10938 and the eight arms beside it — nine in all:
+    /// the seven one-argument arms at 10938, 10954, 10967, 10975, 10983, 10991
+    /// and 10999, and the two SIZE arms at 11010 and 11012), and
     /// [`SceneAnswer::ValueDelayed`] carries one; a list carrying two bad
     /// arguments therefore speaks two lines on the pin and one here, and
     /// [docs/found/Q491.md] records the gap and the row that would have to

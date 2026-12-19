@@ -537,11 +537,22 @@ internal static partial class Program
         Then("cmd-size-short", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_SIZE, 512])" }, ReadBack),
         Then("cmd-size-bad-second", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_SIZE, 512, \"x\"])" }, ReadBack),
         Then("cmd-size-bad-first", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_SIZE, \"x\", 256])" }, ReadBack),
-        // The wrong argument type at four arms, each shouting its own text.
+        // The wrong argument type at the seven arms that take one argument, each
+        // shouting its own text; the two SIZE arms shout theirs above. Nine in
+        // all — 10938, 10954, 10967, 10975, 10983, 10991, 10999, 11010 and
+        // 11012 — and all nine are recorded now. The agent's is the one of the
+        // nine with no trailing period and the pin's own at 10938 has none
+        // either, where 10954, 10967, 10975, 10983, 10991, 10999, 11010 and
+        // 11012 each end in one, so the asymmetry is the pin's and not this
+        // transcription's. docs/found/Q491.md records the three that were
+        // transcribed and unrecorded until the thirteenth self-review asked.
         Then("cmd-url-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_URL, 5])" }, ReadBack),
         Then("cmd-time-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TIME, \"x\"])" }, ReadBack),
         Then("cmd-auto-align-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_AUTO_ALIGN, \"x\"])" }, ReadBack),
         Then("cmd-type-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TYPE, 5])" }, ReadBack),
+        Then("cmd-agent-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_AGENT, 5])" }, ReadBack),
+        Then("cmd-texture-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_TEXTURE, 5])" }, ReadBack),
+        Then("cmd-desc-bad-arg", new[] { "llParcelMediaCommandList([PARCEL_MEDIA_COMMAND_DESC, 5])" }, ReadBack),
         // A command the enum does not name: the `default` arm's
         // `NotImplemented` (11016-11019).
         Then("cmd-unsupported", new[] { "llParcelMediaCommandList([13])" }, ReadBack),
