@@ -388,6 +388,15 @@ pub(super) struct Scene {
     /// feed this queue from the frame's own request loop, as the Q573 posts
     /// do.
     pub(super) inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// The `llModifyLand` brushes waiting for the loop's map (Q458), as
+    /// `(owner, input)` pairs in post order: the handler posts and the
+    /// loop's `drain_script_brushes` takes, right after the answer that
+    /// posted it (`frame/run.rs`). The `Scene`'s own field and not a
+    /// thread-local: the answer and the drain belong to one scene by
+    /// construction, no brush can reach another scene's drain, and the
+    /// queue dies with the scene when the loop leaves. The cap is
+    /// `script.modify-land-brushes`.
+    pub(super) pending_script_brushes: Vec<(Uuid, crate::terrain_brush::BrushInput)>,
     /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
     /// to the worker, in hand-off order. The worker accepts each value and
     /// writes nothing, so this record is the only observation that the

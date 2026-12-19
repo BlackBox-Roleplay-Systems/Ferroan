@@ -43,13 +43,14 @@
 //! The frame thread answers scene calls with the heightmap held immutably
 //! (D39: the frame owns the scene state, and `run`'s loop owns the only
 //! mutable map), so `llModifyLand`'s brush does not paint inside the call:
-//! the handler builds the `BrushInput` and posts it to the thread's queue
-//! below, and [`Scene::drain_script_brushes`] — the loop's hook, run right
-//! after every answered request in `frame/run.rs` — applies it with the
-//! map before the loop answers anything else. A script's own later call
-//! therefore sees the brush the way the pin's synchronous
-//! `client_OnModifyTerrain` lets it, and the viewer brushes and the
-//! script's share one cooldown, one lock and one admission fold.
+//! the handler builds the `BrushInput` and posts it to the scene's own
+//! queue — the `Scene`'s `pending_script_brushes` field — and
+//! [`Scene::drain_script_brushes`], the loop's hook run right after every
+//! answered request in `frame/run.rs`, applies it with the map before the
+//! loop answers anything else. A script's own later call therefore sees
+//! the brush the way the pin's synchronous `client_OnModifyTerrain` lets
+//! it, and the viewer brushes and the script's share one cooldown, one
+//! lock and one admission fold.
 //!
 //! Two of the pin's tail steps have no analogue here, and both are
 //! departures the recording cannot see and docs/found/Q458.md records:
@@ -70,36 +71,39 @@ use super::*;
 /// `assetType` column carries (MySQLSimulationData.cs 1330).
 const ASSET_TYPE_TEXTURE: i32 = 0;
 
-/// The brushes one frame thread may hold for its loop's map
+/// The brushes one scene may hold for its loop's map
 /// (`script.modify-land-brushes`): the queue drains right after every
 /// answered request and one call in flight per thread answers at a time,
 /// so a single answered call leaves at most one brush waiting and the cap
 /// is the guard against a future second push path, not a working set. A
 /// brush past the cap is dropped without the map seeing it — the shape the
 /// pin's own drops take (rate limit 1369-1370, busy lock 1371, unknown
-/// action 1428-1431: all silent to the script) — and reported here.
+/// action 1428-1431: all silent to the script) — and reported here. The
+/// queue is the `Scene`'s own field (`pending_script_brushes`), not a
+/// thread-local: the answer and the drain belong to one scene by
+/// construction, no brush can reach another scene's drain, and the field
+/// dies with the scene — the loop's `break` drops the `Scene` and the
+/// waiting brushes with it, cleared and unpainted.
 const SCRIPT_BRUSH_QUEUE: usize = 16;
 
-// The `llModifyLand` brushes waiting for the frame loop's map (Q458), on
-// the frame thread that answers the calls and runs the hook: the handler
-// posts and the loop's `drain_script_brushes` takes, right after the
-// answer that posted it. A thread-local and not a `Scene` field because
-// the frame thread is the only holder and every region has one, so no
-// scene state is shared between the answer and the drain; the queue dies
-// with its thread.
-thread_local! {
-    static PENDING_SCRIPT_BRUSHES: std::cell::RefCell<Vec<(Uuid, crate::terrain_brush::BrushInput)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
+/// The probe's first brush place and the step between them (Q458's cap
+/// test): 8 m apart on the north line at y 128, so a 4.0 m brush's
+/// footprint never reaches the next place and every ground read names
+/// exactly one brush.
+#[cfg(test)]
+const PROBE_BRUSH_WEST: f32 = 32.0;
+#[cfg(test)]
+const PROBE_BRUSH_STEP: f32 = 8.0;
+#[cfg(test)]
+const PROBE_BRUSH_NORTH: f32 = 128.0;
 
-/// One answered `llModifyLand` call's brush, for the loop to apply. The
-/// cap's refusal is the pin's own silent drop reported: the script hears
-/// nothing either way, as it hears nothing from the rate limit (1369-1370)
-/// or a busy lock (1371).
-fn push_script_brush(owner: Uuid, input: crate::terrain_brush::BrushInput) {
-    PENDING_SCRIPT_BRUSHES.with(|queue| {
-        let mut queue = queue.borrow_mut();
-        if queue.len() >= SCRIPT_BRUSH_QUEUE {
+impl Scene {
+    /// One answered `llModifyLand` call's brush, for the loop to apply. The
+    /// cap's refusal is the pin's own silent drop reported: the script hears
+    /// nothing either way, as it hears nothing from the rate limit (1369-1370)
+    /// or a busy lock (1371).
+    fn push_script_brush(&mut self, owner: Uuid, input: crate::terrain_brush::BrushInput) {
+        if self.pending_script_brushes.len() >= SCRIPT_BRUSH_QUEUE {
             ferroan_diag::refuse(
                 ferroan_diag::SCRIPT_MODIFY_LAND_BRUSHES,
                 ferroan_diag::Kind::Hard,
@@ -109,11 +113,43 @@ fn push_script_brush(owner: Uuid, input: crate::terrain_brush::BrushInput) {
             );
             return;
         }
-        queue.push((owner, input));
-    });
-}
+        self.pending_script_brushes.push((owner, input));
+    }
 
-impl Scene {
+    /// The cap's own boundary, from the test side (Q458): `pushes` brushes
+    /// through [`Self::push_script_brush`] — the handler's own path — at
+    /// distinct places 8 m apart, and the queue's shape after: how many
+    /// wait and how many the cap refused. Test-only: the real path drains
+    /// after every answered request and one call is in flight per thread,
+    /// so no sequence of calls can hold more than one brush, and the
+    /// boundary is observable only from inside (the bound's own record,
+    /// docs/found/Q458.md). Each brush is the handler's shape for
+    /// `llModifyLand(1, 3)` — Raise at the size ladder's 4.0 m, the
+    /// constant 0.25 duration, the point's own X and Y as both corners —
+    /// with `height` the flatten target the Raise never reads.
+    #[cfg(test)]
+    pub(super) fn probe_script_brushes(&mut self, owner: Uuid, pushes: usize) -> (usize, usize) {
+        let before = self.pending_script_brushes.len();
+        for index in 0..pushes {
+            let west = PROBE_BRUSH_WEST + index as f32 * PROBE_BRUSH_STEP;
+            self.push_script_brush(
+                owner,
+                crate::terrain_brush::BrushInput {
+                    action: crate::terrain_brush::effects::RAISE,
+                    height: 0.0,
+                    strength: 0.25,
+                    brush_size: 4.0,
+                    north: PROBE_BRUSH_NORTH,
+                    west,
+                    south: PROBE_BRUSH_NORTH,
+                    east: west,
+                },
+            );
+        }
+        let queued = self.pending_script_brushes.len() - before;
+        (queued, pushes - queued)
+    }
+
     /// `llModifyLand` (Q458): the pin's bodies are `LSLSystemAPI.cs`
     /// 6717-6733 (Phlox) and `LSL_Api.cs` 5735-5739 (YEngine) at Pin10
     /// 7dbaf74dd6, and both are one call —
@@ -123,7 +159,7 @@ impl Scene {
     /// 6731) swallows the null reference into a warning log and YEngine's
     /// null-conditional skips the call, so the gone host answers the void
     /// without a change and without a word, as every drop below does.
-    pub(super) fn scene_modify_land(&self, call: &SceneCall) -> SceneAnswer {
+    pub(super) fn scene_modify_land(&mut self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return gone;
@@ -181,7 +217,7 @@ impl Scene {
         // absolute Z — only the flatten brush reads it — and the point is the
         // host's own X and Y, so the handler takes the paint branch
         // (1380-1432) the Q624 fixtures prove.
-        push_script_brush(
+        self.push_script_brush(
             owner,
             crate::terrain_brush::BrushInput {
                 action,
@@ -326,8 +362,9 @@ impl Scene {
     /// `client_OnModifyTerrain` lets it see, and the map's taint rides the
     /// frame's own terrain check to the viewers as its LayerData patches.
     pub(super) fn drain_script_brushes(&mut self, mut map: Option<&mut Heightmap>) {
-        let pending: Vec<(Uuid, crate::terrain_brush::BrushInput)> =
-            PENDING_SCRIPT_BRUSHES.with(|queue| queue.borrow_mut().drain(..).collect());
+        // The scene's own queue, taken whole so the borrow ends before the
+        // first brush runs: `apply_modify_terrain` takes `&mut self` too.
+        let pending = std::mem::take(&mut self.pending_script_brushes);
         for (owner, input) in pending {
             self.apply_modify_terrain(owner, std::slice::from_ref(&input), map.as_deref_mut());
         }

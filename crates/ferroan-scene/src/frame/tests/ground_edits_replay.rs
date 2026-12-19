@@ -39,9 +39,9 @@
 //! brush dropped by the cooldown or refused by the parcel all fail the
 //! compare. The rules the recording cannot carry are tested beside the
 //! replay: the gone part's null-host answers, the frame's refused
-//! argument-less calls, the gate and the setter fold on manual calls, and
-//! the script brush's patches at an open viewer through the frame's own
-//! terrain feed.
+//! argument-less calls, the gate and the setter fold on manual calls, the
+//! brush queue's cap on the probe's pushes, and the script brush's patches
+//! at an open viewer through the frame's own terrain feed.
 //!
 //! `ground-edits-texture.lsl` and `ground-edits-modify.lsl` are the scripts
 //! the recording is of, and the recording's own `script` lines tie each
@@ -1193,6 +1193,84 @@ fn an_argument_less_call_is_refused() {
         matches!(&answer, SceneAnswer::Failed(text) if text.contains("llGetGroundTexture")),
         "the argument-less get was not refused: {answer:?}"
     );
+}
+
+/// The queue's own boundary — `script.modify-land-brushes`, the cap the
+/// recording cannot carry: the pin has no queue (`llModifyLand` runs
+/// `ModifyTerrain` to completion on the script's own thread, the limits
+/// row), and the real path never fills Ferroan's — the loop drains right
+/// after every answered request and one call is in flight per thread, so
+/// a single answered call leaves at most one brush waiting. The probe
+/// pushes 20 brushes through the handler's own cap path and the answer
+/// carries the queue's shape: 16 wait and 4 are refused, and the counter's
+/// exact delta of 4 is the report's proof — a cap that held fewer, refused
+/// nothing or stopped reporting changes it. The map then proves the shape
+/// end to end: the first queued brush paints its place and the four past
+/// the cap never reach the heightmap. Places 1-15 stand at the fill too,
+/// but by the pin's own cooldown — the 20 ms silent drop (1369-1370) that
+/// the recording's spaced brushes each prove paints — so the cap's two
+/// claims are the counts and the counter, and the map reads: place 0
+/// painted, places 16-19 never did.
+#[test]
+fn the_brush_cap_refuses_past_sixteen_and_reports() {
+    let _limits = crate::parcels::limits_lock();
+    // The allow section's admission without its part: the parcel carries
+    // `AllowTerraform`, the only admission the brush owner has, and the
+    // baked baseline the estate clamp reads. No part is needed — the probe
+    // posts brushes the handler's shape would post, with the owner the
+    // admission fold reads.
+    let frame = ground_edits_frame(
+        Vec::new(),
+        true,
+        crate::terrain_handshake::TerrainSettings::default().textures,
+        Some(terrain_map()),
+        true,
+    );
+    // The probe's twenty places, 8 m apart on the north line: the 4.0 m
+    // brush's footprint never reaches the next place, so every read below
+    // names exactly one brush.
+    let place = |index: usize| (32.0 + index as f32 * 8.0, 128.0);
+    let read = |index: usize| {
+        let (x, y) = place(index);
+        frame.ground(x, y).unwrap().blocking_wait().unwrap()
+    };
+    let before = crate::parcels::limit_hits(ferroan_diag::SCRIPT_MODIFY_LAND_BRUSHES, "refuse");
+    let baseline: Vec<f32> = (0..20).map(&read).collect();
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptBrushProbe {
+            owner: Uuid::from_u128(GE_STRANGER),
+            pushes: 20,
+            reply: tx,
+        })
+        .expect("the frame is running");
+    let (queued, refused) = rx
+        .recv_timeout(GROUND_EDITS_WAIT)
+        .expect("the frame did not answer the probe");
+    assert_eq!(
+        (queued, refused),
+        (16, 4),
+        "the cap did not hold sixteen brushes and refuse the rest"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::SCRIPT_MODIFY_LAND_BRUSHES, "refuse") - before,
+        4,
+        "the four refusals did not each report the bound"
+    );
+    // The drain ran before the loop answered the next request, so these
+    // reads see the map the queued brushes left.
+    assert!(
+        read(0) > baseline[0],
+        "the first queued brush did not reach the heightmap: the fill was {}",
+        baseline[0]
+    );
+    for (index, want) in baseline.iter().enumerate().skip(16) {
+        assert_eq!(
+            read(index),
+            *want,
+            "the brush past the cap reached the heightmap at place {index}"
+        );
+    }
 }
 
 /// Q458's live clause on the Ferroan side: the script's brush reaches an

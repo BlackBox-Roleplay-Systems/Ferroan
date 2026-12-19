@@ -326,6 +326,7 @@ impl TerrainFrame {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
