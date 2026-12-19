@@ -1823,3 +1823,127 @@ fn the_other_owner_battery_runs_to_its_last_case_through_the_region_start() {
         );
     }
 }
+
+/// One `llParcelMediaCommandList` call over a list this row builds rather than
+/// reads off the recording: no recorded case carries a non-integer command
+/// element, and the pin reads one through `GetLSLIntegerItem`'s cast
+/// (`LSL_Types.cs` 1020 and 1022).
+fn pmm_command_call(items: Vec<ListValue>) -> SceneCall {
+    SceneCall {
+        func: SCENE_PARCEL_MEDIA_COMMAND_LIST,
+        owner: SceneOwner::Part(Uuid::from_u128(PMM_PART)),
+        session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+        item: Some(Uuid::from_u128(PMM_ITEM)),
+        args: SceneArgs {
+            lists: vec![items],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The band the part stands in, and the agents the recording stamps on it: the
+/// two the receiver walk answers (`11032-11034`), and not the one on the
+/// neighbouring band.
+fn pmm_part_receivers(section: &PmmSection) -> (Vec<String>, Vec<String>) {
+    let position = section
+        .part_position
+        .expect("every section records its position");
+    let band = section
+        .bands
+        .iter()
+        .find(|band| position[0] >= band.min_x as f32 && (position[0] as i32) < band.max_x)
+        .expect("the part stands in no recorded band");
+    let stamped: Vec<(Uuid, Uuid)> = section
+        .agents
+        .iter()
+        .filter(|(_, parcel)| *parcel == band.id)
+        .copied()
+        .collect();
+    let agents: Vec<String> = stamped.iter().map(|(agent, _)| agent.to_string()).collect();
+    let other: Vec<String> = section
+        .agents
+        .iter()
+        .filter(|(_, parcel)| *parcel != band.id)
+        .map(|(agent, _)| agent.to_string())
+        .collect();
+    (agents, other)
+}
+
+/// The two rows [docs/found/Q570.md] measured on the pinned runtime, driven
+/// through the walk because the recording carries neither. The pin reads a
+/// command element as an integer through `GetLSLIntegerItem`'s cast
+/// (`LSL_Types.cs` 1020 and 1022), which truncates toward zero, saturates at
+/// both ends of the int range and answers 0 for a NaN on .NET 10.0.15,
+/// linux-x64 — the sixteen-row measurement [`crate::wind::cast_int`] carries,
+/// and the folklore rule that record refutes is `int.MinValue` for both.
+///
+/// So a NaN command element reads `0`, which is `PARCEL_MEDIA_COMMAND_STOP`,
+/// and takes the pin's grouped `Pause`/`Stop`/`Unload` arm (10946-10949): it
+/// sets `commandToSend` and no `update`, so the land is not written and one
+/// `ParcelMediaCommandMessage` goes to every receiver stamped on the part's
+/// band. An out-of-range magnitude saturates to `i32::MAX`, which no arm names,
+/// and takes the `default` arm's `NotImplemented` (11016-11019) with the value
+/// rendered as its number, the way C#'s `Enum.ToString()` renders an unnamed
+/// one. A port that restored the folklore would answer the other way on both:
+/// `i32::MIN` is unnamed too, so the NaN row would shout instead of sending,
+/// and the recording's own cases — every one of them an integer code — could
+/// not tell.
+#[test]
+fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-music");
+    let (frame, viewers) = pmm_frame(section);
+    let (on_the_band, on_the_other) = pmm_part_receivers(section);
+    assert!(
+        !on_the_band.is_empty() && !on_the_other.is_empty(),
+        "the section seats {} agent(s) on the part's band and {} elsewhere, and the compare needs one of each",
+        on_the_band.len(),
+        on_the_other.len()
+    );
+
+    // A NaN command element: the saturating cast answers 0, the Stop arm runs,
+    // and the command branch sends to the receivers and to nobody else.
+    let answer = pmm_answer(&frame, pmm_command_call(vec![ListValue::Float(f32::NAN)]));
+    assert!(
+        !matches!(&answer, SceneAnswer::ValueDelayed { shout: Some(_), .. }),
+        "a NaN command element reads 0, which is Stop, and the pin's Stop arm shouts nothing: {answer:?}"
+    );
+    let mut sent: Vec<String> = Vec::new();
+    for viewer in &viewers {
+        sent.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+    }
+    sent.sort();
+    let mut want = on_the_band
+        .iter()
+        .map(|agent| format!("sent command {agent} 4 Stop 0 0"))
+        .collect::<Vec<_>>();
+    want.sort();
+    assert_eq!(
+        sent, want,
+        "a NaN command element sent the wrong commands: the pin reads 0 and sends one to each receiver on the part's band"
+    );
+
+    // An out-of-range magnitude: the cast saturates to `i32::MAX`, no arm names
+    // it, and the shout carries the number the way the pin's does.
+    let answer = pmm_answer(&frame, pmm_command_call(vec![ListValue::Float(1e30)]));
+    let shout = match &answer {
+        SceneAnswer::ValueDelayed {
+            shout: Some(shout), ..
+        } => shout.clone(),
+        other => panic!("an out-of-range command element answered {other:?}"),
+    };
+    assert_eq!(
+        shout,
+        "Script error: Command not implemented: llParcelMediaCommandList parameter not supported yet: 2147483647",
+        "an out-of-range command element did not shout the number the pin's `Enum.ToString()` renders"
+    );
+    let mut again: Vec<String> = Vec::new();
+    for viewer in &viewers {
+        again.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+    }
+    assert!(
+        again.is_empty(),
+        "an out-of-range command element sent {:?}, and the pin's `default` arm sets no `commandToSend`",
+        again
+    );
+}

@@ -23,9 +23,17 @@
 //! through [`crate::parcels::ParcelMap::replaced`] the way
 //! [`Scene::apply_parcel_properties`] replaces it, so the stored field moves
 //! and every later read of it — a viewer's parcel info, this row's own
-//! `llGetParcelMusicURL` — sees the new value, and nothing is persisted, as
-//! the pin's body persists nothing (its `TriggerLandObjectUpdated` fires
-//! `OnLandObjectAdded`, which no module in the pin's tree subscribes to).
+//! `llGetParcelMusicURL` — sees the new value. Ferroan persists nothing: the
+//! write replaces the in-memory map and posts no land-update event. The pin
+//! does, and the reason is the one this file must not blur — its
+//! `TriggerLandObjectUpdated` (11047) is one line calling
+//! `TriggerLandObjectAdded` (`EventManager.cs` 2057-2060), which fires
+//! `OnLandObjectAdded`, and three modules in the pin's tree subscribe to it:
+//! `Scene.cs` 953 binds `simDataService.StoreLandObject`, so a media write
+//! there is stored and survives a reload; `PrimCountModule.cs` 90 taints the
+//! parcel's prim count; and `PhloxEngine.cs` 479 re-asks the scheduler for a
+//! parcel check. [docs/found/Q491.md] records the divergence and what the
+//! recording cannot show of it.
 //!
 //! The gate is Phlox's own `HasParcelPowers` (11149-11164), not the
 //! `PermissionsModule.CanEditParcelProperties` the parcel edit paths port: it
@@ -720,10 +728,19 @@ fn list_integer(item: &ListValue) -> Option<i32> {
     match item {
         ListValue::Int(value) => Some(*value),
         ListValue::Float(value) => {
-            // C#'s `(int)float` truncates toward zero and saturates; the walk's
-            // codes are small, and the saturation the pin cannot reach here is
-            // not modelled.
-            Some(*value as i32)
+            // The pin casts: `new LSLInteger((int)lfo.value)` and
+            // `new LSLInteger((int)fo)` (`LSL_Types.cs` 1020 and 1022). That
+            // cast truncates toward zero and **saturates** at both ends of the
+            // int range and answers 0 for a NaN, on the pinned runtime — so the
+            // row goes through the crate's one measured helper rather than a
+            // second spelling of the rule: [`crate::wind::cast_int`], whose doc
+            // comment carries the measurement and the folklore rule
+            // (`int.MinValue` for an out-of-range magnitude and for a NaN) that
+            // [docs/found/Q570.md] records as wrong here. A port that restored
+            // it would read a NaN command element as -2147483648, find no arm
+            // and shout, where the pin reads 0 — `PARCEL_MEDIA_COMMAND_STOP` —
+            // and sends one command packet.
+            Some(crate::wind::cast_int(*value))
         }
         ListValue::Text(bytes) | ListValue::Key(bytes) => {
             let text = std::str::from_utf8(bytes).ok()?.trim();
