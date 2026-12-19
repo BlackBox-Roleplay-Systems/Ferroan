@@ -139,7 +139,17 @@
 //! Rust's `Display` either: it answers the upper-case `E` form, a `.0` on a
 //! bare integer, and the specials as `Infinity.0` and `NaN.0`, all of it
 //! carried by `dotnet_json_real_string` and recorded by the `json_writer`
-//! rows of `fixtures/login/osd-numbers.json`.
+//! rows of `fixtures/login/osd-numbers.json`. The launch's two vector
+//! members ride a third rule: 316's `position` and `AgentCircuitData` 214's
+//! `start_pos` are `Vector3.ToString()` compounds, and each component is
+//! the raw `float.ToString()` under the pin's culture — fixed notation
+//! through exponent 8, the upper-case `E` form with a two-digit exponent
+//! past it and below -4, `NaN` the word and the culture's own infinite
+//! symbols — carried by `dotnet_float_to_string` and recorded by the
+//! `float_to_string` rows. The uri branch's decimal texts (699's regex,
+//! 811–813's parse) reach the past-band exponents from the viewer, and the
+//! recording's `launch-uri-position-wire` case carries the pin's own
+//! spelling of one.
 //!
 //! The circuit's appearance is the pin's `AvatarAppearance.Pack` (781–869)
 //! over what the avatar service fetched. The fetch path's appearance never
@@ -640,8 +650,9 @@ fn write_json_string(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
 }
 
-/// `Vector3.ToString()`: `<x, y, z>` with the en-US component spelling,
-/// negative zero kept.
+/// `Vector3.ToString()`: `<x, y, z>` with the components spelled by the raw
+/// float rule ([`dotnet_float_to_string`]) and the separator the recording's
+/// rows carry, negative zero kept.
 fn format_vec3(position: Vector3) -> String {
     format!(
         "<{}, {}, {}>",
@@ -651,12 +662,10 @@ fn format_vec3(position: Vector3) -> String {
     )
 }
 
+/// One component of the compound: the raw `float.ToString()` the pin's
+/// `Vector3.ToString()` writes, negative zero and the specials included.
 fn format_component(value: f32) -> String {
-    if value == 0.0 && value.is_sign_negative() {
-        "-0".to_string()
-    } else {
-        value.to_string()
-    }
+    dotnet_float_to_string(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1900,78 @@ fn osd_string(value: &Value) -> String {
     }
 }
 
+/// The runtime's own `float.ToString()` under the culture the pin installs,
+/// which the launch's two vector members carry inside `Vector3.ToString()`
+/// (316's `position`, `AgentCircuitData.cs` 214's `startpos`): the shortest
+/// round-trip digits in fixed notation for decimal exponents -4 through 8
+/// (`1e8` answers `100000000`, `0.0001` the text — the digit count does not
+/// move the boundary, `1200` and `12345678` answer their integer texts) and
+/// .NET's upper-case `E` form with a two-digit exponent below -4 and past 8
+/// (`5E-05`, `1E+09`, `3.4028235E+38`). `NaN` answers the word, the
+/// infinite words the culture's own symbols — `∞` and `-∞` under en-US on
+/// Linux, the words under Windows' NLS data, the split
+/// `docs/found/Q36d.md`'s culture bullet records for `AsReal` — and `-0.0`
+/// keeps its sign. The rule is neither neighbour's: the writer's Real form
+/// holds fixed notation through exponent 16 and appends `.0`, and
+/// `AsString`'s exponent form is lower-case.
+/// `fixtures/login/osd-numbers.json`'s `float_to_string` rows carry the
+/// runtime's own spelling for every class the reachable domain spans, the
+/// uri branch's decimal texts and the stored rows' bits included, and
+/// `the_float_spelling_is_the_probed_one_across_the_band` reads them.
+fn dotnet_float_to_string(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-∞".to_string()
+        } else {
+            "∞".to_string()
+        };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0".to_string()
+        } else {
+            "0".to_string()
+        };
+    }
+    // Rust's exponent form always carries the `e` and the digits for a
+    // nonzero finite float, so the fallbacks are unreachable; they answer
+    // the fixed notation rather than panic on an input the probe never
+    // showed.
+    let form = format!("{:e}", value);
+    let (mantissa, exponent) = match form.split_once('e') {
+        Some(pair) => pair,
+        None => return value.to_string(),
+    };
+    let exponent: i32 = match exponent.parse() {
+        Ok(value) => value,
+        Err(_) => return value.to_string(),
+    };
+    if (-4..=8).contains(&exponent) {
+        // Rust's Display answers fixed notation with the same shortest
+        // round-trip digits inside the range the recording settled.
+        return value.to_string();
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let digits: String = mantissa
+        .chars()
+        .filter(|c| *c != '.' && *c != '-')
+        .collect();
+    let (first, rest) = digits.split_at(1);
+    let tail = if rest.is_empty() {
+        String::new()
+    } else {
+        format!(".{rest}")
+    };
+    format!(
+        "{sign}{first}{tail}E{}{:02}",
+        if exponent < 0 { '-' } else { '+' },
+        exponent.abs()
+    )
+}
+
 /// The spelling the pin's `AsString` answers for a Real member, probed on
 /// the shipped OSD package across the exponent range: the shortest
 /// round-trip digits — the same digits Rust's own formatting answers — in
@@ -2420,7 +2501,7 @@ mod tests {
     /// The connector's number recording: `fixtures/login/osd-numbers.json`,
     /// which `cargo xtask login generate` writes from the pin's shipped OSD
     /// package and `cargo xtask login verify` re-derives byte for byte. The
-    /// three table tests below take every expected value from this file and
+    /// table tests below take every expected value from this file and
     /// nowhere else; the tables the review's first pass asked to be made
     /// regenerable are the recording's own rows.
     fn osd_numbers() -> Value {
@@ -2569,6 +2650,49 @@ mod tests {
                 write_json(&mut out, &Osd::Real(member));
                 assert_eq!(out, text.as_bytes(), "the writer's member for {value}");
             }
+        }
+    }
+
+    /// The launch's two vector members' component rule, against the
+    /// recording's `float_to_string` rows: every row's expected spelling is
+    /// the runtime's own `float.ToString()` under the culture the pin
+    /// installs — fixed notation through exponent 8, the upper-case `E` form
+    /// with a two-digit exponent past it and below -4, `NaN` the word and
+    /// the culture's infinite symbols — and every row's vector is the
+    /// `Vector3.ToString()` compound, so the wiring is observed too:
+    /// [`format_vec3`] at the member's own width rides the same text. A
+    /// component spelled by Rust's `Display` — the digits agree inside the
+    /// fixed band, and `0.00001` and `100000000000000000000` answer where
+    /// the pin answers `1E-05` and `1E+20` — goes red here, and at the
+    /// launch recording's `launch-uri-position-wire` case on the wire.
+    #[test]
+    fn the_float_spelling_is_the_probed_one_across_the_band() {
+        let recording = osd_numbers();
+        let rows = recording["float_to_string"]
+            .as_array()
+            .expect("the float rows");
+        assert_eq!(rows.len(), 46, "the recording's own float count");
+        for row in rows {
+            let text = row["value"].as_str().expect("the row's value");
+            let spelling = row["spelling"].as_str().expect("the row's spelling");
+            let vector = row["vector"].as_str().expect("the row's vector");
+            let value: f32 = text.parse().expect("the recording's own float text");
+            assert_eq!(
+                dotnet_float_to_string(value),
+                spelling,
+                "the float rule's spelling of {text}"
+            );
+            // The compound at the member's own width: the pin's
+            // Vector3.ToString() over the value and two zeros.
+            assert_eq!(
+                format_vec3(Vector3 {
+                    x: value,
+                    y: 0.0,
+                    z: 0.0
+                }),
+                vector,
+                "the compound for {text}"
+            );
         }
     }
 }
