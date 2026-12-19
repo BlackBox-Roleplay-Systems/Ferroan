@@ -1583,7 +1583,11 @@ mod tests {
         assert_eq!(parcel.sale_price, record.sale_price, "{case}: sale price");
         assert_eq!(parcel.pass_price, record.pass_price, "{case}: pass price");
         assert_eq!(parcel.pass_hours, record.pass_hours, "{case}: pass hours");
-        assert_eq!(parcel.music_url, record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(
             parcel.other_clean_time, record.other_clean_time,
             "{case}: clean time"
@@ -1642,7 +1646,7 @@ mod tests {
             parcel.sale_price = start.sale_price;
             parcel.pass_price = start.pass_price;
             parcel.pass_hours = start.pass_hours;
-            parcel.music_url = start.music_url.clone().unwrap_or_default();
+            parcel.music_url = Arc::from(start.music_url.clone().unwrap_or_default());
             parcel.other_clean_time = start.other_clean_time;
             if let Some(group) = start.group_id.as_deref() {
                 parcel.group = uuid(group);
