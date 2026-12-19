@@ -97,10 +97,10 @@ use ferroan_scripting::scene_ids::{
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
     SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
     SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
-    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_CAMERA_ASPECT, SCENE_GET_CAMERA_FOV, SCENE_GET_COLOUR,
+    SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK,
+    SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI,
+    SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
     SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
@@ -18731,6 +18731,12 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            // Q480's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker).
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -19132,6 +19138,26 @@ impl Scene {
     /// and this one resolves the first (`docs/found/Q546.md`).
     fn scene_get_pst_wallclock(&self) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
+    }
+
+    /// `llGetCameraAspect` (Q480): `return 1.7778f;`
+    /// (`LSLSystemAPI.cs` 2187-2192 at Pin10), the pin's standard widescreen
+    /// 16:9 default — the viewer never sends the reading to the server, and
+    /// the body reads no scene state and no host, so the constant answers for
+    /// a gone part alike and the relay needs no owner resolution (the
+    /// wallclock's shape, Q546). The conversion is
+    /// [`ferroan_scripting::camera_aspect`], whose bits the recording's
+    /// `aspect` line pins through the script's own float formatter.
+    fn scene_get_camera_aspect(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(ferroan_scripting::camera_aspect()))
+    }
+
+    /// `llGetCameraFOV` (Q480): `return 1.0472f;`
+    /// (`LSLSystemAPI.cs` 2193-2198 at Pin10), the pin's Firestorm-default
+    /// vertical FOV in radians, as above. The conversion is
+    /// [`ferroan_scripting::camera_fov`].
+    fn scene_get_camera_fov(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(ferroan_scripting::camera_fov()))
     }
 
     /// `llCastRay` (Q471): the pin's body at `LSLSystemAPI.cs`
@@ -29289,6 +29315,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod camera_replay;
     mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
