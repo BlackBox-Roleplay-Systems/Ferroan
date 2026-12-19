@@ -1,0 +1,1666 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q367's (P4.F3.4) dialog-family recording against the pin:
+//! `fixtures/script-oracle/dialog.txt`, written by `tools/script-oracle` from
+//! a real Phlox engine on the Tranquillity pin with a recording dialog module
+//! on the scene and a capturing client seated as the dialog's target, replayed
+//! here on the Ferroan frame through the region-start path — the entry the
+//! production region start runs and the entry the bridge's part owner serves
+//! (D39: the frame owns the scene state, and the send the call makes runs
+//! there, in frame order).
+//!
+//! The recording holds seventeen sections in three families. The eight dialog
+//! sections carry every field of the `SendDialog` the pin's body builds
+//! (`LSLSystemAPI.cs` 1724-1776 at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a)
+//! — the part's name and id, its owner and the owner presence's name split, the
+//! message, the zero texture, the channel and the rendered labels — so a
+//! handler that read the item instead of the part, the target instead of the
+//! owner, a constant instead of the scene's values, or rendered a label at a
+//! different bound reads a different value on the record. The four refusals
+//! carry their exact `Script error: LSL Runtime Error: ...` shouts and their
+//! zero sleeps, and the absent avatar carries neither: the presence gate
+//! (1746-1747) returns without a shout, which is what tells the pin's own
+//! null-presence answer from a refusal. The six text-box sections carry the
+//! module gate's place ahead of the key parse — the bad-key script re-run on a
+//! moduleless scene shouts nothing — the zero key's 1000 ms without a send,
+//! and the 1024/1025 cut pair whose sent message the recording carries as a
+//! byte count and a SHA-256 above its 64-byte literal limit: a handler that
+//! cut at 1023, or replaced a split character, hashes differently. The three
+//! URL sections carry the 100 ms on every path, including the missing module
+//! and the bad key, and the send's `groupOwned false`.
+//!
+//! The scene's own values are read from each run and recorded beside it on a
+//! `scene` line, so the replay installs exactly what the pin's run had: the
+//! prim, its owner, the prim's name and its position. The seated avatars the
+//! pin's rigs seat are derived from the record too: the dialog's target is the
+//! key its own script names — the first quoted string the section's hash ties
+//! to its file — and the owner is seated with the name split the send
+//! sections' `dlg owner-first`/`dlg owner-last` lines carry, empty for the
+//! deferred `dialog-empty-list` section, whose branch this replay answers
+//! inline (docs/found/Q367.md, F1: Ferroan holds no account service, so the
+//! pin's deferral and its null-account answer read the same fields here).
+//! The pin's `SendDialog` capture carries no avatar id — the recipient is the
+//! client the body reaches (1764-1773), not a field of the call — so the send
+//! sections also assert the request's avatar is that key: the one field the
+//! recording cannot pin, pinned from the script's own first argument.
+//!
+//! The rules the recording cannot carry are tested beside the replay, on the
+//! frame's own request channel: the calls without their arguments, the gone
+//! part's null-host answers, the child avatar the presence gate turns away,
+//! and doors whose bound refusal stops the script. The pin's module bounds
+//! nothing, so those last ones are Ferroan's own bound and not the pin's.
+//!
+//! `dialog-*.lsl`, `textbox-*.lsl` and `loadurl-*.lsl` are the fifteen scripts
+//! the recording is of — `textbox-no-module` re-runs `textbox-bad-key` and
+//! `loadurl-no-module` re-runs `loadurl-send`, as the tool's inputs do — each
+//! section's `script` line ties it to its file by hash, and
+//! `dialog.sha256` covers the recording.
+
+use super::*;
+use crate::dialog::{
+    DialogDoor, DialogRequest, DoorError as DialogDoorError, TextBoxRequest, UrlRequest,
+};
+use ferroan_scripting::{ListValue, RegionNote, SceneArgs, SessionId};
+use std::sync::mpsc;
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const DLG_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's answer and the sink's last
+/// note. The start answer itself is the region start's own wait; the notes ride
+/// the same channel.
+const DLG_WAIT: Duration = Duration::from_secs(30);
+const DLG_SETTLE: Duration = Duration::from_millis(500);
+
+/// The item the recording's scripts run as, and the part id the gone-part rule
+/// names, distinct from every other test's.
+const DLG_ITEM: u128 = 0x367_0010;
+const DLG_GONE_PART: u128 = 0x367_0099;
+
+/// The ini every section runs on: the shipped stance, as the other scene
+/// replays use it. No section of this row reads a configuration line.
+const DLG_INI: &str = "[Startup]\nphysics = Jolt\n";
+
+/// The recording's sections, in the order the oracle runs them.
+const DLG_SECTIONS: [&str; 17] = [
+    "dialog-bad-key",
+    "dialog-13-buttons",
+    "dialog-blank-label",
+    "dialog-25-label",
+    "dialog-absent-avatar",
+    "dialog-present",
+    "dialog-bound",
+    "dialog-empty-list",
+    "textbox-send",
+    "textbox-bad-key",
+    "textbox-null-key",
+    "textbox-1024",
+    "textbox-1025",
+    "loadurl-send",
+    "loadurl-bad-key",
+    "textbox-no-module",
+    "loadurl-no-module",
+];
+
+/// One recorded section: the scene it ran against, what it sent and what it
+/// left the script with.
+struct DlgSection {
+    name: String,
+    prim: Uuid,
+    owner: Uuid,
+    prim_name: Vec<u8>,
+    position: [f32; 3],
+    module: bool,
+    target: bool,
+    script: String,
+    sends: usize,
+    dialog: Option<DlgSend>,
+    tbox: Option<TboxSend>,
+    url: Option<UrlSend>,
+    says: Vec<(i32, Vec<u8>)>,
+    wake: String,
+    run_state: String,
+    queue: usize,
+}
+
+impl DlgSection {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            prim: Uuid::nil(),
+            owner: Uuid::nil(),
+            prim_name: Vec::new(),
+            position: [0.0; 3],
+            module: false,
+            target: false,
+            script: String::new(),
+            sends: 0,
+            dialog: None,
+            tbox: None,
+            url: None,
+            says: Vec::new(),
+            wake: String::new(),
+            run_state: String::new(),
+            queue: 0,
+        }
+    }
+
+    /// The script's source, by the section's own name. The two re-runs —
+    /// `textbox-no-module` and `loadurl-no-module` — name the same files their
+    /// module-carrying siblings run, as the tool's inputs do.
+    fn source(&self) -> &'static str {
+        match self.name.as_str() {
+            "dialog-bad-key" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-bad-key.lsl")
+            }
+            "dialog-13-buttons" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-13.lsl")
+            }
+            "dialog-blank-label" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-blank.lsl")
+            }
+            "dialog-25-label" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-25.lsl")
+            }
+            "dialog-absent-avatar" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-absent.lsl")
+            }
+            "dialog-present" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-present.lsl")
+            }
+            "dialog-bound" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-bound.lsl")
+            }
+            "dialog-empty-list" => {
+                include_str!("../../../../../fixtures/script-oracle/dialog-empty.lsl")
+            }
+            "textbox-send" => {
+                include_str!("../../../../../fixtures/script-oracle/textbox-send.lsl")
+            }
+            "textbox-bad-key" | "textbox-no-module" => {
+                include_str!("../../../../../fixtures/script-oracle/textbox-bad-key.lsl")
+            }
+            "textbox-null-key" => {
+                include_str!("../../../../../fixtures/script-oracle/textbox-null-key.lsl")
+            }
+            "textbox-1024" => {
+                include_str!("../../../../../fixtures/script-oracle/textbox-1024.lsl")
+            }
+            "textbox-1025" => {
+                include_str!("../../../../../fixtures/script-oracle/textbox-1025.lsl")
+            }
+            "loadurl-send" | "loadurl-no-module" => {
+                include_str!("../../../../../fixtures/script-oracle/loadurl-send.lsl")
+            }
+            "loadurl-bad-key" => {
+                include_str!("../../../../../fixtures/script-oracle/loadurl-bad-key.lsl")
+            }
+            other => panic!("the recording holds no script for {other}"),
+        }
+    }
+}
+
+/// One sent dialog, as the recording carries it: the nine `SendDialog` fields
+/// (`IClientAPI.cs` 1259-1260 at Pin10), the message in the recording's two
+/// forms.
+struct DlgSend {
+    object_name: Vec<u8>,
+    object_id: Uuid,
+    owner_id: Uuid,
+    owner_first: Vec<u8>,
+    owner_last: Vec<u8>,
+    message: DlgText,
+    texture: Uuid,
+    channel: i32,
+    buttons: usize,
+    labels: Vec<Vec<u8>>,
+}
+
+/// One sent text box, as the recording carries it: the six-argument
+/// `SendTextBoxToUser`'s fields (`IDialogModule.cs` 201-202 at Pin10).
+struct TboxSend {
+    avatar: Uuid,
+    message: DlgText,
+    channel: i32,
+    name: Vec<u8>,
+    object_id: Uuid,
+    owner_id: Uuid,
+}
+
+/// One sent URL, as the recording carries it: `SendUrlToUser`'s fields
+/// (`IDialogModule.cs` 165-166 at Pin10).
+struct UrlSend {
+    avatar: Uuid,
+    object_name: Vec<u8>,
+    object_id: Uuid,
+    owner_id: Uuid,
+    group_owned: bool,
+    message: DlgText,
+    url: Vec<u8>,
+}
+
+/// One recorded text: whole in hex under the recording's 64-byte limit, and
+/// as a byte count and a SHA-256 above it or empty, as the instant-message
+/// recording's own form is.
+struct DlgText {
+    bytes: Option<Vec<u8>>,
+    length: Option<usize>,
+    sha: Option<String>,
+}
+
+impl DlgText {
+    fn matches(&self, got: &[u8], name: &str) {
+        match (self.bytes.as_deref(), self.length) {
+            (Some(bytes), None) => assert_eq!(got, bytes, "{name}: the text is not the pin's"),
+            (None, Some(length)) => {
+                assert_eq!(
+                    got.len(),
+                    length,
+                    "{name}: the text length is not the pin's"
+                );
+                assert_eq!(
+                    dlg_sha256(got).as_str(),
+                    self.sha
+                        .as_deref()
+                        .expect("{name}: the long form carries no digest"),
+                    "{name}: the text is not the pin's"
+                );
+            }
+            (bytes, length) => panic!(
+                "{name}: the recording carries neither a text nor a length: {bytes:?}, {length:?}"
+            ),
+        }
+    }
+}
+
+/// The recording and every tie it holds: the digest over it, the pin, the
+/// section order, and each section's script hash against the file it names.
+fn dlg_recording() -> Vec<DlgSection> {
+    let text = include_str!("../../../../../fixtures/script-oracle/dialog.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/dialog.sha256");
+    assert_eq!(
+        dlg_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+    let mut sections: Vec<DlgSection> = Vec::new();
+    let mut current: Option<DlgSection> = None;
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => {
+                assert_eq!(
+                    words.next(),
+                    Some(DLG_PIN),
+                    "dialog.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            Some("section") => {
+                let name = words.next().expect("a section line names its section");
+                assert!(
+                    DLG_SECTIONS.contains(&name),
+                    "the recording holds an unexpected section {name}"
+                );
+                assert!(words.next().is_none(), "a section line has extra words");
+                if let Some(done) = current.take() {
+                    sections.push(done);
+                }
+                current = Some(DlgSection::new(name));
+            }
+            Some("scene") => dlg_scene(
+                current.as_mut().expect("a scene line follows a section"),
+                words,
+                line,
+            ),
+            Some("module") => dlg_flag(
+                current.as_mut().expect("a section line comes first"),
+                words,
+                line,
+                |section, value| section.module = value,
+            ),
+            Some("target") => dlg_flag(
+                current.as_mut().expect("a section line comes first"),
+                words,
+                line,
+                |section, value| section.target = value,
+            ),
+            Some("script") => {
+                let hash = words.next().expect("a script line carries a hash");
+                assert!(words.next().is_none(), "a script line has extra words");
+                let section = current.as_mut().expect("a section line comes first");
+                section.script = hash.to_owned();
+            }
+            Some("sends") => {
+                let count = words.next().expect("a sends line carries a count");
+                assert!(words.next().is_none(), "a sends line has extra words");
+                current.as_mut().expect("a section line comes first").sends =
+                    count.parse().expect("a sends count is a number");
+            }
+            Some("dlg") => dlg_send_field(
+                current.as_mut().expect("a section line comes first"),
+                words,
+                line,
+            ),
+            Some("tbox") => tbox_field(
+                current.as_mut().expect("a section line comes first"),
+                words,
+                line,
+            ),
+            Some("url") => url_field(
+                current.as_mut().expect("a section line comes first"),
+                words,
+                line,
+            ),
+            Some("said") => {
+                let channel = words
+                    .next()
+                    .expect("a said line names its channel")
+                    .parse()
+                    .expect("a said channel is a number");
+                let message = dlg_unhex(words.next(), line);
+                assert!(words.next().is_none(), "a said line has extra words");
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .says
+                    .push((channel, message));
+            }
+            Some("wake") => {
+                let value = words.next().expect("a wake line carries a number");
+                assert!(words.next().is_none(), "a wake line has extra words");
+                current.as_mut().expect("a section line comes first").wake = value.to_owned();
+            }
+            Some("run-state") => {
+                let value = words.next().expect("a run-state line names a state");
+                assert!(words.next().is_none(), "a run-state line has extra words");
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .run_state = value.to_owned();
+            }
+            Some("queue") => {
+                let value = words.next().expect("a queue line carries a count");
+                assert!(words.next().is_none(), "a queue line has extra words");
+                current.as_mut().expect("a section line comes first").queue =
+                    value.parse().expect("a queue count is a number");
+            }
+            other => panic!("the recording holds a line this replay does not read: {other:?}"),
+        }
+    }
+    if let Some(done) = current.take() {
+        sections.push(done);
+    }
+    assert_eq!(
+        sections.len(),
+        DLG_SECTIONS.len(),
+        "the recording holds {} sections, not {}",
+        sections.len(),
+        DLG_SECTIONS.len()
+    );
+    for (section, name) in sections.iter().zip(DLG_SECTIONS.iter()) {
+        assert_eq!(
+            section.name, *name,
+            "the sections are not in the oracle's order"
+        );
+        assert!(
+            !section.script.is_empty(),
+            "the {} section records no script hash",
+            section.name
+        );
+        assert!(
+            !section.prim.is_nil(),
+            "the {} section records no prim",
+            section.name
+        );
+        assert_ne!(
+            section.prim,
+            Uuid::from_u128(DLG_GONE_PART),
+            "the recording's prim is the gone part's id"
+        );
+        assert_eq!(
+            dlg_sha256(section.source().as_bytes()),
+            section.script,
+            "the {} section's script is not the file it names",
+            section.name
+        );
+        assert_eq!(
+            section.queue, 0,
+            "the {} section left {} events queued",
+            section.name, section.queue
+        );
+        // The wake and the run state are one fact in two spellings: the
+        // sleeping sections carry the millisecond count and `Sleeping`, and
+        // the ones that leave nothing on the clock carry `none` and `Waiting`.
+        match (section.wake.as_str(), section.run_state.as_str()) {
+            ("none", "Waiting") => {}
+            (wake, "Sleeping") => {
+                assert!(
+                    wake.parse::<f32>().is_ok(),
+                    "the {} section's wake is not a number: {wake}",
+                    section.name
+                );
+            }
+            (wake, state) => panic!(
+                "the {} section records wake {wake} with run-state {state}, a pair no run leaves",
+                section.name
+            ),
+        }
+        // The one send each family can make: a section that sends carries
+        // exactly its family's record, and one that sends nothing carries none.
+        let records = usize::from(section.dialog.is_some())
+            + usize::from(section.tbox.is_some())
+            + usize::from(section.url.is_some());
+        assert_eq!(
+            records,
+            usize::from(section.sends == 1),
+            "the {} section records {} sends and {records} send records",
+            section.name,
+            section.sends
+        );
+        // The button count and the button rows are one fact: a sending section
+        // records one row per label, up to the count it names.
+        if let Some(send) = section.dialog.as_ref() {
+            assert_eq!(
+                send.labels.len(),
+                send.buttons,
+                "the {} section records {} button rows for {} buttons",
+                section.name,
+                send.labels.len(),
+                send.buttons
+            );
+        }
+    }
+    sections
+}
+
+/// One `scene` line into the section it follows: the prim, its owner, the
+/// prim's name and its position, the four the send fields copy.
+fn dlg_scene(section: &mut DlgSection, mut words: std::str::Split<'_, char>, line: &str) {
+    while let Some(word) = words.next() {
+        match word {
+            "prim" => section.prim = dlg_uuid(words.next(), line),
+            "owner" => section.owner = dlg_uuid(words.next(), line),
+            "name" => section.prim_name = dlg_unhex(words.next(), line),
+            "at" => section.position = dlg_position(&mut words, line),
+            other => panic!("the scene line holds a field this replay does not read: {other}"),
+        }
+    }
+}
+
+/// One `module`/`target` line: the yes-or-no the section's rig carried.
+fn dlg_flag(
+    section: &mut DlgSection,
+    mut words: std::str::Split<'_, char>,
+    line: &str,
+    set: fn(&mut DlgSection, bool),
+) {
+    let value = words
+        .next()
+        .unwrap_or_else(|| panic!("a bare flag on {line:?}"));
+    assert!(words.next().is_none(), "the line {line:?} has extra words");
+    set(
+        section,
+        match value {
+            "yes" => true,
+            "no" => false,
+            other => panic!("{line:?} is not a flag: {other}"),
+        },
+    );
+}
+
+/// One `dlg` line's field, into the section's dialog record.
+fn dlg_send_field(section: &mut DlgSection, mut words: std::str::Split<'_, char>, line: &str) {
+    let send = section.dialog.get_or_insert_with(|| DlgSend {
+        object_name: Vec::new(),
+        object_id: Uuid::nil(),
+        owner_id: Uuid::nil(),
+        owner_first: Vec::new(),
+        owner_last: Vec::new(),
+        message: DlgText {
+            bytes: None,
+            length: None,
+            sha: None,
+        },
+        texture: Uuid::nil(),
+        channel: 0,
+        buttons: 0,
+        labels: Vec::new(),
+    });
+    let field = words.next().expect("a dlg line names its field");
+    match field {
+        "object-name" => send.object_name = dlg_unhex(words.next(), line),
+        "object-id" => send.object_id = dlg_uuid(words.next(), line),
+        "owner-id" => send.owner_id = dlg_uuid(words.next(), line),
+        "owner-first" => send.owner_first = dlg_unhex(words.next(), line),
+        "owner-last" => send.owner_last = dlg_unhex(words.next(), line),
+        "message" => send.message.bytes = Some(dlg_unhex(words.next(), line)),
+        "message-bytes" => {
+            send.message.length = Some(dlg_count(words.next(), line));
+        }
+        "message-sha" => {
+            send.message.sha = Some(
+                words
+                    .next()
+                    .expect("a bare digest on a digest line")
+                    .to_owned(),
+            );
+        }
+        "texture" => send.texture = dlg_uuid(words.next(), line),
+        "channel" => send.channel = dlg_number(words.next(), line),
+        "buttons" => send.buttons = dlg_count(words.next(), line),
+        "button" => {
+            let index = dlg_count(words.next(), line);
+            assert!(
+                index < send.buttons,
+                "{line:?} numbers a button past the count"
+            );
+            while send.labels.len() <= index {
+                send.labels.push(Vec::new());
+            }
+            send.labels[index] = dlg_unhex(words.next(), line);
+        }
+        other => panic!("the dlg line holds a field this replay does not read: {other}"),
+    }
+    assert!(words.next().is_none(), "the line {line:?} has extra words");
+}
+
+/// One `tbox` line's field, into the section's text-box record.
+fn tbox_field(section: &mut DlgSection, mut words: std::str::Split<'_, char>, line: &str) {
+    let box_ = section.tbox.get_or_insert_with(|| TboxSend {
+        avatar: Uuid::nil(),
+        message: DlgText {
+            bytes: None,
+            length: None,
+            sha: None,
+        },
+        channel: 0,
+        name: Vec::new(),
+        object_id: Uuid::nil(),
+        owner_id: Uuid::nil(),
+    });
+    let field = words.next().expect("a tbox line names its field");
+    match field {
+        "avatar" => box_.avatar = dlg_uuid(words.next(), line),
+        "message" => box_.message.bytes = Some(dlg_unhex(words.next(), line)),
+        "message-bytes" => {
+            box_.message.length = Some(dlg_count(words.next(), line));
+        }
+        "message-sha" => {
+            box_.message.sha = Some(
+                words
+                    .next()
+                    .expect("a bare digest on a digest line")
+                    .to_owned(),
+            );
+        }
+        "channel" => box_.channel = dlg_number(words.next(), line),
+        "name" => box_.name = dlg_unhex(words.next(), line),
+        "object-id" => box_.object_id = dlg_uuid(words.next(), line),
+        "owner-id" => box_.owner_id = dlg_uuid(words.next(), line),
+        other => panic!("the tbox line holds a field this replay does not read: {other}"),
+    }
+    assert!(words.next().is_none(), "the line {line:?} has extra words");
+}
+
+/// One `url` line's field, into the section's URL record.
+fn url_field(section: &mut DlgSection, mut words: std::str::Split<'_, char>, line: &str) {
+    let url = section.url.get_or_insert_with(|| UrlSend {
+        avatar: Uuid::nil(),
+        object_name: Vec::new(),
+        object_id: Uuid::nil(),
+        owner_id: Uuid::nil(),
+        group_owned: false,
+        message: DlgText {
+            bytes: None,
+            length: None,
+            sha: None,
+        },
+        url: Vec::new(),
+    });
+    let field = words.next().expect("a url line names its field");
+    match field {
+        "avatar" => url.avatar = dlg_uuid(words.next(), line),
+        "object-name" => url.object_name = dlg_unhex(words.next(), line),
+        "object-id" => url.object_id = dlg_uuid(words.next(), line),
+        "owner-id" => url.owner_id = dlg_uuid(words.next(), line),
+        "group-owned" => {
+            url.group_owned = match words.next().expect("a bare flag on the line") {
+                "true" => true,
+                "false" => false,
+                other => panic!("{line:?} is not a flag: {other}"),
+            };
+        }
+        "message" => url.message.bytes = Some(dlg_unhex(words.next(), line)),
+        "message-bytes" => {
+            url.message.length = Some(dlg_count(words.next(), line));
+        }
+        "message-sha" => {
+            url.message.sha = Some(
+                words
+                    .next()
+                    .expect("a bare digest on a digest line")
+                    .to_owned(),
+            );
+        }
+        "url" => url.url = dlg_unhex(words.next(), line),
+        other => panic!("the url line holds a field this replay does not read: {other}"),
+    }
+    assert!(words.next().is_none(), "the line {line:?} has extra words");
+}
+
+fn dlg_uuid(value: Option<&str>, line: &str) -> Uuid {
+    Uuid::parse_str(value.unwrap_or_else(|| panic!("a bare uuid on {line:?}")))
+        .unwrap_or_else(|error| panic!("{line:?} is not a uuid: {error}"))
+}
+
+fn dlg_number(value: Option<&str>, line: &str) -> i32 {
+    value
+        .unwrap_or_else(|| panic!("a bare number on {line:?}"))
+        .parse()
+        .unwrap_or_else(|error| panic!("{line:?} is not a number: {error}"))
+}
+
+fn dlg_count(value: Option<&str>, line: &str) -> usize {
+    value
+        .unwrap_or_else(|| panic!("a bare count on {line:?}"))
+        .parse()
+        .unwrap_or_else(|error| panic!("{line:?} is not a count: {error}"))
+}
+
+fn dlg_unhex(value: Option<&str>, line: &str) -> Vec<u8> {
+    let text = value.unwrap_or_else(|| panic!("a bare hex field on {line:?}"));
+    assert!(text.len().is_multiple_of(2), "{line:?} carries a half byte");
+    (0..text.len() / 2)
+        .map(|index| {
+            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .unwrap_or_else(|error| panic!("{line:?} is not hex: {error}"))
+        })
+        .collect()
+}
+
+fn dlg_position(words: &mut std::str::Split<'_, char>, line: &str) -> [f32; 3] {
+    fn axis(words: &mut std::str::Split<'_, char>, line: &str) -> f32 {
+        words
+            .next()
+            .unwrap_or_else(|| panic!("a bare position on {line:?}"))
+            .parse::<f32>()
+            .unwrap_or_else(|error| panic!("{line:?} is not a position: {error}"))
+    }
+    [axis(words, line), axis(words, line), axis(words, line)]
+}
+
+fn dlg_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The key the section's script names: the first quoted string its call
+/// carries, the argument every section of this family leads with.
+fn dlg_script_key(source: &str) -> String {
+    let mut parts = source.split('"');
+    parts.next();
+    parts
+        .next()
+        .expect("a section script names its key in quotes")
+        .to_owned()
+}
+
+/// The spy door: every send of the family the handler makes, in order, and
+/// nothing else. The teleport member is the map family's and this family's
+/// bodies never reach it — a bound here fails the run where it happened.
+#[derive(Default)]
+struct SpyDoor {
+    dialogs: Mutex<Vec<DialogRequest>>,
+    boxes: Mutex<Vec<TextBoxRequest>>,
+    urls: Mutex<Vec<UrlRequest>>,
+}
+
+impl SpyDoor {
+    fn taken_dialogs(&self) -> Vec<DialogRequest> {
+        self.dialogs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+    fn taken_boxes(&self) -> Vec<TextBoxRequest> {
+        self.boxes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+    fn taken_urls(&self) -> Vec<UrlRequest> {
+        self.urls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl DialogDoor for SpyDoor {
+    fn send_dialog(&self, request: &DialogRequest) -> Result<(), DialogDoorError> {
+        self.dialogs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(request.clone());
+        Ok(())
+    }
+    fn send_text_box_to_user(&self, request: &TextBoxRequest) -> Result<(), DialogDoorError> {
+        self.boxes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(request.clone());
+        Ok(())
+    }
+    fn send_url_to_user(&self, request: &UrlRequest) -> Result<(), DialogDoorError> {
+        self.urls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(request.clone());
+        Ok(())
+    }
+    fn send_script_teleport_request(
+        &self,
+        _request: &crate::dialog::TeleportRequest,
+    ) -> Result<(), DialogDoorError> {
+        Err(DialogDoorError::Bound)
+    }
+}
+
+/// A door that refuses on a bound. Nothing the bodies build reaches one — the
+/// text box's message is cut before the door runs and the other fields are
+/// bounded by the scene call's own ids — so this is the shape of a Ferroan
+/// bound and not of the pin's, whose module bounds nothing.
+struct BoundDoor;
+
+impl DialogDoor for BoundDoor {
+    fn send_dialog(&self, _request: &DialogRequest) -> Result<(), DialogDoorError> {
+        Err(DialogDoorError::Bound)
+    }
+    fn send_text_box_to_user(&self, _request: &TextBoxRequest) -> Result<(), DialogDoorError> {
+        Err(DialogDoorError::Bound)
+    }
+    fn send_url_to_user(&self, _request: &UrlRequest) -> Result<(), DialogDoorError> {
+        Err(DialogDoorError::Bound)
+    }
+    fn send_script_teleport_request(
+        &self,
+        _request: &crate::dialog::TeleportRequest,
+    ) -> Result<(), DialogDoorError> {
+        Err(DialogDoorError::Bound)
+    }
+}
+
+/// A frame holding the section's prim on the shipped layout, with the scene the
+/// section's own `scene` line records installed and the door the section ran
+/// behind.
+fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+    let mut part = crate::xml::blank_part();
+    part.uuid = section.prim;
+    part.owner_id = section.owner;
+    part.name = String::from_utf8(section.prim_name.clone())
+        .unwrap_or_else(|error| panic!("the scene line's prim name is not text: {error}"));
+    part.group_position = section.position;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(DLG_ITEM);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    part.items.push(row);
+
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(DLG_INI).unwrap(),
+    )
+    .unwrap();
+
+    if let Some(door) = door {
+        frame
+            .set_dialog_door(Some(door))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+    }
+    frame
+}
+
+/// Seat one agent on the frame: the viewer link carrying the look, the login
+/// that puts the presence on the scene, and the arrival that makes it root —
+/// the pin's `CompleteMovement` stage, as `save_appearance_replay.rs`'s seat
+/// runs it for the same reason. The dialog's presence gate (1746-1747) turns
+/// a child agent away with no shout and no sleep, and a login alone leaves
+/// the seat a child until the arrival.
+fn dlg_seat(frame: &TerrainFrame, agent: Uuid, first: &str, last: &str) {
+    let feed = frame.new_feed();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: Arc::new(AvatarLook {
+            first_name: first.to_owned(),
+            last_name: last.to_owned(),
+            title: String::new(),
+            visual_params: (0..40).map(|_| 0).collect(),
+            texture: Vec::new(),
+            height: 2.0,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+    login(frame, agent, pose_at([12.5, 40.0, 23.0]));
+    frame
+        .arrive(agent, pose_at([12.5, 40.0, 23.0]), [1.0, 0.0, 0.0])
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+}
+
+/// One section's run through the region-start path, as the production start
+/// runs it: the outcome and the sink's notes.
+///
+/// The lock is the instant-message replay's, for its reason: the text box's
+/// cut charges `script.text-box-chars`, that counter is process-global for the
+/// whole test binary, and `crate::dialog`'s tests read exact deltas on it
+/// across the same lock. The charge lands while the frame processes the call
+/// and not when the start answers, so the lock is held across the run and the
+/// note drain.
+fn dlg_start(frame: &TerrainFrame, section: &DlgSection) -> (RegionScriptOutcome, Vec<RegionNote>) {
+    let _limits = crate::parcels::limits_lock();
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(DLG_ITEM),
+                part_id: section.prim,
+                asset_id: Uuid::nil(),
+            },
+            section.source().as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let mut notes = Vec::new();
+    let mut wait = DLG_WAIT;
+    while let Ok(note) = rx.recv_timeout(wait) {
+        notes.push(note);
+        wait = DLG_SETTLE;
+    }
+    (outcome, notes)
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
+fn dlg_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(DLG_WAIT).expect("the frame did not answer")
+}
+
+/// The start's answer against the recording's `wake` and `run-state`: the
+/// sleep the recording's wake reads, the state its run state names, the says
+/// its `said` lines carry, and nothing else — the handler's sends are the
+/// door's to compare.
+fn dlg_assert(name: &str, outcome: &RegionScriptOutcome, section: &DlgSection) {
+    let wake: f32 = if section.wake == "none" {
+        0.0
+    } else {
+        section.wake.parse::<f32>().unwrap_or_else(|error| {
+            panic!(
+                "the {} section's wake is not a number: {error}",
+                section.name
+            )
+        }) / 1000.0
+    };
+    match outcome {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            ran_changed,
+            says,
+            sleep,
+            finished,
+            ..
+        } => {
+            assert_eq!(
+                *sleep, wake,
+                "{name}: the park is not the wake the recording carries"
+            );
+            if section.run_state == "Sleeping" {
+                // The script is parked inside the sleep its own call left, so
+                // the start sequence did not run to its end and `state_entry`
+                // did not run to completion — the instant-message recording's
+                // own read of these three.
+                assert!(
+                    !finished,
+                    "{name}: the start ran to its end, and the recording leaves the script Sleeping: {outcome:?}"
+                );
+                assert!(
+                    !ran_state_entry,
+                    "{name}: state_entry ran to completion, and the recording leaves the script Sleeping: {outcome:?}"
+                );
+            } else {
+                assert_eq!(
+                    section.run_state, "Waiting",
+                    "{name}: the recording's run state is neither Sleeping nor Waiting"
+                );
+                assert!(
+                    *finished,
+                    "{name}: the start did not run to its end, and the recording leaves the script Waiting: {outcome:?}"
+                );
+                assert!(
+                    *ran_state_entry,
+                    "{name}: state_entry did not run to completion, and the recording leaves the script Waiting: {outcome:?}"
+                );
+            }
+            assert!(
+                !ran_changed,
+                "{name}: a changed() ran, and the sections' scripts have none: {outcome:?}"
+            );
+            assert_eq!(
+                says.len(),
+                section.says.len(),
+                "{name}: the start said {} lines, and the recording carries {}",
+                says.len(),
+                section.says.len()
+            );
+            for (got, want) in says.iter().zip(section.says.iter()) {
+                assert_eq!(
+                    got.channel, want.0,
+                    "{name}: a shout went on channel {}, not the recording's",
+                    got.channel
+                );
+                assert_eq!(
+                    got.message, want.1,
+                    "{name}: a shout's text is not the recording's"
+                );
+            }
+        }
+        other => panic!("{name}: the section did not start: {other:?}"),
+    }
+}
+
+/// No fault and no kill on the run: every section of this family answers its
+/// calls, and only a bound refusal stops the script.
+fn dlg_assert_alive(name: &str, notes: &[RegionNote]) {
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. } | RegionNote::Fault(_))),
+        "{name}: the script stopped: {notes:?}"
+    );
+}
+
+/// One dialog send against the recording's, each one a value the recording
+/// read from its own run and none of them a constant the two sides could agree
+/// on by accident.
+fn dlg_compare_send(name: &str, got: &DialogRequest, want: &DlgSend) {
+    assert_eq!(
+        got.object_name.as_bytes(),
+        want.object_name.as_slice(),
+        "{name}: the object-name is not the prim's"
+    );
+    assert_eq!(
+        got.object_id, want.object_id,
+        "{name}: the object-id is not the part's"
+    );
+    assert_eq!(
+        got.owner_id, want.owner_id,
+        "{name}: the owner-id is not the part's owner"
+    );
+    assert_eq!(
+        got.owner_first.as_bytes(),
+        want.owner_first.as_slice(),
+        "{name}: the owner-first is not the seated owner's"
+    );
+    assert_eq!(
+        got.owner_last.as_bytes(),
+        want.owner_last.as_slice(),
+        "{name}: the owner-last is not the seated owner's"
+    );
+    want.message.matches(got.message.as_bytes(), name);
+    assert_eq!(
+        got.texture, want.texture,
+        "{name}: the texture is not the body's UUID.Zero"
+    );
+    assert_eq!(
+        got.channel, want.channel,
+        "{name}: the channel is not the call's own"
+    );
+    assert_eq!(
+        got.buttons.len(),
+        want.buttons,
+        "{name}: the button count is not the pin's"
+    );
+    for (index, (got_label, want_label)) in got.buttons.iter().zip(want.labels.iter()).enumerate() {
+        assert_eq!(
+            got_label.as_bytes(),
+            want_label.as_slice(),
+            "{name}: button {index} is not the pin's rendering"
+        );
+    }
+}
+
+/// One text-box send against the recording's.
+fn dlg_compare_box(name: &str, got: &TextBoxRequest, want: &TboxSend) {
+    assert_eq!(
+        got.avatar, want.avatar,
+        "{name}: the avatar is not the key the call named"
+    );
+    want.message.matches(got.message.as_bytes(), name);
+    assert_eq!(
+        got.channel, want.channel,
+        "{name}: the channel is not the call's own"
+    );
+    assert_eq!(
+        got.object_name.as_bytes(),
+        want.name.as_slice(),
+        "{name}: the name is not the prim's"
+    );
+    assert_eq!(
+        got.object_id, want.object_id,
+        "{name}: the object-id is not the part's"
+    );
+    assert_eq!(
+        got.owner_id, want.owner_id,
+        "{name}: the owner-id is not the part's owner"
+    );
+}
+
+/// One URL send against the recording's.
+fn dlg_compare_url(name: &str, got: &UrlRequest, want: &UrlSend) {
+    assert_eq!(
+        got.avatar, want.avatar,
+        "{name}: the avatar is not the key the call named"
+    );
+    assert_eq!(
+        got.object_name.as_bytes(),
+        want.object_name.as_slice(),
+        "{name}: the object-name is not the prim's"
+    );
+    assert_eq!(
+        got.object_id, want.object_id,
+        "{name}: the object-id is not the part's"
+    );
+    assert_eq!(
+        got.owner_id, want.owner_id,
+        "{name}: the owner-id is not the part's owner"
+    );
+    assert_eq!(
+        got.group_owned, want.group_owned,
+        "{name}: the group-owned flag is not the body's false"
+    );
+    want.message.matches(got.message.as_bytes(), name);
+    assert_eq!(
+        got.url.as_bytes(),
+        want.url.as_slice(),
+        "{name}: the url is not the call's own"
+    );
+}
+
+fn dlg_section<'a>(recording: &'a [DlgSection], name: &str) -> &'a DlgSection {
+    recording
+        .iter()
+        .find(|section| section.name == name)
+        .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+}
+
+/// The two inline sends: the target and the owner seated as the pin's rigs
+/// seat them, every field of the one dialog compared, the send addressed to
+/// the key the section's own script names — the recording's `SendDialog`
+/// capture carries no avatar id, so the recipient is the one field no
+/// comparison of the record can pin — the 1 s parked, and the bound
+/// section's twelve labels of twenty-four units whole on the record: the case
+/// that tells a bound read at eleven or twenty-three from this one.
+#[test]
+fn the_dialog_send_sections_match_the_phlox_recording() {
+    let recording = dlg_recording();
+    for name in ["dialog-present", "dialog-bound"] {
+        let section = dlg_section(&recording, name);
+        assert!(
+            section.module && section.target,
+            "{name}: the pin ran without a module or a target"
+        );
+        let key = dlg_script_key(section.source());
+        let target = Uuid::parse_str(&key)
+            .unwrap_or_else(|error| panic!("{name}: the script's key is not a uuid: {error}"));
+        let door = Arc::new(SpyDoor::default());
+        let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+        dlg_seat(&frame, target, "testfirstname", "testlastname");
+        let want = section
+            .dialog
+            .as_ref()
+            .expect("{name}: the recording carries no dialog");
+        let owner_first = String::from_utf8(want.owner_first.clone()).unwrap();
+        let owner_last = String::from_utf8(want.owner_last.clone()).unwrap();
+        assert!(
+            !owner_first.is_empty() && !owner_last.is_empty(),
+            "{name}: the send sections seat the owner, and the record's name split is empty"
+        );
+        dlg_seat(&frame, section.owner, &owner_first, &owner_last);
+        let (outcome, notes) = dlg_start(&frame, section);
+        dlg_assert(name, &outcome, section);
+        dlg_assert_alive(name, &notes);
+        let sent = door.taken_dialogs();
+        assert_eq!(
+            sent.len(),
+            section.sends,
+            "{name}: the handler sent a different count of dialogs"
+        );
+        let send = sent.first().expect("{name}: nothing was sent");
+        assert_eq!(
+            send.avatar, target,
+            "{name}: the dialog is not addressed to the key the section's script names"
+        );
+        dlg_compare_send(name, send, want);
+    }
+}
+
+/// The deferred send: the pin's `NeedsService` defers this one and its null
+/// account answers the empty owner names, while Ferroan — which holds no
+/// account service and no cache — runs the body inline and reads the same
+/// empties off the absent presence (docs/found/Q367.md, F1). The target is
+/// seated and the owner is not, the fields compared, the send addressed to
+/// the seated target's key, the empty list's button the pin's uppercase `OK`.
+#[test]
+fn the_deferred_empty_list_section_answers_inline() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-empty-list");
+    assert!(
+        section.module && section.target,
+        "dialog-empty-list: the pin ran without a module or a target"
+    );
+    let key = dlg_script_key(section.source());
+    let target = Uuid::parse_str(&key).unwrap_or_else(|error| {
+        panic!("dialog-empty-list: the script's key is not a uuid: {error}")
+    });
+    let want = section
+        .dialog
+        .as_ref()
+        .expect("dialog-empty-list: the recording carries no dialog");
+    assert!(
+        want.owner_first.is_empty() && want.owner_last.is_empty(),
+        "dialog-empty-list: the owner is not seated, and the record carries a name"
+    );
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    dlg_seat(&frame, target, "testfirstname", "testlastname");
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("dialog-empty-list", &outcome, section);
+    dlg_assert_alive("dialog-empty-list", &notes);
+    let sent = door.taken_dialogs();
+    assert_eq!(sent.len(), 1, "dialog-empty-list: the handler did not send");
+    assert_eq!(
+        sent[0].avatar, target,
+        "dialog-empty-list: the dialog is not addressed to the key the section's script names"
+    );
+    dlg_compare_send("dialog-empty-list", &sent[0], want);
+    assert_eq!(
+        want.labels.len(),
+        1,
+        "dialog-empty-list: the empty list is not the pin's one button"
+    );
+    assert_eq!(
+        want.labels[0],
+        b"OK".to_vec(),
+        "dialog-empty-list: the empty list's button is not the pin's uppercase OK"
+    );
+}
+
+/// The four refusals: a key the pin's `UUID.TryParse` refuses, thirteen
+/// buttons, a blank label and a twenty-five-unit label. Each shouts its exact
+/// text on DEBUG_CHANNEL and leaves the script Waiting with nothing on the
+/// clock — the chat throttle having been off for the run, the `ChatSleep`
+/// 15 ms behind every shout does not appear (docs/found/Q367.md, F3).
+#[test]
+fn the_dialog_refusals_shout_their_exact_text() {
+    let recording = dlg_recording();
+    for name in [
+        "dialog-bad-key",
+        "dialog-13-buttons",
+        "dialog-blank-label",
+        "dialog-25-label",
+    ] {
+        let section = dlg_section(&recording, name);
+        assert!(
+            !section.module && !section.target,
+            "{name}: the pin ran with a module or a target"
+        );
+        // No door installed, the recording's own moduleless stance: the
+        // handler's refusals answer before its door read anyway, and the
+        // send is the door's to carry — there is none to carry it here.
+        let frame = dlg_frame(section, None);
+        let (outcome, notes) = dlg_start(&frame, section);
+        dlg_assert(name, &outcome, section);
+        dlg_assert_alive(name, &notes);
+        assert_eq!(
+            section.says.len(),
+            1,
+            "{name}: the refusal carries no shout"
+        );
+        assert!(
+            String::from_utf8_lossy(&section.says[0].1).contains("LSL Runtime Error:"),
+            "{name}: the shout is not the pin's LSLError composition"
+        );
+    }
+}
+
+/// The absent avatar: the presence gate (1746-1747) returns with neither
+/// shout nor sleep — the one refusal of the family that is silent, and what
+/// tells the pin's null-presence answer from its `TryParse` refusals.
+#[test]
+fn the_absent_avatar_is_neither_sent_nor_shouted() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-absent-avatar");
+    // The recording's moduleless, presenceless stance; the child test beside
+    // these is the one that installs a door and proves the gate turns the
+    // avatar away before the door read.
+    let frame = dlg_frame(section, None);
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("dialog-absent-avatar", &outcome, section);
+    dlg_assert_alive("dialog-absent-avatar", &notes);
+    assert!(
+        section.says.is_empty(),
+        "dialog-absent-avatar: the gate shouted, and the pin's returns silently"
+    );
+}
+
+/// The text box's send: the module's capture compared field for field — the
+/// avatar, the message, the channel, the prim's name and id and the part's
+/// owner — with no presence seated, as neither body reads one.
+#[test]
+fn the_text_box_send_section_matches_the_phlox_recording() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    assert!(section.module, "textbox-send: the pin ran without a module");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-send", &outcome, section);
+    dlg_assert_alive("textbox-send", &notes);
+    let sent = door.taken_boxes();
+    assert_eq!(
+        sent.len(),
+        section.sends,
+        "textbox-send: the handler sent a different count of text boxes"
+    );
+    dlg_compare_box(
+        "textbox-send",
+        sent.first().expect("textbox-send: nothing was sent"),
+        section.tbox.as_ref().expect("textbox-send: no record"),
+    );
+}
+
+/// The zero key: nothing sent and the 1 s still taken (1784) — the sleep's
+/// place apart from the send's, which the recording's `wake` line and the
+/// start's answer carry together.
+#[test]
+fn the_zero_key_sleeps_without_sending() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-null-key");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-null-key", &outcome, section);
+    dlg_assert_alive("textbox-null-key", &notes);
+    assert_eq!(
+        section.wake, "1000",
+        "textbox-null-key: the zero key left no sleep"
+    );
+    assert_eq!(
+        section.sends, 0,
+        "textbox-null-key: the recording expects no send"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "textbox-null-key: the zero key sent a text box"
+    );
+    assert!(
+        section.says.is_empty(),
+        "textbox-null-key: the zero key shouted, and the pin's sleep silently"
+    );
+}
+
+/// The two cuts: a message at the cap and one unit over it. The recording
+/// carries the byte count and the digest of what was sent, so a handler that
+/// cut at 1023, at 1025, or that replaced a split character hashes differently.
+#[test]
+fn the_cut_sections_hash_their_message() {
+    let recording = dlg_recording();
+    for name in ["textbox-1024", "textbox-1025"] {
+        let section = dlg_section(&recording, name);
+        let door = Arc::new(SpyDoor::default());
+        let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+        let (outcome, notes) = dlg_start(&frame, section);
+        dlg_assert(name, &outcome, section);
+        dlg_assert_alive(name, &notes);
+        let sent = door.taken_boxes();
+        assert_eq!(sent.len(), 1, "{name}: the handler did not send");
+        let want = section.tbox.as_ref().expect("{name}: no record");
+        assert_eq!(
+            want.message.length,
+            Some(1024),
+            "{name}: the cut is not to the pin's 1024 units"
+        );
+        dlg_compare_box(name, &sent[0], want);
+    }
+}
+
+/// The bad-key text box: the parse refusal (1782) whose shout names llDialog —
+/// Halcyon's wording, kept (1781's comment) — and the zero sleep.
+#[test]
+fn the_bad_key_text_box_shout_names_ll_dialog() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-bad-key");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-bad-key", &outcome, section);
+    dlg_assert_alive("textbox-bad-key", &notes);
+    assert!(
+        door.taken_boxes().is_empty(),
+        "textbox-bad-key: a refusal sent"
+    );
+    assert_eq!(
+        section.says.len(),
+        1,
+        "textbox-bad-key: the refusal carries no shout"
+    );
+    let shout = String::from_utf8(section.says[0].1.clone()).unwrap();
+    assert!(
+        shout.contains("First parameter to llDialog needs to be a key"),
+        "textbox-bad-key: the shout is not llDialog's own text: {shout}"
+    );
+}
+
+/// The URL's send and its bad key: the 100 ms on every path (17547), the
+/// send's fields compared, and the bad key's skipped send with the sleep
+/// still due.
+#[test]
+fn the_url_sections_carry_their_hundred_ms() {
+    let recording = dlg_recording();
+    let send = dlg_section(&recording, "loadurl-send");
+    assert!(send.module, "loadurl-send: the pin ran without a module");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(send, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, send);
+    dlg_assert("loadurl-send", &outcome, send);
+    dlg_assert_alive("loadurl-send", &notes);
+    let sent = door.taken_urls();
+    assert_eq!(sent.len(), 1, "loadurl-send: the handler did not send");
+    dlg_compare_url(
+        "loadurl-send",
+        &sent[0],
+        send.url.as_ref().expect("loadurl-send: no record"),
+    );
+
+    let bad = dlg_section(&recording, "loadurl-bad-key");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(bad, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, bad);
+    dlg_assert("loadurl-bad-key", &outcome, bad);
+    dlg_assert_alive("loadurl-bad-key", &notes);
+    assert_eq!(
+        bad.wake, "100",
+        "loadurl-bad-key: the bad key left no sleep"
+    );
+    assert!(
+        door.taken_urls().is_empty(),
+        "loadurl-bad-key: the gate let a bad key send"
+    );
+    assert!(
+        bad.says.is_empty(),
+        "loadurl-bad-key: the URL body shouts on none"
+    );
+}
+
+/// The two moduleless sections, each keeping the stance its body's gates
+/// leave: the text box's module gate stands ahead of the key parse (1779-1780),
+/// so a bad key on a moduleless scene shouts nothing, and the URL's 100 ms
+/// runs on every path including the missing module.
+#[test]
+fn the_moduleless_sections_keep_their_stances() {
+    let recording = dlg_recording();
+    let tbox = dlg_section(&recording, "textbox-no-module");
+    assert!(!tbox.module, "textbox-no-module: the pin ran with a module");
+    let frame = dlg_frame(tbox, None);
+    let (outcome, notes) = dlg_start(&frame, tbox);
+    dlg_assert("textbox-no-module", &outcome, tbox);
+    dlg_assert_alive("textbox-no-module", &notes);
+    assert!(
+        tbox.says.is_empty(),
+        "textbox-no-module: the gate after the parse would have shouted"
+    );
+    assert_eq!(
+        tbox.wake, "none",
+        "textbox-no-module: the gate left a sleep"
+    );
+
+    let url = dlg_section(&recording, "loadurl-no-module");
+    assert!(!url.module, "loadurl-no-module: the pin ran with a module");
+    let frame = dlg_frame(url, None);
+    let (outcome, notes) = dlg_start(&frame, url);
+    dlg_assert("loadurl-no-module", &outcome, url);
+    dlg_assert_alive("loadurl-no-module", &notes);
+    assert_eq!(
+        url.wake, "100",
+        "loadurl-no-module: the trampoline's 100 ms runs on every path"
+    );
+}
+
+/// The calls without their arguments: the shape the generated arm's counts
+/// check cannot produce (each marker's `args=` rides every call), refused on
+/// the frame's own request channel rather than read as empty texts — which the
+/// pin would answer with a send to nobody.
+#[test]
+fn a_call_without_its_arguments_is_refused() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-present");
+    // The builder is a fn pointer, spelled through an alias: the tuple's
+    // inline type is past clippy's complexity bound.
+    type Case = (&'static str, fn(Uuid) -> SceneCall, &'static str);
+    let cases: [Case; 3] = [
+        (
+            "llDialog",
+            |part| SceneCall {
+                func: SCENE_DIALOG,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(part),
+                item: None,
+                args: SceneArgs::default(),
+            },
+            "llDialog arrived without its key, text, buttons and channel",
+        ),
+        (
+            "llTextBox",
+            |part| SceneCall {
+                func: SCENE_TEXT_BOX,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(part),
+                item: None,
+                args: SceneArgs::default(),
+            },
+            "llTextBox arrived without its key, message and channel",
+        ),
+        (
+            "llLoadURL",
+            |part| SceneCall {
+                func: SCENE_LOAD_URL,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(part),
+                item: None,
+                args: SceneArgs::default(),
+            },
+            "llLoadURL arrived without its key, message and url",
+        ),
+    ];
+    for (name, call, refused) in cases {
+        let door = Arc::new(SpyDoor::default());
+        let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+        let answer = dlg_scene_call(&frame, call(section.prim));
+        assert_eq!(
+            answer,
+            SceneAnswer::Failed(refused.to_owned().into()),
+            "the {name} call without its arguments was not refused"
+        );
+    }
+}
+
+/// The pin's null-host rule (D181) on this family: a scene call whose part is
+/// gone — the owner names no live part, in either owner shape — answers the
+/// value with nothing sent. `llDialog` returns on a null host before every
+/// check (1726); the text box and the URL have no such check and would throw
+/// on `m_host` mid-call (docs/found/Q367.md, F5), which the frame's skip
+/// stands in for, their sleeps riding the answers and the trampoline they do
+/// on every path.
+#[test]
+fn a_gone_part_answers_the_null_host() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-present");
+    for owner in [
+        SceneOwner::Part(Uuid::from_u128(DLG_GONE_PART)),
+        SceneOwner::Local(4242),
+    ] {
+        let door = Arc::new(SpyDoor::default());
+        let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+        for func in [SCENE_DIALOG, SCENE_TEXT_BOX, SCENE_LOAD_URL] {
+            let answer = dlg_scene_call(
+                &frame,
+                SceneCall {
+                    func,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner,
+                    item: None,
+                    args: SceneArgs {
+                        texts: vec![
+                            b"00000000-0000-0000-0000-000000000001".to_vec(),
+                            b"the message".to_vec(),
+                            b"https://example.invalid".to_vec(),
+                        ],
+                        lists: vec![vec![ListValue::Text(b"One".to_vec())]],
+                        ints: vec![5],
+                        ..SceneArgs::default()
+                    },
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "the gone part's {func} call is not the pin's null host"
+            );
+        }
+        assert!(
+            door.taken_dialogs().is_empty()
+                && door.taken_boxes().is_empty()
+                && door.taken_urls().is_empty(),
+            "the gone part's calls sent something"
+        );
+    }
+}
+
+/// A child avatar the dialog's presence gate turns away (1746-1747): the
+/// recording's rigs seat roots only, so this is the shape the pin's own scene
+/// reaches and the replay's spy door proves the gate holds.
+#[test]
+fn a_child_avatar_is_not_sent_a_dialog() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-present");
+    let key = dlg_script_key(section.source());
+    let target = Uuid::parse_str(&key).expect("the script's key is a uuid");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    dlg_seat(&frame, target, "testfirstname", "testlastname");
+    frame.set_child(target, true).unwrap();
+    wait_frames(&frame, 2);
+    let answer = dlg_scene_call(
+        &frame,
+        SceneCall {
+            func: SCENE_DIALOG,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(section.prim),
+            item: None,
+            args: SceneArgs {
+                texts: vec![key.as_bytes().to_vec(), b"child test".to_vec()],
+                lists: vec![vec![ListValue::Text(b"One".to_vec())]],
+                ints: vec![5],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the child avatar's dialog was not turned away"
+    );
+    assert!(
+        door.taken_dialogs().is_empty(),
+        "the child avatar was sent a dialog"
+    );
+}
+
+/// A module bound's refusal: the pin's module bounds nothing, so this is
+/// Ferroan's own bound reporting through the frame's established shape — the
+/// script stops with the refusal — and not a behaviour the recording carries.
+/// Each family's own send reaches its own handler's bound.
+#[test]
+fn a_bound_refusal_stops_the_script() {
+    let recording = dlg_recording();
+    let cases: [(&str, &str); 3] = [
+        ("dialog-present", "llDialog was refused by a module bound"),
+        ("textbox-send", "llTextBox was refused by a module bound"),
+        ("loadurl-send", "llLoadURL was refused by a module bound"),
+    ];
+    for (name, stop) in cases {
+        let section = dlg_section(&recording, name);
+        let frame = dlg_frame(section, Some(Arc::new(BoundDoor) as Arc<dyn DialogDoor>));
+        if name == "dialog-present" {
+            let key = dlg_script_key(section.source());
+            let target = Uuid::parse_str(&key).expect("the script's key is a uuid");
+            let want = section.dialog.as_ref().expect("the section records a send");
+            dlg_seat(&frame, target, "testfirstname", "testlastname");
+            dlg_seat(
+                &frame,
+                section.owner,
+                &String::from_utf8(want.owner_first.clone()).unwrap(),
+                &String::from_utf8(want.owner_last.clone()).unwrap(),
+            );
+        }
+        let (outcome, notes) = dlg_start(&frame, section);
+        // The shim's `FERROAN_SCENE_THROW` raises the answer's own text and
+        // records it as the thread's kill, so the start answers that text and
+        // not the engine's generic runtime error, as the gate denials' shape
+        // is.
+        assert_eq!(
+            outcome,
+            RegionScriptOutcome::Refused(stop.to_owned()),
+            "{name}: the bound refusal did not stop the script with its own text"
+        );
+        assert!(
+            matches!(notes.last(), Some(RegionNote::Killed { message }) if message == stop),
+            "{name}: the bound refusal left no kill note carrying its text: {notes:?}"
+        );
+    }
+}

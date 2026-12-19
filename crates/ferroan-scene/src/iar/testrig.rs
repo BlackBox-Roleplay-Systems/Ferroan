@@ -10,18 +10,22 @@
 //! folder rule, the content order, the `AddFolder` refusals with their
 //! `[XINVENTORY]` warnings, and the creator identification join the pin's
 //! `ConvertFromOpenSim`/`ConvertToOpenSim` pair performs, which turns a stored
-//! `id;data` into `id` plus `data;Unknown User` when the data has no name.
-//! `RecordingInventory` logs every `AddFolder`/`AddItem` argument before the
-//! inner store sees it, and refuses the item names a case lists.
+//! `id;data` into `id` plus `data;Unknown User` when the data has no name. It
+//! carries the asset store Q685's save reads through as well: seeded rows the
+//! `IAssetService.Get` stand-in answers, and nothing else. `RecordingInventory`
+//! logs every `AddFolder`/`AddItem` argument before the inner store sees it, and
+//! refuses the item names a case lists.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use uuid::Uuid;
 
+use crate::oar::save_assets::AssetData;
+
 use super::{
-    FOLDER_TYPE_NONE, IarAccounts, IarContent, IarFolder, IarInventory, IarItem, IarSaveInventory,
-    IarUser, Notice, md5_hex,
+    FOLDER_TYPE_NONE, IarAccounts, IarAssetStore, IarContent, IarFolder, IarInventory, IarItem,
+    IarSaveInventory, IarStoredAsset, IarUser, Notice, md5_hex,
 };
 
 /// The root folder name `GetRootFolder` looks for.
@@ -88,6 +92,11 @@ pub(super) struct MemoryInventory {
     folders: Vec<IarFolder>,
     items: Vec<IarItem>,
     accounts: Vec<IarUser>,
+    /// The asset store, keyed by the id `IAssetService.Get` is called with.
+    /// The pin's service answers `null` for a key it does not hold, which is
+    /// this map's miss; an asset stored with no bytes is `Some` with an empty
+    /// `data`, the shape `SaveInvItem` 218–223 refuses beside a null.
+    assets: HashMap<Uuid, AssetData>,
     /// `parent` to the rows of `folders` naming it, in storage order.
     ///
     /// The production service answers `GetFolderContent` with a query on the
@@ -107,8 +116,16 @@ impl MemoryInventory {
             folders: Vec::new(),
             items: Vec::new(),
             accounts: Vec::new(),
+            assets: HashMap::new(),
             by_parent: HashMap::new(),
         }
+    }
+
+    /// Seed an asset as the fixture's seed section lists it. The pin's oracle
+    /// seeds through `IAssetService.Store`, which answers the id back under the
+    /// key the case gives it.
+    pub fn seed_asset(&mut self, id: Uuid, asset: AssetData) {
+        self.assets.insert(id, asset);
     }
 
     /// Seed a folder as the fixture's seed section lists it. Seeding writes
@@ -354,6 +371,26 @@ impl IarInventory for RecordingInventory {
     }
 }
 
+/// The asset-service stand-in: it records every `Store` argument in call order,
+/// as the oracle's `IAssetService` stub does. The pin discards `Store`'s answer
+/// (`InventoryArchiveReadRequest.cs` 564), so this records and keeps nothing.
+#[derive(Default)]
+pub(super) struct RecordingAssets {
+    pub stores: Vec<IarStoredAsset>,
+}
+
+impl RecordingAssets {
+    pub fn new() -> RecordingAssets {
+        RecordingAssets::default()
+    }
+}
+
+impl IarAssetStore for RecordingAssets {
+    fn store(&mut self, asset: &IarStoredAsset) {
+        self.stores.push(asset.clone());
+    }
+}
+
 /// The account and authentication stand-in: names resolve from the fixture's
 /// seed, and the password check compares the MD5 the command presents.
 pub(super) struct TestAccounts {
@@ -379,6 +416,10 @@ impl IarSaveInventory for MemoryInventory {
     fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
         self.accounts.iter().find(|user| user.id == id).cloned()
     }
+
+    fn get_asset(&mut self, id: Uuid) -> Option<AssetData> {
+        self.assets.get(&id).cloned()
+    }
 }
 
 impl IarSaveInventory for RecordingInventory {
@@ -388,6 +429,10 @@ impl IarSaveInventory for RecordingInventory {
 
     fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
         self.inner.get_account(id)
+    }
+
+    fn get_asset(&mut self, id: Uuid) -> Option<AssetData> {
+        self.inner.get_asset(id)
     }
 }
 

@@ -112,6 +112,10 @@ mod ossl_draw;
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;
+// P4.G16.2's nine state commands (Q523): the four transform calls and the
+// font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
+// `osSetPenColor` forms — the row's remaining twelve-command family.
+mod ossl_pen_font_transforms;
 // The three pure bodies of P4.G22.2 (Q545): the two simulator-memory
 // getters over the process's own working set and the console command behind
 // its Severe gate line. The stats and version bodies of the same row are
@@ -169,10 +173,22 @@ pub(crate) use ossl_draw::{
     os_draw_image, os_draw_line, os_draw_line_to, os_draw_polygon, os_draw_rectangle, os_draw_text,
     os_move_pen,
 };
+// The three `GetLSLStringItem` text rules. Not binding bodies: Q349's codec
+// binding reads its `extraParams` items through them rather than keeping a
+// second copy of the float rule, which is why `ossl_draw.rs` keeps them
+// crate-visible.
+pub(crate) use ossl_draw::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
 // The three pen-colour bodies, re-exported for the generated dispatch as
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
     os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The nine state commands of P4.G16.2 (Q523), re-exported for the generated
+// dispatch as every binding row's body is.
+pub(crate) use ossl_pen_font_transforms::{
+    os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
+    os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
+    os_set_pen_colour, os_set_pen_size,
 };
 // The three Q545 bodies, re-exported for the generated dispatch as every
 // binding row's body is.
@@ -193,6 +209,10 @@ pub(crate) use ossl_strings::{
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+// Q349's codec binding entry, re-exported for the generated dispatch as every
+// binding row's body is. The codec itself is `crate::halcyon`; this is the
+// outcome mapping and the host the engine's call answers through.
+pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
