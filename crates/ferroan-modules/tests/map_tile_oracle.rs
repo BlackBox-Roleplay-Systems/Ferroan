@@ -939,14 +939,16 @@ impl AssetCaseRecord {
     /// everywhere else in the region. The pin's proxy answers a parcel without
     /// the bit at the rest (and a null outside the region, which the scan's own
     /// coordinates never reach); the module tests the bit alone, so the two
-    /// answers are the same to it.
+    /// answers are the same to it. The bit is the module's own constant, which
+    /// `asset_cases` asserts against the `for-sale-flag` the oracle recorded
+    /// from the pin's enum, so the two cannot drift apart unnoticed.
     fn land_flags(&self, x: i32, y: i32) -> Option<u32> {
         let cell = (
             x / ferroan_modules::map_assets::LAND_UNIT,
             y / ferroan_modules::map_assets::LAND_UNIT,
         );
         if self.sale_cells.contains(&cell) {
-            Some(4)
+            Some(ferroan_modules::map_assets::PARCEL_FOR_SALE)
         } else {
             Some(0)
         }
@@ -967,9 +969,11 @@ struct RecordedAsset {
 }
 
 /// `fixtures/maptile/assets.txt` and the digest beside it, and the header's
-/// four constants against the Rust constants they name.
+/// five constants against the Rust constants they name.
 fn asset_cases() -> Vec<AssetCaseRecord> {
-    use ferroan_modules::map_assets::{ASSET_TYPE_TEXTURE, LAND_UNIT, MAPTILE_FLAG, REGION_SIZE};
+    use ferroan_modules::map_assets::{
+        ASSET_TYPE_TEXTURE, LAND_UNIT, MAPTILE_FLAG, PARCEL_FOR_SALE, REGION_SIZE,
+    };
     let text = fs::read_to_string(fixtures().join("assets.txt"))
         .unwrap_or_else(|error| panic!("assets.txt: {error}"));
     let digest = fs::read_to_string(fixtures().join("assets-digest.txt"))
@@ -992,7 +996,7 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
         "the fixture was generated at {revision:?}, not at the recorded revision"
     );
 
-    // The header ties the four constants the module carries to the pin's own
+    // The header ties the five constants the module carries to the pin's own
     // answers for them.
     let header = |lines: &mut std::str::Lines<'_>, prefix: &str| -> String {
         let line = lines
@@ -1007,6 +1011,7 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
     let maptile_flag = header(&mut lines, "maptile-flag ");
     let land_unit = header(&mut lines, "land-unit ");
     let region_size = header(&mut lines, "region-size ");
+    let for_sale_flag = header(&mut lines, "for-sale-flag ");
     assert_eq!(
         asset_type.parse::<i8>().unwrap(),
         ASSET_TYPE_TEXTURE,
@@ -1027,10 +1032,22 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
         REGION_SIZE,
         "Constants.RegionSize"
     );
+    // The sale bit the overlay's scan tests at 1723, recorded because nothing
+    // else ties the module's constant to the pin's enum: the oracle's sale
+    // channel sets the bit through `ParcelFlags.ForSale` and the cases below
+    // answer that same constant, so a drifted Rust value would still paint the
+    // recorded rect and verify.
+    assert_eq!(
+        for_sale_flag.parse::<u32>().unwrap(),
+        PARCEL_FOR_SALE,
+        "ParcelFlags.ForSale"
+    );
 
     let mut parsed = Vec::new();
     for (index, text_line) in lines.enumerate() {
-        let line = index + 6;
+        // Line 1 is the pin, lines 2 to 6 the five constants, so the first case
+        // is line 7.
+        let line = index + 7;
         assert!(
             text_line.starts_with("case "),
             "assets.txt line {line} is not a case: {text_line:?}"

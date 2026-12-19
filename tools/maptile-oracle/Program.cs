@@ -370,6 +370,13 @@ assetLines.Append("asset-type ").Append((sbyte)AssetType.Texture).Append('\n');
 assetLines.Append("maptile-flag ").Append((int)AssetFlags.Maptile).Append('\n');
 assetLines.Append("land-unit ").Append(Constants.LandUnit).Append('\n');
 assetLines.Append("region-size ").Append(Constants.RegionSize).Append('\n');
+// The sale bit the overlay's scan tests at 1723, recorded as the fifth
+// constant the Rust test compares against `map_assets::PARCEL_FOR_SALE`. The
+// sale case's `SaleLandChannel` proxy below sets it through the enum and the
+// test's own channel answers the bit it names, so without this line a Rust
+// constant that drifted from the pin's would still paint the recorded rect
+// and verify.
+assetLines.Append("for-sale-flag ").Append((int)ParcelFlags.ForSale).Append('\n');
 // One asset cache for the whole section. The harness's connector resolves its
 // cache in RegionLoaded, which SceneHelpers fires (178) before the scene's
 // module interfaces exist (SetModuleInterfaces is at 201), so m_Cache stays

@@ -108,9 +108,13 @@ const SALE_COLOUR: Rgba = Rgba {
 };
 
 /// `ParcelFlags.ForSale`, the bit [`GenerateOverlay`] tests at
-/// `WorldMapModule.cs` 1723. `crates/ferroan-scene`'s `parcels::edit::flags`
-/// carries the same value.
-const PARCEL_FOR_SALE: u32 = 4;
+/// `WorldMapModule.cs` 1723. The enum is the pinned `UtopiaSkye.OpenMetaverse`
+/// 1.2.9's, as [`ASSET_TYPE_TEXTURE`]'s is, so `fixtures/maptile/assets.txt`
+/// records `(int)ParcelFlags.ForSale` the pin's own assembly answers and the
+/// Rust test compares this constant against it beside the other four recorded
+/// constants. `crates/ferroan-scene`'s `parcels::edit::flags::FOR_SALE` carries
+/// the same value.
+pub const PARCEL_FOR_SALE: u32 = 4;
 
 /// One stored asset, as far as `GenerateMaptile` fills it: the `AssetBase`
 /// the pin constructs at 1612-1621 and 1644-1653, then `Store`s.
