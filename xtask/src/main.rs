@@ -316,6 +316,23 @@
 //! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
 //! arrange. It does not start the live harness.
 //!
+//! `terrain-formats generate` and `verify` rebuild the terrain formats oracle
+//! at the pin (P5.18i, Q733). It reads the loader table back through
+//! reflection from a module whose `AddRegion` ran, so what it measures is the
+//! table's end state — `InstallDefaultEffects` 735-745's eleven keys plus the
+//! `.gsd` the `LoadPlugins` self-scan (627-682) registers — every key in the
+//! dictionary's own iteration order with the loader it holds, and the three
+//! alias pairs' instance facts. It drives `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over real scenes: the thin overload for every registered
+//! extension and for three names no key matches, the five-argument overload
+//! over a filled channel for the merge's displacement, Z, rotation and
+//! smoothing branches, and the save gate's strict `SupportedHeight >
+//! MaxHeight()` over four scenes whose maximum sits at 252, 256, 4096 and
+//! `int.MinValue`. The one committed input is the hand-built 16x16 BMP; the
+//! four derived bodies are the pin's own savers over one ladder map, written
+//! in generate mode and compared byte for byte in verify mode. It does not
+//! start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -610,6 +627,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -642,6 +660,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
        cargo xtask dynamic-texture generate|verify
+       cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
@@ -809,6 +828,12 @@ fn main() -> ExitCode {
         ["dynamic-texture", "verify"] => {
             access_oracle::run("dynamic-texture", "DynamicTextureOracle", false)
         }
+        ["load-image-url", "generate"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", true)
+        }
+        ["load-image-url", "verify"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", false)
+        }
         // Q607's recording lives beside Q602's in the same fixture directory,
         // which is also where the committed font file both sides name.
         ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
@@ -961,6 +986,8 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["http", "estate-generate"] => http_oracle::estate_generate(),
+        ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
             "login",
             "LoginOracle.csproj",
@@ -1303,6 +1330,12 @@ fn main() -> ExitCode {
         }
         ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
         ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["terrain-formats", "generate"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
+        }
+        ["terrain-formats", "verify"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
