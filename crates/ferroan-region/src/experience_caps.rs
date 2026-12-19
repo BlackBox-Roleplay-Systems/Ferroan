@@ -2872,7 +2872,12 @@ mod tests {
             "GetMetadata POST: a parsable body is answered, not missed"
         );
         assert_eq!(answer.status, StatusCode::OK);
-        assert_eq!(body_of(&answer), metadata_undef());
+        // The literal the capture's undef steps carry in their `body` and the
+        // pin writes at 1017 — and not [`metadata_undef`], the helper the
+        // handler under test builds its own answer from: a comparison against
+        // that helper stays green when the helper moves, as a mutation writing
+        // the helper the empty map proved while this literal reddens.
+        assert_eq!(body_of(&answer), "<llsd><undef/></llsd>");
     }
 
     // ---- the capture ----
