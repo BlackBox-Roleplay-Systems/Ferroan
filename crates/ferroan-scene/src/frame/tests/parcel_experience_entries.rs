@@ -40,6 +40,7 @@ async fn the_experience_entries_store_under_their_word_and_ask_their_powers() {
     let agent_a = Uuid::from_u128(0x61);
     let agent_d = Uuid::from_u128(0x64);
     let agent_e = Uuid::from_u128(0x65);
+    let agent_f = Uuid::from_u128(0x66);
     let zero = Uuid::nil();
     let t1 = Uuid::from_u128(0x7a1);
     let t2 = Uuid::from_u128(0x7a2);
@@ -137,14 +138,27 @@ async fn the_experience_entries_store_under_their_word_and_ask_their_powers() {
         "the allowed power does not carry the banned power (539)"
     );
 
-    // The other member is the mirror: refused at 8, stored at 0x10. Its
-    // first packet on the 0x10 word clears the rows whose flags touch 0x10
-    // (1132-1139) — none — so the allow row stands beside the new one.
-    update(&mut scene, other_member, 8, t3, vec![(agent_d, 0)]);
+    // The other member is the mirror: refused at 8, stored at 0x10. The
+    // refused packet names an agent the list does not hold, so a store a row
+    // count cannot see shows up here: a row count reads one whether the pin
+    // refuses the packet or admits it and its first-packet clear on word 8
+    // (1132-1139) drops the allow row only to append this same agent back.
+    // Were flag 8 admitted without its LandManageAllowed ask (708-709), the
+    // clear would take the allow row and append `agent_f` under it, and the
+    // full list would read `[agent_f(8)]` where the refusal (716-717, whose
+    // group fold at 539 needs every asked bit) leaves `[agent_d(8)]`
+    // untouched. Its first packet on the 0x10 word clears the rows whose
+    // flags touch 0x10 (1132-1139) — none — so the allow row stands beside
+    // the new one.
+    update(&mut scene, other_member, 8, t3, vec![(agent_f, 0)]);
     assert_eq!(
-        stored_parcel(&scene, local_id).access.len(),
-        1,
-        "the banned power does not carry the allowed power"
+        stored_parcel(&scene, local_id).access,
+        vec![LandAccess {
+            agent: agent_d,
+            flags: 8,
+            expires: 0
+        }],
+        "the banned power does not carry the allowed power, and the refusal leaves the stored list untouched"
     );
     update(&mut scene, other_member, 0x10, t4, vec![(agent_e, 0)]);
     assert_eq!(
