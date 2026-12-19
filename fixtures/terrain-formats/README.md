@@ -58,7 +58,7 @@ the port reconstructs them from the values.
 
 ## The recordings
 
-`cases.txt` — the run's own output, one measurement per line, 168 lines — and
+`cases.txt` — the run's own output, one measurement per line, 172 lines — and
 `digest.txt` its SHA-256. What each family is for:
 
 | Recorded | The pin's code | Why Ferroan is compared with it |

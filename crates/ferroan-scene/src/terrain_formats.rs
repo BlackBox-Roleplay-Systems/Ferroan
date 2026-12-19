@@ -1384,7 +1384,7 @@ mod tests {
             .lines()
             .map(|line| line.split_whitespace().map(str::to_owned).collect())
             .collect();
-        assert_eq!(all.len(), 168, "the recording grew or shrank");
+        assert_eq!(all.len(), 172, "the recording grew or shrank");
         let count = |tag: &str| {
             all.iter()
                 .filter(|fields| fields.first().map(String::as_str) == Some(tag))
@@ -1399,10 +1399,10 @@ mod tests {
         assert_eq!(count("load"), 6, "the five bodies and the JPEG throw");
         assert_eq!(
             count("module"),
-            117,
-            "12 loads x3, 3 unknown x3, 8 merge x3, 48 saves"
+            120,
+            "12 loads x3, 3 unknown x3, 9 merge x3, 48 saves"
         );
-        assert_eq!(count("merge"), 11, "fill, before, max-height, eight cases");
+        assert_eq!(count("merge"), 12, "fill, before, max-height, nine cases");
         assert_eq!(count("save"), 8, "four scenes x max-height and channel");
         for fields in &all {
             assert!(
