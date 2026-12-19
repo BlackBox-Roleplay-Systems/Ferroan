@@ -488,7 +488,17 @@ fn the_pin_and_ferroan_jpegs_decode_within_the_metric() {
             decoded.data().to_vec()
         };
         let mine = encode_jpeg(&pixels, width, height).expect("the encode runs");
-        let (mean, worst) = mean_absolute_error(&read(file), &mine);
+        let pin = read(file);
+        let (mean, worst) = mean_absolute_error(&pin, &mine);
+        // Printed so the figures the found doc and the README quote can be
+        // re-read from a run rather than carried from the session that measured
+        // them: `-- --nocapture` gives the whole distribution and both lengths.
+        println!(
+            "{name}: {mean:.3} per channel apart, worst single channel {worst:.3}; \
+             this side stores {} bytes and the pin's {}",
+            mine.len(),
+            pin.len()
+        );
         measured += 1;
         assert!(
             mean <= 3.0,
@@ -620,6 +630,12 @@ fn a_straight_alpha_encode_is_not_the_pins_for_a_transparent_source() {
             .expect("the encoder runs");
         let good = mean_absolute_error(pin, &premultiplied).0;
         let bad = mean_absolute_error(pin, &straight).0;
+        // Printed for the same reason as the metric test's: the two figures the
+        // module document and the README quote are a run's output, not a memory.
+        println!(
+            "{name}: the premultiplied encode decodes {good:.3} from the pin's and the \
+             straight-alpha encode {bad:.3}, against section 5 item 1's budget of 3"
+        );
         assert!(
             good <= 3.0,
             "{name}: the premultiplied encode is {good:.3}, past the budget"
@@ -672,6 +688,9 @@ fn a_filter_resample_is_not_the_bitmap_the_pin_drew() {
         let want = skia_layout(&nearest);
         let for_bilinear = worst_channel(&skia_layout(&bilinear), &want);
         let for_area = worst_channel(&skia_layout(&area), &want);
+        // Printed for the same reason as the other two: the "up to 127" and
+        // "up to 255" the found doc and the README quote are a run's output.
+        println!("{name}: bilinear {for_bilinear} and area {for_area} per channel");
         assert!(
             for_bilinear > 2 || for_area > 2,
             "{name}: a filter resample lands inside two per channel, so the recording \

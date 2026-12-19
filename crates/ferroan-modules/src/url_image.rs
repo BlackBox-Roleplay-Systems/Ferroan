@@ -37,8 +37,10 @@
 //!   integer — the rule `crates/ferroan-physics/src/sculpt.rs` 229–296 measured
 //!   for `DrawBitmap`, measured again here for `DrawImage` over a surface. The
 //!   pre-encode bitmap matches [`resize`] byte for byte on every recorded case,
-//!   including a 102× upscale and both extreme aspect ratios, where bilinear is
-//!   out by up to 19 per channel and area averaging by up to 255.
+//!   including a 102× upscale and both extreme aspect ratios. Over the
+//!   seventeen resized cases a bilinear resample lands up to 127 per channel
+//!   from the pin's bitmap, the worst being `check100`, and an area average up
+//!   to 255, the worst being `wide2000`.
 //! * **The stored JPEG is encoded from Skia's premultiplied surface.** Skia's
 //!   `SKImageInfo(width, height)` at 252 defaults to `Bgra8888`/`Premul`,
 //!   `FromEncodedData` premultiplies on the way in, and the snapshot at 261 is
