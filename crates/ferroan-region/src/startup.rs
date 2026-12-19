@@ -515,11 +515,15 @@ async fn stage_caps(
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest on every agent. It reads the region's parcel map off
-    // the frame, so it holds the same frame the simulation does.
+    // the frame, so it holds the same frame the simulation does, and its
+    // remote branches (Q701c) ask the grid the region registered with, through
+    // the same GridClient and the config's ScopeID.
     let parcel_caps = Arc::new(ferroan_region::parcel_id::ParcelIdCaps::new(
         terrain.clone(),
         config.handle(),
         config.id,
+        config.scope_id,
+        Arc::new(GridClient::new(&config)),
     ));
     // The same handler registers ParcelPropertiesUpdate on every agent
     // (LandManagementModule.cs 2087-2091, Q660): the viewer's About Land
