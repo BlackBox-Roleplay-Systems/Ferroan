@@ -5820,7 +5820,12 @@ impl RegionScene {
     /// beside the quality read above: the registration writes false
     /// (`ApplyVehicleBodyParams` 2762), the drive's idle transition
     /// (`JoltPrim.cs` 2632-2636) writes the idle flag, and the clear writes
-    /// true (`RestoreVehicleBodyParams` 2808).
+    /// true (`RestoreVehicleBodyParams` 2808). A static body answers `None`,
+    /// as the write path skips one (`JoltPhysicsBackend.cs` 2945-2947, the
+    /// helper's own skip): the lock interface's body for a static is not the
+    /// readable body this read takes, and no write of the row's ever lands on
+    /// one — the apply's guard keeps the non-physical parts out and the
+    /// helper's skip answers the rest.
     #[cfg(test)]
     fn body_allow_sleeping(&self, local: u32) -> Option<bool> {
         let root = if self.prims.contains_key(&local) {
@@ -5839,6 +5844,13 @@ impl RegionScene {
         // so no job worker reads the body meanwhile.
         // Bounds: the id is one this system issued, not an index.
         Some(unsafe {
+            // The motion-type probe is the write helper's own, and the
+            // `BodyInterface` family answers a static body's id (the quality
+            // read above runs on one); the lock interface below does not, so
+            // the static body is refused here as it is skipped there.
+            if JPH_BodyInterface_GetMotionType(self.bodies, id) == JPH_MotionType_Static {
+                return None;
+            }
             let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(self.system);
             if lock_iface.is_null() {
                 return None;
@@ -15646,8 +15658,12 @@ impl RegionScene {
     /// backend carries the write behind a body write lock
     /// (`JoltPhysicsBackend.cs` 2940-2958), and so does this one. The
     /// re-assert window (2592-2613) re-runs this same apply, which leaves
-    /// nothing new behind. The guard is the C# one (2757): a part that is not
-    /// physical keeps its body as it is.
+    /// nothing new behind. The guard is the C# one (2757): its
+    /// `_vehicle == null || !_vehicle.IsActive` arm is the caller's
+    /// `registered` flag and its `!_isPhysical || !_body.IsValid` arm is the
+    /// early returns below, so a part that is not physical keeps its body as
+    /// it is — and the mirror reset below stands behind the same returns, as
+    /// 2764 stands behind 2757.
     fn apply_vehicle_body_params(&mut self, local: u32, code: i32) {
         let Some(held) = self.prims.get(&local) else {
             return;
@@ -15710,7 +15726,9 @@ impl RegionScene {
             // where it is; a resting one wakes so the drive steps with it.
             JPH_BodyInterface_ActivateBody(self.bodies, body);
         }
-        // 2764: the mirror of the write above, set where C# sets it, so the
+        // 2764: the mirror of the write above, inside the guard as the pin
+        // keeps it — the early returns above stand where 2757 stands, so a
+        // non-physical registration leaves the mirror as it is — and the
         // drive's transition compares against false from the registration on.
         if let Some(host) = self.vehicles.iter_mut().find(|host| host.local == local) {
             host.may_sleep = false;
@@ -51456,6 +51474,118 @@ mod tests {
             !balloon_driven,
             "the wind flag keeps the InWorldz balloon never idle, so the \
              allowance stays false across the drive (vehicle_step.rs 1660-1682)"
+        );
+    }
+
+    /// Q164 (P3.21b), the self-review's finding on the guard: the pin's
+    /// `ApplyVehicleBodyParams` returns at 2757 before the body's writes and
+    /// before the mirror at 2764, so a vehicle registered on a part that is
+    /// not physical leaves both alone, and the port's mirror reset stands
+    /// behind the same guard. The test names both pairings a non-physical
+    /// registration can meet. The reachable one is the static body: the
+    /// production descriptor carries `dynamics` exactly when the group is
+    /// physical (`stored_scene.rs` 426 and 449), and the pin's delivery
+    /// boundary makes a non-physical part a STATIC body
+    /// (`JoltScene.cs` 1145-1146) — there the type still registers (the pin's
+    /// setter checks no physicality and the controller goes active), the
+    /// guard keeps every write off the body, and the allowance read answers
+    /// `None` as the write path skips a static (2945-2947). The second
+    /// pairing is the synthetic one: a dynamic body under a non-physical
+    /// flag, which production never builds, but it is the pairing where the
+    /// guard is the only thing between the registration and the three writes,
+    /// so the test can watch all of them stay put.
+    #[test]
+    fn a_registration_on_a_non_physical_prim_leaves_its_body_alone() {
+        let _hold = hold_jolt();
+        let (
+            (
+                before_factor,
+                before_quality,
+                before_allowance,
+                after_factor,
+                after_quality,
+                after_allowance,
+            ),
+            static_allowance,
+        ) = run_scene(|scene| {
+            let prim = ScenePrim {
+                local: 9203,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9203,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let static_prim = ScenePrim {
+                local: 9204,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [126.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                shape_none: false,
+                dynamics: None,
+                link_root: 9204,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[static_prim]), 1);
+            let before_factor = scene.prim_read(9203).expect("the read").gravity_factor;
+            let before_quality = scene.body_motion_quality(9203).expect("the quality");
+            let before_allowance = scene.body_allow_sleeping(9203).expect("the allowance");
+            // The car type registers (code 2, `VEHICLE_TYPE_CAR`).
+            assert!(scene.set_prim_vehicle_type(9203, 2));
+            let after_factor = scene.prim_read(9203).expect("the read").gravity_factor;
+            let after_quality = scene.body_motion_quality(9203).expect("the quality");
+            let after_allowance = scene.body_allow_sleeping(9203).expect("the allowance");
+            // The reachable pairing: the registration succeeds and the
+            // allowance read refuses the static body.
+            assert!(scene.set_prim_vehicle_type(9204, 2));
+            let static_allowance = scene.body_allow_sleeping(9204);
+            Ok((
+                (
+                    before_factor,
+                    before_quality,
+                    before_allowance,
+                    after_factor,
+                    after_quality,
+                    after_allowance,
+                ),
+                static_allowance,
+            ))
+        });
+        assert_eq!(
+            (before_factor, before_quality, before_allowance),
+            (after_factor, after_quality, after_allowance),
+            "the registration on a non-physical part left the body's reads \
+             alone: the guard (2757) returned before the writes at 2761-2763 \
+             and the mirror at 2764"
+        );
+        assert_eq!(
+            static_allowance, None,
+            "the allowance read refuses the static body the delivery boundary \
+             makes for a non-physical part, as the write path skips one \
+             (2945-2947)"
         );
     }
 
