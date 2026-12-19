@@ -259,6 +259,41 @@ static class WriteCoercions
             cases.Add(("HtmlDecode", label, OSD.FromString(text)));
             cases.Add(("HtmlEncode", label, OSD.FromString(text)));
         }
+
+        // The nested-entity shapes the pin's own scan answers: the pin cuts an
+        // entity candidate at the next `&` before its `;`, so `&&amp;` answers
+        // `&&` and `&` + a run of fillers + `&amp;` answers the run as text
+        // with the nested entity decoded at every filler. A probe measured
+        // these off the same `System.Web.HttpUtility` the oracle resolves at
+        // runtime, with the twelve rows above as its controls
+        // (docs/found/Q669.md names its command and carries its record); the
+        // rows are recorded here so the committed fixture, not the scratch
+        // run, is what the Rust fidelity test reads. Decode-only: the encode
+        // direction adds nothing these shapes do not already cover, the
+        // `bare-amp` row above witnessing the `&` escaping they would make.
+        foreach ((string label, string text) in new[]
+        {
+            ("nested-double-amp", "&&amp;"),
+            ("nested-cut-unknown", "&amp&nosuch;"),
+            ("nested-unknown-first", "&nosuch;&amp;"),
+            ("nested-tail", "&" + new string('x', 40) + "&amp;b"),
+            ("nested-filler-1", "&" + new string('x', 1) + "&amp;"),
+            ("nested-filler-2", "&" + new string('x', 2) + "&amp;"),
+            ("nested-filler-3", "&" + new string('x', 3) + "&amp;"),
+            ("nested-filler-5", "&" + new string('x', 5) + "&amp;"),
+            ("nested-filler-10", "&" + new string('x', 10) + "&amp;"),
+            ("nested-filler-15", "&" + new string('x', 15) + "&amp;"),
+            ("nested-filler-20", "&" + new string('x', 20) + "&amp;"),
+            ("nested-filler-27", "&" + new string('x', 27) + "&amp;"),
+            ("nested-filler-28", "&" + new string('x', 28) + "&amp;"),
+            ("nested-filler-31", "&" + new string('x', 31) + "&amp;"),
+            ("nested-filler-32", "&" + new string('x', 32) + "&amp;"),
+            ("nested-filler-33", "&" + new string('x', 33) + "&amp;"),
+            ("nested-filler-40", "&" + new string('x', 40) + "&amp;"),
+        })
+        {
+            cases.Add(("HtmlDecode", label, OSD.FromString(text)));
+        }
         return [.. cases];
     }
 

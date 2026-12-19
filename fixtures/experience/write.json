@@ -694,6 +694,125 @@
       "answer": "",
       "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/llsd\u003E",
       "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-double-amp",
+      "answer": "\u0026\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-cut-unknown",
+      "answer": "\u0026amp\u0026nosuch;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;amp\u0026amp;nosuch;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-unknown-first",
+      "answer": "\u0026nosuch;\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;nosuch;\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-tail",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026b",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;b\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-1",
+      "answer": "\u0026x\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;x\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-2",
+      "answer": "\u0026xx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-3",
+      "answer": "\u0026xxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-5",
+      "answer": "\u0026xxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-10",
+      "answer": "\u0026xxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-15",
+      "answer": "\u0026xxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-20",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-27",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-28",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-31",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-32",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-33",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
+    },
+    {
+      "accessor": "HtmlDecode",
+      "label": "nested-filler-40",
+      "answer": "\u0026xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u0026amp;amp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     }
   ],
   "cases": [

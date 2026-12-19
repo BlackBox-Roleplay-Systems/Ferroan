@@ -196,7 +196,7 @@
 //! status, the content type, the whole body, its digest and the set of forms
 //! the client posted against the forms the pin's own connector posted, and
 //! `the_recorded_coercion_rows_answer_what_rust_mirrors_answer`, which reads the
-//! 99 coercion rows back and compares each against Rust's own mirror of the
+//! 116 coercion rows back and compares each against Rust's own mirror of the
 //! accessor it measured. The
 //! three request bodies the write half reads are charged before their parse:
 //! [`region.experience-preferences-body`](../../../docs/limits/region.experience-preferences-body.md),
@@ -4969,8 +4969,8 @@ mod tests {
         ("AsString", "Long:max"),
     ];
 
-    /// The capture's 99 coercion rows read back and compared, one accessor at a
-    /// time. The oracle records each row's input as the LLSD XML a request body
+    /// The capture's 116 coercion rows read back and compared, one accessor at
+    /// a time. The oracle records each row's input as the LLSD XML a request body
     /// would carry it in and whether reparsing that XML answers the same
     /// accessor the same as the value did, so what this compares is Rust's own
     /// mirror of each accessor against the pin's own reading of it:
@@ -4982,8 +4982,10 @@ mod tests {
     /// Without this test the table is published and not asserted: the nine
     /// string forms that tell `AsUUID`'s looser rule apart from the static
     /// `UUID.Parse` the URL reads go through, the NaN, date, binary and uri
-    /// readings, and the twelve entity forms each way would rest on the oracle's
-    /// own run and on nothing this crate checks.
+    /// readings, and the entity forms — the twelve each way, plus the
+    /// seventeen nested-entity rows `HtmlDecode` answers on the shapes a later
+    /// `&` cuts the candidate on — would rest on the oracle's own run and on
+    /// nothing this crate checks.
     #[test]
     fn the_recorded_coercion_rows_answer_what_rust_mirrors_answer() {
         let fixture = write_fixture();
@@ -5097,35 +5099,91 @@ mod tests {
         assert_eq!(html_decode(&distant_semicolon), distant_semicolon);
     }
 
-    /// The nested-entity shapes the pin probe measured, as the pin answers
-    /// them: a `&` whose candidate a later `&` cuts answers the `&` as literal
-    /// text, so `&&amp;` answers `&&` and `&` + a run of fillers + `&amp;`
-    /// answers the run as text and the nested entity decoded at every filler
-    /// the probe measured. The probe (Open questions in
+    /// The nested-entity rows of the capture, named as the coercion test names
+    /// the rows it does not compare: every name must be a row the capture
+    /// holds, and every nested-entity row the capture holds must be named
+    /// here, so the table cannot shrink quietly beside the fixture.
+    const NESTED_ENTITY_ROWS: &[&str] = &[
+        "nested-double-amp",
+        "nested-cut-unknown",
+        "nested-unknown-first",
+        "nested-tail",
+        "nested-filler-1",
+        "nested-filler-2",
+        "nested-filler-3",
+        "nested-filler-5",
+        "nested-filler-10",
+        "nested-filler-15",
+        "nested-filler-20",
+        "nested-filler-27",
+        "nested-filler-28",
+        "nested-filler-31",
+        "nested-filler-32",
+        "nested-filler-33",
+        "nested-filler-40",
+    ];
+
+    /// The nested-entity shapes the pin probe measured, read back from the rows
+    /// the oracle recorded for them: a `&` whose candidate a later `&` cuts
+    /// answers the `&` as literal text, so `&&amp;` answers `&&` and `&` + a
+    /// run of fillers + `&amp;` answers the run as text and the nested entity
+    /// decoded at every filler. The probe (Open questions in
     /// [docs/found/Q669.md](../../../docs/found/Q669.md) names its command,
-    /// its assembly and its twelve-of-twelve controls) is the measurement
-    /// these answers come from; the bounded-window scan this replaced agreed
-    /// with the pin only from filler 29 up and swallowed at 28 and below, and
-    /// the swallow — a candidate read to its `;` across any nested `&` —
-    /// reddens this test at its first case.
+    /// its assembly and its twelve-of-twelve controls) measured the shapes off
+    /// the same `System.Web.HttpUtility` the oracle resolves at runtime, and
+    /// the fixture now carries them as `HtmlDecode` coercions, so what this
+    /// test asserts is the capture's bytes and not a scratch run's. The
+    /// bounded-window scan this replaced agreed with the pin only from filler
+    /// 29 up and swallowed at 28 and below, and the swallow — a candidate read
+    /// to its `;` across any nested `&` — reddens this test at its first case.
     #[test]
     fn html_decode_answers_the_nested_entity_shapes_the_pin_measured() {
-        assert_eq!(html_decode("&&amp;"), "&&");
-        assert_eq!(html_decode("&amp&nosuch;"), "&amp&nosuch;");
-        assert_eq!(html_decode("&nosuch;&amp;"), "&nosuch;&");
-        for n in [1usize, 2, 3, 5, 10, 15, 20, 27, 28, 31, 32, 33, 40] {
-            let body = format!("&{}&amp;", "x".repeat(n));
+        let fixture = write_fixture();
+        let cases = fixture["coercions"].as_array().expect("the coercions");
+        let mut measured = Vec::new();
+        for row in cases {
+            if row["accessor"].as_str() != Some("HtmlDecode") {
+                continue;
+            }
+            let label = row["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("an HtmlDecode row without a label"));
+            if !NESTED_ENTITY_ROWS.contains(&label) {
+                continue;
+            }
+            let answer = row["answer"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: a recorded row with no answer"));
+            assert!(
+                row["carries"].as_bool().unwrap_or(false),
+                "{label}: the row's recorded XML does not carry the value"
+            );
+            let xml = row["xml"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: no recorded input"));
+            let parsed = from_xml(xml.as_bytes()).unwrap_or_else(|error| {
+                panic!("{label}: the recorded input does not parse: {error}")
+            });
+            let Llsd::String(text) = &parsed else {
+                panic!("{label}: a nested-entity row whose input is not a string")
+            };
             assert_eq!(
-                html_decode(&body),
-                format!("&{}&", "x".repeat(n)),
-                "filler {n}: the pin answers the run as text and the nested entity decoded"
+                shown(&html_decode(text)),
+                answer,
+                "{label}: the pin answers the nested-entity shape differently"
+            );
+            measured.push(label.to_owned());
+        }
+        for name in NESTED_ENTITY_ROWS {
+            assert!(
+                measured.iter().any(|row| row.as_str() == *name),
+                "{name}: a row this test named is not in the capture"
             );
         }
-        let tail = format!("&{}&amp;b", "x".repeat(40));
         assert_eq!(
-            html_decode(&tail),
-            format!("&{}&b", "x".repeat(40)),
-            "the tail shape the probe measured"
+            measured.len(),
+            NESTED_ENTITY_ROWS.len(),
+            "a nested-entity row the capture holds is not named here"
         );
     }
 
