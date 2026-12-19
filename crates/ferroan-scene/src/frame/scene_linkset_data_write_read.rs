@@ -23,10 +23,28 @@
 //! effect or schedules an update.
 
 use crate::stored_scene::{LinksetPost, LinksetWriteAnswer};
-use ferroan_diag::SCRIPT_LINKSET_DATA_POST;
+use ferroan_diag::{SCRIPT_LINKSET_DATA_FANOUT, SCRIPT_LINKSET_DATA_POST};
 use ferroan_scripting::{LinksetDataPost, POST_LINKSET_BYTES};
 
 use super::*;
+
+/// The items one `linkset_data` event may reach (Q440), the fan-out's count
+/// bound beside [`POST_LINKSET_BYTES`]'s two text bounds. 4,096 is the
+/// region's script capacity at one instant — `script.region-held`'s 64 held
+/// scripts times `script.event-queue`'s 64 queued events, and a `linkset_data`
+/// is an ordinary event, the kind the pin drops past that depth while it keeps
+/// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
+/// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10) — so a walk past it offers
+/// the event to a region that cannot hold the offers: the command channel takes
+/// 64 (`script.command-queue`) and refuses the rest, one readout and one log
+/// line per refusal, and every part of the group is cloned to read its
+/// inventory however many of its items are refused. The pin caps no count
+/// (`PhloxEngine.cs` 2070-2088 walks `group.Parts` and posts to every LSL item
+/// of each), so this is Ferroan's own bound, reported on
+/// `script.linkset-data-fanout`, and the event is dropped rather than cut —
+/// [`docs/limits/script.linkset-data-fanout.md`](../../../../docs/limits/script.linkset-data-fanout.md)
+/// holds the row and the arithmetic.
+pub(crate) const LINKSET_DATA_FANOUT: usize = 4_096;
 
 impl Scene {
     /// `llLinksetDataAvailable` (Q440): the pin's body at
@@ -126,13 +144,16 @@ impl Scene {
     /// scene call, and its thread's command loop runs only between
     /// executes (`ScriptThread::post_linkset_data`).
     ///
-    /// The cap lands before the copies, as the dataserver fan-out's does
-    /// (`notecard_fanout`): one refusal for the post, not one per item, on
-    /// `script.linkset-data-bytes` — Ferroan's own bound, above every text
-    /// the scene-call bridge can hand a handler, and the second line
-    /// `ScriptThread::post_linkset_data` carries for a post that reaches
-    /// the thread from elsewhere. A gone or hidden part posts nothing, as
-    /// the pin's clone of a part that no longer exists posts nothing.
+    /// Two bounds land before the first post, as the dataserver fan-out's does
+    /// (`notecard_fanout`): the two texts on `script.linkset-data-bytes` —
+    /// Ferroan's own bound, above every text the scene-call bridge can hand a
+    /// handler, and the second line `ScriptThread::post_linkset_data` carries
+    /// for a post that reaches the thread from elsewhere — and the walk's own
+    /// count on [`LINKSET_DATA_FANOUT`], the items one event may reach. Each is
+    /// one refusal for the event, not one per item, and each leaves every
+    /// script of the linkset with nothing to hear rather than a cut fan-out.
+    /// A gone or hidden part posts nothing, as the pin's clone of a part that
+    /// no longer exists posts nothing.
     fn fan_out_linkset_data(&self, post: LinksetPost, name: &str, value: &str) {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             return;
@@ -152,17 +173,16 @@ impl Scene {
             );
             return;
         }
-        // The texts are shared, not copied per item: the fan-out holds each
-        // text once and every item's post carries a reference count
-        // (`LinksetDataPost`'s fields).
-        let event = LinksetDataPost {
-            action: post.action,
-            name: Arc::from(name.as_bytes()),
-            value: Arc::from(value.as_bytes()),
-        };
         let Some(ids) = self.objects.group_locals(post.root) else {
             return;
         };
+        // The walk collects the items before the first post, so the count bound
+        // is decided before anything is copied or queued: the refusal leaves
+        // the event's texts uncopied and no script of the linkset holding a
+        // post. The order is the group's own — the parts in the group's order,
+        // root first, the items in each part's inventory order — which is the
+        // order the posts below take.
+        let mut reached: Vec<Uuid> = Vec::new();
         for id in ids {
             let Some(part) = self.objects.script_part(id) else {
                 continue;
@@ -172,11 +192,36 @@ impl Scene {
                 .iter()
                 .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
             {
-                if let Err(error) = thread.post_linkset_data(item.item_id, event.clone()) {
-                    log::warn!(
-                        "ferroan-scene: a linkset_data event did not reach the script thread: {error}"
+                if reached.len() >= LINKSET_DATA_FANOUT {
+                    let cap = u64::try_from(LINKSET_DATA_FANOUT).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_LINKSET_DATA_FANOUT,
+                        Kind::Hard,
+                        cap,
+                        cap.saturating_add(1),
+                        "linkset-data-fanout",
                     );
+                    log::warn!(
+                        "ferroan-scene: a linkset_data event's fan-out passed its item bound; it was refused before the first post and no script of the linkset hears it"
+                    );
+                    return;
                 }
+                reached.push(item.item_id);
+            }
+        }
+        // The texts are shared, not copied per item: the fan-out holds each
+        // text once and every item's post carries a reference count
+        // (`LinksetDataPost`'s fields).
+        let event = LinksetDataPost {
+            action: post.action,
+            name: Arc::from(name.as_bytes()),
+            value: Arc::from(value.as_bytes()),
+        };
+        for item in reached {
+            if let Err(error) = thread.post_linkset_data(item, event.clone()) {
+                log::warn!(
+                    "ferroan-scene: a linkset_data event did not reach the script thread: {error}"
+                );
             }
         }
     }

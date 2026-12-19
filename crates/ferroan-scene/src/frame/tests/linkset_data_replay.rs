@@ -1117,3 +1117,283 @@ fn the_quota_section_matches_the_p4_g4_1_recording() {
         "the quota script said or ran more after the window"
     );
 }
+
+// ── The fan-out's own count bound ───────────────────────────────────────────
+
+/// The bound's figure as the record carries it: 4,096 items per event, the
+/// number [`script.linkset-data-fanout`](../../../docs/limits/script.linkset-data-fanout.md)
+/// and both entries hold, and `64 × 64` — `script.region-held`'s held scripts
+/// times `script.event-queue`'s queued events.
+///
+/// The witnesses build their groups from this literal and not from the
+/// production constant, so a retune of the bound reddens them here instead of
+/// moving with it: the pair is the boundary's record as much as its behaviour,
+/// and a bound whose figure changes is a decision the record has to carry.
+const FANOUT_BOUND: usize = 4_096;
+
+/// The bound witness's ids: the root prim, the listener and the writer, and
+/// the filler items. They sit in Q440's neighbourhood and clear of the
+/// recording's three script ids above, which the replay's hash lines tie to
+/// the pin's sources; these two scripts are Ferroan's own witnesses and have
+/// no recording.
+const LINKSET_FANOUT_ROOT: u128 = 0x4400_0030;
+const LINKSET_FANOUT_LISTENER: u128 = 0x4400_0021;
+const LINKSET_FANOUT_WRITER: u128 = 0x4400_0022;
+const LINKSET_FANOUT_FILLER: u128 = 0x4400_1000;
+
+/// The witness's writer: one write inside `state_entry` and the store's answer
+/// said, with no `linkset_data` handler of its own, so every event the fan-out
+/// offers is the listener's to hear. The entry says a line because the rez
+/// path's default-script runner refuses a run whose `state_entry` says nothing
+/// (`state_entry did not say`, `executor.cpp` 2995).
+const FANOUT_WRITER_SOURCE: &str = r#"// Q440's fan-out bound witness: the writer.
+default
+{
+    state_entry()
+    {
+        integer r;
+        llSay(0, "writer entry");
+        r = llLinksetDataWrite("alpha", "one");
+        llSay(0, "writer w " + (string)r);
+    }
+}
+"#;
+
+/// The witness's listener, first in the group's inventory order so the walk
+/// offers it the event before any filler item.
+const FANOUT_LISTENER_SOURCE: &str = r#"// Q440's fan-out bound witness: the listener.
+default
+{
+    state_entry()
+    {
+        llSay(0, "listener entry");
+    }
+    linkset_data(integer action, string name, string value)
+    {
+        llSay(0, "listener got " + (string)action + " " + name + " " + value);
+    }
+}
+"#;
+
+/// The bound witness's items: the listener first, the writer after it, and
+/// then fillers up to `total`, each an `AssetType.LSLText` item the thread
+/// holds nothing for. The fillers are what widens the group past the bound
+/// without starting thousands of scripts — the region holds 64
+/// (`script.region-held`) — and the walk counts and offers every one of them,
+/// held or not, as the pin's `DrainPrimLane` does.
+fn fanout_items(total: usize) -> Vec<u128> {
+    let mut items = vec![LINKSET_FANOUT_LISTENER, LINKSET_FANOUT_WRITER];
+    let mut filler = LINKSET_FANOUT_FILLER;
+    while items.len() < total {
+        items.push(filler);
+        filler += 1;
+    }
+    items.truncate(total);
+    items
+}
+
+/// The bound witness's frame: one prim holding the whole witness group.
+fn fanout_frame(items: &[u128]) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![linkset_part(Uuid::from_u128(LINKSET_FANOUT_ROOT), 1, items)],
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
+/// Both witness runs of one frame: the two scripts started through the
+/// production region-start path, the listener first as the oracle rezzes it so
+/// every receiver is loaded before the writer's entry posts, the thread
+/// drained, and both note channels left for the quiet window.
+struct FanoutWitness {
+    thread: Arc<ScriptThread>,
+    writer: LinksetScriptRun,
+    listener: LinksetScriptRun,
+    writer_rx: mpsc::Receiver<RegionNote>,
+    listener_rx: mpsc::Receiver<RegionNote>,
+}
+
+fn run_fanout_witness(frame: &TerrainFrame) -> FanoutWitness {
+    let root = Uuid::from_u128(LINKSET_FANOUT_ROOT);
+    let (listener_start, listener_rx) =
+        start_linkset_script(frame, root, LINKSET_FANOUT_LISTENER, FANOUT_LISTENER_SOURCE);
+    assert!(
+        matches!(listener_start, RegionScriptOutcome::Started { .. }),
+        "the listener did not start: {listener_start:?}"
+    );
+    let (writer_start, writer_rx) =
+        start_linkset_script(frame, root, LINKSET_FANOUT_WRITER, FANOUT_WRITER_SOURCE);
+    assert!(
+        matches!(writer_start, RegionScriptOutcome::Started { .. }),
+        "the writer did not start: {writer_start:?}"
+    );
+    let thread = linkset_thread(frame);
+    drain_thread(&thread);
+    FanoutWitness {
+        thread,
+        writer: LinksetScriptRun::from_notes(&drain_notes(&writer_rx)),
+        listener: LinksetScriptRun::from_notes(&drain_notes(&listener_rx)),
+        writer_rx,
+        listener_rx,
+    }
+}
+
+/// The witness's two sessions hold nothing after the drain, and neither said
+/// or ran more inside the quiet window.
+fn assert_witness_quiet(witness: &FanoutWitness) {
+    for (role, item) in [
+        ("writer", LINKSET_FANOUT_WRITER),
+        ("listener", LINKSET_FANOUT_LISTENER),
+    ] {
+        let state = witness
+            .thread
+            .session_state(Uuid::from_u128(item))
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {role} session is gone after the drain"));
+        assert!(
+            state.queue.is_empty(),
+            "the {role} script still holds {:?} after the drain",
+            state.queue
+        );
+    }
+    assert!(
+        drain_notes(&witness.writer_rx).is_empty()
+            && drain_notes(&witness.listener_rx).is_empty(),
+        "a script said or ran more after the window"
+    );
+}
+
+/// A linkset one item wider than the fan-out's bound is refused before the
+/// first post: one readout on `script.linkset-data-fanout`, no script of the
+/// linkset hearing the event, and the write's own answer unchanged.
+///
+/// The bound is the fan-out's own count bound beside the two text bounds. The
+/// pin walks `group.Parts` and posts to every LSL item of each, capping no
+/// count (`PhloxEngine.cs` 2070-2088 at Pin10), and Ferroan's own caps bound
+/// the walk's two factors separately — `region.linkset-prims` 10,000 prims and
+/// `object.task-items` 10,000 items — with no cap on their product, so one
+/// write could offer the event to as many items as the store admits.
+///
+/// The group holds the listener first, in the position the walk offers first,
+/// then the writer, then fillers past the bound, so a fan-out that reached the
+/// walk would offer the event to the listener before any filler and the
+/// listener would say what it heard. The test asserts the counter moved by
+/// exactly one — a bound checked inside the item loop would read as one per
+/// item past the bound — that the listener ran no handler and holds nothing,
+/// and that the writer still answered the store's 0: the refusal is the
+/// fan-out's and not the write's, and the event is dropped rather than cut.
+#[test]
+fn a_linkset_wider_than_the_fanout_bound_is_refused_before_the_first_post() {
+    let _limits = crate::parcels::limits_lock();
+    let before = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+
+    let items = fanout_items(FANOUT_BOUND + 1);
+    assert_eq!(
+        items.len(),
+        FANOUT_BOUND + 1,
+        "the witness group is not one item wider than the bound"
+    );
+    let frame = fanout_frame(&items);
+    let witness = run_fanout_witness(&frame);
+
+    assert!(
+        witness.writer.faults.is_empty() && witness.listener.faults.is_empty(),
+        "a script faulted: {:?} {:?}",
+        witness.writer.faults,
+        witness.listener.faults
+    );
+    assert_eq!(
+        witness.writer.says,
+        vec![b"writer entry".to_vec(), b"writer w 0".to_vec()],
+        "the writer's lines are not its entry and the store's answer to its write"
+    );
+    assert_eq!(
+        witness.writer.trace(),
+        vec!["STATE_ENTRY ran".to_owned()],
+        "the writer ran more than its state entry"
+    );
+    assert_eq!(
+        witness.listener.says,
+        vec![b"listener entry".to_vec()],
+        "the listener heard the event the bound refuses"
+    );
+    assert_eq!(
+        witness.listener.trace(),
+        vec!["STATE_ENTRY ran".to_owned()],
+        "the listener ran a linkset_data the bound refuses"
+    );
+
+    let after = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+    assert_eq!(
+        after,
+        before + 1,
+        "a linkset one item past the bound must read as exactly one refusal, where a bound \
+         checked per item would read as one per item past it"
+    );
+
+    assert_witness_quiet(&witness);
+}
+
+/// A linkset exactly as wide as the fan-out's bound is not refused: the bound
+/// stops a walk that would offer the event to more items than the region can
+/// hold, and a group at the bound is posted to in full.
+///
+/// This is the other half of the pair above. The listener is offered first and
+/// runs the event with the store's action and the write's own texts, so a bound
+/// one item tighter, or one that refused the event before the walk rather than
+/// at its end, reddens here while the test above stays green. The command
+/// channel's own 64 (`script.command-queue`) refuse the posts past it however
+/// wide the group is — that bound is the channel's, not this one, and the
+/// `link_message` fan-out posts the same way — so what this proves is the
+/// walk's reach and the listener's delivery, not that every post was taken.
+#[test]
+fn a_linkset_exactly_as_wide_as_the_fanout_bound_is_posted_to_in_full() {
+    let _limits = crate::parcels::limits_lock();
+    let before = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+
+    let items = fanout_items(FANOUT_BOUND);
+    assert_eq!(
+        items.len(),
+        FANOUT_BOUND,
+        "the witness group is not exactly as wide as the bound"
+    );
+    let frame = fanout_frame(&items);
+    let witness = run_fanout_witness(&frame);
+
+    assert!(
+        witness.writer.faults.is_empty() && witness.listener.faults.is_empty(),
+        "a script faulted: {:?} {:?}",
+        witness.writer.faults,
+        witness.listener.faults
+    );
+    assert_eq!(
+        witness.listener.says,
+        vec![
+            b"listener entry".to_vec(),
+            b"listener got 1 alpha one".to_vec(),
+        ],
+        "the listener's lines are not its entry and the write's event"
+    );
+    assert_eq!(
+        witness.listener.trace(),
+        vec!["STATE_ENTRY ran".to_owned(), "LINKSET_DATA ran".to_owned()],
+        "the listener's trace is not its state entry and the refused-width event"
+    );
+    assert_eq!(
+        witness.writer.says,
+        vec![b"writer entry".to_vec(), b"writer w 0".to_vec()],
+        "the writer's lines are not its entry and the store's answer to its write"
+    );
+
+    let after = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+    assert_eq!(
+        after, before, "a linkset exactly as wide as the bound is not a refusal"
+    );
+
+    assert_witness_quiet(&witness);
+}

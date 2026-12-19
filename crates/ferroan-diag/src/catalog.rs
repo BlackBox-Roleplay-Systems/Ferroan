@@ -904,6 +904,16 @@ pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
 /// bridge can hand a handler, so the guard cannot fire on the row's own
 /// fan-out.
 pub const SCRIPT_LINKSET_DATA_POST: &str = "script.linkset-data-bytes";
+/// The items one posted `linkset_data` event may reach (Q440): the fan-out's
+/// own count bound beside those two text bounds' bytes — the region's
+/// held-script capacity times the events one held script queues, the largest
+/// number of posts one fan-out can leave the region holding at one instant.
+/// Ferroan's own bound: the pin walks `group.Parts` and posts to every LSL
+/// item of each, capping no count (`LSLSystemAPI.cs` 17147-17154 and
+/// `PhloxEngine.cs` 2070-2088 at Pin10). Refused before the first post and
+/// before the texts are copied, so one write cannot walk a linkset wider than
+/// the region can serve, and the event is dropped rather than cut.
+pub const SCRIPT_LINKSET_DATA_FANOUT: &str = "script.linkset-data-fanout";
 /// The bytes a posted `email` event's four texts may carry together (Q273a):
 /// the time, the sender, the subject and the message. Ferroan's own bound — the
 /// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`

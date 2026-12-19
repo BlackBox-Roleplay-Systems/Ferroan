@@ -135,7 +135,20 @@ being the pin's null store. The five bindings (`linksetdata_*.cpp`, ids
 44000-44004) reach it through the frame's handlers
 (`frame/scene_linkset_data_write_read.rs`), which post `linkset_data` on a
 write that answered 0 and on a reset of a store that held keys, to every LSL
-item of every part of the group; the link commit runs the pin's
+item of every part of the group. The pin caps no fan-out count — it walks
+`group.Parts` and posts to every LSL item of each (`PhloxEngine.cs`
+2070-2088 at Pin10) — while Ferroan's own caps bound the walk's two factors
+separately, `region.linkset-prims` 10,000 prims and `object.task-items`
+10,000 items, with nothing on their product, so the walk's reach is bounded
+here at 4,096 items, one refusal for the event before its first post and
+before its texts are copied, on
+[`script.linkset-data-fanout`](../../../docs/limits/script.linkset-data-fanout.md):
+64 held scripts times the 64 events one held script queues, the posts the
+region can hold at one instant. The event is dropped rather than cut, as the
+oversized text is, and a group exactly at the bound is posted to in full; the
+two texts keep their own bound
+([`script.linkset-data-bytes`](../../../docs/limits/script.linkset-data-bytes.md))
+beside it. The link commit runs the pin's
 `LinkPartsToGroup` 4335-4350 against the live overlay — `merge`'s first
 production caller — and a group's removal retires its entry beside the rest of
 its runtime state. `to_column` and `from_column` still have no caller outside
