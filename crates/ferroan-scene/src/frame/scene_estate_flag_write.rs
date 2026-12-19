@@ -84,7 +84,7 @@
 //!   crate can ask for.
 //! - `StoreEnvironment`'s per-parcel pair (2163-2167) is `UpdateLandObject`
 //!   and `SendLandUpdateToAvatarsOverMe`, run only where the version moved.
-//!   The send is [`Self::send_land_update_over_me`], the port of that walk —
+//!   The send is `send_land_update_over_me`, the port of that walk —
 //!   roots only, only the avatars over the parcel, sequence 0 and no snap —
 //!   and where the pin runs it uncapped for every moved parcel, the frame
 //!   budgets it at [`MAX_ESTATE_CLEAR_WALKS`] (`region.estate-clear-walks`)
@@ -198,7 +198,7 @@ impl Scene {
             // `LandObject.StoreEnvironment` 2163-2167 runs two calls, and
             // only for a parcel whose version moved: `UpdateLandObject`
             // (2165) and `SendLandUpdateToAvatarsOverMe` (2166), the walk
-            // [`Self::send_land_update_over_me`] below ports.
+            // `send_land_update_over_me` below ports.
             // `UpdateLandObject`'s in-memory half — the
             // `LandManagementModule.cs` 252-275 swap of `land.LandData`
             // (265) — is the `ParcelMap` replacement above, and its
