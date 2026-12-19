@@ -4857,6 +4857,29 @@ mod tests {
         );
     }
 
+    /// `html_decode`'s entity scan at the buffer edge, which no capture row
+    /// reaches: every recorded row carries its `&` with the `;` inside the
+    /// text, so the no-semicolon branch never runs with the `&` on the last
+    /// byte. A body ending in a bare `&` is ordinary input, and the contract
+    /// the capture's `unknown` row measures — what cannot be decoded stays as
+    /// the text it is — covers it: the scan's window is clamped to
+    /// `bytes.len()`, so the slice is empty rather than past the end. A window
+    /// written as a bare offset from `index` walks past the end on the last
+    /// byte and panics in a debug build; these cases are the witness that the
+    /// clamp stays. The fourth case pins the no-semicolon branch with a window
+    /// that is not the remainder — a `;` beyond 33 bytes answers the text, as
+    /// the pin leaves an undecodable entity standing — and answers the same
+    /// under either scan, which is why the edge cases above are the witness
+    /// and not this one.
+    #[test]
+    fn html_decode_answers_a_bare_ampersand_at_the_end_of_the_body() {
+        assert_eq!(html_decode("a&"), "a&");
+        assert_eq!(html_decode("&&&"), "&&&");
+        assert_eq!(html_decode("&"), "&");
+        let past_the_window = format!("&{};", "x".repeat(40));
+        assert_eq!(html_decode(&past_the_window), past_the_window);
+    }
+
     /// The rows this replay does not serve, and why each one is not.
     ///
     /// Every entry is a row whose acquire answer comes from a gate this replay's
