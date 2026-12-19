@@ -324,8 +324,7 @@ impl IwRecording {
             "the {name} section's recorded item name is not the mirror's"
         );
         assert_eq!(
-            args.ints,
-            ints,
+            args.ints, ints,
             "the {name} section's recorded ints are not the mirror's"
         );
     }
@@ -349,8 +348,7 @@ where
 
 /// A dashed uuid word, or a failure naming it.
 fn iw_uuid_word(word: &str, what: &str) -> Uuid {
-    Uuid::parse_str(word)
-        .unwrap_or_else(|error| panic!("a {what} is not a uuid: {word}: {error}"))
+    Uuid::parse_str(word).unwrap_or_else(|error| panic!("a {what} is not a uuid: {word}: {error}"))
 }
 
 /// A uuid from its text, or a failure naming it.
@@ -469,10 +467,7 @@ fn iw_build_copy(lines: &[String]) -> IwCopy {
             "perms" => {
                 let mut five = [0u32; 5];
                 for slot in five.iter_mut() {
-                    *slot = iw_number(
-                        iw_word(&mut words, "copy perms line"),
-                        "copy perms word",
-                    );
+                    *slot = iw_number(iw_word(&mut words, "copy perms line"), "copy perms word");
                 }
                 perms = Some(five);
             }
@@ -601,7 +596,8 @@ fn iw_current_section(sections: &mut [IwSection]) -> &mut IwSection {
 /// marker sources, and the twenty sections in the oracle's order.
 fn iw_notecard_recording() -> IwRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/iw-notecard-remote-script.txt");
-    let digest = include_str!("../../../../../fixtures/script-oracle/iw-notecard-remote-script.sha256");
+    let digest =
+        include_str!("../../../../../fixtures/script-oracle/iw-notecard-remote-script.sha256");
     assert_eq!(
         iw_sha256(text.as_bytes()),
         digest.trim(),
@@ -701,12 +697,17 @@ fn iw_notecard_recording() -> IwRecording {
             }
             Some("item-ids-ok") => {
                 let ok = iw_word(&mut words, "item-ids-ok line").to_owned();
-                assert!(words.next().is_none(), "an item-ids-ok line has extra words");
+                assert!(
+                    words.next().is_none(),
+                    "an item-ids-ok line has extra words"
+                );
                 iw_current_section(&mut sections).item_ids_ok = Some(ok);
             }
             Some("card") => {
                 let rest = words.collect::<Vec<_>>().join(" ");
-                iw_current_section(&mut sections).cards.push(iw_parse_card(line, &rest));
+                iw_current_section(&mut sections)
+                    .cards
+                    .push(iw_parse_card(line, &rest));
             }
             Some("args") => {
                 let section = iw_current_section(&mut sections);
@@ -794,7 +795,8 @@ fn iw_notecard_recording() -> IwRecording {
     );
     for (index, (name, hash)) in hashes.iter().enumerate() {
         assert_eq!(
-            name, names[index],
+            name,
+            names[index],
             "the head's script {} is not {}",
             index + 1,
             names[index]
@@ -1059,7 +1061,8 @@ fn iw_assert_say_lines(what: &str, recorded: &[(i32, Vec<u8>)], got: &[(i32, Vec
             say.0, want.0
         );
         assert_eq!(
-            &say.1, &want.1,
+            &say.1,
+            &want.1,
             "the {what} section's line {index}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.1),
             String::from_utf8_lossy(&want.1)
@@ -1530,10 +1533,7 @@ fn replay_notecard_section(name: &str) -> Vec<crate::notecard::NotecardAsset> {
         assert_eq!(item.group_permissions, 0, "{what}'s group mask moved");
         assert_eq!(item.flags, 0, "{what}'s flags moved");
         for verdict in &card.verdicts {
-            assert_eq!(
-                verdict, "true",
-                "{what} carries a false verdict: {verdict}"
-            );
+            assert_eq!(verdict, "true", "{what} carries a false verdict: {verdict}");
         }
         // The relations the pin's assertions establish, recomputed here: the
         // owner is the prim's, the creator the owner, the parent part the
@@ -1666,7 +1666,11 @@ fn the_name_used_section_takes_the_next_free_names() {
         .collect();
     assert_eq!(
         bodies,
-        [b"already here".as_slice(), b"one".as_slice(), b"two".as_slice()],
+        [
+            b"already here".as_slice(),
+            b"one".as_slice(),
+            b"two".as_slice()
+        ],
         "the three calls' bodies are not their own, in call order"
     );
 }
@@ -1699,9 +1703,16 @@ fn the_empty_name_section_refuses_without_a_word() {
 fn the_near_cap_section_stores_the_largest_held_body() {
     let jobs = replay_notecard_section("near-cap");
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].data.len(), 60_082, "the document is not the pin's length");
+    assert_eq!(
+        jobs[0].data.len(),
+        60_082,
+        "the document is not the pin's length"
+    );
     let (len, body) = iw_document_parts(&jobs[0].data);
-    assert_eq!(len, 60_000, "the body is not the near-cap length the pin stores");
+    assert_eq!(
+        len, 60_000,
+        "the body is not the near-cap length the pin stores"
+    );
     assert!(
         body.iter().all(|byte| *byte == b'a'),
         "the near-cap body is not 60,000 whole 'a' bytes"
@@ -1723,7 +1734,10 @@ fn the_two_byte_section_counts_units_not_bytes() {
         "the document is not the pin's length"
     );
     let (len, body) = iw_document_parts(&jobs[0].data);
-    assert_eq!(len, 65_538, "the body is not the 65,538 bytes the pin stores");
+    assert_eq!(
+        len, 65_538,
+        "the body is not the 65,538 bytes the pin stores"
+    );
     let mut want = Vec::with_capacity(65_538);
     for _ in 0..32_769 {
         want.extend_from_slice(&[0xC3, 0xA9]);
@@ -1855,15 +1869,18 @@ fn an_admitted_iw_notecard_call_answers_the_pause_and_lands_the_pin_card() {
     assert_eq!(item.name, "made");
     assert_eq!(item.description.as_bytes(), IW_DESCRIPTION);
     assert_eq!(
-        item.base_permissions, ferroan_types::PERM_ALL,
+        item.base_permissions,
+        ferroan_types::PERM_ALL,
         "the landed item's base mask is not All"
     );
     assert_eq!(
-        item.current_permissions, ferroan_types::PERM_ALL,
+        item.current_permissions,
+        ferroan_types::PERM_ALL,
         "the landed item's current mask is not All"
     );
     assert_eq!(
-        item.next_permissions, ferroan_types::PERM_ALL,
+        item.next_permissions,
+        ferroan_types::PERM_ALL,
         "the landed item's next mask is not All"
     );
     assert_eq!(item.everyone_permissions, 0);
@@ -1968,7 +1985,11 @@ fn the_units_cap_admits_at_the_cap_and_refuses_one_past() {
         "the at-cap call did not answer the five seconds"
     );
     let job = inbox.try_recv().expect("the at-cap call queued no job");
-    assert_eq!(job.data.len(), 65_618, "the at-cap document is not the pin's");
+    assert_eq!(
+        job.data.len(),
+        65_618,
+        "the at-cap document is not the pin's"
+    );
     let over = vec![b'a'; 65_537];
     let answer = iw_notecard_call(
         &frame,
@@ -2801,8 +2822,7 @@ fn replay_remote_section(name: &str) {
     // deferred return say is the last line.
     let caller_lines: &[(i32, Vec<u8>)] = if mirror.copy && mirror.job {
         assert_eq!(
-            section.lines[0].1,
-            b"copied",
+            section.lines[0].1, b"copied",
             "the {name} section's first recorded line is not the copy's"
         );
         &section.lines[1..]
@@ -2810,11 +2830,7 @@ fn replay_remote_section(name: &str) {
         &section.lines
     };
     let immediate_want = &caller_lines[..caller_lines.len() - 1];
-    iw_assert_say_lines(
-        &format!("{name} immediate"),
-        immediate_want,
-        &immediate,
-    );
+    iw_assert_say_lines(&format!("{name} immediate"), immediate_want, &immediate);
 
     let src_loader = scene
         .src_items
@@ -2915,9 +2931,7 @@ fn replay_remote_section(name: &str) {
             inbox.try_recv().is_err(),
             "the {name} section posted a start it must not"
         );
-        let dest_local = frame
-            .objects
-            .local_id_of_uuid(iw_uuid(IW_DEST_TEXT));
+        let dest_local = frame.objects.local_id_of_uuid(iw_uuid(IW_DEST_TEXT));
         if mirror.copy {
             let dest_local = dest_local.expect("the section builds its destination part");
             let dest_part = frame
@@ -3128,8 +3142,8 @@ fn the_caller_script_hears_the_queue_full_refusal() {
         recording.source("match"),
         tx,
     );
-    let refusal = b"Script error: llRemoteLoadScriptPin: the remote-load start queue is full"
-        .to_vec();
+    let refusal =
+        b"Script error: llRemoteLoadScriptPin: the remote-load start queue is full".to_vec();
     let immediate = match &outcome {
         RegionScriptOutcome::Started {
             says,
@@ -3170,10 +3184,7 @@ fn the_caller_script_hears_the_queue_full_refusal() {
     run.drain();
     iw_assert_say_lines(
         "queue-full",
-        &[
-            (DEBUG_CHANNEL, refusal),
-            (0, b"0".to_vec()),
-        ],
+        &[(DEBUG_CHANNEL, refusal), (0, b"0".to_vec())],
         &run.says,
     );
     run.assert_quiet();
@@ -3327,10 +3338,7 @@ fn the_caller_script_hears_the_task_cap_refusal() {
         &run.says,
     );
     run.assert_quiet();
-    assert!(
-        inbox.try_recv().is_err(),
-        "the refused load posted a start"
-    );
+    assert!(inbox.try_recv().is_err(), "the refused load posted a start");
     let dest_part = frame
         .objects
         .script_part(
@@ -3562,7 +3570,10 @@ fn the_iw_notecard_recording_is_what_the_row_names() {
     assert_eq!(
         failed.lines,
         vec![
-            (DEBUG_CHANNEL, b"Script error: Notecard asset storage failed!".to_vec()),
+            (
+                DEBUG_CHANNEL,
+                b"Script error: Notecard asset storage failed!".to_vec()
+            ),
             (0, b"done".to_vec()),
         ],
         "the store-failed section's lines are not the pin's shout and done"
@@ -3611,9 +3622,7 @@ fn the_iw_notecard_recording_is_what_the_row_names() {
             section.state
         );
         assert!(
-            section.asset.is_none()
-                && section.notecards.is_none()
-                && section.cards.is_empty(),
+            section.asset.is_none() && section.notecards.is_none() && section.cards.is_empty(),
             "the {name} section carries notecard lines"
         );
         // The return's say is every section's last line — the template's
@@ -3621,7 +3630,10 @@ fn the_iw_notecard_recording_is_what_the_row_names() {
         // "copied" recorded before it.
         let returns = &section.lines[section.lines.len() - 1..];
         let (channel, text) = &returns[0];
-        assert_eq!(*channel, 0, "the {name} section's return is not on channel 0");
+        assert_eq!(
+            *channel, 0,
+            "the {name} section's return is not on channel 0"
+        );
         let text = std::str::from_utf8(text).expect("the return is text");
         assert!(
             matches!(text, "1" | "0" | "-1" | "-2"),

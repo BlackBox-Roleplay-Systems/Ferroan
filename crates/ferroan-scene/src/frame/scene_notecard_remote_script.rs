@@ -127,11 +127,7 @@ impl Scene {
         // an unpaired unit one either way — so the count runs over the bytes
         // the pin's `Encoding.UTF8` writes for the body.
         let encoded = ferroan_scripting::strict_utf8_text(&body);
-        if String::from_utf8_lossy(&encoded)
-            .encode_utf16()
-            .count()
-            > IW_NOTECARD_MAX_UNITS
-        {
+        if String::from_utf8_lossy(&encoded).encode_utf16().count() > IW_NOTECARD_MAX_UNITS {
             return five_seconds();
         }
         // Ferroan's own bound, where the pin's `AddInventoryItem` grows the
