@@ -63,6 +63,14 @@
 //! whose region keeps the local connector refuses the request rather than
 //! start a service nothing points at.
 //!
+//! `--rust profiles` gives that same process a copy of the UserProfiles
+//! fixture as its `[UserProfilesService]` store, and each region's
+//! `RegionServer.ini` carries `[UserProfiles] ProfileServiceURL` pointing at
+//! it — the key `UserProfileModule.cs` 290 reads to enable the module (Q34f).
+//! C# Robust serves no profiles connector of its own in this harness, so
+//! nothing is dropped there; a Ferroan home region reads no such section and
+//! simply ignores it.
+//!
 //! The ini text follows GridServer.ini.example, Grid.ini and
 //! GridCommon.ini.example at Tranquillity `40432e0`. Nothing here edits
 //! those files.
@@ -994,6 +1002,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_presence = spec.rust_presence();
     let rust_grid = spec.rust_grid();
     let rust_groups = spec.rust_groups();
+    let rust_profiles = spec.rust_profiles();
     if rust_presence && spec.db != crate::live_args::Database::Sqlite {
         return Err(
             "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
@@ -1039,7 +1048,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_agentprefs
         || rust_avatar
         || rust_grid
-        || rust_groups;
+        || rust_groups
+        || rust_profiles;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1136,8 +1146,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else {
         None
     };
-    let (asset_uri, account_uri, auth_uri, grid_uri, griduser_uri, agentprefs_uri, avatar_uri) =
-        if let Some(port) = rust_port {
+    let (
+        asset_uri,
+        account_uri,
+        auth_uri,
+        grid_uri,
+        griduser_uri,
+        agentprefs_uri,
+        profiles_uri,
+        avatar_uri,
+    ) = if let Some(port) = rust_port {
             let uri = format!("http://127.0.0.1:{port}");
             let asset_database = if rust_assets {
                 let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
@@ -1196,6 +1214,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 None
             };
+            let profiles_database = if rust_profiles {
+                let database = root.join("profiles.db");
+                copy_sqlite_fixture("UserProfiles.db", &database)?;
+                Some(database)
+            } else {
+                None
+            };
             let groups_database = if rust_groups {
                 Some(
                     groups_seeded
@@ -1212,6 +1237,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 || rust_avatar
                 || rust_grid
                 || rust_groups
+                || rust_profiles
             {
                 ("rust-services.log", "rust-services.ini")
             } else {
@@ -1231,6 +1257,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     agentprefs: agentprefs_database.as_deref(),
                     avatar: avatar_database.as_deref(),
                     groups: groups_database.as_deref(),
+                    profiles: profiles_database.as_deref(),
                 },
                 port,
                 robust_metrics,
@@ -1262,6 +1289,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if rust_groups {
                 println!("live: rust groups on {uri}");
             }
+            if rust_profiles {
+                println!("live: rust profiles on {uri}");
+            }
             (
                 rust_assets.then(|| uri.clone()),
                 rust_accounts.then(|| uri.clone()),
@@ -1269,10 +1299,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 rust_grid.then(|| uri.clone()),
                 rust_griduser.then(|| uri.clone()),
                 rust_agentprefs.then(|| uri.clone()),
+                rust_profiles.then(|| uri.clone()),
                 rust_avatar.then_some(uri),
             )
         } else {
-            (None, None, None, None, None, None, None)
+            (None, None, None, None, None, None, None, None)
         };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
@@ -1416,6 +1447,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         grid_uri: grid_uri.clone(),
         griduser_uri: griduser_uri.clone(),
         agentprefs_uri: agentprefs_uri.clone(),
+        profiles_uri: profiles_uri.clone(),
         presence_uri: None,
         avatar_uri: avatar_uri.clone(),
         metrics_port: region_metrics,
@@ -1489,6 +1521,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             grid_uri: grid_uri.clone(),
             griduser_uri: griduser_uri.clone(),
             agentprefs_uri: agentprefs_uri.clone(),
+            profiles_uri: profiles_uri.clone(),
             presence_uri: None,
             avatar_uri: avatar_uri.clone(),
             metrics_port: None,
@@ -3514,6 +3547,11 @@ struct RegionStart {
     grid_uri: Option<String>,
     griduser_uri: Option<String>,
     agentprefs_uri: Option<String>,
+    /// `[UserProfiles] ProfileServiceURL` for this region's `RegionServer.ini`
+    /// (Q34f). Absent leaves the key out, and the region's
+    /// `UserProfileModule` stays disabled without it (`UserProfileModule.cs`
+    /// 288-294).
+    profiles_uri: Option<String>,
     presence_uri: Option<String>,
     avatar_uri: Option<String>,
     metrics_port: Option<u16>,
@@ -3801,6 +3839,19 @@ fn start_region_with(
         } else {
             ini.push_str("\n[Groups]\n    Enabled = true\n    Module = \"Groups Module V2\"\n    ServicesConnectorModule = \"Groups Local Service Connector\"\n");
         }
+    }
+    if let Some(uri) = &spec.profiles_uri {
+        // The region's `[UserProfiles]` section, which the shipped
+        // RegionServer.ini carries commented out: `UserProfileModule` reads
+        // `ProfileServiceURL` at `Initialise` (`UserProfileModule.cs` 290)
+        // and stays disabled without it (288-294), so this line is what
+        // turns the module on and points its profile, pick, classified and
+        // note handlers at the service (Q34f). The GridCommon.ini rewrite
+        // does not carry it: the published example has no such key, and the
+        // section belongs to the region's own file.
+        ini.push_str(&format!(
+            "\n[UserProfiles]\n    ProfileServiceURL = \"{uri}\"\n"
+        ));
     }
     live::write_secret(&config.join("RegionServer.ini"), &ini)?;
     let mut definition = regions_ini(&region);
@@ -5329,6 +5380,7 @@ mod tests {
             grid_uri: None,
             griduser_uri: None,
             agentprefs_uri: None,
+            profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
             metrics_port: None,
