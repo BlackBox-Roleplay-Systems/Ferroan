@@ -16,7 +16,8 @@
 //! frame's wall clock as its `now` (599), and the money module's registration
 //! (634); and the answers land where the pin's do — the alerts on the
 //! buyer's own feed with the pin's modal flag, the grant in the map's stored
-//! list with the row moved to the end.
+//! list with the row moved to the end, and the money exchange's every
+//! argument (642, 650) read back through the recording module's log.
 //!
 //! Two rows the frame cannot drive: `not-covered-alert` and
 //! `move-failed-alert`. Their recorders answer the money module a false the
@@ -25,12 +26,15 @@
 //! pin's — so the frame's money path always reaches the grant. The pure
 //! replay carries those two rows' alert texts through `money_step_outcome`.
 //!
-//! Two things the recording carries that the frame does not observe: the
-//! money module's call log (`ObservePass` records every call the probe took;
-//! the frame's module keeps no log, and the pure replay asserts the calls)
-//! and the land-stored event count (659, 668 — the frame's map replace stands
-//! in for the pin's event, as the access update's does for its
-//! `UpdateLandObject`, so there is no counter to read).
+//! The recording's money call log — `ObservePass` records every call the
+//! probe took — is read back through `MoneyModule::recording`, the test-only
+//! capture the shipped stubs keep no trace of in production: the
+//! `amount_covered` place and the `move_money` arguments the frame's
+//! exchange passed (642, 650), field for field. One thing the recording
+//! carries that the frame still does not observe: the land-stored event
+//! count (659, 668 — the frame's map replace stands in for the pin's event,
+//! as the access update's does for its `UpdateLandObject`, so there is no
+//! counter to read).
 
 use std::sync::Arc;
 
@@ -39,7 +43,7 @@ use super::{
     loaded_region_parcels, open_viewer_flags, scene_with, wait_frames,
 };
 use crate::avatars::AvatarPacket;
-use crate::money::{MoneyModule, MoneyModuleConfig};
+use crate::money::{MoneyCall, MoneyModule, MoneyModuleConfig};
 use crate::parcels::LandAccess;
 use crate::parcels::buy_pass::fixture::{
     BASE_FLAGS, PIN, PassFixture, PassRow, actor_id, load, name_of, uuid,
@@ -129,13 +133,21 @@ fn run_case(
     // The estate's `TaxFree` (577), on the shared estate row the map reads.
     parcels.set_estate(None, Vec::new(), row.input.tax_free);
     // The registration the mode stands for: the shipped module, or nothing
-    // under `none` and the disabled module's section.
+    // under `none` and the disabled module's section. The shipped mode
+    // installs the recording module — the same answers (always true,
+    // enabled), and the log is the only place the frame's call site is
+    // observable, since the stubs discard every argument in production.
+    let mut money_log = None;
     scene.money = match row.input.money.as_str() {
         "none" | "disabled-module" => MoneyModule::new(MoneyModuleConfig {
             enabled: false,
             ..Default::default()
         }),
-        "shipped" => MoneyModule::default(),
+        "shipped" => {
+            let (module, log) = MoneyModule::recording();
+            money_log = Some(log);
+            module
+        }
         other => panic!("{case}: unknown money mode {other}"),
     };
 
@@ -202,6 +214,49 @@ fn run_case(
     assert_eq!(
         stored_rows, expected_rows,
         "{case}: the stored list after the call"
+    );
+
+    // The money calls the frame's exchange made, against the recording's
+    // money rows (642, 650): the coverage question first, then the transfer
+    // with every argument the pin's caller passed — the buyer, the parcel's
+    // owner, the cost, the `LandPassSale` type and the description (648).
+    // Ferroan's `amount_covered` reads no arguments (792–795), so that call
+    // is pinned by its place in the log; the transfer is pinned field for
+    // field. Rows without a money step expect an empty log.
+    let recorded: Vec<MoneyCall> = match &money_log {
+        Some(log) => log.lock().unwrap().iter().cloned().collect(),
+        None => Vec::new(),
+    };
+    let expected_calls: Vec<MoneyCall> = row
+        .observed
+        .money
+        .iter()
+        .flatten()
+        .map(|call| match call.method.as_str() {
+            "amount_covered" => MoneyCall::AmountCovered,
+            "move_money" => MoneyCall::MoveMoney {
+                from: uuid(users, &call.agent),
+                to: uuid(
+                    users,
+                    call.to.as_deref().unwrap_or_else(|| {
+                        panic!("{case}: the recording's transfer names a receiver")
+                    }),
+                ),
+                amount: call.amount,
+                transaction_type: call
+                    .transaction_type
+                    .unwrap_or_else(|| panic!("{case}: the recording's transfer names a type")),
+                text: call
+                    .text
+                    .clone()
+                    .unwrap_or_else(|| panic!("{case}: the recording's transfer names a text")),
+            },
+            other => panic!("{case}: unknown money call {other}"),
+        })
+        .collect();
+    assert_eq!(
+        recorded, expected_calls,
+        "{case}: the money calls the frame made"
     );
 
     // The registration the handler's RequestModuleInterface (634) finds, and

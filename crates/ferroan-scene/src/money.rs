@@ -143,6 +143,8 @@
 //! no module holds none, and the cap prices the upload at 0 and runs neither
 //! check, as the pin's null-module paths do.
 
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::features::SimulatorFeatures;
@@ -293,6 +295,36 @@ pub enum BuyAction {
 #[derive(Clone, Debug)]
 pub struct MoneyModule {
     config: MoneyModuleConfig,
+    /// Q712's test-only call capture: the log a [`MoneyModule::recording`]
+    /// module shares through its `Arc`, or `None` for a module that records
+    /// nothing. The shipped stubs discard every argument, so this is the
+    /// only place a test can read the arguments a caller passed.
+    #[cfg(test)]
+    calls: Option<Arc<Mutex<Vec<MoneyCall>>>>,
+}
+
+/// One call the money path made against the module (Q712). The shipped
+/// stubs answer true and discard every argument (792–795, 868–871), so a
+/// recording module is the only place a test can read what a caller passed.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoneyCall {
+    /// `AmountCovered` (792–795): the pin's caller passes the agent and the
+    /// cost (`LandManagementModule.cs` 642) but the stub reads neither, so
+    /// the capture pins the call's place in the log and nothing of its
+    /// input.
+    AmountCovered,
+    /// `MoveMoney`'s five arguments (868–871), as the pass row (Q712) passes
+    /// them from `LandManagementModule.cs` 650: the buyer, the parcel's
+    /// owner, the cost, the `LandPassSale` type (5006) and the description
+    /// (648).
+    MoveMoney {
+        from: Uuid,
+        to: Uuid,
+        amount: i32,
+        transaction_type: i32,
+        text: String,
+    },
 }
 
 impl Default for MoneyModule {
@@ -304,7 +336,36 @@ impl Default for MoneyModule {
 impl MoneyModule {
     /// The module over one resolved `[Economy]` section.
     pub fn new(config: MoneyModuleConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            #[cfg(test)]
+            calls: None,
+        }
+    }
+
+    /// A module whose every call a test records (Q712): the log and the
+    /// module share it through the module's `Arc`, so the caller reads the
+    /// log after clones of the module — the frame clones the module for the
+    /// paths that touch it, and the capture has to survive the clone.
+    #[cfg(test)]
+    pub fn recording() -> (Self, Arc<Mutex<Vec<MoneyCall>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                config: MoneyModuleConfig::default(),
+                calls: Some(Arc::clone(&log)),
+            },
+            log,
+        )
+    }
+
+    #[cfg(test)]
+    fn record(&self, call: MoneyCall) {
+        if let Some(log) = &self.calls
+            && let Ok(mut calls) = log.lock()
+        {
+            calls.push(call);
+        }
     }
 
     /// The resolved section.
@@ -336,6 +397,8 @@ impl MoneyModule {
     /// `AmountCovered` (792–795): always true. Group create
     /// (`GroupsModule.cs` 994–1002) refuses only a false answer.
     pub fn amount_covered(&self) -> bool {
+        #[cfg(test)]
+        self.record(MoneyCall::AmountCovered);
         true
     }
 
@@ -361,12 +424,23 @@ impl MoneyModule {
     /// (864–866), which the pass path never reaches, moves nothing either.
     pub fn move_money(
         &self,
-        _from: Uuid,
-        _to: Uuid,
-        _amount: i32,
-        _transaction_type: i32,
-        _text: &str,
+        from: Uuid,
+        to: Uuid,
+        amount: i32,
+        transaction_type: i32,
+        text: &str,
     ) -> bool {
+        #[cfg(test)]
+        self.record(MoneyCall::MoveMoney {
+            from,
+            to,
+            amount,
+            transaction_type,
+            text: text.to_owned(),
+        });
+        // The production build has no log, and the stub reads nothing.
+        #[cfg(not(test))]
+        let _ = (&from, &to, amount, transaction_type, text);
         true
     }
 
@@ -997,6 +1071,43 @@ mod tests {
         assert_eq!(module.get_balance(), 0);
         assert!(module.move_money(from, to, 0, 2, ""));
         assert_eq!(module.get_balance(), 0);
+    }
+
+    /// Q712's review seam: the recording module's log carries every call
+    /// with its arguments, through clones of the module — the frame clones
+    /// the module for the paths that touch it, so a capture that died in
+    /// the clone would pin nothing.
+    #[test]
+    fn recording_logs_the_calls_a_cloned_module_makes() {
+        let (module, log) = MoneyModule::recording();
+        assert!(
+            module.enabled(),
+            "the recording module stands for the shipped one"
+        );
+        let clone = module.clone();
+        assert!(clone.amount_covered());
+        assert!(clone.move_money(
+            Uuid::from_u128(0xAA),
+            Uuid::from_u128(0xBB),
+            500,
+            crate::parcels::buy_pass::LAND_PASS_SALE,
+            "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass",
+        ));
+        let calls = log.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                MoneyCall::AmountCovered,
+                MoneyCall::MoveMoney {
+                    from: Uuid::from_u128(0xAA),
+                    to: Uuid::from_u128(0xBB),
+                    amount: 500,
+                    transaction_type: crate::parcels::buy_pass::LAND_PASS_SALE,
+                    text: "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass".to_owned(),
+                },
+            ],
+            "the log carries the call's place and every argument"
+        );
     }
 
     /// Q615: the shipped field initial is the five −2s
