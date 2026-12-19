@@ -16608,10 +16608,11 @@ impl Scene {
             // Q528's six `osNpc*` movement calls (P4.G17.3). Each handler runs
             // the pin's own `OsslCheck(TlHigh, <name>)` through
             // `scene_ossl_check`, so the threat test rides here rather than in
-            // `scene_gated`'s closure: two of the six need the frame mutably
-            // and the other four do not, and one handler per pin body keeps the
-            // six names, and the six gates, one to a body. The bodies are in
-            // `frame/scene_npc_movement.rs`.
+            // `scene_gated`'s closure: four of the six (move-to,
+            // move-to-target, set-rot and stop) need the frame mutably
+            // and the two pose getters do not, and one handler per pin
+            // body keeps the six names, and the six gates, one to a
+            // body. The bodies are in `frame/scene_npc_movement.rs`.
             SCENE_NPC_GET_POS => self.scene_npc_get_pos(call),
             SCENE_NPC_GET_ROT => self.scene_npc_get_rot(call),
             SCENE_NPC_MOVE_TO => self.scene_npc_move_to(call, map),
