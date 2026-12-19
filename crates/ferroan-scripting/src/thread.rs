@@ -3184,6 +3184,27 @@ fn inject_unmarked_sleep(
 /// here closes the session with the event gone, as the pin's faulted start
 /// does. Returns whether the delivery ran to the session's end: the caller
 /// drains the rest of the window at the same instant when it did.
+///
+/// **A damage head never arrives at this function**, and the two damage lines
+/// inside it are not there for one. `kind` comes only from `pop_deliverable`,
+/// which pops the minimum-delay heap; `RegionEvent` carries `TouchStart` and
+/// `Changed(i32)` and nothing else; and that heap's three writers are
+/// `post_region_event`'s pushes of a `RegionEvent`'s own kind and arg. Q474's
+/// damage posts take the other queue — `Command::PostDamage` pushes them onto
+/// `RegionHeld::posted`, and `drive_held` publishes the handoff and pops that
+/// head — so no path hands this function a `SessionPost::Damage`.
+///
+/// The two lines are still needed, because both act on session state an
+/// *earlier* drive can have left and this function can still meet: the reset
+/// branch drops `pending_damage`, which a sliced damage handler set and only
+/// `drive_held`'s ran-list resolution clears, and the lane-fault path signals
+/// every completion the session still holds, queued or pending. Each mirrors
+/// the pin — a reset nulls `RunningEvent` without signalling it
+/// (`RuntimeState.cs` 429) and a termination signals a script's running event
+/// with the rest (`PhloxExecutionScheduler.cs` 3454) — and dropping either
+/// would leave the door's counter waiting on a handler that cannot finish,
+/// which is the 500 ms bound they exist to avoid. `docs/found/Q474.md` carries
+/// the measurement.
 #[allow(clippy::too_many_arguments)]
 fn run_delivery(
     lane: &mut Lane,
