@@ -189,8 +189,29 @@ fn the_clock_walk_keeps_the_record_cap() {
     // free walk stops: an empty pattern matches at every offset of a subject at
     // the cap, one more span than the cap holds, and the refusal names the
     // record id and not the subject's — the subject is at the cap, not past it.
+    //
+    // The bound is this file's own and not `MatchBound::DEFAULT`: the walk is
+    // 65,537 empty-pattern matches and under DEFAULT's real 250 ms it measures
+    // about 240 ms, so a loaded host expires the deadline first and the walk
+    // answers `Timeout` where this test witnesses the record cap. Measured two
+    // failures in eighty `--exact` runs at loadavg 1.2-1.4 on 19 December 2026,
+    // every captured panic the `other =>` arm below reporting
+    // `Err(Timeout { .. })`. A deadline far above the work makes the record cap
+    // deterministically the first bound the walk reaches, which is what this
+    // test is for; the timeout side is witnessed above and the real 250 ms
+    // bound is ferroan-scene's walk-timeout test. The id is a test-only string
+    // no production code reports, so it has no `docs/LIMITS.md` row, as the
+    // bound above and the crate's two unit-test bounds use.
+    const BOUND: MatchBound = MatchBound {
+        id: "test.clock-walk-record-cap",
+        millis: 60_000,
+        route: "test.clock-walk-record-cap",
+        subject_units: ferroan_regex::SUBJECT_CHAR_LIMIT,
+        subject_id: "regex.subject-chars",
+        subject_route: "regex.subject",
+    };
     let prepared = prepare_match("").unwrap();
-    let mut clock = MatchClock::new(MatchBound::DEFAULT);
+    let mut clock = MatchClock::new(BOUND);
     let subject = "a".repeat(ferroan_regex::SUBJECT_CHAR_LIMIT as usize);
     match clock.match_spans(&prepared, &subject) {
         Err(MatchError::Limit { id }) => assert_eq!(id, "regex.capture-records"),
