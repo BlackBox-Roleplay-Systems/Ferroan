@@ -1967,7 +1967,7 @@ fn escape_attr(text: &str, out: &mut String) {
 /// The bytes [`escape_text`] writes for one character, counted without
 /// writing it: the entity lengths, the control references' lengths by the
 /// width of their hex — `&#x0;` is five bytes, `&#x1F;` six, `&#xFFFE;`
-/// nine — and the character's own UTF-8 length for everything kept raw.
+/// eight — and the character's own UTF-8 length for everything kept raw.
 /// `the_escaped_lengths_mirror_the_escapers` proves the count against the
 /// escaper for every BMP character and astral samples, so the charge and the
 /// text it charges cannot drift apart silently.
