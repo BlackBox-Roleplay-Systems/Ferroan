@@ -22,6 +22,15 @@
 // archive Ferroan wrote through the same handler and recording the tree it places,
 // which `cargo xtask iar-save crosscheck` compares with the recorded round trip.
 //
+// Q685 (row P5.68a) added the asset half: the scene's asset service is replaced
+// with a scripted one through the cached `Scene.m_AssetService` field — the same
+// installation the OAR save oracle uses — so the gatherer's fetches and the
+// `--skipbadassets` pre-check read rows the cases seed, and a case's `seed`
+// section carries its assets beside its accounts, folders and items. The asset
+// service answers `null` for a key it does not hold, which is how the cases that
+// leave an item's asset unseeded record the missing-asset paths, and the round
+// trip's `Store` is a no-op, so what a load stores changes no later case.
+//
 // The grammar cases do not save. Each line runs twice: once through the
 // handler's own NDesk.Options registrations copied verbatim from
 // InventoryArchiverModule.cs 439-458, so what the pinned parse answers — the
@@ -53,6 +62,11 @@ using OpenSim.Region.CoreModules.Avatar.Inventory.Archiver;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
+// Both OpenMetaverse and OpenSim.Framework define a PermissionMask, so the name
+// is ambiguous unless it is resolved; the pin's own archiver file carries the
+// same alias at InventoryArchiveWriteRequest.cs 39, and CanUserArchiveObject
+// 331-333 reads the OpenSim.Framework one.
+using PermissionMask = OpenSim.Framework.PermissionMask;
 
 string action = args.Length > 0 ? args[0] : "";
 bool crosscheck = action == "crosscheck";
@@ -163,6 +177,8 @@ static class SourceList
         "Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiverModule.cs",
         "Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveWriteRequest.cs",
         "Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveUtils.cs",
+        "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
+        "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
         "Source/OpenSim.Framework.Serialization/External/UserInventoryItemSerializer.cs",
         "Source/OpenSim.Framework.Serialization/TarArchiveWriter.cs",
         "Source/OpenSim.Framework.Serialization/TarArchiveReader.cs",
@@ -170,6 +186,9 @@ static class SourceList
         "Source/OpenSim.Framework.Serialization/External/OspResolver.cs",
         "Source/OpenSim.Framework.Serialization/External/ExternalRepresentationUtils.cs",
         "Source/OpenSim.Framework/InventoryItemBase.cs",
+        "Source/OpenSim.Framework/AssetBase.cs",
+        "Source/OpenSim.Framework/Util.cs",
+        "Source/OpenSim.Framework/SLUtil.cs",
         "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
         "Library/NDesk.Options.dll",
     ];
@@ -221,6 +240,18 @@ sealed class SeedItemSpec
     public int CreationDate = 1700000000;
 }
 
+/// <summary>
+/// One seeded asset: the row the scripted asset service answers with (Q685).
+/// The data stays small and ASCII so the member body the fixture records as UTF-8
+/// text is the bytes themselves, and the fixture carries it as lowercase hex.
+/// </summary>
+sealed class AssetSpec
+{
+    public required UUID Id;
+    public sbyte Type;
+    public byte[] Data = [];
+}
+
 sealed class CaseSpec
 {
     public required string Name;
@@ -229,6 +260,7 @@ sealed class CaseSpec
     public required List<AccountSpec> Accounts;
     public List<FolderSpec> Folders = new();
     public List<SeedItemSpec> Items = new();
+    public List<AssetSpec> Assets = new();
     /// <summary>The full argv, "save" and "iar" included.</summary>
     public required string[] Command;
     /// <summary>The second user the round trip loads into.</summary>
@@ -257,6 +289,35 @@ sealed class Oracle
     readonly string baseDirectory;
     readonly Scene scene;
     readonly LogRecorder logs = new();
+    readonly ScriptedAssets assets = new();
+
+    /// <summary>
+    /// The cached <c>Scene.m_AssetService</c> field the asset service property
+    /// reads through, found by walking the type hierarchy (Scene.cs 335, 609-623).
+    /// The IAR writer reads that property twice — to build the gatherer at
+    /// <c>InventoryArchiveWriteRequest.cs</c> 132 and to hand the fetch its
+    /// service at 480 — and the property resolves <c>RequestModuleInterface</c>
+    /// only while the field is null and then caches what it found, so replacing
+    /// the module interface alone would leave both querying the connector
+    /// <c>SceneHelpers</c> registered. A rename in the reference turns the run
+    /// red here rather than silently recording the connector's answers.
+    /// The same installation the OAR save oracle uses.
+    /// </summary>
+    static readonly FieldInfo AssetServiceField = FindAssetServiceField();
+
+    static FieldInfo FindAssetServiceField()
+    {
+        for (Type type = typeof(Scene); type != null; type = type.BaseType)
+        {
+            FieldInfo field = type.GetField(
+                "m_AssetService", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field != null)
+            {
+                return field;
+            }
+        }
+        throw new InvalidOperationException("Scene has no m_AssetService field to set");
+    }
 
     public IarSaveModule Module { get; }
     SavedEvent lastSaved;
@@ -275,6 +336,10 @@ sealed class Oracle
         Module = new IarSaveModule();
         SceneHelpers.SetupSceneModules(scene, config, Module);
         scene.SetModuleInterfaces();
+        // Q685: the scripted asset service replaces the scene's own, both through
+        // the module interface and through the cached field the property reads.
+        scene.RegisterModuleInterface<IAssetService>(assets);
+        AssetServiceField.SetValue(scene, assets);
         Module.OnInventoryArchiveSaved += RecordSaved;
         Module.OnInventoryArchiveLoaded += RecordLoaded;
     }
@@ -334,7 +399,11 @@ sealed class Oracle
         return document;
     }
 
-    void Seed(List<AccountSpec> accounts, List<FolderSpec> folders, List<SeedItemSpec> items)
+    void Seed(
+        List<AccountSpec> accounts,
+        List<FolderSpec> folders,
+        List<SeedItemSpec> items,
+        List<AssetSpec> assets = null)
     {
         foreach (AccountSpec account in accounts)
         {
@@ -353,11 +422,16 @@ sealed class Oracle
             if (!scene.InventoryService.AddItem(ToItem(item)))
                 throw new InvalidOperationException($"seeding item {item.Name} was refused");
         }
+        // Q685: the asset rows the gatherer's fetches and the `--skipbadassets`
+        // pre-check answer with. An id a case does not seed here is the pin's
+        // null asset, which is what the missing-asset cases record.
+        foreach (AssetSpec asset in assets ?? [])
+            this.assets.Seed(asset.Id, asset.Type, asset.Data);
     }
 
     JsonObject RunCase(CaseSpec spec)
     {
-        Seed(spec.Accounts, spec.Folders, spec.Items);
+        Seed(spec.Accounts, spec.Folders, spec.Items, spec.Assets);
         string dir = CaseDirectory(spec.Name);
 
         lastSaved = null;
@@ -746,6 +820,19 @@ sealed class Oracle
             });
         }
         node["items"] = items;
+        // Q685: the asset rows, with the data as lowercase hex so the recording
+        // carries the bytes the service answers with and not only their sizes.
+        var assets = new JsonArray();
+        foreach (AssetSpec asset in spec.Assets)
+        {
+            assets.Add(new JsonObject
+            {
+                ["id"] = asset.Id.ToString(),
+                ["type"] = (int)asset.Type,
+                ["data"] = Convert.ToHexString(asset.Data).ToLowerInvariant(),
+            });
+        }
+        node["assets"] = assets;
         return node;
     }
 
@@ -951,6 +1038,58 @@ sealed class Tokenizer
 }
 
 /// <summary>
+/// The scripted asset service (Q685), the same shape the OAR save oracle
+/// installs: seeded rows the `Get` calls answer, `null` for every other key —
+/// which is the pin's null asset the gatherer's fetch and the `--skipbadassets`
+/// pre-check both read — and a `Store` that answers without storing, so a round
+/// trip's restores change no later case's answers.
+/// </summary>
+sealed class ScriptedAssets : IAssetService
+{
+    readonly Dictionary<UUID, AssetBase> answered = new();
+
+    public void Seed(UUID id, sbyte type, byte[] data) =>
+        answered[id] = new AssetBase(id, "seeded", type, UUID.Zero.ToString()) { Data = data };
+
+    public AssetBase Get(string id)
+    {
+        return UUID.TryParse(id, out UUID parsed) && answered.TryGetValue(parsed, out AssetBase asset)
+            ? asset
+            : null;
+    }
+
+    public AssetBase Get(string id, string foreignAssetService, bool storeOnLocalGrid)
+        => Get(id);
+
+    public AssetMetadata GetMetadata(string id) => null;
+
+    public byte[] GetData(string id) => Get(id)?.Data;
+
+    public AssetBase GetCached(string id) => Get(id);
+
+    public bool Get(string id, object sender, AssetRetrieved handler) => false;
+
+    public void Get(string id, string foreignAssetService, bool storeOnLocalGrid,
+        SimpleAssetRetrieved callBack)
+    {
+    }
+
+    public bool[] AssetsExist(string[] ids)
+    {
+        var answer = new bool[ids.Length];
+        for (int i = 0; i < ids.Length; i++)
+            answer[i] = UUID.TryParse(ids[i], out UUID parsed) && answered.ContainsKey(parsed);
+        return answer;
+    }
+
+    public string Store(AssetBase asset) => asset?.FullID.ToString();
+
+    public bool UpdateContent(string id, byte[] data) => false;
+
+    public bool Delete(string id) => false;
+}
+
+/// <summary>
 /// The module subclass: both console handlers are protected, and the oracle
 /// drives them directly, as the load oracle's does.
 /// </summary>
@@ -1051,8 +1190,24 @@ static class Cases
     }
 
     /// <summary>
+    /// The shared tree's three items' assets (Q685): Texture, Sound and
+    /// CallingCard — three types the extension table names, so the gathered
+    /// members are exactly the three the case seeds, and none the gatherer's
+    /// scan switch reads, so no embedded id joins them. Each is under 36 bytes,
+    /// which the gatherer's own short-body guard would stop scanning behind in
+    /// any case.
+    /// </summary>
+    static List<AssetSpec> TreeAssets(int c) =>
+    [
+        new() { Id = Ids.Asset(c, 0), Type = (sbyte)AssetType.Texture, Data = Encoding.UTF8.GetBytes("texture-bytes") },
+        new() { Id = Ids.Asset(c, 1), Type = (sbyte)AssetType.Sound, Data = Encoding.UTF8.GetBytes("sound-bytes") },
+        new() { Id = Ids.Asset(c, 2), Type = (sbyte)AssetType.CallingCard, Data = Encoding.UTF8.GetBytes("callingcard-bytes") },
+    ];
+
+    /// <summary>
     /// A case over the shared tree: the two accounts, the target's root folder,
-    /// and the save command whose pieces after <c>iar</c> are <paramref name="tail"/>.
+    /// the tree's three assets, and the save command whose pieces after
+    /// <c>iar</c> are <paramref name="tail"/>.
     /// </summary>
     static CaseSpec TreeCase(int c, string name, string[] tail)
     {
@@ -1066,6 +1221,7 @@ static class Cases
             Accounts = Accounts(c, tree.Source, target),
             Folders = tree.Folders,
             Items = tree.Items,
+            Assets = TreeAssets(c),
             Command = new[] { "save", "iar" }.Concat(tail).ToArray(),
             Target = target,
             TargetFolders =
@@ -1099,8 +1255,10 @@ static class Cases
         var cases = new List<CaseSpec>();
         int n = 0;
 
-        // 1. default-tree: the whole root, the default file name, and the
-        // constructor's default options.
+        // 1. default-tree: the whole root, the default file name, the
+        // constructor's default options, and the tree's three assets — so the
+        // gather runs over real rows and the case records the `assets/` members,
+        // the two summaries and the closing fetch line beside the walk.
         {
             int c = n++;
             var tree = Tree(c);
@@ -1112,6 +1270,7 @@ static class Cases
                 Accounts = Accounts(c, tree.Source, target),
                 Folders = tree.Folders,
                 Items = tree.Items,
+                Assets = TreeAssets(c),
                 Command = ["save", "iar", "Percy", "Shelley", "/", Pw],
                 Target = target,
                 TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
@@ -1126,10 +1285,11 @@ static class Cases
             cases.Add(spec);
         }
 
-        // 3. noassets: assets_included follows the option. The archive carries no
-        // assets/ member either way, because the scene's test asset service holds
-        // none of the seeded items' assets, so every gathered uuid fails and is
-        // ignored; the gathered members are P5.68a.
+        // 3. noassets: assets_included follows the option, and the archive
+        // carries no `assets/` member because 352-353 clears `SaveAssets` — the
+        // gatherer never runs, over the tree whose three assets are seeded. The
+        // case is the truth table's false corner: the "Not saving assets" line
+        // and the `assets_included` False together.
         {
             int c = n++;
             cases.Add(TreeCase(c, "noassets", ["--noassets", "Percy", "Shelley", "/", Pw, "noassets.iar"]));
@@ -1432,21 +1592,15 @@ static class Cases
         // no "Not saving assets" line is logged. Case 3 records `--noassets`
         // alone and case 1 the neither-flag default, so three corners of that
         // truth table are observed rather than derived, and the port's writer
-        // and its replay allowance both have to read the two flags together
-        // instead of reading `noassets` and calling it `SaveAssets`.
+        // has to read the two flags together instead of reading `noassets` and
+        // calling it `SaveAssets`.
         //
         // The tree carries the shared tree's folders and none of its items, and
-        // that is deliberate. Once `SkipBadAssets` is true `SaveInvItem`
-        // 209-224 fetches each item's asset and `return`s when the scene cannot
-        // supply it, so over the item-bearing tree the pin records `save_count`
-        // 0, three `[INVENTORY ARCHIVER] missing asset` error lines and no item
-        // member at all - measured on this same case index before the tree was
-        // emptied. That path is the asset gatherer's, which this row's TASKS.md
-        // sends to P5.68a (Q685), and the port writes no assets either way, so a
-        // case over items would record a member set and a line family the port
-        // must not yet reproduce. With no items the 207-254 block never runs,
-        // the gatherer still runs and still logs its summary, and every line and
-        // member the case records is one the port writes.
+        // that is deliberate: with no items the 207-254 block never runs, the
+        // gatherer still runs and still logs its summary, and every line and
+        // member the case records is one the port writes — which keeps the case
+        // the cleanest discriminator of the two flags' combination. The
+        // item-level `--skipbadassets` paths are Q685's bad-assets case below.
         {
             int c = n++;
             var tree = Tree(c);
@@ -1463,7 +1617,306 @@ static class Cases
             });
         }
 
+        // ---- Q685 (row P5.68a): the six filters and the asset members. Each
+        // case below carries one filter or one family of asset lines, so a port
+        // that applied the wrong filter — or none — records a different member
+        // set, count or line than the fixture.
+
+        // 21. exclude-two: `--exclude` twice on one line, once by the item's own
+        // name and once by its hyphenated id — the two `Contains` checks at
+        // 172-173. Both items skip, `CountFiltered` reaches 2 and the completion
+        // line reads "Skipped 2 items"; `-v` records the two skip lines. The
+        // surviving item's asset gathers, so the fetch lines ride along.
+        {
+            int c = n++;
+            cases.Add(TreeCase(c, "exclude-two",
+                ["-v", "--exclude=Sword", $"--exclude={Ids.Item(c, 1)}", "Percy", "Shelley", "/", Pw, "exclude.iar"]));
+        }
+
+        // 22. excludefolder-two: `--excludefolders` twice, once by name and once
+        // by id — the two `Contains` checks at 280-281. Both folders and their
+        // items skip, the verbose skip lines record, and `CountFiltered` stays 0:
+        // 289's return counts nothing, so the completion line carries no "Skipped"
+        // suffix even though two folders went out. The root's own item is saved.
+        {
+            int c = n++;
+            cases.Add(TreeCase(c, "excludefolder-two",
+                ["-v", "--excludefolder=Loot", $"--excludefolder={Ids.Folder(c, 2)}", "Percy", "Shelley", "/", Pw, "efolders.iar"]));
+        }
+
+        // 23. excludefolder-target: the filter on the start folder itself. The
+        // path resolves to Loot, `Execute` 452 calls `SaveInvFolder` on it, and
+        // 278-291 skips it before the verbose "Saving folder" line and before
+        // any count — so the archive carries the control file and nothing else,
+        // and the save reports zero items with no "Skipped" suffix.
+        {
+            int c = n++;
+            var spec = TreeCase(c, "excludefolder-target",
+                ["-v", "--excludefolder=Loot", "Percy", "Shelley", "/Loot", Pw, "eftarget.iar"]);
+            cases.Add(spec);
+        }
+
+        // 24. perm-letters: `--perm=CTM` over a tree whose three items carry
+        // three permission shapes — none of the three bits, Copy only, and all
+        // three. The first fails C, the second fails T, the third passes: one
+        // item saved, two "Insufficient permissions" lines, `CountFiltered` 2.
+        // The letters are upper case here; case 25 gives the lower-case form.
+        {
+            int c = n++;
+            cases.Add(PermTreeCase(c, "perm-letters", "--perm=CTM"));
+        }
+
+        // 25. perm-lower: the same tree and the same three letters lower-cased.
+        // `Execute` 366 upper-cases the value once, so the two cases record the
+        // same members and counts; a port that filtered on the raw value lets
+        // every item through case 25 and records a different member set.
+        {
+            int c = n++;
+            cases.Add(PermTreeCase(c, "perm-lower", "--perm=ctm"));
+        }
+
+        // 26. perm-dash: the bare `--perm-`. The delegate stored null and left
+        // the key in, so 362's `ContainsKey` passes, 365's `TryGetValue` answers
+        // it and 366's `temp.ToString()` throws a `NullReferenceException` before
+        // the try block at 369. The handler logged its "Saving archive" line at
+        // `InventoryArchiverModule.cs` 480-482 before it called `ArchiveInventory`,
+        // which looked the user up and built the request at 261-262, so that line
+        // is recorded beside the exception — which the handler's
+        // `InventoryArchiverException` catch at 489 does not take — and the file
+        // the constructor created stays empty and the event never fires.
+        {
+            int c = n++;
+            var spec = TreeCase(c, "perm-dash", ["--perm-", "Percy", "Shelley", "/", Pw, "permnul.iar"]);
+            spec.RoundTrip = false;
+            cases.Add(spec);
+        }
+
+        // 27. bad-assets: `--skipbadassets` over a tree that carries all four
+        // shapes the block at 206-254 reads — a good asset (gathered and written
+        // as a member), a missing one (214's error line, item skipped), an empty
+        // one (220's, skipped) and the two link types (207's gate: neither
+        // gathered nor skipped, members written). `CountFiltered` stays 0: the
+        // bad-asset counter at 215 and 221 is write-only in the pin, and the
+        // event does not carry it.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            var good = Item(c, 0, root, source, "Good");
+            var missing = Item(c, 1, root, source, "Missing");
+            var empty = Item(c, 2, root, source, "Empty");
+            var linked = Item(c, 3, root, source, "Linked");
+            linked.AssetType = (int)AssetType.Link;
+            var linkedFolder = Item(c, 4, root, source, "Linked Folder");
+            linkedFolder.AssetType = (int)AssetType.LinkFolder;
+            cases.Add(new CaseSpec
+            {
+                Name = "bad-assets",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+                Items = [good, missing, empty, linked, linkedFolder],
+                Assets =
+                [
+                    new AssetSpec { Id = good.AssetId, Type = (sbyte)AssetType.Texture, Data = Encoding.UTF8.GetBytes("good-bytes") },
+                    new AssetSpec { Id = empty.AssetId, Type = (sbyte)AssetType.Sound, Data = [] },
+                ],
+                Command = ["save", "iar", "--skipbadassets", "Percy", "Shelley", "/", Pw, "badassets.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
+        // 28. creators-data: `--creators` with `--home` on the same line, over
+        // two items whose `CreatorData` differs. `Serialize` 280-281 writes the
+        // item's own data and nothing else for the full one — no `CreatorID`,
+        // and the home tail does not run — while the empty one falls through the
+        // `!string.IsNullOrEmpty` to the 282 home branch and records the computed
+        // tail and its `CreatorID`.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            var full = Item(c, 0, root, source, "Full");
+            full.CreatorData = "grid.example/abc;Percy Shelley";
+            var empty = Item(c, 1, root, source, "Empty");
+            cases.Add(new CaseSpec
+            {
+                Name = "creators-data",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+                Items = [full, empty],
+                Command = ["save", "iar", "-c", "--home=http://grid.example/", "Percy", "Shelley", "/", Pw, "creators.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
+        // 29. missing-asset: the gather's warning half and the fetch's
+        // `previousErrorsCount`. One item's asset is seeded, the other's is not:
+        // the missing one logs 242-245's warning line and is still saved, the
+        // summary counts the failure, and the closing line's total reads the
+        // gather's failed count — "1 of total possible" — even though the fetch
+        // itself found every asset it was given.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            var good = Item(c, 0, root, source, "Good");
+            var lost = Item(c, 1, root, source, "Lost");
+            cases.Add(new CaseSpec
+            {
+                Name = "missing-asset",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+                Items = [good, lost],
+                Assets = [new AssetSpec { Id = good.AssetId, Type = (sbyte)AssetType.Texture, Data = Encoding.UTF8.GetBytes("good-bytes") }],
+                Command = ["save", "iar", "Percy", "Shelley", "/", Pw, "missingasset.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
+        // 30. asset-types: the five shapes `AssetsArchiver.WriteData` 125-134 and
+        // `AssetsRequest.Execute` 163-168 answer with. Texture, Sound and
+        // CallingCard name their extensions from `ASSET_TYPE_TO_EXTENSION`; a
+        // gathered `Unknown` logs the rewrite line and is written without an
+        // extension; and a type the table does not name — 30, which the enum
+        // does not define either — logs "Unrecognized asset type 30" and is
+        // written without one. The round trip loads the two extension-less
+        // members back and records the load's own error lines for them.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            (string Name, int ItemType, sbyte AssetCode, string Data)[] rows =
+            [
+                ("Tex", 0, (sbyte)AssetType.Texture, "texture-ish"),
+                ("Snd", 1, (sbyte)AssetType.Sound, "sound-ish"),
+                ("Card", 2, (sbyte)AssetType.CallingCard, "callingcard-ish"),
+                ("Broken", -1, (sbyte)AssetType.Unknown, "broken-ish"),
+                ("Odd", 30, 30, "odd-ish"),
+            ];
+            var items = new List<SeedItemSpec>();
+            var assets = new List<AssetSpec>();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var item = Item(c, i, root, source, rows[i].Name);
+                item.AssetType = rows[i].ItemType;
+                items.Add(item);
+                assets.Add(new AssetSpec
+                {
+                    Id = item.AssetId,
+                    Type = rows[i].AssetCode,
+                    Data = Encoding.UTF8.GetBytes(rows[i].Data),
+                });
+            }
+            cases.Add(new CaseSpec
+            {
+                Name = "asset-types",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+                Items = items,
+                Assets = assets,
+                Command = ["save", "iar", "Percy", "Shelley", "/", Pw, "assettypes.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
+        // 31. cross-filters: one item filter and one folder filter on one line —
+        // the `--exclude`d item sitting outside the `--excludefolder`d folder,
+        // so both fire in the one run: `Sword` is in `Loot`, and the id names
+        // `My Outfits`, Loot's sibling. The item's skip counts and the folder's
+        // does not — the completion line reads "Skipped 1 items" and `-v`
+        // records the one skip line the item filter logs, while the folder
+        // filter logs its own skip line and counts nothing: `My Outfits` and
+        // the `Outfit` inside it go out uncounted, the walk never descending
+        // into the folder to offer its items to the item filter.
+        {
+            int c = n++;
+            cases.Add(TreeCase(c, "cross-filters",
+                ["-v", "--exclude=Sword", $"--excludefolder={Ids.Folder(c, 2)}", "Percy", "Shelley", "/", Pw, "cross.iar"]));
+        }
+
+        // 32. embedded-asset: the gatherer's embedded-UUID scan and the warning's
+        // possible half. The item's asset is an `LSLText` — the first type the
+        // scan switch reads that this port carries (`UuidGatherer.cs` 602–632,
+        // `RecordEmbeddedAssetDataUuids` 785–815) — and its data carries a
+        // missing id in the window the scan reads: 36 hyphenated units at index
+        // 8, whose own first hyphen sits at index 16. The child fails as a
+        // possible non-asset rather than an error, so the item logs 249–252's
+        // "may be to missing or damaged assets or not a problem" line alone, the
+        // summaries count the failure, and the closing line's total reads the
+        // gather's failed count. The scan's other cases — Bodypart, Clothing,
+        // Gesture and Notecard, three readers — are not ported (Q679's found
+        // doc), and no case seeds those types.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            UUID missingChild = Ids.Asset(c, 300);
+            var item = Item(c, 0, root, source, "Note");
+            item.AssetType = (int)AssetType.LSLText;
+            byte[] data = new byte[60];
+            Array.Fill(data, (byte)'x');
+            Array.Copy(Encoding.UTF8.GetBytes(missingChild.ToString()), 0, data, 8, 36);
+            cases.Add(new CaseSpec
+            {
+                Name = "embedded-asset",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+                Items = [item],
+                Assets = [new AssetSpec { Id = item.AssetId, Type = (sbyte)AssetType.LSLText, Data = data }],
+                Command = ["save", "iar", "Percy", "Shelley", "/", Pw, "embedded.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
         return cases;
+    }
+
+    /// <summary>
+    /// The permission-filter tree, shared by cases 24 and 25: a root and three
+    /// items whose `CurrentPermissions` carry none of the three bits, Copy only,
+    /// and all three, so `--perm=CTM` in either case skips the first two and
+    /// saves the third. The saved item's asset is seeded, so the case records the
+    /// filter's members and counts without the gather's noise.
+    /// </summary>
+    static CaseSpec PermTreeCase(int c, string name, string perm)
+    {
+        UUID source = Ids.Account(c, 0);
+        UUID root = Ids.Folder(c, 0);
+        UUID target = Ids.Account(c, 1);
+        var none = Item(c, 0, root, source, "NoBits");
+        none.CurrentPermissions = 0;
+        var copy = Item(c, 1, root, source, "OnlyCopy");
+        copy.CurrentPermissions = (uint)PermissionMask.Copy;
+        var all = Item(c, 2, root, source, "AllBits");
+        all.CurrentPermissions =
+            (uint)(PermissionMask.Copy | PermissionMask.Transfer | PermissionMask.Modify);
+        return new CaseSpec
+        {
+            Name = name,
+            Source = source,
+            Accounts = Accounts(c, source, target),
+            Folders = [new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None }],
+            Items = [none, copy, all],
+            Assets = [new AssetSpec { Id = all.AssetId, Type = (sbyte)AssetType.Texture, Data = Encoding.UTF8.GetBytes("kept-bytes") }],
+            Command = ["save", "iar", perm, "Percy", "Shelley", "/", Pw, $"{name}.iar"],
+            Target = target,
+            TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+        };
     }
 
     public static List<(string Name, string[] Argv)> GrammarLines() =>

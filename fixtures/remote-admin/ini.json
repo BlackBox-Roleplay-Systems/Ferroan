@@ -27,6 +27,22 @@
       "ok": true,
       "value": "all"
     },
+    "create_region_enable_voice": {
+      "ok": true,
+      "value": "False"
+    },
+    "create_region_public": {
+      "ok": true,
+      "value": "False"
+    },
+    "region_file_template": {
+      "ok": true,
+      "value": "{0}x{1}-{2}.ini"
+    },
+    "region_limit": {
+      "ok": true,
+      "value": "0"
+    },
     "keys": [
       "enabled",
       "port",
@@ -180,6 +196,28 @@
       "error": "FormatException",
       "message": "The input string \u00279000.0\u0027 was not in a correct format.",
       "text": "9000.0"
+    },
+    {
+      "ok": true,
+      "value": "21",
+      "text": "21\u0000"
+    },
+    {
+      "ok": true,
+      "value": "5",
+      "text": "5 \u0000"
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u00275\u0000 \u0027 was not in a correct format.",
+      "text": "5\u0000 "
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u0027\u000021\u0027 was not in a correct format.",
+      "text": "\u000021"
     }
   ],
   "string_probes": [
@@ -302,6 +340,299 @@
         "192.0.2.7",
         "127.0.0.1"
       ]
+    }
+  ],
+  "ip_probes": [
+    {
+      "text": "127.0.0.5",
+      "ok": true,
+      "value": "127.0.0.5"
+    },
+    {
+      "text": "127.1",
+      "ok": true,
+      "value": "127.0.0.1"
+    },
+    {
+      "text": "1.2",
+      "ok": true,
+      "value": "1.0.0.2"
+    },
+    {
+      "text": "1.2.3",
+      "ok": true,
+      "value": "1.2.0.3"
+    },
+    {
+      "text": "10",
+      "ok": true,
+      "value": "0.0.0.10"
+    },
+    {
+      "text": "16777216",
+      "ok": true,
+      "value": "1.0.0.0"
+    },
+    {
+      "text": "4294967295",
+      "ok": true,
+      "value": "255.255.255.255"
+    },
+    {
+      "text": "077.1.1.1",
+      "ok": true,
+      "value": "63.1.1.1"
+    },
+    {
+      "text": "0x10.1.1.1",
+      "ok": true,
+      "value": "16.1.1.1"
+    },
+    {
+      "text": "0x1.2.3.4",
+      "ok": true,
+      "value": "1.2.3.4"
+    },
+    {
+      "text": "1.2.3.04",
+      "ok": true,
+      "value": "1.2.3.4"
+    },
+    {
+      "text": "1.300",
+      "ok": true,
+      "value": "1.0.1.44"
+    },
+    {
+      "text": "1.65536",
+      "ok": true,
+      "value": "1.1.0.0"
+    },
+    {
+      "text": "127.000.000.001",
+      "ok": true,
+      "value": "127.0.0.1"
+    },
+    {
+      "text": "0.0.0.0",
+      "ok": true,
+      "value": "0.0.0.0"
+    },
+    {
+      "text": "306.1.1.1",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "256.1.1.1",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "127.0.0.256",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.16777216",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "4294967296",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.2.3.4.5",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1..2",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "\u002B1.2.3.4",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "127.0.0.5 ",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "not-an-ip",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.2.3.4%x",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "::1",
+      "ok": true,
+      "value": "::1"
+    },
+    {
+      "text": "::",
+      "ok": true,
+      "value": "::"
+    },
+    {
+      "text": "fe80::1%nosuchif0",
+      "ok": true,
+      "value": "fe80::1"
+    },
+    {
+      "text": "::ffff:127.0.0.1",
+      "ok": true,
+      "value": "::ffff:127.0.0.1"
+    },
+    {
+      "text": "::ffff:1.2.3.4",
+      "ok": true,
+      "value": "::ffff:1.2.3.4"
+    }
+  ],
+  "uuid_probes": [
+    {
+      "text": "11111111-2222-4333-8444-555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111-2222-4333-8444-5555555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": " 11111111-2222-4333-8444-555555555555 ",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "AABBCCDD-EEFF-4333-8444-555555555555",
+      "ok": true,
+      "value": "aabbccdd-eeff-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111222243338444555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111222243338444555555555555zz",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663-\u0663\u0663\u0663\u0663-\u0663\u0663\u0663\u0663-\u0664\u0664\u0664\u0664-\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665",
+      "ok": true,
+      "value": "cccccccc-cccc-cccc-dddd-eeeeeeeeeeee"
+    },
+    {
+      "text": "\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643",
+      "ok": true,
+      "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    },
+    {
+      "text": "11111111-2222-4333-8444-555555555555zz",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "1111111122224333844455555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111-2222-4333-8444-55555555555x",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\t11111111-2222-4333-8444-555555555555\n",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "--------",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1111111122224333844455555555555-",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1-11111112-2222-4333-8444-55555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111-2222-4333-844455555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1111111-1222-2433-3844-4555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111\u012D111111111111111111111111111",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\u00A011111111-2222-4333-8444-555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
     }
   ],
   "double_probes": [
