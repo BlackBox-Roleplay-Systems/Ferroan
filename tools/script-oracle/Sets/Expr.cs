@@ -35,7 +35,7 @@ internal static partial class Program
     // llPow(-1, +-inf) pins the one engine difference the recording would
     // otherwise miss: the engine's own Pow builtin (VM/src/lll.cpp 718-722)
     // maps a base of -1 with an infinite exponent to NaN, while Phlox is the
-    // plain (float)Math.Pow (LSLSystemAPI.cs 1371), which .NET 10 and the
+    // plain (float)Math.Pow (LSLSystemAPI.cs 1370), which .NET 10 and the
     // C99 libm both give 1. Ferroan replaces the builtin (executor.cpp
     // ll_pow), so a port that returned NaN there would say NaN where the
     // recording says 1.000000 and fail the replay.
