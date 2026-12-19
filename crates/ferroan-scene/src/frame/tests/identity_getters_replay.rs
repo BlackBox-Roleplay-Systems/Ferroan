@@ -205,7 +205,7 @@ fn identity_recording() -> Vec<IdentitySection> {
                     .unwrap_or_else(|| panic!("a prim line has no position"));
                 assert_eq!(at, "at", "a prim line's position moved");
                 let mut numbers = 0;
-                while let Some(value) = words.next() {
+                for value in words.by_ref() {
                     value.parse::<f32>().unwrap_or_else(|error| {
                         panic!("a prim line's position is not a number: {error}")
                     });

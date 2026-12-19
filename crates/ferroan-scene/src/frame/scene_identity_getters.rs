@@ -515,10 +515,10 @@ impl Scene {
         let Some(key) = crate::objects::omv_uuid_parsed(&text) else {
             return SceneAnswer::Value(SceneValue::Key(zero_key()));
         };
-        if let Some(local) = self.objects.local_id_of_uuid(key) {
-            if let Some(part) = self.objects.script_part(local) {
-                return SceneAnswer::Value(SceneValue::Key(part.owner_id.to_string().into_bytes()));
-            }
+        if let Some(local) = self.objects.local_id_of_uuid(key)
+            && let Some(part) = self.objects.script_part(local)
+        {
+            return SceneAnswer::Value(SceneValue::Key(part.owner_id.to_string().into_bytes()));
         }
         if self.presences.contains_key(&key) {
             return SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes()));
