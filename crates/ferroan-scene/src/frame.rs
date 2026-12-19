@@ -2744,12 +2744,15 @@ pub(crate) struct AgentAnimationState {
 }
 
 /// One presence's taken-controls state as the recording's state lines carry
-/// it (Q475): the registrations in the pin's enumeration order — the item id
-/// and the two words the pin's `ScriptControllers` stores — beside the two
-/// presence words, `IgnoredControls` and `LastCommands` (305-306). Tests
-/// only: the scene-call replay reads them back through the frame after the
-/// script's calls and the viewer's updates landed, as Q476's animation state
-/// is read.
+/// it (Q475): the registrations in the pin's enumeration order — each the
+/// item id and the two words the pin's `ScriptControllers` declares, the
+/// ignore word first and the event word second (61-67) — beside the two
+/// presence words, `IgnoredControls` and `LastCommands` (305-306). The
+/// controls recording's `reg` lines carry the words the other way round
+/// (event first, then ignore), and the replay maps one onto the other by
+/// name. Tests only: the scene-call replay reads them back through the frame
+/// after the script's calls and the viewer's updates landed, as Q476's
+/// animation state is read.
 #[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AgentControlState {
@@ -29716,6 +29719,7 @@ mod tests {
     mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
+    mod controls_replay;
     mod controls_state;
 
     mod creation_replay;
