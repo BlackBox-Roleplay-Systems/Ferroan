@@ -80,7 +80,7 @@ impl Scene {
                 self.send(&agent, AvatarPacket::AgentAlertModal(text, modal));
             }
             PassStep::Grant { entry, remove } => {
-                self.store_parcel_pass_entry(local_id, &current, entry, remove);
+                self.store_parcel_pass_entry(local_id, current, entry, remove);
             }
             PassStep::Money {
                 cost,
@@ -105,7 +105,7 @@ impl Scene {
                         self.send(&agent, AvatarPacket::AgentAlertModal(text, modal));
                     }
                     MoneyOutcome::Grant => {
-                        self.store_parcel_pass_entry(local_id, &current, entry, remove);
+                        self.store_parcel_pass_entry(local_id, current, entry, remove);
                     }
                 }
             }
@@ -133,10 +133,10 @@ impl Scene {
         // The index comes from the same list the step scanned, so it is in
         // range; the guard keeps a future caller from panicking on one that
         // is not.
-        if let Some(index) = remove {
-            if index < updated.access.len() {
-                updated.access.remove(index);
-            }
+        if let Some(index) = remove
+            && index < updated.access.len()
+        {
+            updated.access.remove(index);
         }
         updated.access.push(entry);
         if let Some(next) = map.replaced(local_id, updated) {

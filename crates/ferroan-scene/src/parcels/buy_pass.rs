@@ -1045,10 +1045,10 @@ mod tests {
     /// The grant's store (656-658, 665-667): the target's row goes and the
     /// new one appends.
     fn apply_grant(stored: &mut Vec<LandAccess>, entry: LandAccess, remove: Option<usize>) {
-        if let Some(index) = remove {
-            if index < stored.len() {
-                stored.remove(index);
-            }
+        if let Some(index) = remove
+            && index < stored.len()
+        {
+            stored.remove(index);
         }
         stored.push(entry);
     }
