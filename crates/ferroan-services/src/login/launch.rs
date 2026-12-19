@@ -98,9 +98,9 @@
 //! `Message` read at 165, whose runtime transport text [D74]'s fixed text
 //! stands in for.
 //!
-//! [D74]: ../../../docs/DECISIONS.md
+//! [D74]: ../../../../docs/DECISIONS.md
 //!
-//! Three things are Ferroan's own and join [D249](../../../docs/DECISIONS.md):
+//! Three things are Ferroan's own and join [D249](../../../../docs/DECISIONS.md):
 //!
 //! - both replies are bounded at [`LAUNCH_REPLY_CAP`], 64 KiB, reported under
 //!   `login.launch-reply-bytes`. The pin parses either reply at any size
@@ -232,7 +232,7 @@ const DEFAULT_AVATAR_TEXTURE: Uuid = Uuid::from_bytes([
 /// same fixed transport text the god-kill sender scrubs to, and
 /// `docs/found/Q36d.md` records the departure.
 ///
-/// [D74]: ../../../docs/DECISIONS.md
+/// [D74]: ../../../../docs/DECISIONS.md
 pub const TRANSPORT_REASON: &str = "Service request failed: connection failed";
 
 /// The launch region as the wire names it: the `ServerURI` the posts are
@@ -1921,45 +1921,41 @@ fn dotnet_real_string(number: f64) -> String {
 
 /// `OSD.AsReal` over one answer member: the number; a boolean member `1` or
 /// `0`; a string member the number its text parses to under the package's
-/// probed rules ([`dotnet_number_parse`]), the `Infinity` words included and
-/// `0` for everything the parse refuses — the parse answers `0` rather than
-/// throwing; and `0` for every other form, the `Unknown` OSD, arrays and
-/// maps included.
+/// probed rules ([`dotnet_number_parse`]) and `0` for everything the parse
+/// refuses — the parse answers `0` rather than throwing; and `0` for every
+/// other form, the `Unknown` OSD, arrays and maps included. The `Infinity`
+/// words are no exception: the package's parse matches them against the
+/// *current* culture's positive-infinity symbol, which is `∞` under the
+/// fixed en-US culture the pin's handler installs (`BaseHttpServer.cs` 620)
+/// on Linux, so under the culture that does the reading every word is a
+/// refusal answering `0` — which `fixtures/login/osd-numbers.json` records
+/// for all of them, and which [the found record](../../../../docs/found/Q36d.md)
+/// carries beside the Windows split.
 fn osd_real(value: Option<&Value>) -> f32 {
     match value {
         Some(Value::Number(number)) => number.as_f64().map_or(0.0, |number| number as f32),
         Some(Value::Bool(flag)) => f32::from(u8::from(*flag)),
-        Some(Value::String(text)) => {
-            // The `Infinity` words are the package's own, and only its parse
-            // answers them: the version branch's `float.Parse` throws on the
-            // word under its provider, so the words live here and not in the
-            // shared grammar.
-            match text
-                .trim_matches(|c: char| c.is_ascii_whitespace())
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "infinity" | "+infinity" => return f32::INFINITY,
-                "-infinity" => return f32::NEG_INFINITY,
-                _ => {}
-            }
-            dotnet_number_parse(text).unwrap_or(0.0) as f32
-        }
+        Some(Value::String(text)) => dotnet_number_parse(text).unwrap_or(0.0) as f32,
         _ => 0.0,
     }
 }
 
-/// The grammar the pin's two parses share, probed on the shipped OSD
+/// The grammar the pin's two parses share, recorded on the shipped OSD
 /// package's `AsReal` and on .NET 10's `float.Parse` under the connector's
 /// fixed en-US provider (`Culture.cs`'s `new CultureInfo("en-US", false)`,
-/// installed by `SetCurrentCulture` at 302): ASCII whitespace trimmed —
+/// installed by the `Culture.SetCurrentCulture()` at `BaseHttpServer.cs`
+/// 620) in `fixtures/login/osd-numbers.json`: ASCII whitespace trimmed —
 /// Unicode whitespace is not — `,` separators dropped without group
 /// validation (`10,00` answers 1000), one optional sign, a leading or
 /// trailing `.` allowed, and an `e`/`E` exponent with sign and digits. The
-/// `NaN` word answers `NaN` for both; the `Infinity` words answer the
-/// package's parse only and are [`osd_real`]'s own. `None` is what the
-/// version branch's `float.Parse` throws on — and what `AsReal` answers
-/// `0` for.
+/// `NaN` word answers `NaN` for both. The `Infinity` words answer neither
+/// parse under that culture on Linux: the package matches them against the
+/// current culture's positive-infinity symbol — `∞` under en-US here, the
+/// word only under Windows' NLS data, the split [the found record][found]
+/// carries — so they are refusals for both. `None` is what the version
+/// branch's `float.Parse` throws on — and what `AsReal` answers `0` for.
+///
+/// [found]: ../../../../docs/found/Q36d.md
 fn dotnet_number_parse(text: &str) -> Option<f64> {
     let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
     if trimmed.eq_ignore_ascii_case("nan") {
@@ -2345,129 +2341,121 @@ mod tests {
         );
     }
 
-    /// The probe table of the pin's OSD package: the `AsString` spelling of
-    /// Real members — fixed notation for decimal exponents -4 through 16,
-    /// `e+xx`/`e-xx` below that, `-0` keeping its sign — and the reader
-    /// that feeds it.
-    #[test]
-    fn the_real_spelling_is_the_probed_one_across_the_exponent_range() {
-        for (number, text) in [
-            (0.0, "0"),
-            (-0.0, "-0"),
-            (1.0, "1"),
-            (-1.0, "-1"),
-            (0.5, "0.5"),
-            (1.5, "1.5"),
-            (-2.5, "-2.5"),
-            (0.1, "0.1"),
-            (0.3, "0.3"),
-            (0.0001, "0.0001"),
-            (1e-5, "1e-05"),
-            (1e-6, "1e-06"),
-            (1e-7, "1e-07"),
-            (1e-300, "1e-300"),
-            (5e-324, "5e-324"),
-            (1e14, "100000000000000"),
-            (1e15, "1000000000000000"),
-            (1e16, "10000000000000000"),
-            (1e17, "1e+17"),
-            (1e20, "1e+20"),
-            (f64::MAX, "1.7976931348623157e+308"),
-            (123456789012345.0, "123456789012345"),
-            (1234567890123456.0, "1234567890123456"),
-            (12345678901234567.0, "12345678901234568"),
-            (0.1 + 0.2, "0.30000000000000004"),
-            (9.999999999999999e-5, "9.999999999999999e-05"),
-            (-1e20, "-1e+20"),
-            (1e100, "1e+100"),
-            (1e-100, "1e-100"),
-            (1.5e-300, "1.5e-300"),
-            (-5e-324, "-5e-324"),
-            (12345.6789, "12345.6789"),
-        ] {
-            assert_eq!(dotnet_real_string(number), text, "the spelling of {number}");
-        }
-        // The reader that feeds it: JSON number members, both arms.
-        let member = |text: &str| serde_json::from_str::<Value>(text).expect("the number member");
-        assert_eq!(osd_string(&member("1e20")), "1e+20");
-        assert_eq!(osd_string(&member("-0.0")), "-0");
-        assert_eq!(osd_string(&member("0.00001")), "1e-05");
-        assert_eq!(osd_string(&member("3")), "3");
+    /// The connector's number recording: `fixtures/login/osd-numbers.json`,
+    /// which `cargo xtask login generate` writes from the pin's shipped OSD
+    /// package and `cargo xtask login verify` re-derives byte for byte. The
+    /// two table tests below take every expected value from this file and
+    /// nowhere else; the tables the review's first pass asked to be made
+    /// regenerable are the recording's own rows.
+    fn osd_numbers() -> Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/login/osd-numbers.json");
+        let text = std::fs::read_to_string(&path)
+            .expect("the recording cargo xtask login generate writes");
+        serde_json::from_str(&text).expect("osd-numbers.json is JSON")
     }
 
-    /// The probe tables of the two parses: the shared grammar, the `NaN`
-    /// word both answer, the `Infinity` words only the package's parse
-    /// answers, and the refusals both make — `AsReal` with `0` (through
-    /// [`osd_real`]) and the version branch's `float.Parse` with a throw
-    /// (through [`dotnet_number_parse`]'s `None`).
+    /// A recorded value's text, in the round-trip form the oracle wrote.
+    fn recorded(text: &str) -> f64 {
+        text.parse().expect("the recording's own text")
+    }
+
+    /// The agreement a recorded value answers: the `NaN` word by class, the
+    /// infinite words by class and sign, every finite value bit for bit.
+    fn agrees(got: f64, want: f64) -> bool {
+        if want.is_nan() {
+            got.is_nan()
+        } else if want.is_infinite() {
+            got.is_infinite() && got.is_sign_negative() == want.is_sign_negative()
+        } else {
+            got.to_bits() == want.to_bits()
+        }
+    }
+
+    /// The `AsString` spelling table of the pin's OSD package and the reader
+    /// that feeds it, against the recording: every row's expected spelling is
+    /// the shipped package's own `AsString` output for the row's own value —
+    /// fixed notation for decimal exponents -4 through 16, `e+xx`/`e-xx`
+    /// below that, `-0` keeping its sign — and the reader's rows are the
+    /// package's own JSON parser's answers for the same members.
     #[test]
-    fn the_number_parse_answers_the_probed_grammars() {
-        for (text, parsed) in [
-            (" 1.5", 1.5),
-            ("1.5 ", 1.5),
-            ("\t1.5\n", 1.5),
-            ("+1.5", 1.5),
-            ("1e20", 1e20),
-            ("1E+20", 1e20),
-            ("1E-05", 1e-5),
-            ("1,000", 1000.0),
-            ("1,00", 100.0),
-            ("10,00", 1000.0),
-            ("1,000,000", 1000000.0),
-            ("1,000.5", 1000.5),
-            (" .5", 0.5),
-            ("5.", 5.0),
-            ("-.5", -0.5),
-            ("1.5e+3", 1500.0),
-            ("1.5E3", 1500.0),
-            ("  +1.5  ", 1.5),
-            ("1e40", 1e40),
-            ("0.3", 0.3),
-            ("5", 5.0),
-        ] {
+    fn the_real_spelling_is_the_probed_one_across_the_exponent_range() {
+        let recording = osd_numbers();
+        let rows = recording["real_string"]
+            .as_array()
+            .expect("the spelling rows");
+        assert_eq!(rows.len(), 32, "the recording's own row count");
+        for row in rows {
+            let value = recorded(row["value"].as_str().expect("the row's value"));
+            let spelling = row["spelling"].as_str().expect("the row's spelling");
             assert_eq!(
-                dotnet_number_parse(text),
-                Some(parsed),
-                "the parse of [{text}]"
+                dotnet_real_string(value),
+                spelling,
+                "the spelling of {value}"
             );
         }
-        for text in [
-            "",
-            "   ",
-            "1.5.0",
-            "0x10",
-            "1.5e",
-            ".e5",
-            "1_000",
-            "1 000",
-            "1.2.3",
-            "--1",
-            "++1",
-            "\u{a0}1.5",
-            "\u{3000}1.5",
-            "iNf",
-            "inf",
-            "Infinity",
-        ] {
-            assert_eq!(dotnet_number_parse(text), None, "[{text}] must not parse");
+        // The reader that feeds it: JSON number members, both arms.
+        let readers = recording["json_reader"]
+            .as_array()
+            .expect("the reader rows");
+        assert_eq!(readers.len(), 4, "the recording's own reader count");
+        for row in readers {
+            let text = row["text"].as_str().expect("the reader's text");
+            let member = serde_json::from_str::<Value>(text).expect("the number member");
+            let spelling = row["spelling"].as_str().expect("the row's spelling");
+            assert_eq!(osd_string(&member), spelling, "the reader of {text}");
         }
-        assert!(dotnet_number_parse("NaN").is_some_and(|parsed| parsed.is_nan()));
-        assert!(dotnet_number_parse("nan").is_some_and(|parsed| parsed.is_nan()));
+    }
 
-        // The package's own parse answers the Infinity words and `0` for
-        // the refusals; `osd_real` is its port.
-        let member = |text: &str| {
-            serde_json::from_str::<Value>(&format!("\"{text}\"")).expect("the string member")
-        };
-        assert!(osd_real(Some(&member("Infinity"))).is_infinite());
-        assert!(osd_real(Some(&member("+Infinity"))).is_infinite());
-        let negative = osd_real(Some(&member("-Infinity")));
-        assert!(negative.is_infinite() && negative.is_sign_negative());
-        assert!(osd_real(Some(&member("nan"))).is_nan());
-        assert!(osd_real(Some(&member("-0"))).is_sign_negative());
-        assert_eq!(osd_real(Some(&member("iNf"))), 0.0);
-        assert_eq!(osd_real(Some(&member("1.5.0"))), 0.0);
-        assert_eq!(osd_real(Some(&member(".e5"))), 0.0);
-        assert_eq!(osd_real(Some(&member("\u{a0}1.5"))), 0.0);
+    /// The two parses' grammar, against the recording's forty-two rows: the
+    /// version branch's `float.Parse` verdict at every text and its value at
+    /// the width the branch consumes; the shared f64 grammar against the
+    /// package's own `AsReal`; and [`osd_real`] over every row at the width
+    /// the pin casts — the `NaN` word both answer, the `Infinity` words the
+    /// recording's culture refuses in both, and the refusals' zeroes
+    /// included. Every expected value here is the recording's own.
+    #[test]
+    fn the_number_parse_answers_the_probed_grammars() {
+        let recording = osd_numbers();
+        let rows = recording["number_parse"]
+            .as_array()
+            .expect("the parse rows");
+        assert_eq!(rows.len(), 42, "the recording's own row count");
+        for row in rows {
+            let text = row["text"].as_str().expect("the row's text");
+            let as_real_text = row["as_real"].as_str().expect("the row's AsReal");
+            let as_real = recorded(as_real_text);
+            let got = dotnet_number_parse(text);
+            // 377-378: the version branch's own parse. Its verdict is the
+            // grammar's verdict, and its value is what the branch consumes,
+            // narrowed to the float it stores — where the pin's parse
+            // overflows to infinity, the narrowing carries it there too.
+            match row.get("float_parse_exception") {
+                Some(exception) => assert!(
+                    got.is_none(),
+                    "[{text}] must not parse: the recording's {exception}"
+                ),
+                None => {
+                    let want = recorded(row["float_parse"].as_str().expect("the row's parse"));
+                    let got = got.expect("[{text}] parses where the recording parsed");
+                    assert!(
+                        agrees(got as f32 as f64, want as f32 as f64),
+                        "[{text}]: the branch consumes {got} where the pin's parse answered {want}"
+                    );
+                    // The shared f64 grammar: the package's own parse.
+                    assert!(
+                        agrees(got, as_real),
+                        "[{text}]: the grammar answers {got} where the package's AsReal answered {as_real_text}"
+                    );
+                }
+            }
+            // osd_real over every row: the package's parse narrowed the way
+            // the pin casts it, the Infinity words' refusals included.
+            let real = osd_real(Some(&Value::String(text.to_string())));
+            assert!(
+                agrees(real as f64, as_real as f32 as f64),
+                "[{text}]: osd_real answered {real} where the recording answers {as_real_text}"
+            );
+        }
     }
 }
