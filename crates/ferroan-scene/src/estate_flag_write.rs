@@ -152,11 +152,15 @@ pub struct EstateFlagWriteOutcome {
     /// guards then share.
     pub environments_cleared: bool,
     /// Parcels whose stored environment version moved, and so got
-    /// `UpdateLandObject` and `SendLandUpdateToAvatarsOverMe`
+    /// `UpdateLandObject` and, in the pin, `SendLandUpdateToAvatarsOverMe`
     /// (`LandObject.StoreEnvironment` 2152-2168: the version is set to `-1`
     /// for a null environment and the two calls run only when
     /// `lastVersion != LandData.EnvironmentVersion`). A parcel that held no
-    /// environment already carries `-1` and is not counted.
+    /// environment already carries `-1` and is not counted. The count is
+    /// every parcel that moved: the frame budgets the per-parcel send walk at
+    /// `region.estate-clear-walks` and drops the walks past it, while the
+    /// clear itself — the map replacement every moved parcel got — is not
+    /// budgeted.
     pub parcels_cleared: usize,
     /// `estateupdateinfo` packets queued for the requester (2277). Zero on the
     /// cap path, which sends no packet at all.

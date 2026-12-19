@@ -595,3 +595,191 @@ fn param_text(bytes: &[u8]) -> String {
         .unwrap_or(bytes.len());
     String::from_utf8(bytes[..end].to_vec()).expect("the pin writes ASCII here")
 }
+
+/// A root viewer at `position`: attached, logged in and arrived. A presence
+/// that has not arrived is the pin's child agent (`ScenePresence.cs` 1185's
+/// `IsChildAgent = true`, held until `CompleteMovement` makes it root), and
+/// 1010's `ForEachRootScenePresence` never walks one.
+fn root_at(frame: &TerrainFrame, agent: Uuid, position: [f32; 3]) {
+    let (_local_id, _feed, _seeds) = attach(frame, agent);
+    login(frame, agent, pose_at(position));
+    frame
+        .arrive(agent, pose_at(position), EAST)
+        .expect("the frame takes the arrival")
+        .blocking_wait()
+        .expect("the arrival resolves");
+}
+
+/// The parcel elements per recipient, installed after every arrival so the
+/// record holds only the writes under test's own sends.
+fn record_parcels(frame: &TerrainFrame) -> Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>> {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&sent);
+    frame
+        .set_parcel_sender(Arc::new(move |agent, element| {
+            record.lock().unwrap().push((agent, element.to_vec()));
+        }))
+        .expect("the frame takes the sender")
+        .blocking_wait()
+        .expect("the sender installs");
+    sent
+}
+
+/// The `region.estate-clear-walks` drop counter. Only the bound test raises
+/// it, so a delta is sound — the rule the world_map readers state: a
+/// process-global counter is comparable where no other test raises the same
+/// id.
+fn estate_clear_walk_drops() -> u64 {
+    let prefix = "ferroan_limit_hits_total{limit=\"region.estate-clear-walks\",action=\"drop\"} ";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The walk budget of the first-pass review's check 2, exercised at the
+/// bound: a clear over the `MAX_PARCELS` map — the 256 × 256 grid of the
+/// 4096 m edge, every parcel holding an environment, so the clear names all
+/// 65,536 — runs at most its budget of `SendLandUpdateToAvatarsOverMe` walks
+/// and reports the drop under `region.estate-clear-walks`. The pin runs the
+/// walk for every moved parcel uncapped (`LandChannel.ClearAllEnvironments`,
+/// LandChannel.cs 216-221, over `AllParcels()`; `LandObject.StoreEnvironment`
+/// 2163-2167), so the budget is Ferroan's and the bound is where it bites.
+///
+/// Three roots stand over the grid: local id 1 (the first walk), local id
+/// 4,096 (the last walk the budget admits) and local id 4,097 (the first walk
+/// the budget drops) — local ids run y outer, x inner, so 4,096 is row 15,
+/// column 255 at [4088, 248] and 4,097 is row 16, column 0 at [8, 264]. Only
+/// the first two receive a parcel element, at sequence 0 and no snap (1022's
+/// `SendLandUpdateToClient(false, …)` through the no-arg overload's
+/// `snap_selection: false`, 1002-1005). The clear itself is not budgeted:
+/// `parcels_cleared` counts all 65,536, and the second allowed-to-disallowed
+/// transition names nothing because every version is the loader's `-1`.
+///
+/// `BUDGET` mirrors `MAX_ESTATE_CLEAR_WALKS` in
+/// `frame/scene_estate_flag_write.rs`, which is private to that module: a
+/// budget that moves reddens this test — the third root's parcel lands inside
+/// or outside the walked set wrongly — and never passes silently.
+#[test]
+fn the_bound_clear_walks_no_past_its_budget() {
+    const BUDGET: usize = 4_096;
+    /// The grid's column count, matching the 256 × 256 map below: local ids
+    /// run y outer, x inner, so a local id's metres are `(id-1) % 256` and
+    /// `(id-1) / 256` parcels along.
+    const COLS: usize = 256;
+    let position_of = |local_id: usize| {
+        [
+            ((local_id - 1) % COLS) as f32 * 16.0 + 8.0,
+            ((local_id - 1) / COLS) as f32 * 16.0 + 8.0,
+            26.0,
+        ]
+    };
+    let drops_before = estate_clear_walk_drops();
+    let frame = flag_frame(Some(crate::parcels::test_grid_environment_map(
+        OWNER, COLS, COLS,
+    )));
+    root_at(&frame, AGENT, position_of(1));
+    let last_walked = Uuid::from_u128(0x716_0002);
+    root_at(&frame, last_walked, position_of(BUDGET));
+    let first_dropped = Uuid::from_u128(0x716_0003);
+    root_at(&frame, first_dropped, position_of(BUDGET + 1));
+    let sent = record_parcels(&frame);
+    // The transition 2270-2273 guards: the override on, then off.
+    write(&frame, udp(EstateFlagWrite::from_parms(BITS[2])));
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(0)));
+    assert!(
+        outcome.environments_cleared,
+        "allowed to disallowed over the bound map"
+    );
+    assert_eq!(
+        outcome.parcels_cleared, 65_536,
+        "the clear moved every parcel; the budget bounds the walks, not the clear"
+    );
+    let records = sent.lock().unwrap();
+    let to = |agent: Uuid| records.iter().filter(|(a, _)| *a == agent).count();
+    assert_eq!(
+        to(AGENT),
+        1,
+        "the root over local id 1 got the first walk's send"
+    );
+    assert_eq!(
+        to(last_walked),
+        1,
+        "the root over the last admitted walk got its send"
+    );
+    assert_eq!(
+        to(first_dropped),
+        0,
+        "the root over the first dropped walk got nothing"
+    );
+    assert_eq!(records.len(), 2, "no other viewer heard the clear");
+    let element = records
+        .iter()
+        .find(|(agent, _)| *agent == AGENT)
+        .map(|(_, element)| element.clone())
+        .expect("the root over local id 1");
+    let text = String::from_utf8(element).expect("the element is text");
+    assert!(
+        text.contains("<key>SequenceID</key><integer />"),
+        "1022's send carries sequence 0, which the OSD writer renders empty"
+    );
+    assert!(
+        text.contains("<key>SnapSelection</key><boolean>0</boolean>"),
+        "the no-arg overload passes snap_selection false (1002-1005)"
+    );
+    drop(records);
+    assert_eq!(
+        estate_clear_walk_drops() - drops_before,
+        1,
+        "the drop reports once per write, under its own id"
+    );
+    // The clear is not budgeted: every version is now the loader's -1, so the
+    // second allowed-to-disallowed transition names nothing and drops nothing.
+    write(&frame, udp(EstateFlagWrite::from_parms(BITS[2])));
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(0)));
+    assert!(outcome.environments_cleared);
+    assert_eq!(
+        outcome.parcels_cleared, 0,
+        "every parcel already moved once"
+    );
+    assert_eq!(
+        estate_clear_walk_drops() - drops_before,
+        1,
+        "a clear that names nothing reports no drop"
+    );
+}
+
+/// The audience the pin's walk gives, on a map small enough to name every
+/// viewer: `parcelled()`'s two parcels both move, and four viewers stand —
+/// a root over each parcel, a root over no parcel (x=300 is past the 256 m
+/// region, so `at_metres` answers `None` as 1015's `ContainsPoint` would),
+/// and a child over the first parcel (attached and logged in, never arrived).
+/// 1010 walks root presences only and 1015 sends only over the parcel, so
+/// exactly the two roots receive one element each — and the all-viewer walk
+/// the row first wired here would have sent the other two a -10000 element
+/// per parcel. The child stands over a moved parcel and receives nothing,
+/// which is 1010's root filter and not 1015's position guard.
+#[test]
+fn the_clear_sends_only_to_the_roots_over_each_moved_parcel() {
+    let frame = flag_frame(Some(parcelled()));
+    root_at(&frame, AGENT, [64.0, 128.0, 26.0]);
+    let east = Uuid::from_u128(0x716_0002);
+    root_at(&frame, east, [192.0, 128.0, 26.0]);
+    let nowhere = Uuid::from_u128(0x716_0003);
+    root_at(&frame, nowhere, [300.0, 128.0, 26.0]);
+    let child = Uuid::from_u128(0x716_0004);
+    let (_child_id, _child_feed, _child_seeds) = attach(&frame, child);
+    login(&frame, child, pose_at([64.0, 128.0, 26.0]));
+    let sent = record_parcels(&frame);
+    write(&frame, udp(EstateFlagWrite::from_parms(BITS[2])));
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(0)));
+    assert!(outcome.environments_cleared);
+    assert_eq!(outcome.parcels_cleared, 2, "both parcels moved");
+    let records = sent.lock().unwrap();
+    let to = |agent: Uuid| records.iter().filter(|(a, _)| *a == agent).count();
+    assert_eq!(to(AGENT), 1, "the root over local id 1");
+    assert_eq!(to(east), 1, "the root over local id 2");
+    assert_eq!(to(nowhere), 0, "1015 sends nothing over no parcel");
+    assert_eq!(to(child), 0, "1010 walks roots only");
+    assert_eq!(records.len(), 2, "and nobody else hears the clear");
+}

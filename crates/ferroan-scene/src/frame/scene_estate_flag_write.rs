@@ -84,7 +84,11 @@
 //!   crate can ask for.
 //! - `StoreEnvironment`'s per-parcel pair (2163-2167) is `UpdateLandObject`
 //!   and `SendLandUpdateToAvatarsOverMe`, run only where the version moved.
-//!   The send is the walk the frame carries; `UpdateLandObject`'s in-memory
+//!   The send is [`Self::send_land_update_over_me`], the port of that walk —
+//!   roots only, only the avatars over the parcel, sequence 0 and no snap —
+//!   and where the pin runs it uncapped for every moved parcel, the frame
+//!   budgets it at [`MAX_ESTATE_CLEAR_WALKS`] (`region.estate-clear-walks`)
+//!   and drops the remainder with a readout. `UpdateLandObject`'s in-memory
 //!   half — `LandManagementModule.UpdateLandObject` (`LandManagementModule.cs`
 //!   252-275) swapping `land.LandData` (265) — is the `ParcelMap`
 //!   replacement the clear returns. Its event half has no arm:
@@ -112,6 +116,18 @@
 use super::*;
 
 use crate::estate_flag_write::{EstateFlagInput, EstateFlagWriteOutcome};
+
+/// The walks of `SendLandUpdateToAvatarsOverMe` one environment clear runs,
+/// reported as `region.estate-clear-walks`. The pin caps none:
+/// `LandChannel.ClearAllEnvironments` (`LandChannel.cs` 216-221) calls
+/// `StoreEnvironment` on every parcel of `AllParcels()`, and 2163-2167 runs
+/// the walk for every parcel whose version moved, so at the `region.parcels`
+/// bound (65,536 parcels) a single `estatechangeinfo` or `EstateChangeInfo`
+/// write could start that many walks on this thread, each over every attached
+/// viewer. The budget is a 1024 m region's parcel count — the largest region
+/// whose every parcel could hold a windlight and the clear still finish whole
+/// — and past it the remaining walks are dropped with a readout, not queued.
+const MAX_ESTATE_CLEAR_WALKS: usize = 4_096;
 
 impl TerrainFrame {
     /// One estate flag write (Q716): the nine `EstateSettings` assignments
@@ -182,15 +198,36 @@ impl Scene {
             // `LandObject.StoreEnvironment` 2163-2167 runs two calls, and
             // only for a parcel whose version moved: `UpdateLandObject`
             // (2165) and `SendLandUpdateToAvatarsOverMe` (2166), the walk
-            // the loop below carries. `UpdateLandObject`'s in-memory half —
-            // the `LandManagementModule.cs` 252-275 swap of `land.LandData`
+            // [`Self::send_land_update_over_me`] below ports.
+            // `UpdateLandObject`'s in-memory half — the
+            // `LandManagementModule.cs` 252-275 swap of `land.LandData`
             // (265) — is the `ParcelMap` replacement above, and its
             // `TriggerLandObjectUpdated` (274), the pin's persist route to
             // `simDataService.StoreLandObject` (`Scene.cs` 953), has no arm
             // here: the cleared environment is dropped in memory only, and
             // docs/found/Q716.md records the missing half.
-            for local_id in moved {
-                self.send_land_update_to_avatars(local_id);
+            //
+            // The pin runs the walk for every moved parcel with no cap, and
+            // at the `region.parcels` bound that is 65,536 walks on this
+            // thread from one write, so the walks are budgeted at
+            // `MAX_ESTATE_CLEAR_WALKS` and the drop reports under
+            // `region.estate-clear-walks` with the moved count as the
+            // observed value. The budget bounds the sends only: the map
+            // replacement above has already stored the null environment and
+            // the `-1` version on every parcel, and what the budget drops is
+            // dropped, not queued for a later frame.
+            for (walked, local_id) in moved.iter().copied().enumerate() {
+                if walked >= MAX_ESTATE_CLEAR_WALKS {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::REGION_ESTATE_CLEAR_WALKS,
+                        Kind::Hard,
+                        MAX_ESTATE_CLEAR_WALKS as u64,
+                        u64::try_from(moved.len()).unwrap_or(u64::MAX),
+                        "estate-clear",
+                    );
+                    break;
+                }
+                self.send_land_update_over_me(local_id);
             }
         }
 
@@ -211,6 +248,59 @@ impl Scene {
             environments_cleared,
             parcels_cleared,
             detail_packets,
+        }
+    }
+
+    /// `LandObject.SendLandUpdateToAvatarsOverMe` (1002-1026), the walk
+    /// `StoreEnvironment` (2166) runs for every parcel whose environment
+    /// version moved: root presences only (`ForEachRootScenePresence`, 1010),
+    /// NPCs skipped (1012-1013 — and Ferroan's viewer walk never sees one,
+    /// because an NPC (Q627) seats a presence with no viewer circuit), and a
+    /// send only where the avatar stands over this parcel (the `ContainsPoint`
+    /// guard at 1015). An avatar over another parcel, or over none, receives
+    /// nothing from this walk — which is what tells it apart from the buy
+    /// path's [`Self::send_land_update_to_avatars`], the port of
+    /// `SendLandUpdateToAvatars` (1028-1053) that sends every presence.
+    ///
+    /// The send is `SendLandUpdateToClient` (995-999, called at 1022) at
+    /// sequence 0 and no snap: the no-argument overload (1002-1005) passes
+    /// `snap_selection: false`, so `SendLandProperties`'s snap branch (510-519)
+    /// is not taken and the sequence the packet carries is 0 — which
+    /// [`Self::land_sequence`] folds onto the land object's stored sequence
+    /// exactly as the pin's `m_lastSeqId = seq_id` (518) does.
+    ///
+    /// The pin's writes beside the send are not here, and this walk adds no
+    /// new exception to them: `Invulnerable` (1017-1020) and
+    /// `currentParcelUUID` (1023, whose setter runs `ParcelCrossCheck`) are
+    /// unported across Ferroan's land walks —
+    /// [`Self::send_land_update_to_avatars`]'s document and
+    /// docs/found/Q713.md record both — and `TriggerParcelPrimCountUpdate`
+    /// (1009) is the prim-count taint docs/found/Q716.md records unwired with
+    /// the clear's event half.
+    fn send_land_update_over_me(&mut self, local_id: i32) {
+        for (agent, _) in self.viewer_order() {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            // 1010: `ForEachRootScenePresence` — a child receives nothing.
+            if avatar.body.is_child() {
+                continue;
+            }
+            // 1015: `ContainsPoint` — only the avatars over this parcel.
+            let position = avatar.pose.position;
+            let at = self
+                .parcels
+                .as_ref()
+                .and_then(|map| map.at_metres(position[0], position[1]))
+                .map(|parcel| parcel.local_id);
+            if at != Some(local_id) {
+                continue;
+            }
+            // 1022: `SendLandUpdateToClient(false, …)` — sequence 0, no snap.
+            let seq = self.land_sequence(local_id, 0, false);
+            if let Some(element) = self.parcel_element_with(local_id, seq, false) {
+                self.emit_parcel(agent, &element);
+            }
         }
     }
 }

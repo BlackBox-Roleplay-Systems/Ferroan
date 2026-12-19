@@ -544,7 +544,9 @@ impl ParcelMap {
     /// `lastVersion != LandData.EnvironmentVersion`. The returned map is
     /// `UpdateLandObject`'s in-memory half —
     /// `LandManagementModule.UpdateLandObject` (252-275) swapping
-    /// `land.LandData` (265) — and the ids drive the frame's send walk; the
+    /// `land.LandData` (265) — and the ids drive the frame's send walk,
+    /// `send_land_update_over_me`, budgeted at `region.estate-clear-walks`
+    /// walks per write; the
     /// event half, `TriggerLandObjectUpdated` (274), which at the pin
     /// persists the cleared environment through
     /// `simDataService.StoreLandObject` (`Scene.cs` 953), has no arm here and
@@ -734,6 +736,48 @@ pub fn test_dwell_map(parcels: &[DwellCase]) -> ParcelMap {
         }
     }
     map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// The region map at a grid of `cols × rows` sixteen-metre parcels, every one
+/// carrying a stored environment at a version the loader never writes, so a
+/// [`Self::clear_environments`] names all of them. The `MAX_PARCELS` bound is
+/// the 256 × 256 grid — the 4096 m edge [`crate::height::check_edge`] allows —
+/// and that is the map the estate clear's walk budget drives; smaller grids
+/// scale the same shape down. `cfg(test)` like [`test_dwell_map`]: a fixture
+/// builder that writes into `map.cells` stays out of the production library.
+#[cfg(test)]
+pub fn test_grid_environment_map(owner: Uuid, cols: usize, rows: usize) -> ParcelMap {
+    // INFALLIBLE: the grids this builds keep `cols * 16` and `rows * 16`
+    // inside the edge range `check_edge` accepts (16..=4096, a multiple of 16).
+    #[allow(clippy::expect_used)]
+    let side_x = u32::try_from(cols * 16).expect("grid columns");
+    #[allow(clippy::expect_used)]
+    let side_y = u32::try_from(rows * 16).expect("grid rows");
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([side_x, side_y]).expect("region");
+    let width = map.width;
+    let cell_rows = map.cells.len() / width;
+    let cells = Arc::make_mut(&mut map.cells);
+    let mut local_id = 0;
+    for py in 0..cell_rows / 4 {
+        for px in 0..width / 4 {
+            local_id += 1;
+            let mut parcel = Parcel::estate_land(owner, 1);
+            parcel.local_id = local_id as i32;
+            parcel.area = 256;
+            parcel.simwide_area = (width * 4 * cell_rows * 4) as i32;
+            parcel.environment = Some("a windlight".to_owned());
+            parcel.environment_version = local_id as i32;
+            map.parcels.push(parcel);
+            for y in py * 4..py * 4 + 4 {
+                for x in px * 4..px * 4 + 4 {
+                    cells[y * width + x] = local_id as u32;
+                }
+            }
+        }
+    }
+    map.set_estate(Some(owner), Vec::new(), false);
     map
 }
 
