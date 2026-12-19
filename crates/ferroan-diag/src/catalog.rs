@@ -873,6 +873,11 @@ pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
 /// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
 /// is silent.
 pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
+/// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
+/// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
+/// `string.Length`) and not bytes. Ferroan reports the truncate; the pin
+/// cuts silently.
+pub const SCRIPT_TEXT_BOX_CHARS: &str = "script.text-box-chars";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
@@ -982,6 +987,17 @@ pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
 pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
+
+/// UTF-16 code units in an `iwStringCodec` input string.
+pub const SCRIPT_CODEC_SOURCE_UNITS: &str = "script.codec-source-units";
+/// UTF-16 code units in an `iwStringCodec` codec name.
+pub const SCRIPT_CODEC_NAME_UNITS: &str = "script.codec-name-units";
+/// Source units one `iwStringCodec` call decodes across every `input codec` pair.
+pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
+/// Entries in an `iwStringCodec` `extraParams` list.
+pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
+/// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
+pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -1192,6 +1208,16 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one existing region persistence file may hold when the remote-admin
+/// create merges a section into it (`RegionInfo.cs` `SaveRegionToFile`
+/// 885–906 at Pin10). The pin's Nini load reads the whole file with no cap,
+/// and a file past this bound refuses the create call under this id instead of
+/// merging: the merge re-emits every byte it read, and the bound keeps the
+/// retained bytes finite. The value is `config.ini-bytes`'s — the same Nini
+/// text at the same cap. Charged on the refusal, under the route
+/// `remote-admin`.
+pub const REGION_FILE_BYTES: &str = "region.region-file-bytes";
 
 /// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
 /// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
