@@ -112,6 +112,10 @@ mod ossl_draw;
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;
+// P4.G16.2's nine state commands (Q523): the four transform calls and the
+// font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
+// `osSetPenColor` forms — the row's remaining twelve-command family.
+mod ossl_pen_font_transforms;
 // The twelve plain string helpers of P4.F1.12 (Q346), and the collation
 // tables their culture-aware `StartsWith` and `EndsWith` read.
 mod ossl_strings;
@@ -168,6 +172,13 @@ pub(crate) use ossl_draw::{
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
     os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The nine state commands of P4.G16.2 (Q523), re-exported for the generated
+// dispatch as every binding row's body is.
+pub(crate) use ossl_pen_font_transforms::{
+    os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
+    os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
+    os_set_pen_colour, os_set_pen_size,
 };
 // The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
 // generated dispatch as every binding row's body is: the ten `*_entry` names
