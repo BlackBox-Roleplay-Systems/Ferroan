@@ -109,6 +109,15 @@ internal static partial class Program
     // own namespace id shape (KeyValueSlFormTests.cs 145), this row's number.
     private static readonly UUID Experience = new("61616161-0000-4000-8000-00000000e445");
 
+    // The owner the no-experience section's SL forms fall back to (20448-20451).
+    // The pin harness makes its prim with UUID.Random() as the owner
+    // (SchedulerHarness.cs 118), and that section records the fallback's
+    // namespace, so the set pins the owner to a fixed id or the recording
+    // moves every run and the tool's verify — which compares bytes — fails on
+    // it. Same namespace shape as Experience, this row's number, an 'f' tail
+    // to keep it distinct from the experience's 'e'.
+    private static readonly UUID KeyValueOwner = new("61616161-0000-4000-8000-00000000f445");
+
     // The wiki form's quota, LSLSystemAPI.cs 20422.
     private const long PhloxQuota = 128L * 1024 * 1024;
 
@@ -410,6 +419,10 @@ internal static partial class Program
             RequireEngines(h, yengine);
             SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
             if (store != null) h.Scene.RegisterModuleInterface<IExperienceService>(store);
+            // The harness's random prim owner would move the no-experience
+            // section's recorded namespace every run; the set's own fixed id
+            // stands in for it before any script rezzes.
+            h.Prim.OwnerID = KeyValueOwner;
             return h;
         }
         catch
