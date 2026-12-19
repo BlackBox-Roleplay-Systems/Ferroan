@@ -4357,6 +4357,22 @@ fn one() -> u32 {
         assert_eq!(decl_keyword("macro_rules! make {"), Some("macro_rules!"));
         assert_eq!(decl_keyword("static COUNT: u32 = 1;"), Some("static"));
         assert_eq!(decl_keyword("type Alias = u64;"), Some("type"));
+        // A qualifier before the declaration keyword moves the keyword on,
+        // which is how the region tool reads `async fn serve` as an `fn`;
+        // `const` is not a qualifier and keeps its own keyword.
+        assert_eq!(decl_keyword("async fn pump() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub async fn pump() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("async unsafe fn both_qualifiers() {}"),
+            Some("fn")
+        );
+        assert_eq!(decl_keyword("unsafe fn raw() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("unsafe impl Marker for Scene {}"),
+            Some("impl")
+        );
+        assert_eq!(decl_keyword("default fn fallback() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub(crate) const fn keep() {}"), Some("const"));
         // An attribute, a comment and a longer word that starts with a keyword
         // declare nothing.
         assert_eq!(decl_keyword("#[cfg(test)]"), None);
