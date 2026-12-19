@@ -1,0 +1,99 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section scope
+engine InWorldz.Phlox
+script 98f21cc7ba475b98d85b64d3d072d24f06e6f6eb1c225f8085658226639213b4
+said 0 73636f70655f70617263656c3d31
+box e-box here
+box m-box here
+box w-box gone
+queue 0
+section scope
+engine InWorldz.Phlox
+script 7e78e6fb3b5b58626f5059a2d0de671ba8e155626cbc69bcbdaab03b1211dfc5
+said 0 73636f70655f70617263656c5f6f776e65723d32
+box e-box here
+box m-box gone
+box w-box gone
+queue 0
+section scope
+engine InWorldz.Phlox
+script 000d5deadd0f8f01d8d2756db2348d1d7576a038b8e655ee18e0ef3461981cd6
+said 0 73636f70655f726567696f6e5f64656e6965643d2d32
+box e-box here
+box m-box here
+box w-box here
+queue 0
+section scope
+engine InWorldz.Phlox
+script 8731731b142d07c7c66fd2ee8777a7078f45880487bc3ae3adb69c41a1f84ccd
+said 0 73636f70655f726567696f6e5f6d616e616765723d33
+box e-box gone
+box m-box gone
+box w-box gone
+queue 0
+section grant
+engine InWorldz.Phlox
+script 16482e439172f1f95260560124dc0a8e687737de2bcf113e9407776cde3de706
+said 0 6772616e745f6e6f6e655f6261645f6b65793d2d33
+said 0 6772616e745f6e6f6e655f6e756c6c5f6b65793d30
+said 0 6772616e745f6e6f6e655f756e6b6e6f776e5f73636f70653d2d34
+said 0 6772616e745f6e6f6e655f62795f69643d2d34
+box e-box here
+box m-box here
+box w-box here
+queue 0
+section grant
+engine InWorldz.Phlox
+script a2c8464ce2a0624ec1034c3e37bd0086d6260888b57bbcde65241fe0791becfc
+said 0 6772616e745f666f726569676e5f62795f6f776e65723d2d34
+said 0 6772616e745f666f726569676e5f62795f69643d2d34
+box e-box here
+box m-box here
+box w-box here
+queue 0
+section grant
+engine InWorldz.Phlox
+script c1746c191edcde2de8d2d58d3097f6045c418a6de94c379c14ab42a9607f9841
+said 0 6772616e745f6772616e7465645f73636f70655f74687265653d2d33
+said 0 6772616e745f6772616e7465645f73636f70655f7a65726f3d2d33
+said 0 6772616e745f6772616e7465645f62795f69645f6261645f6b65793d2d33
+box e-box here
+box m-box here
+box w-box here
+queue 0
+section exempt
+engine InWorldz.Phlox
+script e2abe4b4a132935d04bfabcae9ad589d8caf13e9ce79505d2547b646c7981082
+said 0 6578656d70745f62795f6f776e65725f7363726970745f6f776e65723d30
+said 0 6578656d70745f62795f6f776e65725f6573746174655f6f776e65723d30
+said 0 6578656d70745f62795f6f776e65725f6d616e616765723d30
+said 0 6578656d70745f62795f6f776e65725f67726f75703d30
+said 0 6578656d70745f62795f69645f616c6c3d31
+box estate-box here
+box group-box gone
+box manager-box here
+box owner-box here
+queue 0
+section mix
+engine InWorldz.Phlox
+script 0367581c4647c0f36c49e79439a23ea4eb2a51d11c7b74c0d957d81dfb74aad5
+said 0 6d69785f62795f69643d32
+box e-box here
+box link-box gone
+box manager-box here
+box owner-box here
+box w-box gone
+queue 0
+section mix
+engine InWorldz.Phlox
+script 9d18e9099fda958fb809a2d4ec3fb7fd55a4c7324d299348cc5a171bac2fa69c
+said 0 6d69785f73656c665f62795f69643d31
+box self-box gone
+queue 0
+section attach
+engine InWorldz.Phlox
+script ad0906b18928089f8096b3264ce2623c078c596cbb4938ce8a71d2aadc2a4c64
+said 0 6174746163685f62795f6f776e65723d30
+said 0 6174746163685f62795f69643d30
+box worn-box here
+queue 0
