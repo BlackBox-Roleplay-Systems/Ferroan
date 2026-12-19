@@ -400,10 +400,16 @@ pub async fn send(
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            // 666–675: the pin scrubs the URL out of the logged text; the
-            // error map it answers carries no lowercase `success` member,
-            // so the caller's lenient read answers false and the failure
-            // path answers the error map's `Message`.
+            // 666–675: the pin scrubs no URL — its `[WEB UTIL]` line fires
+            // only from the generic catch (670–673), on the send's timeout
+            // `TaskCanceledException`, the one failure this branch mirrors
+            // there, URL-free like .NET's messages; .NET's exception text
+            // does not embed the request's and reqwest's `Display` does,
+            // which `without_url()` keeps this text free of. The pin's
+            // failure log is the `[LOGHTTP]` line at 694, which carries the
+            // URL. The error map the pin answers carries no lowercase
+            // `success` member, so the caller's lenient read answers false
+            // and the failure path answers the error map's `Message`.
             tracing::debug!(
                 "[WEB UTIL]: Exception making request: {}",
                 error.without_url()
@@ -412,7 +418,11 @@ pub async fn send(
         }
     };
     if !response.status().is_success() {
-        // 652's EnsureSuccessStatusCode throwing into 666–670.
+        // 652's EnsureSuccessStatusCode throwing into 666–670. The pin logs
+        // no Exception line on that path — its failure log is the
+        // `[LOGHTTP]` line at 694, which carries the URL — so this line,
+        // the URL beside the status, is the port's own diagnostic after
+        // that line.
         tracing::debug!(
             "[WEB UTIL]: Exception making request: launch send to {url} answered status {}",
             response.status().as_u16()
