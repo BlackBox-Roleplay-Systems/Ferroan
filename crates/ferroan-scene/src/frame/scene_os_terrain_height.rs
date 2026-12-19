@@ -77,7 +77,7 @@
 //! The pin's bodies are the Phlox faces in `LSLSystemAPI.cs` — the recording
 //! this row's oracle makes is the Phlox harness's — with the YEngine faces in
 //! `OSSL_Api.cs` cited beside them wherever the two differ; every divergence
-//! is recorded in [docs/found/Q519.md](../../../docs/found/Q519.md). The
+//! is recorded in [docs/found/Q519.md](../../../../docs/found/Q519.md). The
 //! gate is the pin's `OsslGate` through [`Scene::scene_gate`], the bounds the
 //! pin's `TerrainInBounds`, the permission the pin's `CanTerraformLand`
 //! through [`crate::parcels::edit::can_terraform_land`] in the shape the
@@ -108,10 +108,10 @@
 //! faked: `RegionSettings.Save()` has no frame-side seam (the stored row is
 //! written by the region's write worker on the viewer path), and
 //! `TriggerRegionInfoChange()` is omitted on the viewer terrain path too
-//! ([docs/found/Q621.md](../../../docs/found/Q621.md)).
+//! ([docs/found/Q621.md](../../../../docs/found/Q621.md)).
 //! `sendRegionHandshakeToAll()` (205-208) runs through
 //! [`Scene::send_region_handshake_to_all`], which the frame owns. Both
-//! omissions are recorded in [docs/found/Q519.md](../../../docs/found/Q519.md).
+//! omissions are recorded in [docs/found/Q519.md](../../../../docs/found/Q519.md).
 
 use std::time::{Duration, Instant};
 
@@ -144,7 +144,7 @@ const FLUSH_WINDOW: Duration = Duration::from_secs(60);
 /// flushers is bounded only by the region's script count, so the collection
 /// the frame keeps for the pin's per-script field carries its own bound and
 /// reports through `region.terrain-flush-stamps`
-/// ([docs/limits/region.terrain-flush-stamps.md](../../../docs/limits/region.terrain-flush-stamps.md)).
+/// ([docs/limits/region.terrain-flush-stamps.md](../../../../docs/limits/region.terrain-flush-stamps.md)).
 /// An entry older than the window can never suppress, so every stamp prunes
 /// the expired first and evicts the oldest only when the window still holds
 /// the cap; an evicted session's next flush runs unthrottled, which the cap
