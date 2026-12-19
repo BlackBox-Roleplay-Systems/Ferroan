@@ -337,6 +337,7 @@ impl TerrainFrame {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
