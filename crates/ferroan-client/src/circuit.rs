@@ -1730,6 +1730,14 @@ impl State {
                 // category (13078), 419 marked `Unencoded` (8978), the packet
                 // class reliable and not zero-coded.
                 AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
+                // `SendTakeControls` (Q475) writes the `ScriptControlChange`
+                // with `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 2948-2964), and the template marks 189
+                // `Unencoded` (`message_template.msg` 4266): reliable and
+                // plain, the two rules `encode_payload` gives from the message
+                // trait. The packet carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
