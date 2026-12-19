@@ -71,10 +71,19 @@
 //! recording's `mix` block always has something else returnable, so 14861 never
 //! fires there), and the region's hourly return charge. `ReturnThrottle` is not
 //! reachable from the recording — the harness's `ObjectCapacity` is 15000
-//! (`RegionInfo.cs` 83) and no section comes near it — so `charge` and `expire`
-//! are driven on synthetic `Instant`s: a charge that fits, one that does not, an
-//! entry that expires at exactly one hour (14691's `>=`), and the total coming
-//! back down after expiry.
+//! (`RegionInfo.cs` 83) and no section comes near it — so the charge is witnessed
+//! at the two levels each can reach and neither can stand in for the other.
+//! `charge` and `expire` on synthetic `Instant`s carry the window's own
+//! arithmetic: a charge that fits, one that does not, an entry that expires at
+//! exactly one hour (14691's `>=`), and the total coming back down after expiry.
+//! Three beside-tests through the frame carry the three answers a refusal gives
+//! the call, which the struct cannot show: `ERR_THROTTLED` when the first charge
+//! is refused and nothing moves, the truncated count when a later one is and the
+//! groups before it stay charged and returned, and `ERR_GENERIC` when the derez
+//! queue refuses the job after the charge was spent. The capacity is the
+//! region's own field, installed through `set_parcel_region` — the door the
+//! region itself uses after its settings load — and the calls go on the frame's
+//! scene-call channel, so each is the production path and not a copy of it.
 
 use super::*;
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
@@ -502,6 +511,40 @@ const RETURN_ATTACHMENT_RIG: ReturnRig = ReturnRig {
             key: KEY_WORN_BOX,
             at: RETURN_AT_EXEMPT_2,
             attachment: true,
+        },
+    ],
+    linkset: false,
+    record_host: false,
+};
+
+/// The beside-test rig for the region's hourly return charge: two plain TARGET
+/// boxes, one on each of the two parcels the script's owner owns, west first and
+/// middle second. The order is the point — a call naming both in that order
+/// charges the west box and then the middle one, because the pin's walk
+/// (14838-14857) and the charge that follows it (14694-14702) run over the same
+/// list in the same order, so a capacity that admits the first and refuses the
+/// second stops the walk exactly where the pin's `break` does. No script runs in
+/// it, so it carries no `.lsl`.
+const RETURN_THROTTLE_RIG: ReturnRig = ReturnRig {
+    source: None,
+    granter: Some(KEY_SCRIPT_OWNER),
+    estate_owner: None,
+    managers: &[],
+    west_group: None,
+    boxes: &[
+        ReturnBox {
+            name: "west-box",
+            owner: KEY_TARGET,
+            key: KEY_W_BOX,
+            at: RETURN_AT_WEST,
+            attachment: false,
+        },
+        ReturnBox {
+            name: "middle-box",
+            owner: KEY_TARGET,
+            key: KEY_M_BOX,
+            at: RETURN_AT_MIDDLE,
+            attachment: false,
         },
     ],
     linkset: false,
@@ -1073,6 +1116,57 @@ fn return_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame is running");
     rx.recv_timeout(RETURN_WAIT)
         .expect("the frame did not answer")
+}
+
+/// A `llReturnObjectsByID` call from the part the rig's script runs in, naming
+/// these keys in this order.
+fn return_by_id_call(keys: &[u128]) -> SceneCall {
+    SceneCall {
+        func: SCENE_RETURN_OBJECTS_BY_ID,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(Uuid::from_u128(KEY_HOST_PART)),
+        item: Some(Uuid::from_u128(RETURN_ITEM)),
+        args: SceneArgs {
+            lists: vec![
+                keys.iter()
+                    .map(|key| ListValue::Key(key_text(*key)))
+                    .collect(),
+            ],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// A `llReturnObjectsByOwner` call from the part the rig's script runs in.
+fn return_by_owner_call(owner: u128, scope: i32) -> SceneCall {
+    SceneCall {
+        func: SCENE_RETURN_OBJECTS_BY_OWNER,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(Uuid::from_u128(KEY_HOST_PART)),
+        item: Some(Uuid::from_u128(RETURN_ITEM)),
+        args: SceneArgs {
+            texts: vec![key_text(owner)],
+            ints: vec![scope],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// Install the region's object capacity through the region's own door —
+/// [`TerrainFrame::set_parcel_region`], which `ferroan-region`'s
+/// `install_region_values` calls after settings and the estate load — the value
+/// `return_groups_to_owners` reads as `RegionInfo.ObjectCapacity` (14693) and
+/// compares the window against (14696). The frame's own default is the pin's
+/// fresh-region 15000, which no beside-test rig comes near.
+fn install_return_capacity(frame: &TerrainFrame, capacity: i32) {
+    frame
+        .set_parcel_region(crate::parcels::ParcelRegion {
+            object_capacity: capacity,
+            ..Default::default()
+        })
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the capacity was not installed");
 }
 
 /// The says split the way the set's `WriteReturnSaid` splits them: the script's
@@ -1713,6 +1807,166 @@ fn the_hourly_charge_fits_then_refuses_then_expires() {
         "a charge one second inside the window expired early"
     );
 }
+
+/// The three exits `return_groups_to_owners` takes when the charge or the door
+/// refuses, reached **through the frame** and not on the bare `ReturnThrottle`
+/// above: the region's capacity installed through the region's own door, the
+/// call made on the frame's scene-call channel, and the answer read back off the
+/// scene. The struct test carries the window's arithmetic — expiry at exactly
+/// one hour, the `>=` at 14691 — which no frame test can reach without waiting
+/// an hour; these three carry what the struct cannot show, which is the answer
+/// the call gives and what happens to the objects.
+///
+/// None of the three is reachable from the recording, and that is why they are
+/// beside-tests and not a twelfth block: the harness's
+/// `RegionInfo.ObjectCapacity` is 15000 (`RegionInfo.cs` 83) while the largest
+/// list any block returns is four prims, so the pin's own window never closes
+/// there, and the pin's delete queue never refuses inside a harness either.
+///
+/// - the first charge refused answers `ERR_THROTTLED` (-5) and moves nothing,
+///   the pin's `break` leaving `ids` empty so 14708 answers the code;
+/// - a charge refused after an earlier one was admitted answers the truncated
+///   count and leaves the stopped group in the scene: 14696-14698 charge and
+///   14701 count what was charged and not what was selected; and
+/// - the derez queue refusing the job answers `ERR_GENERIC` (-1) with the
+///   charge already spent, the counterpart of the pin's no-inventory-module
+///   refusal at 14679-14683.
+#[test]
+fn the_first_charge_refused_answers_the_throttled_code() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let frame = return_frame(rig);
+    // No room at all: the window cannot hold one part of one group, so the
+    // first charge is refused and the walk stops before it starts.
+    install_return_capacity(&frame, 0);
+    let seeded = return_seeded(rig, &frame);
+    let answer = return_scene_call(&frame, return_by_id_call(&[KEY_W_BOX, KEY_M_BOX]));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(-5)),
+        "the region's hourly window had no room for the call's first group and the \
+         call did not answer ERR_THROTTLED (SlConst.cs 92, reached at 14708)"
+    );
+    // The other entry reaches the same charge: `llReturnObjectsByOwner` over the
+    // script's owner's two parcels selects the same two groups (14771-14776) and
+    // `ReturnGroupsToOwners` is the one function both bodies hand them to, so a
+    // window with no room refuses it identically.
+    let by_owner = return_scene_call(
+        &frame,
+        return_by_owner_call(KEY_TARGET, RETURN_SCOPE_PARCEL_OWNER),
+    );
+    assert_eq!(
+        by_owner,
+        SceneAnswer::Value(SceneValue::Int(-5)),
+        "the by-owner call reached the same window and did not answer \
+         ERR_THROTTLED"
+    );
+    for box_ in &seeded {
+        assert!(
+            frame.objects.local_id_of_uuid(box_.uuid).is_some(),
+            "the throttled call returned {}",
+            box_.name
+        );
+    }
+}
+
+/// The partial charge: the pin admits the groups it can, charges them, and stops
+/// at the first that does not fit (`break`, 14699), so the groups before it are
+/// charged and returned and the one it stopped at is neither. A walk that
+/// refused the whole call would answer -5 here and a walk that charged everything
+/// regardless would answer 2, so the count is the witness for the `break` and the
+/// two state reads are the witness for what the break left behind.
+#[test]
+fn a_charge_refused_after_an_earlier_one_answers_the_truncated_count() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let frame = return_frame(rig);
+    // One prim of window: the west box's single part brings the total to the
+    // capacity exactly, which 14696's `>` admits, and the middle box's part is
+    // one prim past it.
+    install_return_capacity(&frame, 1);
+    let seeded = return_seeded(rig, &frame);
+    let answer = return_scene_call(&frame, return_by_id_call(&[KEY_W_BOX, KEY_M_BOX]));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the charge stopped at the middle box and the call did not answer the one \
+         group charged before it (14696-14698, counted at 14709)"
+    );
+    let west = seeded
+        .iter()
+        .find(|box_| box_.name == "west-box")
+        .expect("the rig seeded west-box");
+    let middle = seeded
+        .iter()
+        .find(|box_| box_.name == "middle-box")
+        .expect("the rig seeded middle-box");
+    assert!(
+        frame.objects.local_id_of_uuid(west.uuid).is_none(),
+        "the charged west box was not returned"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(middle.uuid).is_some(),
+        "the box the refused charge stopped at left the scene, which the pin's \
+         break does not reach"
+    );
+}
+
+/// The derez queue refusing the job after the charge was spent: the charge is
+/// made first (14694-14702) and the `DeRezObjects` after it, so a refusal at the
+/// second leaves the window charged and the object in the scene, and the pin's
+/// no-inventory-module answer (14679-14683) is `ERR_GENERIC`.
+///
+/// The refusal is driven the way the region reaches it with no copy worker: the
+/// inbox is handed out once and dropped, so `enqueue_derez_copies`'s send finds
+/// the channel closed and answers false, which `return_objects` names
+/// `ReturnOutcome::QueueRefused`. The other refusal cause — the reservation full
+/// at `TAKE_JOBS` — is the same arm and is proven at the unit level by
+/// `frame.rs`'s `return_objects_answers_the_guard_and_the_queue_apart`, which
+/// fills all sixteen slots; reaching it here would need sixteen groups and
+/// sixteen calls to fill a queue this row's rig cannot.
+///
+/// The first half of the test is the contrast that makes the second mean what it
+/// says: the same rig and the same call on a frame whose copy worker is present
+/// rides, so the -1 is the queue's answer and not another exit on the path.
+#[test]
+fn the_derez_queue_refusing_answers_the_generic_code() {
+    let rig = &RETURN_THROTTLE_RIG;
+    let riding = return_frame(rig);
+    assert_eq!(
+        return_scene_call(&riding, return_by_id_call(&[KEY_W_BOX])),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the call did not ride the derez queue on a frame whose copy worker is \
+         present, so the refusal below would prove nothing"
+    );
+    let frame = return_frame(rig);
+    let seeded = return_seeded(rig, &frame);
+    let worker = frame.take_inbox();
+    assert!(
+        worker.is_some(),
+        "a fresh frame's copy worker was not there to take away"
+    );
+    drop(worker);
+    let answer = return_scene_call(&frame, return_by_id_call(&[KEY_W_BOX]));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the derez queue refused the job and the call did not answer ERR_GENERIC \
+         (SlConst.cs 88), the counterpart of 14679-14683"
+    );
+    let west = seeded
+        .iter()
+        .find(|box_| box_.name == "west-box")
+        .expect("the rig seeded west-box");
+    assert!(
+        frame.objects.local_id_of_uuid(west.uuid).is_some(),
+        "the refused return took the west box out of the scene; a refused job \
+         copies nothing and deletes nothing"
+    );
+}
+
+/// `SlConst.OBJECT_RETURN_PARCEL_OWNER` (`SlConst.cs` 169 at Pin10), the scope
+/// the by-owner charge test above names: every parcel the script's owner owns,
+/// which for this rig is the two the two boxes stand on (14771-14776).
+const RETURN_SCOPE_PARCEL_OWNER: i32 = 2;
 
 /// `ReturnThrottleWindow` (14668), as the test above drives it.
 const RETURN_THROTTLE_WINDOW_TEST: Duration = Duration::from_secs(3_600);
