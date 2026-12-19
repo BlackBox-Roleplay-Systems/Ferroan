@@ -3771,6 +3771,13 @@ fn compute_banner_split(
 /// The 1-based first and last lines of the file's one `impl Scene` block: the
 /// block's own line, and the first closing brace at the file's indent after it.
 fn impl_scene_span(orig: &[&str]) -> Result<(usize, usize), String> {
+    impl_block_span(orig, FRAME)
+}
+
+/// The same span for any one file, `what` naming it in the messages: the guard
+/// reads a child module's own block with it, and a message that named `frame.rs`
+/// for a child would send the round to the wrong file.
+fn impl_block_span(orig: &[&str], what: &str) -> Result<(usize, usize), String> {
     let hits: Vec<usize> = orig
         .iter()
         .enumerate()
@@ -3779,10 +3786,10 @@ fn impl_scene_span(orig: &[&str]) -> Result<(usize, usize), String> {
         .collect();
     match hits.len() {
         1 => {}
-        0 => return Err(format!("{FRAME} holds no `impl Scene {{` block")),
+        0 => return Err(format!("{what} holds no `impl Scene {{` block")),
         n => {
             return Err(format!(
-                "{FRAME} holds {n} `impl Scene {{` blocks; the split needs exactly one"
+                "{what} holds {n} `impl Scene {{` blocks; the split needs exactly one"
             ));
         }
     }
@@ -5597,6 +5604,17 @@ impl Scene {
         );
     }
 
+    /// Every member one file's `impl Scene` declares, in file order: the line
+    /// and the name. The guard reads a row's members out of the child the move
+    /// wrote and out of the frame that is left, so a member is matched by the
+    /// declaration the file holds and not by a substring of the file.
+    fn scene_members(path: &str, text: &str) -> Result<Vec<(usize, String)>, String> {
+        let orig: Vec<&str> = text.split('\n').collect();
+        let code = neutralised_lines(text)?;
+        let (open, close) = impl_block_span(&orig, path)?;
+        members_after(&orig, &code, open, close)
+    }
+
     #[test]
     fn the_shipped_banner_rows_match_the_shipped_frame_in_both_states() {
         // The committed guard on the rows against the tree, and it holds in both
@@ -5605,10 +5623,19 @@ impl Scene {
         // row that stopped short of its run, named a member the block does not
         // hold, or matched no banner reddens the suite instead of shipping a
         // partial move; and for every area that has, the child module must exist
-        // and hold the banner and its members while `frame.rs` holds neither. It
+        // and declare exactly the members its row names, in the row's order,
+        // while `frame.rs` declares the banner and none of those members. It
         // asserts no historical count, so it holds before the move lands and
         // after, and a merge resolution that moved a member into or out of a run
         // reddens it instead of moving the run under the wrong banner.
+        //
+        // The shipped state reads the two files' member declarations rather than
+        // searching them for the row's names: a substring search passes a row
+        // truncated to drop a member the child still holds, and passes a member
+        // a merge resolution left standing in `frame.rs` beside its child, which
+        // are the two ways a partial move reaches the tree without reddening
+        // anything. Both were measured against this tree before the reading was
+        // tightened, and both passed it.
         let root = repo_root();
         let text = std::fs::read_to_string(root.join(FRAME)).expect("the shipped frame");
         let orig: Vec<&str> = text.split('\n').collect();
@@ -5622,6 +5649,12 @@ impl Scene {
             !banners.is_empty(),
             "the shipped `impl Scene` at {open}-{close} holds no banner"
         );
+        // Read once: every area is checked against the same two declarations.
+        let frame_members: Vec<String> = scene_members(FRAME, &text)
+            .expect("the shipped `impl Scene` reads as members")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
         let mut unsplit: Vec<&'static str> = Vec::new();
         for area in &BANNER_AREAS {
             assert!(
@@ -5658,13 +5691,32 @@ impl Scene {
                     "{} declares the module itself",
                     area.file
                 );
-                for name in area.members {
-                    assert!(
-                        child.contains(name),
-                        "{} does not hold its member `{name}`",
-                        area.file
-                    );
-                }
+                let declared: Vec<String> = scene_members(area.file, &child)
+                    .unwrap_or_else(|error| panic!("cannot read {}: {error}", area.file))
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect();
+                let expected: Vec<String> = area
+                    .members
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect();
+                assert_eq!(
+                    declared, expected,
+                    "{} declares a different member set, or a different order, than its row names",
+                    area.file
+                );
+                let still: Vec<&str> = frame_members
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| area.members.contains(name))
+                    .collect();
+                assert!(
+                    still.is_empty(),
+                    "the shipped file still declares {:?} alongside {}",
+                    still,
+                    area.file
+                );
             } else {
                 unsplit.push(area.name);
             }
