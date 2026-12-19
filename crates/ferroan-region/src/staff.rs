@@ -84,7 +84,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
-use ferroan_scene::{EstateDeltaSend, EstateManagersReply, MAX_ESTATE_MANAGERS};
+use ferroan_scene::{EstateBansDelta, EstateDeltaSend, EstateManagersReply, MAX_ESTATE_MANAGERS};
 use tokio::time::{Duration, Instant};
 
 /// `PermissionsModule.IsGridAdministrator` compares with this level.
@@ -103,9 +103,17 @@ const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have perm
 const MANAGERS_FULL_ALERT: &str = "Estate Managers list is full";
 
 /// The manager bits of the estate access type: add (1212) and remove
-/// (1242). The allow, group and ban bits belong to their own rows.
+/// (1242). The allow and group bits belong to their own rows.
 const MANAGER_ADD: i32 = 256;
 const MANAGER_REMOVE: i32 = 512;
+
+/// The ban bits of the estate access type (Q618): add (1067) and remove
+/// (1159), and the no-reply bit the flush honours on this path (919,
+/// `needReply`). The allow bits (4 and 8) belong to Q619 and the group bits
+/// (16 and 32) to Q620; a request carrying only those still drops here.
+const BAN_ADD: i32 = 64;
+const BAN_REMOVE: i32 = 128;
+const NO_REPLY: i32 = 1024;
 
 /// The estate identities every gate and the admission bypass read: the
 /// estate owner (`EstateSettings.m_EstateOwner`, `EstateSettings.cs` 228)
@@ -340,13 +348,14 @@ impl StaffGate {
         }
     }
 
-    /// One `estateaccessdelta` manager delta (Q617), in the pin's order:
-    /// the outer gate, the owner drop, the owner-only gate, the add and the
-    /// remove. The answer is what the frame side sends — the alert and the
-    /// `setaccess` reply — and the committed list, which the caller carries
-    /// to the frame's mirror and which every later read of this gate sees:
-    /// the identities are shared across the clones (Q617's reason for the
-    /// `Arc<Mutex>`).
+    /// One `estateaccessdelta` delta (Q617's manager bits, Q618's ban bits),
+    /// in the pin's order: the outer gate, the owner drop, the ban branch's
+    /// routing, the owner-only gate, the manager add and the manager remove.
+    /// The answer is what the frame side sends — the ban instruction, the
+    /// alert and the `setaccess` reply — and the committed list, which the
+    /// caller carries to the frame's mirror and which every later read of
+    /// this gate sees: the identities are shared across the clones (Q617's
+    /// reason for the `Arc<Mutex>`).
     ///
     /// The pin's loop recheck (927–933) asks the same question of the same
     /// module handlers as the outer gate (`LLClientView.cs` 11149): in
@@ -361,9 +370,9 @@ impl StaffGate {
     /// silent drop stands in for both doors, and its alert text is the
     /// owner-only gate's (1208, the same string the recheck sends at 931).
     ///
-    /// A request without the manager bits belongs to the allow, group and
-    /// ban rows; the pin processes those bits and sends no manager reply,
-    /// and Ferroan does nothing — the recorded divergence of
+    /// A request without the manager or ban bits belongs to the allow and
+    /// group rows; the pin processes those bits and sends no reply this gate
+    /// carries, and Ferroan does nothing — the recorded divergence of
     /// docs/found/Q617.md until those rows land.
     pub fn estate_access_delta(
         &self,
@@ -417,7 +426,7 @@ impl StaffGate {
             return post(EstateDeltaSend::default());
         }
         let bits = i32::from(access_type);
-        if bits & (MANAGER_ADD | MANAGER_REMOVE) == 0 {
+        if bits & (MANAGER_ADD | MANAGER_REMOVE | BAN_ADD | BAN_REMOVE) == 0 {
             return post(EstateDeltaSend::default());
         }
         let mut identities = self.lock_identities();
@@ -427,12 +436,44 @@ impl StaffGate {
         if user == identities.owner {
             return post(EstateDeltaSend::default());
         }
+        // The ban branch (1067–1199, Q618) routes before the owner-only
+        // gate: the pin's worker runs it first, and the comment at
+        // 1202–1205 says a request without the manager bits gets no
+        // owner-only refusal, "so an estate manager who changes access,
+        // groups or bans is not told it failed". The gate answers the one
+        // read only the permissions side holds — `IsAdministrator(target)`
+        // at 1068 — and the frame runs the rest against the live estate
+        // model: the cap, the duplicate, `AddBan`'s own fold, the allow
+        // entry, the lists and the send-home leg. A refusal the frame finds
+        // (the administrator alert the gate's answer raises, the full list,
+        // the duplicate) suppresses the add's reply the way the pin's
+        // branch structure does (1155–1156), and the remove branch queues
+        // its own whenever it runs (1198–1199).
+        let mut bans = None;
+        if bits & (BAN_ADD | BAN_REMOVE) != 0 {
+            bans = Some(EstateBansDelta {
+                invoice,
+                target: user,
+                add: bits & BAN_ADD != 0,
+                remove: bits & BAN_REMOVE != 0,
+                // The pin asks only on the add path (1068); the remove
+                // branch has no administrator read, so a remove-only delta
+                // never consults the level cache for this.
+                target_is_admin: bits & BAN_ADD != 0
+                    && self.ban_target_is_administrator(user, &identities),
+                need_reply: bits & NO_REPLY == 0,
+            });
+        }
         // The owner-only gate (1206–1210): an administrator or the estate
         // owner; an estate manager who is not the owner is told it failed.
-        if !self.owner_gate(agent, &identities) {
+        // Only the manager bits reach it — the ban branch above already ran,
+        // and the pin's `continue` there leaves the ban reply queued for the
+        // flush (877–884), which this struct still carries.
+        if bits & (MANAGER_ADD | MANAGER_REMOVE) != 0 && !self.owner_gate(agent, &identities) {
             return post(EstateDeltaSend {
                 alert: Some(PERMISSIONS_ALERT.to_owned()),
                 managers: None,
+                bans,
             });
         }
         let mut alert = None;
@@ -463,9 +504,37 @@ impl StaffGate {
         let send = EstateDeltaSend {
             alert,
             managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
+            bans,
         };
         // Inside the acquisition, with the guard still held.
         post(send)
+    }
+
+    /// The ban branch's target read: `Scene.Permissions.IsAdministrator(user)`
+    /// (`EstateManagementModule.cs` 1068) as each permissions world answers
+    /// it (Q618).
+    ///
+    /// With no module registered the event has no handler and the
+    /// handler-less default answers **true for everyone, nil included**
+    /// (`Scene.Permissions.cs` 911–924: the invocation list is empty, the
+    /// loop never runs, `return true` follows) — so in that world every
+    /// ban add is refused with `Cannot ban a Administrator` (1071). In the
+    /// bypass world the module's handler runs: the nil check comes first
+    /// (`PermissionsModule.cs` 617–619, so a nil target is refused the add
+    /// nowhere — it proceeds), and every other target reaches
+    /// `IsGridAdministrator`, which returns the bypass value before any
+    /// other rule (640–643) — true, as the field initializer (82) and the
+    /// console-only setter (483) leave it. In enforcement the handler's own
+    /// fold runs: [`Self::is_administrator_snapshot`], the nil rule, the two
+    /// region-god keys and the grid-god level, which is the same chain the
+    /// worker's recheck (927–933) and the owner-only gate take through
+    /// [`Self::can_issue_estate_command`].
+    fn ban_target_is_administrator(&self, target: Uuid, identities: &EstateIdentities) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass => !target.is_nil(),
+            StaffPermissions::Enforce => self.is_administrator_snapshot(target, identities),
+        }
     }
 
     /// `PermissionsModule.CanIssueEstateCommand` with `ownerCommand` true
@@ -1171,17 +1240,20 @@ mod tests {
         );
     }
 
-    /// The bits this row does not carry: the pin processes the allow, group
-    /// and ban bits (and the 1024 no-reply bit) on paths Ferroan has not
-    /// ported, and does nothing on a request without a manager bit — the
-    /// recorded divergence of docs/found/Q617.md. No owner-only refusal is
-    /// owed for those bits either: the pin guards that gate with
-    /// `(estateAccessType & (256 | 512)) != 0` at 1206, so a request carrying
-    /// neither manager bit never reaches it, which is the pin's own words at
-    /// 1203–1204 ("A request without them was handled above and gets no
-    /// owner-only refusal"). The silent drop is therefore the answer for
-    /// every actor, and a fixture row asserting an alert here would assert a
-    /// refusal the pin does not send.
+    /// The bits this row does not carry: the pin processes the allow and
+    /// group bits (and the 1024 no-reply bit) on paths Ferroan has not
+    /// ported, and does nothing on a request without a manager or ban bit —
+    /// the recorded divergence of docs/found/Q617.md. The ban bits (64 and
+    /// 128) left this list when Q618 routed them: a ban delta carries its
+    /// payload, which the fixture's recorded ban rows replay against the
+    /// pin's own runs. No owner-only refusal is owed for the remaining bits
+    /// either: the pin guards that gate with `(estateAccessType & (256 |
+    /// 512)) != 0` at 1206, so a request carrying neither manager bit never
+    /// reaches it, which is the pin's own words at 1203–1204 ("A request
+    /// without them was handled above and gets no owner-only refusal"). The
+    /// silent drop is therefore the answer for every actor, and a fixture
+    /// row asserting an alert here would assert a refusal the pin does not
+    /// send.
     #[test]
     fn estate_access_delta_other_bits_do_nothing() {
         let owner = Uuid::from_u128(1);
@@ -1191,11 +1263,67 @@ mod tests {
         // (`estateAccessType & (256 | 512)`) run the same arms as 768 for
         // -1, and its `doOtherEstates` test runs the fan-out this row does
         // not port, so the value has no behaviour of its own to pin.
-        for bits in [0i16, 1, 2, 3, 4, 8, 16, 32, 64, 128, 1024, 1027] {
+        for bits in [0i16, 1, 2, 3, 4, 8, 16, 32, 1024, 1027] {
             let send = gate.estate_access_delta(owner, invoice, bits, Uuid::from_u128(10));
             assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
         }
         assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+    }
+
+    /// Q618's routing, beside the drop list above: the ban bits carry their
+    /// payload and the manager bits never do, the add/remove/needReply flags
+    /// come from the bits alone, and the target read asks only on the add —
+    /// the pin's remove branch (1159-1200) has no administrator read, so a
+    /// remove-only delta never consults the permissions side. What the
+    /// payload's target answer is in each world the recorded fixture rows
+    /// compare; here the shape and the silence are the claim.
+    #[test]
+    fn estate_access_delta_ban_bits_route_the_payload() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let target = Uuid::from_u128(10);
+        let gate = sample(false, false, false, false);
+
+        let send = gate.estate_access_delta(owner, invoice, 64, target);
+        assert!(
+            send.alert.is_none() && send.managers.is_none(),
+            "the ban add"
+        );
+        let bans = send.bans.expect("the add bit routes");
+        assert_eq!((bans.invoice, bans.target), (invoice, target));
+        assert!(
+            bans.add && !bans.remove && bans.need_reply,
+            "the add's flags"
+        );
+
+        let send = gate.estate_access_delta(owner, invoice, 128 | 1024, target);
+        let bans = send.bans.expect("the remove bit routes");
+        assert!(
+            !bans.add && bans.remove && !bans.need_reply,
+            "the reply bit"
+        );
+
+        let send = gate.estate_access_delta(owner, invoice, 192, target);
+        let bans = send.bans.expect("both bits route one delta");
+        assert!(bans.add && bans.remove, "the pin's order in one payload");
+
+        let send = gate.estate_access_delta(owner, invoice, 256, target);
+        assert!(send.bans.is_none(), "the manager bits carry no ban payload");
+
+        // The target read: the handler-less no-module world answers true for
+        // everyone (Scene.Permissions.cs 911-924), on the add only.
+        let mut gate = sample(false, false, false, false);
+        gate.permissions = StaffPermissions::NoModule;
+        let send = gate.estate_access_delta(owner, invoice, 64, target);
+        assert!(
+            send.bans.expect("the add bit routes").target_is_admin,
+            "the no-module world refuses every target"
+        );
+        let send = gate.estate_access_delta(owner, invoice, 128, target);
+        assert!(
+            !send.bans.expect("the remove bit routes").target_is_admin,
+            "the remove branch asks nothing"
+        );
     }
 
     /// The two handler-less modes: with no permissions module registered, or
@@ -1631,19 +1759,27 @@ mod tests {
         }
     }
 
-    /// The pin's own delta and gate rows replay through the staff gate.
+    /// The pin's own delta, gate and ban rows replay through the staff gate.
     /// [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)
     /// records the manager delta rows — three permission worlds against
     /// fifteen actor and bit sets, each run through the pinned
-    /// `EstateManagementModule`'s handler, worker and idle flush — and the
-    /// gate rows from the pinned `Scene.Permissions` calls at the delta's
-    /// two doors (Q617). Every row compares here, so a gate that skips a
-    /// door, a list that moves differently, an alert the pin does not send
-    /// or a store the flush would not write fails the recording. One row
-    /// does not compare — `delta bypass nil-adds`, where the pin's worker
+    /// `EstateManagementModule`'s handler, worker and idle flush — the gate
+    /// rows from the pinned `Scene.Permissions` calls at the delta's two
+    /// doors (Q617), and the ban rows: nineteen cases in the three worlds,
+    /// the god world's two administrator-target rows and the presence rows'
+    /// four, each run through the pinned module's ban add (1067-1157) and
+    /// remove (1159-1200) branches (Q618). Every row compares here, so a
+    /// gate that skips a door, a list that moves differently, an alert the
+    /// pin does not send, a routed delta that carries the wrong bits, a
+    /// store the flush would not write fails the recording. One row does
+    /// not compare — `delta bypass nil-adds`, where the pin's worker
     /// recheck refuses nil and Ferroan's bypass commits; the test asserts
     /// the divergence [docs/found/Q617.md](../../../docs/found/Q617.md)
-    /// records instead of the match.
+    /// records instead of the match. The ban rows' commits, lists and
+    /// send-home legs replay on the frame side
+    /// (`crates/ferroan-scene/src/frame/tests/estate_bans.rs`); the gate
+    /// compares the routing, the permissions read and the owner-only
+    /// interaction here.
     #[test]
     fn the_recorded_delta_rows_replay_through_the_staff_gate() {
         assert_eq!(
@@ -1673,6 +1809,17 @@ mod tests {
                 levels: Arc::new(Mutex::new(LevelCache::default())),
             }
         }
+        /// The fixture's fourth world (Q618): enforcement with
+        /// `region_manager_is_god` turned on (`PermissionsModule.cs`
+        /// 164-165), the one key that makes the estate manager an
+        /// administrator — the ban add's target read answers it through
+        /// [`StaffGate::is_administrator_snapshot`]'s manager arm.
+        fn fixture_god_gate(owner: Uuid, managers: Vec<Uuid>) -> StaffGate {
+            StaffGate {
+                region_manager_is_god: true,
+                ..fixture_gate(StaffPermissions::Enforce, owner, managers)
+            }
+        }
         let owner = id("00000000-0000-0000-0000-00000000002a");
         let manager = id("00000000-0000-0000-0000-00000000002b");
         let stranger = id("00000000-0000-0000-0000-00000000002c");
@@ -1691,6 +1838,13 @@ mod tests {
             "manager" => manager,
             "zero" => Uuid::nil(),
             "owner" => owner,
+            "stranger" => stranger,
+            // The presence rows' targets (Q618), the ids the fixture's role
+            // table names.
+            "target-a" => id("00000000-0000-0000-0000-000000000030"),
+            "target-b" => id("00000000-0000-0000-0000-000000000031"),
+            "target-c" => id("00000000-0000-0000-0000-000000000032"),
+            "target-d" => id("00000000-0000-0000-0000-000000000033"),
             other => panic!("the row names no target {other}"),
         };
         let mode = |world: &str| match world {
@@ -1732,6 +1886,7 @@ mod tests {
 
         let mut delta_rows = 0;
         let mut gate_rows = 0;
+        let mut ban_rows = 0;
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix("gate ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
@@ -1850,10 +2005,101 @@ mod tests {
                     "{line}"
                 );
             }
+            if let Some(rest) = line.strip_prefix("bans ") {
+                ban_rows += 1;
+                let (head, result) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no result"));
+                let fields: Vec<&str> = head.split(' ').collect();
+                assert_eq!(fields.len(), 9, "{line}");
+                let named = |prefix: &str| -> &str {
+                    fields
+                        .iter()
+                        .copied()
+                        .find_map(|field| field.strip_prefix(prefix))
+                        .unwrap_or_else(|| panic!("{line} names no {prefix}"))
+                };
+                let bits: i32 = named("bits=").parse().unwrap();
+                let actor = actor(named("actor="));
+                let user = target(named("user="));
+                // The gate answers from the identities and the permissions
+                // world alone: the seed fields rebuild the estate for the
+                // frame-side replay (`frame/tests/estate_bans.rs`), and the
+                // presence rows run in an enforcing world's scene.
+                let gate = match fields[0] {
+                    "enforce" | "presence" => {
+                        fixture_gate(StaffPermissions::Enforce, owner, vec![manager])
+                    }
+                    "enforce-god" => fixture_god_gate(owner, vec![manager]),
+                    "bypass" => fixture_gate(StaffPermissions::Bypass, owner, vec![manager]),
+                    "nomodule" => fixture_gate(StaffPermissions::NoModule, owner, vec![manager]),
+                    other => panic!("{line}: the row names no world {other}"),
+                };
+                let send = gate.estate_access_delta(actor, invoice, bits as i16, user);
+                if result == "gate=false" {
+                    // The outer gate refused: the handler never ran, and
+                    // the ban delta is the pin's silent drop.
+                    assert_eq!(send, EstateDeltaSend::default(), "{line}");
+                    continue;
+                }
+                let alerts = bracketed(result, "alerts");
+                let bans = send
+                    .bans
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{line} routes no ban delta"));
+                assert_eq!(bans.invoice, invoice, "{line}");
+                assert_eq!(bans.target, user, "{line}");
+                assert_eq!(bans.add, bits & BAN_ADD != 0, "{line}");
+                assert_eq!(bans.remove, bits & BAN_REMOVE != 0, "{line}");
+                assert_eq!(bans.need_reply, bits & NO_REPLY == 0, "{line}");
+                // The permissions read (1068): the recorded administrator
+                // alert is the pin's answer for the target, and the gate's
+                // flag carries it. The remove branch asks nothing, and no
+                // row records an administrator alert for a remove.
+                assert_eq!(
+                    bans.target_is_admin,
+                    alerts
+                        .iter()
+                        .any(|text| text == "Cannot ban a Administrator"),
+                    "{line}"
+                );
+                // The owner-only gate (1206-1210) runs after the ban branch
+                // and only on the manager bits: its alert rides beside the
+                // ban payload, which the flush still answers — the pin's
+                // `continue` there leaves the queued ban reply for the
+                // flush (877-884).
+                let refused = alerts.iter().any(|text| text == PERMISSIONS_ALERT);
+                assert_eq!(send.alert.is_some(), refused, "{line}");
+                let lists = bracketed(result, "lists");
+                match &send.managers {
+                    None => assert!(
+                        !lists.iter().any(|entry| entry.contains(" code=8 ")),
+                        "{line}: no code-8 entry without the commit"
+                    ),
+                    Some(reply) => {
+                        let entry = lists
+                            .iter()
+                            .find(|entry| entry.contains(" code=8 "))
+                            .unwrap_or_else(|| panic!("{line} records no code-8 entry"));
+                        let ids_part = entry
+                            .split_once(" ids=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no ids"))
+                            .1
+                            .rsplit_once(" estate=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no estate"))
+                            .0;
+                        assert_eq!(ids(ids_part), reply.managers, "{line}");
+                        assert_eq!(gate.managers(), reply.managers, "{line}");
+                    }
+                }
+            }
         }
         // Three worlds against the eleven owner cases and the four actor
-        // cases, and three worlds against the four actors at the two doors.
+        // cases, three worlds against the four actors at the two doors, and
+        // the ban rows: nineteen cases in three worlds, the god world's two
+        // and the presence rows' four (Q618).
         assert_eq!(delta_rows, 45, "the fixture's delta rows");
         assert_eq!(gate_rows, 24, "the fixture's gate rows");
+        assert_eq!(ban_rows, 63, "the fixture's ban rows");
     }
 }

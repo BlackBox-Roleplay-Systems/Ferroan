@@ -250,6 +250,10 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q618: the estate ban delta's frame half, in its own file per the row's
+// busy-file rule while Q795c splits this file's `impl Scene` banner groups
+// into `frame/scene_<area>.rs`.
+mod scene_estate_bans;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -7381,14 +7385,35 @@ fn answer(
             let _ = reply.send(scene.permission_mode);
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
-            // the list reply the pin's idle flush sends (886–889): the same
-            // order on the viewer's feed. The mirror takes the changed list,
-            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
-            // new manager; the pin's single live `EstateSettings` needs no
-            // mirror because every read goes through the one object.
+            // The pin's worker sends the ban branch's alerts inline (1067
+            // onward, Q618) and the owner-only gate's (1208) before it
+            // reaches the flush, and the flush answers the allow-and-ban
+            // lists (877–884) before the manager list (886–889): the same
+            // order on the viewer's feed. The ban branch runs against the
+            // live estate model in `scene_estate_bans.rs` and answers its
+            // alerts and the two lists; the mirror takes the changed manager
+            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
+            // the new manager; the pin's single live `EstateSettings` needs
+            // no mirror because every read goes through the one object.
+            let ban = send
+                .bans
+                .as_ref()
+                .map(|bans| scene.estate_ban_delta(agent, bans));
+            if let Some(ban) = &ban {
+                for text in &ban.alerts {
+                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
+                }
+            }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(ban) = &ban {
+                for packet in &ban.replies {
+                    scene.send(
+                        &agent,
+                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
+                    );
+                }
             }
             if let Some(list) = send.managers {
                 if let Some(parcels) = &scene.parcels {
@@ -28182,6 +28207,7 @@ mod tests {
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod estate_bans;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
@@ -49492,6 +49518,7 @@ mod tests {
                 invoice,
                 managers: vec![manager, added],
             }),
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)
@@ -49558,6 +49585,7 @@ mod tests {
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             managers: None,
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)

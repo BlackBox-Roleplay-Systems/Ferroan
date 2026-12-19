@@ -71,6 +71,15 @@ use crate::settings::RegionSettings;
 /// `Constants.MaxEstateManagers` at the pin.
 pub const MAX_ESTATE_MANAGERS: usize = 20;
 
+/// `Constants.EstateAccessLimits.EstateBans` (`Constants.cs` 103) at the pin:
+/// the estate ban list cap (Q618). The worker refuses the add past it with
+/// `Estate Ban list is full` (`EstateManagementModule.cs` 1074-1081), and
+/// `EstateSettings.AddBan` (`EstateSettings.cs` 435-441) refuses it again —
+/// a behaviour with a wire-visible alert, not a bound with a readout, so
+/// [LIMITS.md](../../../docs/LIMITS.md) gains no row (the same shape Q617
+/// recorded for the manager cap, docs/found/Q617.md).
+pub const ESTATE_BAN_LIMIT: usize = 500;
+
 /// Owner, managers and the estate columns `SendLandProperties`,
 /// `EstateManagementModule.GetRegionFlags` and
 /// `LandObject.UpdateLandProperties` read. `owner` is `None` when the
@@ -245,6 +254,18 @@ pub fn estate_region_flags(
 /// `setaccess` reply code the manager list rides (Q617).
 pub const ESTATE_CODE_MANAGERS: i32 = 8;
 
+/// `Constants.EstateAccessCodex.AllowedAccess` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the allow list rides. The ban delta's flush sends
+/// it beside the ban list (`EstateManagementModule.cs` 880–882, Q618).
+pub const ESTATE_CODE_ALLOW: i32 = 1;
+
+/// `Constants.EstateAccessCodex.EstateBans` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the ban list rides. `SendBannedUserList`
+/// (`LLClientView.cs` 6621–6633) drops a null row and a zero
+/// `BannedUserID` and sends the rest under this code; a Rust row is never
+/// null, so the zero test is the whole of what is left (Q618).
+pub const ESTATE_CODE_BANS: i32 = 4;
+
 /// `LLClientView.SendEstateList` (`LLClientView.cs` 6501–6567, Q617): the
 /// `setaccess` reply packets for one list. The method data carries the
 /// request's invoice (6520) and `Utils.StringToBytes("setaccess")` (6521);
@@ -353,10 +374,11 @@ fn omv_string_to_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// What one estate access delta leaves for the frame side (Q617): the alert
-/// the pin sends at once, and the `setaccess` manager list reply with the
-/// changed list. Both `None` is the pin's drop — the outer gate, the owner
-/// drop, or a request without a manager bit.
+/// What one estate access delta leaves for the frame side (Q617, Q618): the
+/// alert the pin sends at once, the `setaccess` manager list reply with the
+/// changed list, and the ban branch the frame runs against the live estate
+/// model. All `None` is the pin's drop — the outer gate, the owner drop, or
+/// a request without a bit this region routes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EstateDeltaSend {
     /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
@@ -366,6 +388,85 @@ pub struct EstateDeltaSend {
     pub alert: Option<String>,
     /// The manager list reply when the add or the remove committed.
     pub managers: Option<EstateManagersReply>,
+    /// The ban branch instruction (Q618): what the frame runs against the
+    /// live `EstateInfo` when the request carries bit 64 or 128. `None` when
+    /// the request carries neither ban bit. The ban branch's own alerts go
+    /// out from the frame's commit — the cap, the duplicate and the
+    /// not-on-list reads need the live lists, which the gate does not hold —
+    /// and they precede this struct's `alert`, the owner-only gate's, because
+    /// the pin's worker sends the ban branch's alerts (1067 onward) before it
+    /// reaches the owner-only gate's (1208).
+    pub bans: Option<EstateBansDelta>,
+}
+
+impl EstateDeltaSend {
+    /// The pin's drop: nothing the frame would send or change. The outer
+    /// gate's silent return (11149), the owner drop (816–817) and a request
+    /// without a routed bit all leave every field `None`.
+    pub fn is_drop(&self) -> bool {
+        self.alert.is_none() && self.managers.is_none() && self.bans.is_none()
+    }
+}
+
+/// What the frame's ban branch leaves for the requesting viewer's feed
+/// (Q618): the branch's own alerts in the pin's inline order, and the
+/// `setaccess` reply packets the idle flush would send (880–882) — the
+/// allow list under code 1 and the ban list under code 4, each through
+/// [`estate_list_packets`], the ban list with the zero ids
+/// `SendBannedUserList` (6621–6633) drops. The frame's arm queues the
+/// alerts, then the owner-only gate's alert, then these replies, then the
+/// manager reply: the pin's worker sends the ban branch's alerts inline
+/// (1067 onward) and the owner-only gate's (1208) before it reaches the
+/// flush, and the flush answers the allowed-or-ban lists (877–884) before
+/// the manager list (886–889).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EstateBanSends {
+    /// The branch's `SendAlertMessage` texts (1071, 1078, 1152, 1194), in
+    /// the order the pin's branch structure raises them.
+    pub alerts: Vec<String>,
+    /// The two reply lists when the branch queued one (1155–1156,
+    /// 1198–1199): the allow packets first, then the ban packets. Empty
+    /// when `needReply` was clear or every add refusal fired and no remove
+    /// ran.
+    pub replies: Vec<ferroan_protocol::msgs::EstateOwnerMessage>,
+}
+
+/// The ban branch's four alerts, the pin's own text
+/// (`EstateManagementModule.cs` 1071, 1078, 1152, 1194).
+pub const BAN_ADMIN_ALERT: &str = "Cannot ban a Administrator";
+pub const BAN_FULL_ALERT: &str = "Estate Ban list is full";
+pub const BAN_ALREADY_ALERT: &str = "User is already on the region ban list";
+pub const BAN_NOT_LIST_ALERT: &str = "User is not on the region ban list";
+
+/// The ban branch one delta asks the frame to run (Q618). The gate answers
+/// the one read only the permissions side holds — whether the target is an
+/// administrator, `Scene.Permissions.IsAdministrator(user)` at 1068 — and
+/// the frame runs the rest against the live `EstateInfo`: the cap, the
+/// duplicate, `EstateSettings.AddBan`'s own skip (435–441, the TB213 fold
+/// D145 left at load), `RemoveEstateUser` (1134), `RemoveBan` (1194), the
+/// allow and ban list reply (880–882) and the root-agent send-home leg
+/// (1138–1150).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateBansDelta {
+    /// `MethodData.Invoice`, echoed by the two reply lists (6520).
+    pub invoice: Uuid,
+    /// The target user — parameter 2, the `new UUID(…)` the circuit decoded.
+    pub target: Uuid,
+    /// Bit 64 (1067): add the target to the ban list.
+    pub add: bool,
+    /// Bit 128 (1159): remove the target from the ban list.
+    pub remove: bool,
+    /// `Scene.Permissions.IsAdministrator(target)` (1068) as the gate's
+    /// permissions world answers it: the handler-less default is true for
+    /// everyone with no module (`Scene.Permissions.cs` 911–924), the
+    /// module's bypass value for every non-nil target in the bypass world
+    /// (`PermissionsModule.cs` 640–643 behind the nil check at 617–619), and
+    /// the handler's own fold in the enforcing world.
+    pub target_is_admin: bool,
+    /// `needReply` (919): bit 1024 clear. The remove branch queues the reply
+    /// whenever it runs (1198–1199); the add branch queues it only when the
+    /// administrator and full-list refusals did not fire (1155–1156).
+    pub need_reply: bool,
 }
 
 /// The `SendEstateList` manager reply: the invoice the request carried and
@@ -1339,6 +1440,210 @@ mod tests {
             }
         }
     }
+
+    /// The ban list's recorded packets replay through the reply builder
+    /// (Q618): the `ban-list` rows run the pin's `SendBannedUserList`
+    /// (`LLClientView.cs` 6621-6633) — the zero-id drop and the batch the
+    /// filtered list feeds — over the same recording client view the
+    /// estate-list rows use. Each row's arguments carry the raw ban list;
+    /// the replay applies the port's drop — a Rust row is never null, so
+    /// the zero test is the whole of what is left — and compares every
+    /// packet, the estate-list replay's fields.
+    #[test]
+    fn the_recorded_ban_list_rows_match_the_reply() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02X}")).collect() };
+
+        /// One recorded packet: the fields the estate-list replay reads.
+        struct Packet {
+            agent: Uuid,
+            invoice: Uuid,
+            method: String,
+            category: String,
+            reliable: bool,
+            params: Vec<String>,
+        }
+        /// One recorded call: the shape, the estate, the arguments' ids
+        /// after the port's zero drop, and the packets.
+        struct Case {
+            shape: String,
+            estate: u32,
+            ids: Vec<Uuid>,
+            declared: usize,
+            packets: Vec<Packet>,
+        }
+
+        /// The arguments' ids: the entry form's banned columns, or the
+        /// base/count form the seeded uniform lists record.
+        fn seeded_ids(field: &str, line: &str) -> Vec<Uuid> {
+            if field.is_empty() {
+                return Vec::new();
+            }
+            if let Some(rest) = field.strip_prefix("base=") {
+                let (base, count) = rest
+                    .split_once(",count=")
+                    .unwrap_or_else(|| panic!("{line}: the base form"));
+                let base = u128::from_str_radix(base, 16)
+                    .unwrap_or_else(|error| panic!("{line}: {error}"));
+                let count: usize = count
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{line}: {error}"));
+                return (0..count)
+                    .map(|index| Uuid::from_u128(base + index as u128))
+                    .collect();
+            }
+            field
+                .split(',')
+                .map(|entry| {
+                    Uuid::parse_str(&entry[..36]).unwrap_or_else(|error| panic!("{line}: {error}"))
+                })
+                .collect()
+        }
+
+        let mut cases: Vec<Case> = Vec::new();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("ban-list ") else {
+                continue;
+            };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let shape = words
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("{line} names no shape"))
+                .to_owned();
+            let field = |key: &str| -> &str {
+                let prefix = format!("{key}=");
+                words
+                    .iter()
+                    .skip(1)
+                    .find_map(|word| word.strip_prefix(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("{line} carries no {key}"))
+            };
+            match rest.split_once(" -> ") {
+                Some((_head, outcome)) => {
+                    let declared = outcome
+                        .strip_prefix("packets=")
+                        .unwrap_or_else(|| panic!("{line}: the outcome is not a packet count"))
+                        .parse::<usize>()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    cases.push(Case {
+                        shape: shape.clone(),
+                        estate: field("estate")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        // The port's drop: the zero id goes, and a Rust row
+                        // is never null (6624-6631's whole remainder).
+                        ids: seeded_ids(field("bans"), line)
+                            .into_iter()
+                            .filter(|id| !id.is_nil())
+                            .collect(),
+                        declared,
+                        packets: Vec::new(),
+                    });
+                }
+                None => {
+                    let case = cases
+                        .last_mut()
+                        .unwrap_or_else(|| panic!("{line} follows no ban-list case"));
+                    assert_eq!(case.shape, shape, "{line} follows another shape");
+                    let params: Vec<String> =
+                        field("params").split(',').map(str::to_owned).collect();
+                    let blocks: usize = field("blocks")
+                        .parse()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    assert_eq!(blocks, params.len(), "{line}: the recorded blocks");
+                    case.packets.push(Packet {
+                        agent: field("agent").parse().unwrap(),
+                        invoice: field("invoice").parse().unwrap(),
+                        method: field("method").to_owned(),
+                        category: field("category").to_owned(),
+                        reliable: match field("reliable") {
+                            "True" => true,
+                            "False" => false,
+                            other => panic!("{line}: the flag is {other}"),
+                        },
+                        params,
+                    });
+                }
+            }
+        }
+
+        // The shapes the row names, so a dropped case cannot pass unnoticed.
+        let shapes: Vec<&str> = cases.iter().map(|case| case.shape.as_str()).collect();
+        assert_eq!(shapes, ["empty", "one", "zero-drop", "split65"]);
+
+        // The harness's own client and the request's invoice, as the fixture's
+        // role table names them: the pin writes the client's agent id into
+        // `AgentData` (6518) and echoes the invoice it was given (6520).
+        let reply_agent = Uuid::parse_str("00000000-0000-0000-0000-00000000002e").unwrap();
+        let reply_invoice = Uuid::parse_str("00000000-0000-0000-0000-000000000077").unwrap();
+        for case in &cases {
+            let built = estate_list_packets(
+                reply_agent,
+                reply_invoice,
+                case.estate,
+                ESTATE_CODE_BANS,
+                &case.ids,
+            );
+            assert_eq!(
+                built.len(),
+                case.declared,
+                "{}: the packet count",
+                case.shape
+            );
+            assert_eq!(
+                built.len(),
+                case.packets.len(),
+                "{}: the recorded packets",
+                case.shape
+            );
+            for (index, (packet, row)) in built.iter().zip(&case.packets).enumerate() {
+                let label = format!("{} packet {index}", case.shape);
+                let built_params: Vec<String> = packet
+                    .param_list
+                    .iter()
+                    .map(|block| hex(&block.parameter))
+                    .collect();
+                assert_eq!(built_params, row.params, "{label}: the blocks");
+                assert_eq!(
+                    hex(&packet.method_data.method),
+                    row.method,
+                    "{label}: the method"
+                );
+                assert_eq!(
+                    packet.agent_data.agent_id, reply_agent,
+                    "{label}: the agent"
+                );
+                assert_eq!(
+                    packet.method_data.invoice, reply_invoice,
+                    "{label}: the invoice"
+                );
+                assert_eq!(row.agent, reply_agent, "{label}: the pin's own client");
+                assert_eq!(row.invoice, reply_invoice, "{label}: the echoed invoice");
+                assert_eq!(
+                    row.category, "Task",
+                    "{label}: the category the circuit copies"
+                );
+                assert!(row.reliable, "{label}: the pin marks the reply reliable");
+                assert_eq!(
+                    packet.agent_data.session_id,
+                    Uuid::nil(),
+                    "{label}: the circuit stamps the session"
+                );
+                assert!(
+                    !packet.agent_data.transaction_id.is_nil(),
+                    "{label}: UUID.Random() at 6517"
+                );
+                assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
+            }
+        }
+    }
+
     /// The recorded reply bytes replay through the reply builder's two
     /// forms: the `param-bytes string` rows measure
     /// `Utils.StringToBytes` — the one-argument form the pin's
