@@ -1029,11 +1029,54 @@ fn return_engine_source(source: &str) -> String {
     source.replace("llGetKey()", &format!("\"{host}\""))
 }
 
+/// The gap the `mix` self-return's stand-in stands in for, observed rather than
+/// assumed. The recorded script the fixture holds names `llGetKey()`, and the
+/// host binds no such function: the engine compiles the name and calls nil, so
+/// the block refuses before it says anything and the recording's one line has no
+/// run behind it. `return_engine_source` swaps that one call for the value it
+/// returns so the block's recording can be matched at all; this test runs the
+/// recorded bytes instead and requires the refusal, so a row that binds
+/// `llGetKey` turns this red and retires the stand-in with it rather than
+/// leaving a substitution nothing needs.
+#[test]
+fn the_recorded_self_return_script_refuses_on_the_unbound_ll_get_key() {
+    let rig = &RETURN_BLOCKS[9];
+    let frame = return_frame(rig);
+    let source = rig.source.expect("the rig describes the recorded script");
+    assert!(
+        source.contains("llGetKey()"),
+        "the recorded self-return script no longer names llGetKey(), so the \
+         stand-in and this guard are both retired"
+    );
+    let (outcome, _notes) = return_start_source(&frame, source);
+    match outcome {
+        RegionScriptOutcome::Refused(reason) => assert!(
+            reason.contains("attempt to call a nil value"),
+            "the recorded script refused for another reason, so the stand-in \
+             stands in for a different gap: {reason:?}"
+        ),
+        other => panic!(
+            "the recorded self-return script ran, so the engine binds llGetKey \
+             and return_engine_source's stand-in must be retired: {other:?}"
+        ),
+    }
+}
+
 fn return_start(frame: &TerrainFrame, rig: &ReturnRig) -> (RegionScriptOutcome, Vec<HostSay>) {
     let source = rig
         .source
         .expect("a block the rig table describes no script for");
-    let engine_source = return_engine_source(source);
+    return_start_source(frame, &return_engine_source(source))
+}
+
+/// One block's script through the region-start path, verbatim. `return_start`
+/// reaches this with the stand-in's source; the guard below reaches it with the
+/// recorded bytes, which is the only place the gap the stand-in stands in for is
+/// observed rather than assumed.
+fn return_start_source(
+    frame: &TerrainFrame,
+    engine_source: &str,
+) -> (RegionScriptOutcome, Vec<HostSay>) {
     let (tx, rx) = mpsc::channel();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
@@ -1551,6 +1594,60 @@ fn the_by_owner_walk_never_counts_an_attachment() {
     assert!(
         frame.objects.local_id_of_uuid(worn.uuid).is_some(),
         "the attachment was returned, which 14790 refuses"
+    );
+}
+
+/// The by-ID walk's attachment leg — 14845's third, `sog.IsAttachment` — which
+/// the recording cannot witness for the same reason the by-owner filter is a
+/// beside-test: its `attach_by_id` answers 0 with or without the leg, because
+/// the return door refuses an attachment whatever the walk hands it. The count
+/// is the only witness here too, and the pin's is 1: the walk skips the
+/// attachment before the once-per-linkset test and before the region's hourly
+/// window is charged, and 14697-14709 count what was charged, so a walk that
+/// selected it would answer 2 and have spent two prims of the window on an
+/// object the pin never touches.
+#[test]
+fn the_by_id_walk_never_counts_an_attachment() {
+    let rig = &RETURN_ATTACHMENT_RIG;
+    let frame = return_frame(rig);
+    let seeded = return_seeded(rig, &frame);
+    let answer = return_scene_call(
+        &frame,
+        SceneCall {
+            func: SCENE_RETURN_OBJECTS_BY_ID,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(Uuid::from_u128(KEY_HOST_PART)),
+            item: Some(Uuid::from_u128(RETURN_ITEM)),
+            args: SceneArgs {
+                lists: vec![vec![
+                    ListValue::Key(key_text(KEY_W_BOX)),
+                    ListValue::Key(key_text(KEY_WORN_BOX)),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the by-ID walk counted the attachment beside the plain box; the pin's \
+         walk skips it at 14845 and answers the one returnable box"
+    );
+    let plain = seeded
+        .iter()
+        .find(|box_| box_.name == "plain-box")
+        .expect("the rig seeded plain-box");
+    let worn = seeded
+        .iter()
+        .find(|box_| box_.name == "worn-box")
+        .expect("the rig seeded worn-box");
+    assert!(
+        frame.objects.local_id_of_uuid(plain.uuid).is_none(),
+        "the plain box was not returned"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(worn.uuid).is_some(),
+        "the attachment was returned, which 14845 refuses"
     );
 }
 

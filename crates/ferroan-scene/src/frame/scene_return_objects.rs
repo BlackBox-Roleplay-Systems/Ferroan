@@ -590,6 +590,19 @@ impl Scene {
             let Some(candidate) = self.return_candidate_of_part(id) else {
                 continue;
             };
+            // 14845's third leg, `sog.IsAttachment`: an attachment is never
+            // returned, by either function. The by-owner walk reaches the same
+            // rule at 14790 through its own filter, and without this leg an
+            // attachment named by key is selected here, charged against the
+            // region's hourly window and counted, where the pin skips it before
+            // the once-per-linkset test and before the window is touched. The
+            // recording cannot show the difference — its `attach_by_id` answers
+            // 0 either way, because the derez door refuses an attachment
+            // whatever the walk hands it — so `the_by_id_walk_never_counts_an_
+            // attachment` is the only witness and the count is its whole case.
+            if candidate.attachment {
+                continue;
+            }
             if selected.iter().any(|held| held.root == candidate.root) {
                 continue;
             }
