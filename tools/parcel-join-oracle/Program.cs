@@ -287,6 +287,26 @@ static class Program
         new("the_overlay_type_byte_follows_the_master",
             Parcels: [Half(0), Half(128, Flags: BaseFlags | 4)],
             West: 0, South: 0, East: 256, North: 256),
+        // The walk's own axis order, which no case above can tell: they all
+        // lay their parcels out as full-height vertical bands, where the pin's
+        // x-outer walk (1357-1360) and a transposed y-outer one first-sample
+        // the parcels in the same order. This 2x2 block of equal quadrants is
+        // the layout where the two orders first-sample differently: x outer
+        // walks the west column (c1 then c3) before the east column (c2 then
+        // c4), so the slaves join in the order c3, c2, c4, while a y-outer
+        // walk takes c2, c3, c4. The dwell sum at 915 is f32 and not
+        // associative, and the master carries 2^24 (ulp 2.0): the pin's order
+        // adds 2.0 then 1.0 — 2^24 + 3 is the midpoint that rounds to even,
+        // 16777220 — then 4.0, and stores 16777224, while the transposed
+        // order adds 1.0 first — 2^24 + 1 rounds down to 2^24 — and stores
+        // 16777222. The tie on area keeps the first sample, c1, the master
+        // under either order.
+        new("the_axis_order_shows_in_the_two_by_two_block",
+            Parcels: [Quad(0, 0, "c1", Dwell: 16777216f, Name: "South West"),
+                      Quad(128, 0, "c2", Dwell: 1f, Name: "South East"),
+                      Quad(0, 128, "c3", Dwell: 2f, Name: "North West"),
+                      Quad(128, 128, "c4", Dwell: 4f, Name: "North East")],
+            West: 0, South: 0, East: 256, North: 256),
     ];
 
     /// <summary>One of the two halves of the region, west of <paramref name="west"/>.</summary>
@@ -323,6 +343,22 @@ static class Program
         new(west, 0, east, RegionSize, id, OwnerId ?? ParcelOwner.ToString(), null, false,
             Flags ?? BaseFlags, Dwell, 2, null, null, Name ?? "Slab", SalePrice, PassPrice,
             PassHours, MusicUrl, OtherCleanTime);
+
+    /// <summary>
+    /// A quadrant of the region's 2x2 block: [west, west + 128) x [south,
+    /// south + 128) with the id, dwell and name the case names. The four
+    /// quadrants of a block carry equal area, so a block is the layout that
+    /// ties the master's selection and shows the walk's axis order in the
+    /// slave list the dwell sum follows.
+    /// </summary>
+    static Start Quad(
+        int west,
+        int south,
+        string id,
+        float Dwell = 0f,
+        string Name = null) =>
+        new(west, south, west + 128, south + 128, id, ParcelOwner.ToString(), null, false,
+            BaseFlags, Dwell, 2, null, null, Name ?? "Quad", 0, 0, 0f, null, 0);
 
     /// <summary>A group-owned half of the region, owner and group both the parcel group.</summary>
     static Start GroupHalf(int west) =>

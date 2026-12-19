@@ -16,6 +16,6 @@ The head records the region's `ObjectCapacity` beside the region size, read off 
 
 The join packet's bounds need no probe of their own: `HandleParcelJoin` (`LLClientView.cs` 10892-10899) rounds all four with `(int)MathF.Round`, three of the divide's four bounds included, and `tools/parcel-divide-oracle/probe/round.txt` already records the .NET 10 run those inputs answer; `circuit_tests::the_parcel_join_forwards_its_four_bounds` takes its expected values from that recorded run.
 
-The 24 cases and their design are listed in the fixture's README; `docs/found/Q650.md` records what the observations settled.
+The 25 cases and their design are listed in the fixture's README; `docs/found/Q650.md` records what the observations settled.
 
 The scene tests replay the file: `cargo test -p ferroan-scene parcels::join` runs `joined` over every case and compares the stored parcels, the cell map, the dwell bits and the refusals. The frame's sends and gates and the circuit's arm have their own tests (`frame::tests::a_parcel_join_stores_the_union_and_sends_the_pins_two`, `a_parcel_join_the_pin_refuses_stores_and_sends_nothing`, `the_first_gate_reads_the_region_setting_for_a_join`, `circuit_tests::the_parcel_join_forwards_its_four_bounds`). `Program.cs` is new Ferroan code; none of the pin's C# files is copied into this repository.

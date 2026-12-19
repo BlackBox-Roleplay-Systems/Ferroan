@@ -10820,6 +10820,230 @@
           }
         ]
       }
+    },
+    {
+      "input": {
+        "id": "the_axis_order_shows_in_the_two_by_two_block",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "allowLandJoinDivide": true,
+        "estateManagers": false,
+        "parcels": [
+          {
+            "west": 0,
+            "south": 0,
+            "east": 128,
+            "north": 128,
+            "id": "c1",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907,
+            "dwell": 16777216,
+            "landingType": 2,
+            "location": null,
+            "lookAt": null,
+            "name": "South West",
+            "salePrice": 0,
+            "passPrice": 0,
+            "passHours": 0,
+            "musicUrl": null,
+            "otherCleanTime": 0
+          },
+          {
+            "west": 128,
+            "south": 0,
+            "east": 256,
+            "north": 128,
+            "id": "c2",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907,
+            "dwell": 1,
+            "landingType": 2,
+            "location": null,
+            "lookAt": null,
+            "name": "South East",
+            "salePrice": 0,
+            "passPrice": 0,
+            "passHours": 0,
+            "musicUrl": null,
+            "otherCleanTime": 0
+          },
+          {
+            "west": 0,
+            "south": 128,
+            "east": 128,
+            "north": 256,
+            "id": "c3",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907,
+            "dwell": 2,
+            "landingType": 2,
+            "location": null,
+            "lookAt": null,
+            "name": "North West",
+            "salePrice": 0,
+            "passPrice": 0,
+            "passHours": 0,
+            "musicUrl": null,
+            "otherCleanTime": 0
+          },
+          {
+            "west": 128,
+            "south": 128,
+            "east": 256,
+            "north": 256,
+            "id": "c4",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907,
+            "dwell": 4,
+            "landingType": 2,
+            "location": null,
+            "lookAt": null,
+            "name": "North East",
+            "salePrice": 0,
+            "passPrice": 0,
+            "passHours": 0,
+            "musicUrl": null,
+            "otherCleanTime": 0
+          }
+        ],
+        "west": 0,
+        "south": 0,
+        "east": 256,
+        "north": 256
+      },
+      "observed": {
+        "id": "the_axis_order_shows_in_the_two_by_two_block",
+        "actor": "owner",
+        "selection": [
+          0,
+          0,
+          256,
+          256
+        ],
+        "stored": true,
+        "lastLocalId": 1,
+        "threw": null,
+        "threwMessage": null,
+        "localIds": [
+          1
+        ],
+        "parcels": [
+          {
+            "localId": 1,
+            "globalId": "00000000-0000-4000-8000-0000000000c1",
+            "name": "South West",
+            "description": "",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "isGroupOwned": false,
+            "flags": 671096907,
+            "area": 65536,
+            "aabbMin": [
+              0,
+              0,
+              0
+            ],
+            "aabbMax": [
+              256,
+              256,
+              0
+            ],
+            "simwideArea": 65536,
+            "dwell": 16777224,
+            "landingType": 2,
+            "userLocation": [
+              0,
+              0,
+              0
+            ],
+            "userLookAt": [
+              0,
+              0,
+              0
+            ],
+            "salePrice": 0,
+            "passPrice": 0,
+            "passHours": 0,
+            "musicUrl": "",
+            "otherCleanTime": 0,
+            "seeAvs": true,
+            "anyAvSounds": true,
+            "groupAvSounds": true,
+            "category": 0
+          }
+        ],
+        "gridRuns": [
+          [
+            1,
+            4096
+          ]
+        ],
+        "overlay": [
+          {
+            "packets": [
+              {
+                "sequence": 0,
+                "sha256": "091589D9EB23CF922E5C4C03357C399ADD4463625D370068F2260A8C61C60F73"
+              },
+              {
+                "sequence": 1,
+                "sha256": "59463D9326CA3E3407D72D34449DDAFDED873BCC76979DC1A41A007E4C6C8016"
+              },
+              {
+                "sequence": 2,
+                "sha256": "59463D9326CA3E3407D72D34449DDAFDED873BCC76979DC1A41A007E4C6C8016"
+              },
+              {
+                "sequence": 3,
+                "sha256": "59463D9326CA3E3407D72D34449DDAFDED873BCC76979DC1A41A007E4C6C8016"
+              }
+            ]
+          },
+          {
+            "packets": [
+              {
+                "sequence": 0,
+                "sha256": "86760C94475F6FB4059096DA68B56D34F70483D55F87D51A232D60B71C0388D9"
+              },
+              {
+                "sequence": 1,
+                "sha256": "3CC1130624B97A0E66A1D1D7E7E48E8E48DEA18F88D1CA973A1BA446FEE38315"
+              },
+              {
+                "sequence": 2,
+                "sha256": "3CC1130624B97A0E66A1D1D7E7E48E8E48DEA18F88D1CA973A1BA446FEE38315"
+              },
+              {
+                "sequence": 3,
+                "sha256": "3CC1130624B97A0E66A1D1D7E7E48E8E48DEA18F88D1CA973A1BA446FEE38315"
+              }
+            ]
+          }
+        ],
+        "properties": [
+          {
+            "sequenceId": 0,
+            "snapSelection": false,
+            "requestResult": 0,
+            "localId": 1,
+            "objectBonus": 1,
+            "maxPrims": 15000,
+            "simMaxPrims": 15000,
+            "regionFlags": 336723968
+          }
+        ]
+      }
     }
   ]
 }

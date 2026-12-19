@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandManagementModule.Join`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 1347-1414 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores
-and answers for 24 inputs, together with its first gate `JoinDivideAllowed`
+and answers for 25 inputs, together with its first gate `JoinDivideAllowed`
 (1331-1336), the store it makes through `performFinalLandJoin` (899-918) —
 the cell remap, the dwell sum at 915, `removeLandObject` (834-869) and
 `UpdateLandObject` (252-275) — and the two sends the method makes after it:
@@ -160,6 +160,18 @@ records four packets per client.
   was for sale, so the stranger's recorded packets carry the master's byte
   where the east cells were — a port that merged flags, or left the slave's
   byte behind, digests differently for that recipient.
+- Case 25 is the walk's own axis order, which cases 1-24 cannot tell: they
+  all lay their parcels out as full-height vertical bands, where the pin's
+  x-outer walk (1357-1360) and a transposed y-outer one first-sample the
+  parcels in the same order. The 2x2 block of four equal quadrants is the
+  layout where the two orders first-sample differently — x outer takes the
+  west column (c1 then c3) before the east (c2 then c4), so the slaves join
+  as c3, c2, c4, while a y-outer walk takes c2, c3, c4 — and the dwell sum
+  at 915 makes the orders visible in bits: the master carries 2^24 (ulp
+  2.0) and the slaves 2.0, 1.0 and 4.0, where the pin's order stores
+  16777224 (2^24 + 3 is a midpoint that rounds to even) and a transposed
+  walk would store 16777222. The equal quadrants tie the master's
+  selection too: the first sample, c1, is the master under either order.
 
 ## Reproduce
 
