@@ -2627,9 +2627,8 @@ mod tests {
             let label = case["label"]
                 .as_str()
                 .unwrap_or_else(|| panic!("a recorded row without a label"));
-            assert_eq!(
-                case["presence"].as_bool().expect("a presence flag"),
-                false,
+            assert!(
+                !case["presence"].as_bool().expect("a presence flag"),
                 "{label}: the script branch is Q721's; a recorded row with a \
                  presence answers a script call this row does not record"
             );
