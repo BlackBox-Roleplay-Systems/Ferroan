@@ -6583,6 +6583,115 @@ async fn the_access_list_packets_forward_the_ids_and_the_blocks() {
     assert_eq!(calls.len(), 2, "the mismatches posted nothing");
 }
 
+/// Q662's experience flags post raw through the circuit's update arm like
+/// any other word: a `ParcelAccessListUpdate` with flags 8 or `0x10` reaches
+/// the scene carrying the packet's own flags, transaction id, local id and
+/// each block's ID and Time — the arm has no flag-dependent branch, and the
+/// powers and the stored word (LandManagementModule.cs 708-711,
+/// LandObject.cs 1155-1165) are the scene's. The flags-3 forwarding
+/// `the_access_list_packets_forward_the_ids_and_the_blocks` pins does not
+/// catch a branch that filters the word: 3 & 3 is 3, so a branch keeping
+/// only the low bits forwards the same value and breaks the experience
+/// bits, which this test posts raw.
+#[tokio::test]
+async fn the_experience_flag_updates_post_their_raw_flags() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let agent_d = Uuid::from_u128(0x64);
+    let agent_e = Uuid::from_u128(0x65);
+    for (index, flags) in [8u32, 0x10].into_iter().enumerate() {
+        let agent = if flags == 8 { agent_d } else { agent_e };
+        let mut update = ferroan_protocol::msgs::ParcelAccessListUpdate::default();
+        update.agent_data.agent_id = expect.agent_id;
+        update.agent_data.session_id = expect.session_id;
+        update.data.flags = flags;
+        update.data.local_id = 7;
+        update.data.transaction_id = Uuid::from_u128(0x7a1 + index as u128);
+        update.data.sequence_id = 9;
+        update
+            .list
+            .push(ferroan_protocol::msgs::parcel_access_list_update::List {
+                id: agent,
+                time: 3600,
+                // The block's own flags never reach a stored row
+                // (LandObject.cs 1157-1162) and the arm does not read them;
+                // the packet carries one that differs from the word to show
+                // it.
+                flags: 1,
+            });
+        let bytes = wire(&update, index as u32 + 1, &[]);
+        let packet = parse_packet(&bytes).unwrap();
+        assert!(valid_packet_ids(&packet, &expect), "the ids match");
+        state
+            .handle(&io, peer(), &expect, &packet, bytes.len())
+            .await
+            .unwrap();
+    }
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "both updates posted");
+    let (allow_flags, allow_id, allow_time, allow_entries) = match &calls[0] {
+        SceneCall::ParcelAccessUpdate {
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => {
+            assert_eq!(*local_id, 7);
+            assert_eq!(
+                transaction_id,
+                &Uuid::from_u128(0x7a1),
+                "the allow update's transaction"
+            );
+            (*flags, agent_d, 3600, entries)
+        }
+        other => panic!("expected the allow update, got {other:?}"),
+    };
+    let (block_flags, block_id, block_time, block_entries) = match &calls[1] {
+        SceneCall::ParcelAccessUpdate {
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => {
+            assert_eq!(*local_id, 7);
+            assert_eq!(
+                transaction_id,
+                &Uuid::from_u128(0x7a2),
+                "the block update's transaction"
+            );
+            (*flags, agent_e, 3600, entries)
+        }
+        other => panic!("expected the block update, got {other:?}"),
+    };
+    assert_eq!(allow_flags, 8, "the allow bit posts raw, not masked to 3");
+    assert_eq!(
+        allow_entries.as_slice(),
+        &[(allow_id, allow_time)][..],
+        "only the block's ID and Time travel"
+    );
+    assert_eq!(
+        block_flags, 0x10,
+        "the block bit posts raw, not masked to 3"
+    );
+    assert_eq!(
+        block_entries.as_slice(),
+        &[(block_id, block_time)][..],
+        "only the block's ID and Time travel"
+    );
+}
+
 /// The reply datagram against the pinned assembly's own bytes: for each
 /// of the fixture's five wire cases, the message the frame builds and the
 /// circuit encodes is byte-identical to the packet
