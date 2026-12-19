@@ -2400,19 +2400,25 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// The two tests below are the only ones in this crate that move the
+    /// The two cap tests below are the only ones in this crate that move the
     /// `login.launch-reply-bytes` counter, and libtest runs their bodies in
     /// parallel against one process-global diagnostics state, so they share
     /// this mutex: a refusal from one landing between another's `before`
     /// snapshot and its re-read would satisfy the counter delta even when
-    /// that read never reported. Each holds the guard for its whole body.
+    /// that read never reported. Each holds the guard for its whole body,
+    /// and so does the failure-shapes test below, which moves nothing but
+    /// reads the counter while asserting its stillness.
     static REPLY_CAP_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     /// A loopback region answering `/big` with a body one byte past
     /// `login.launch-reply-bytes` and `/small` with one byte under it, so the
-    /// streaming read's bound is measured from both sides. The task is
-    /// aborted when the test ends, so nothing is left listening behind it.
+    /// streaming read's bound is measured from both sides, and the three
+    /// failure shapes the production send's error branches answer — `/reset`
+    /// dying before a status line, `/refused` the 404 the pin's
+    /// `EnsureSuccessStatusCode` throws on, `/truncated` the declared length
+    /// the socket comes short of. The task is aborted when the test ends, so
+    /// nothing is left listening behind it.
     async fn cap_region() -> (u16, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -2440,18 +2446,37 @@ mod tests {
                     }
                 }
                 let request = String::from_utf8_lossy(&head).to_string();
-                let size = if request.contains("/big") {
-                    LAUNCH_REPLY_CAP + 1
+                if request.contains("/reset") {
+                    // The send's own failure shape: the socket dies before
+                    // a status line, which reqwest answers as a send error.
+                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+                    continue;
+                }
+                // The two cap rows and the two body failure shapes, each
+                // the status line, the declared body length and the bytes
+                // the socket actually carries.
+                let (status, declared, written) = if request.contains("/big") {
+                    (
+                        "HTTP/1.1 200 OK",
+                        LAUNCH_REPLY_CAP + 1,
+                        LAUNCH_REPLY_CAP + 1,
+                    )
+                } else if request.contains("/refused") {
+                    ("HTTP/1.1 404 Not Found", 0, 0)
+                } else if request.contains("/truncated") {
+                    ("HTTP/1.1 200 OK", 40, 10)
                 } else {
-                    LAUNCH_REPLY_CAP - 1
+                    (
+                        "HTTP/1.1 200 OK",
+                        LAUNCH_REPLY_CAP - 1,
+                        LAUNCH_REPLY_CAP - 1,
+                    )
                 };
-                let body = vec![b'x'; size];
                 let mut response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
                 )
                 .into_bytes();
-                response.extend_from_slice(&body);
+                response.extend(std::iter::repeat_n(b'x', written));
                 let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
                 let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
             }
@@ -2532,6 +2557,50 @@ mod tests {
             limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
             before + 1
         );
+    }
+
+    /// The production send's three failure shapes, each answered
+    /// `LaunchError::Transport` — the error the caller's lenient reads turn
+    /// into the error map — and none of them reporting: the reply-byte
+    /// counter stands still across all three, because no body past a failed
+    /// status head is ever read. `/refused` is the pin's own shape: 652's
+    /// `EnsureSuccessStatusCode` throws into the `HttpRequestException`
+    /// catch that logs nothing and answers the error map. `/truncated` is
+    /// the streaming read's: the declared length short of the bytes the
+    /// socket carries, the chunk read's error. `/reset` is the send's own:
+    /// the socket dies before a status line. A dead status branch answers
+    /// the empty body `Ok` here and reddens the first assertion.
+    #[tokio::test]
+    async fn the_failure_shapes_answer_transport_and_move_no_reply_counter() {
+        let _serial = REPLY_CAP_SERIAL.lock().await;
+        let (port, handle) = cap_region().await;
+        let client = reqwest::Client::new();
+        // A reference, because the closure runs three times and each run's
+        // future would otherwise move the client out of its environment.
+        let http = &client;
+        let send_to = |path: &'static str| {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            async move { send(http, LaunchMethod::Post, &url, b"{}", false, false).await }
+        };
+        let before = limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES);
+        assert!(matches!(
+            send_to("/refused").await,
+            Err(LaunchError::Transport)
+        ));
+        assert!(matches!(
+            send_to("/truncated").await,
+            Err(LaunchError::Transport)
+        ));
+        assert!(matches!(
+            send_to("/reset").await,
+            Err(LaunchError::Transport)
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
+            before,
+            "no body past a failed status head is read"
+        );
+        handle.abort();
     }
 
     /// The connector's number recording: `fixtures/login/osd-numbers.json`,
