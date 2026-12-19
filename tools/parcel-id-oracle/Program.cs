@@ -340,6 +340,13 @@ foreach ((uint pack_x, uint pack_y) in new[]
 // answers it, and the recorded id packs the request point over the zero
 // handle. A port that answered the zero id on sight of handle 0, or that took
 // the local branch for it, differs here.
+// R6 is the per-axis contrast R2 cannot make: ax sits in range with a nonzero
+// offset (30, because the handle's world X is 20 m inside the region) while ay
+// clamps, so the pin's reset-both-axes answers (10, 100) where a per-axis
+// clamp answers (30, 100).
+// R7 and R8 sit exactly on the region size — ay 256 and ax 256 — where the
+// pin's `>=` clamps and a `>` port answers the unclamped pair: R7's ax is the
+// request point's 7, R8's reset replaces a 256 with the request point's 200.
 var remote_cases = new (string name, ulong handle, int locX, int locY, int sizeX, int sizeY, uint x, uint y)[]
 {
     ("R0", 0ul, 0, 0, 256, 256, 4, 8),
@@ -348,6 +355,9 @@ var remote_cases = new (string name, ulong handle, int locX, int locY, int sizeX
     ("R3", UIntsToLong(300, 300), 512, 512, 256, 256, 4, 8),
     ("R4", UIntsToLong(248, 512), 256, 512, 256, 256, 12, 8),
     ("R5", UIntsToLong(65536, 65736), 65536, 65536, 256, 256, 10, 20),
+    ("R6", UIntsToLong(532, 456), 512, 256, 256, 256, 10, 100),
+    ("R7", UIntsToLong(512, 500), 512, 256, 256, 256, 7, 12),
+    ("R8", UIntsToLong(568, 300), 512, 256, 256, 256, 200, 0),
 };
 foreach (var c in remote_cases)
 {

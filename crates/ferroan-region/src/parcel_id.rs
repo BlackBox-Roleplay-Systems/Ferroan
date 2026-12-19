@@ -1034,7 +1034,8 @@ mod tests {
 
     /// The clamp resets both axes to the request point (2243-2247), the
     /// oracle's R2 case: wy passes the region size, so the recorded pair is
-    /// (10, 100) — a per-axis clamp answers (10, 255), no clamp (10, 300).
+    /// (10, 100) — a clamp to the region's last metre answers (255, 255), no
+    /// clamp (10, 300). The per-axis reset R2 cannot make is R6's, below.
     #[tokio::test]
     async fn the_clamp_resets_both_axes_to_the_request_point() {
         let grid = Arc::new(StubGrid::new(Some(located(512, 256)), None));
@@ -1047,6 +1048,55 @@ mod tests {
         assert_eq!(
             answer.body,
             b"<llsd><map><key>parcel_id</key><uuid>00010000-0002-0000-0a00-000064000000</uuid></map></llsd>"
+        );
+    }
+
+    /// The clamp's three boundaries. R6 is the per-axis contrast: ax sits in
+    /// range with a nonzero offset (30, the handle's world X being 20 m inside
+    /// the region) while ay clamps, so the pin's reset-both-axes answers
+    /// (10, 100) where a per-axis reset answers (30, 100) — R2's world X sits
+    /// on the region's loc, where the two coincide. R7 and R8 sit exactly on
+    /// the region size, ay 256 and ax 256, where the pin's `>=` (2243) clamps
+    /// and a `>` port answers the unclamped pair (7, 256) and (256, 44).
+    #[tokio::test]
+    async fn the_clamp_comparison_is_at_least_and_resets_both_axes() {
+        // remote case=R6 handle=2284922601928 locX=512 locY=256 x=10 y=100
+        // wx=10 wy=100 clamped=true infohandle=2199023255808
+        // fake=00010000-0002-0000-0a00-000064000000
+        let grid = Arc::new(StubGrid::new(Some(located(512, 256)), None));
+        let caps = capped_with(Arc::clone(&grid));
+        let body = body_handle(10.0, 100.0, 2284922601928);
+        let answer = caps.handle(exchange("POST", to_xml(&body))).await;
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid>00010000-0002-0000-0a00-000064000000</uuid></map></llsd>",
+            "the in-range axis resets too, not only the offending one"
+        );
+
+        // remote case=R7 handle=2199023256052 locX=512 locY=256 x=7 y=12
+        // wx=7 wy=12 clamped=true infohandle=2199023255808
+        // fake=00010000-0002-0000-0700-00000c000000
+        let grid = Arc::new(StubGrid::new(Some(located(512, 256)), None));
+        let caps = capped_with(Arc::clone(&grid));
+        let body = body_handle(7.0, 12.0, 2199023256052);
+        let answer = caps.handle(exchange("POST", to_xml(&body))).await;
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid>00010000-0002-0000-0700-00000c000000</uuid></map></llsd>",
+            "ay exactly at the region size clamps"
+        );
+
+        // remote case=R8 handle=2439541424428 locX=512 locY=256 x=200 y=0
+        // wx=200 wy=0 clamped=true infohandle=2199023255808
+        // fake=00010000-0002-0000-c800-000000000000
+        let grid = Arc::new(StubGrid::new(Some(located(512, 256)), None));
+        let caps = capped_with(Arc::clone(&grid));
+        let body = body_handle(200.0, 0.0, 2439541424428);
+        let answer = caps.handle(exchange("POST", to_xml(&body))).await;
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid>00010000-0002-0000-c800-000000000000</uuid></map></llsd>",
+            "ax exactly at the region size clamps"
         );
     }
 
