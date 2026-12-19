@@ -544,6 +544,20 @@ fn replay_identity_section(
 /// the zero key's text for every number but 0 and `LINK_THIS`, and the two
 /// keys the recording addresses at a stranger answering the zero key because
 /// the stranger is in no scene.
+///
+/// The prim carries `LinkNum` 1 and not 0, which is the one field of the
+/// fixture the recording does not pin and the one place where carrying more
+/// than the recording saw buys a witness. `llGetLinkNumber` is
+/// `PrimCount > 1 ? LinkNum : 0` (`LSLSystemAPI.cs` 1847-1848), and a solo
+/// prim the pin's own harness rezzes keeps `LinkNum` 0 — so at the recorded
+/// scene the guard and a zero `LinkNum` answer the same 0 and the case cannot
+/// tell them apart. The pin's test does tell them apart:
+/// `LinksetNameNumberBreakTests.cs` 71-77's `AnUnlinkedPrimIsLinkZero` sets
+/// `h.Prim.LinkNum = 1` with the comment "what a root keeps after its children
+/// are delinked" and asserts 0. This fixture carries that state, so the
+/// recorded `linknumber 0` is a witness of the guard and not of the field, and
+/// the section still passes — every other line unchanged — which is the check
+/// that the extra state moves no answer the pin recorded.
 #[test]
 fn the_solo_section_matches_the_phlox_recording() {
     let sections = identity_recording();
@@ -553,7 +567,7 @@ fn the_solo_section_matches_the_phlox_recording() {
         .unwrap_or_else(|| panic!("the recording holds no solo section"));
     let frame = identity_frame(vec![identity_part(
         IDENTITY_SOLO,
-        0,
+        1,
         IDENTITY_SOLO_NAME,
         IDENTITY_SOLO_DESC,
         Some(IDENTITY_ITEM_SOLO),
@@ -763,12 +777,17 @@ fn the_caps_section_matches_the_phlox_recording() {
 /// What it witnesses is the push and its addressing: one merged properties block
 /// for the part the script wrote, carrying that part's id and the two fields the
 /// recording's `stored-name` and `stored-desc` hold after the run. Both are
-/// empty, because the section's last two writes clear them, so the block's text
-/// is not the witness here — the caps section's read-back against the store is,
-/// and Q506's label test is the one that carries non-empty text at the wire. What
-/// the block adds is that a viewer hears the write at all: drop the effect's
-/// second element and this drain comes back empty while every other test in the
-/// file still passes.
+/// empty, because the section's last three writes clear them, so the block's
+/// text is not the witness here — the caps section's read-back against the store
+/// is, and Q506's label test is the one that carries non-empty text at the wire.
+/// What the block adds is that a viewer hears the writes at all: drop the second
+/// element of **both** edits' effects and this drain comes back empty. Dropping
+/// it from one edit alone does not, and that is the queue's doing and not a gap
+/// in the test — `PropertyQueue` keys on the local id, so the section's five name
+/// writes and three description writes fill one slot and one block carries
+/// whichever setter enqueued last. The mutation that reddens this test is the
+/// pair; each edit's stored half is witnessed by the caps section, which compares
+/// both fields' values after the run.
 ///
 /// The viewer is the block's seated-avatar id and this frame seats nobody, so no
 /// case in the caps script reads it; the stranger the two address cases name
