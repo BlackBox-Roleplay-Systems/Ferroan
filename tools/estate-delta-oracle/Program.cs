@@ -888,6 +888,8 @@ public static class Program
             ("manager-adds-ban", "manager", 64, "added", "none", "none", false, false),
             ("ban-and-manager-add", "owner", 320, "added", "none", "none", false, false),
             ("manager-ban-and-manager-add", "manager", 320, "added", "none", "none", false, false),
+            ("ban-and-manager-duplicate", "owner", 320, "stranger", "stranger", "none", false, false),
+            ("manager-ban-and-manager-duplicate", "manager", 320, "stranger", "stranger", "none", false, false),
             ("owner-adds-nil", "owner", 64, "zero", "none", "none", false, false),
             ("owner-removes-nil", "owner", 128, "zero", "none", "none", false, false),
             ("stranger-adds-ban", "stranger", 64, "added", "none", "none", false, false),

@@ -688,16 +688,19 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
 /// that reordered the arm's four blocks would still match every row, and the
 /// scene tests above drive `estate_ban_delta` itself rather than the arm.
 /// These four deltas are the shapes the pin produces with more than one group
-/// populated: the two the fixture records at bits 320 — `bans enforce
-/// manager-ban-and-manager-add`, the owner-only refusal beside a committed
-/// ban, and `bans bypass manager-ban-and-manager-add`, the administrator
-/// refusal beside a manager list — and the two a duplicate target reaches at
-/// bits 64|256, beside a manager reply and beside the owner-only refusal,
-/// which no recorded row carries. Each case reads the whole feed as one
+/// populated, and each is a row the fixture records at bits 320 with the same
+/// actor and target its case runs: `bans enforce manager-ban-and-manager-add`,
+/// the owner-only refusal beside a committed ban; `bans bypass
+/// manager-ban-and-manager-add`, the administrator refusal beside a manager
+/// list; `bans enforce ban-and-manager-duplicate`, the duplicate alert beside
+/// a manager reply; and `bans enforce manager-ban-and-manager-duplicate`, the
+/// duplicate beside the owner-only refusal — the only ban row whose recorded
+/// `alerts=[…]` sequence pairs a ban-branch alert with the gate's, in the
+/// pin's order. Each case reads the whole feed as one
 /// sequence and the lists' ids with it, so an adjacent swap of the arm's
-/// blocks turns it red; and each mirrored row's own alert text and
-/// manager-list presence is asserted before the cases run, so a case cannot
-/// drift from the row it mirrors.
+/// blocks turns it red; and each mirrored row's own alert text, alert order
+/// and manager-list presence is asserted before the cases run, so a case
+/// cannot drift from the row it mirrors.
 ///
 /// The gate never hands the arm an `alert` beside a `managers` reply: the
 /// owner-only refusal (1206–1210) `continue`s before the manager add runs,
@@ -717,13 +720,13 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     // The arrival's own packets are not what these cases read.
     feed.take_avatar_packets(usize::MAX);
 
-    // The owner-only gate's alert (1208) and the ban branch's administrator
-    // refusal (1071), the two texts the cases answer with. The region's gate
-    // carries the first as a private constant (`ferroan-region/src/staff.rs`
-    // 99), so the literal is tied to the recording rather than to it: each row
-    // a case mirrors records the alert it answers with, and each carries the
-    // manager list the other does not — the gate's refusal at 1206–1210
-    // continues before the manager add runs.
+    // The owner-only gate's alert (1208), the ban branch's administrator
+    // refusal (1071) and its duplicate (1152), the texts the cases answer
+    // with. The region's gate carries the first as a private constant
+    // (`ferroan-region/src/staff.rs` 99), so the literals are tied to the
+    // recording rather than to it: each row a case mirrors records the alert
+    // it answers with and whether a manager list rode — the gate's refusal at
+    // 1206–1210 continues before the manager add runs.
     const PERMISSIONS: &str = "Method EstateAccess Failed, you don't have permissions";
     let cases = include_str!("../../../../../fixtures/estate-delta/cases.txt");
     let recorded = |row: &str| -> String {
@@ -751,6 +754,36 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     assert!(
         bypass_row.contains("code=8"),
         "case B's row answers the manager list the gate committed"
+    );
+    let owner_dup_row = recorded("enforce ban-and-manager-duplicate");
+    let manager_dup_row = recorded("enforce manager-ban-and-manager-duplicate");
+    assert!(
+        owner_dup_row.contains(BAN_ALREADY_ALERT),
+        "case C answers the alert `bans enforce ban-and-manager-duplicate` recorded"
+    );
+    assert!(
+        owner_dup_row.contains("code=8"),
+        "case C's row answers the manager list the gate committed"
+    );
+    assert!(
+        manager_dup_row.contains(BAN_ALREADY_ALERT) && manager_dup_row.contains(PERMISSIONS),
+        "case D answers the alerts `bans enforce manager-ban-and-manager-duplicate` recorded"
+    );
+    assert!(
+        !manager_dup_row.contains("code=8"),
+        "case D's row answers no manager list, the gate having refused the add"
+    );
+    // The pair's recorded order: the ban branch's duplicate before the
+    // gate's refusal, the order case D's feed assertion reads back.
+    let duplicate_at = manager_dup_row
+        .find(BAN_ALREADY_ALERT)
+        .expect("the row asserted above carries the duplicate alert");
+    let gate_at = manager_dup_row
+        .find(PERMISSIONS)
+        .expect("the row asserted above carries the gate's alert");
+    assert!(
+        duplicate_at < gate_at,
+        "the row records the ban branch's alert before the owner-only gate's"
     );
 
     // The model one case seeds: the estate the fixture's ban rows seed — the
@@ -875,12 +908,16 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
         "the one list is the manager reply, and the refused add queues none"
     );
 
-    // C. The duplicate beside a manager reply — bits 64|256 with the owner
-    //    actor and a target already on the list: the duplicate alerts (1152)
+    // C. The duplicate beside a manager reply — the pin's
+    //    `bans enforce ban-and-manager-duplicate` (bits 64|256 with the owner
+    //    actor and a target already on the list): the duplicate alerts (1152)
     //    and still queues the reply (1155–1156 sits outside the duplicate
     //    test), the gate passes for the owner, and the manager add's code-8
-    //    entry follows both. No recorded row carries this shape; the pin's
-    //    own branch structure raises the three sends in this order.
+    //    entry follows both. The recorded row carries the alert and the three
+    //    lists; the alerts-before-lists order is the flush's own — the worker
+    //    raises every alert while it processes the request and sends the
+    //    lists when the queue drains (866, 905) — which the recording's two
+    //    separate sequences cannot interleave.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
         alert: None,
@@ -917,11 +954,14 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
         "the duplicate adds no row, so the ban list is the seeded one"
     );
 
-    // D. The duplicate beside the owner-only refusal — bits 64|256 with the
-    //    manager actor and a target already on the list: the ban branch
+    // D. The duplicate beside the owner-only refusal — the pin's
+    //    `bans enforce manager-ban-and-manager-duplicate` (bits 64|256 with
+    //    the manager actor and a target already on the list): the ban branch
     //    alerts the duplicate and queues its two lists, then the gate refuses
     //    the manager add (1208) and never reaches the manager commit. The two
-    //    inline alerts go in the pin's order, ban branch first.
+    //    inline alerts go in the pin's order, ban branch first — the
+    //    recorded row's own `alerts=[…]` sequence carries that order, and the
+    //    tie above reads it back.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
         alert: Some(PERMISSIONS.to_owned()),
@@ -1297,10 +1337,10 @@ fn the_recorded_ban_rows_replay_through_the_frame() {
         }
         replayed += 1;
     }
-    // The fixture's ban rows: nineteen cases in three worlds, the god
+    // The fixture's ban rows: twenty-one cases in three worlds, the god
     // world's two and the presence rows' four; one row the outer gate
     // dropped before the handler ran.
-    assert_eq!(replayed + skipped_gate, 63, "the fixture's ban rows");
+    assert_eq!(replayed + skipped_gate, 69, "the fixture's ban rows");
     assert_eq!(skipped_gate, 1, "the enforce stranger row the gate drops");
-    assert_eq!(replayed, 62, "the rows the frame replays");
+    assert_eq!(replayed, 68, "the rows the frame replays");
 }

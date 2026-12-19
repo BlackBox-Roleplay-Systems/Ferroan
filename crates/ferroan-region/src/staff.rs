@@ -1765,7 +1765,7 @@ mod tests {
     /// fifteen actor and bit sets, each run through the pinned
     /// `EstateManagementModule`'s handler, worker and idle flush — the gate
     /// rows from the pinned `Scene.Permissions` calls at the delta's two
-    /// doors (Q617), and the ban rows: nineteen cases in the three worlds,
+    /// doors (Q617), and the ban rows: twenty-one cases in the three worlds,
     /// the god world's two administrator-target rows and the presence rows'
     /// four, each run through the pinned module's ban add (1067-1157) and
     /// remove (1159-1200) branches (Q618). Every row compares here, so a
@@ -2096,10 +2096,10 @@ mod tests {
         }
         // Three worlds against the eleven owner cases and the four actor
         // cases, three worlds against the four actors at the two doors, and
-        // the ban rows: nineteen cases in three worlds, the god world's two
+        // the ban rows: twenty-one cases in three worlds, the god world's two
         // and the presence rows' four (Q618).
         assert_eq!(delta_rows, 45, "the fixture's delta rows");
         assert_eq!(gate_rows, 24, "the fixture's gate rows");
-        assert_eq!(ban_rows, 63, "the fixture's ban rows");
+        assert_eq!(ban_rows, 69, "the fixture's ban rows");
     }
 }
