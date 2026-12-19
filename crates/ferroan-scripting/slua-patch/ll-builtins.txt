@@ -18,6 +18,18 @@
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
+// Q367 (P4.F3.4): the agent form of `llMapBeacon`, which the pinned engine
+// does not declare — its table carries only the list form
+// (`string region_name, vector pos, list options`, the engine's builtins.txt
+// line 314). The pin's Phlox compiler table declares both
+// (Source/InWorldz.Phlox/Types/Defaults.cs 4596-4602, TableIndex 650, and
+// `llMapBeacon__3` at 6972-6978, TableIndex 981), so a script calling the
+// three-string-vector form does not compile here while the pin compiles it.
+// The declaration restores that overload; the two forms' signatures differ, so
+// D167's overload rule keeps them apart and the shared trampoline in
+// src/bindings/map_beacon.cpp tells them apart at run time as the compiler
+// does.
+void llMapBeacon( string agent, string text, vector color )
 
 // Q376: the engine's own table declares the list form of
 // `llFindNotecardTextSync` alone (`builtins.txt` 82 in the pinned tree, five

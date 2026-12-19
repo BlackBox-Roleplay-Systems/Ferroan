@@ -355,7 +355,12 @@ fn polygon_item(value: &ListValue) -> Option<Vec<u8>> {
 /// the two agree on every value, ties included; the invariant's
 /// `Infinity`, `-Infinity` and `NaN` ride the non-finite arms, where Rust's
 /// own spellings differ.
-fn lsl_float_text(float: f32) -> String {
+/// These three wrappers — and the two that follow, the vector's and the
+/// rotation's — are crate-visible and not private to this module, because Q349's
+/// `iwStringCodec` binding reads the same `GetLSLStringItem` rules through them
+/// for its `extraParams` items rather than keeping a second copy of the float
+/// rule.
+pub(crate) fn lsl_float_text(float: f32) -> String {
     let widened = f64::from(float);
     if widened.is_nan() {
         return "NaN".to_owned();
@@ -377,7 +382,7 @@ fn lsl_float_text(float: f32) -> String {
 /// `Vector3ToStringWith6FractionalDigits`
 /// (`InWorldz.Phlox/Util/Encoding.cs` 151-154): `<x, y, z>`, each component
 /// through the float's own rule.
-fn lsl_vector_text(components: &[f32; 3]) -> String {
+pub(crate) fn lsl_vector_text(components: &[f32; 3]) -> String {
     format!(
         "<{}, {}, {}>",
         lsl_float_text(components[0]),
@@ -388,7 +393,7 @@ fn lsl_vector_text(components: &[f32; 3]) -> String {
 
 /// `QuaternionToStringWith6FractionalDigits` (`Encoding.cs` 156-159):
 /// `<x, y, z, w>`, each component through the float's own rule.
-fn lsl_rotation_text(components: &[f32; 4]) -> String {
+pub(crate) fn lsl_rotation_text(components: &[f32; 4]) -> String {
     format!(
         "<{}, {}, {}, {}>",
         lsl_float_text(components[0]),

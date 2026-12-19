@@ -112,6 +112,10 @@ mod ossl_draw;
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;
+// P4.G16.2's nine state commands (Q523): the four transform calls and the
+// font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
+// `osSetPenColor` forms — the row's remaining twelve-command family.
+mod ossl_pen_font_transforms;
 // The twelve plain string helpers of P4.F1.12 (Q346), and the collation
 // tables their culture-aware `StartsWith` and `EndsWith` read.
 mod ossl_strings;
@@ -148,6 +152,10 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+/// The .NET `int.TryParse` integer grammar, re-exported for the state
+/// document reader's `<Permissions>` mask (P4.13d, Q250), which parses it
+/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064).
+pub(crate) use net::try_parse_integer;
 pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
@@ -160,10 +168,22 @@ pub(crate) use ossl_draw::{
     os_draw_image, os_draw_line, os_draw_line_to, os_draw_polygon, os_draw_rectangle, os_draw_text,
     os_move_pen,
 };
+// The three `GetLSLStringItem` text rules. Not binding bodies: Q349's codec
+// binding reads its `extraParams` items through them rather than keeping a
+// second copy of the float rule, which is why `ossl_draw.rs` keeps them
+// crate-visible.
+pub(crate) use ossl_draw::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
 // The three pen-colour bodies, re-exported for the generated dispatch as
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
     os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The nine state commands of P4.G16.2 (Q523), re-exported for the generated
+// dispatch as every binding row's body is.
+pub(crate) use ossl_pen_font_transforms::{
+    os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
+    os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
+    os_set_pen_colour, os_set_pen_size,
 };
 // The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
 // generated dispatch as every binding row's body is: the ten `*_entry` names
@@ -179,6 +199,10 @@ pub(crate) use ossl_strings::{
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+// Q349's codec binding entry, re-exported for the generated dispatch as every
+// binding row's body is. The codec itself is `crate::halcyon`; this is the
+// outcome mapping and the host the engine's call answers through.
+pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
@@ -244,6 +268,17 @@ pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
     ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
+
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
 };
 use std::collections::HashSet;
 

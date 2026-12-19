@@ -124,6 +124,11 @@ pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
 pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 /// One `inventory/` member of an IAR load.
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// One `_object.xml` asset member of an IAR load, the member whose body the
+/// load parses, rewrites and stores.
+pub const IAR_OBJECT_BYTES: &str = "iar.object-bytes";
+/// Elements in one trailing fragment of an IAR object asset's XML.
+pub const IAR_XML_DEPTH: &str = "iar.xml-depth";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 /// The bytes one `http` or `https` fetch of an IAR load path retains.
@@ -344,6 +349,24 @@ pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
 pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
+/// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
+/// filled at connect by `OnNewClient` (113-116) and read by the permission
+/// cache's consumers (Q644). The pin caps nothing and never removes an agent
+/// entry; Ferroan keeps the soonest-connected agent out when a new one arrives
+/// past the cap, and the evicted agent's next read answers as an agent the
+/// cache never saw — the empty lists and `None` the pin answers for one.
+pub const EXPERIENCE_PERMISSION_CACHE: &str = "region.experience-permission-cache";
+/// The rows one agent entry of `ExperienceModule.m_ExperiencePermissions` (25)
+/// holds. The pin's per-agent dictionary caps nothing: an `OnNewClient` fill
+/// (113-116) stores every pair the service reply carries and
+/// `SetExperiencePermissions` (367-387) adds one row per successful service
+/// write. Ferroan keeps 4096 rows per entry — a fill past the bound keeps the
+/// reply's first rows and a write past it stores nothing, the service write's
+/// answer untouched — each reporting the drop on the route of the write that
+/// hit it (Q644). `experience.list-rows` bounds the in-process service's
+/// store reads and covers neither the remote connector's replies nor these
+/// writes.
+pub const EXPERIENCE_PERMISSION_ROWS: &str = "region.experience-permission-rows";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -699,6 +722,7 @@ pub const YENGINE_STATE_DETECTS: &str = "yengine.state-detects";
 pub const YENGINE_STATE_PARAMS: &str = "yengine.state-params";
 pub const YENGINE_STATE_PLUGINS: &str = "yengine.state-plugins";
 pub const YENGINE_STATE_VALUES: &str = "yengine.state-values";
+pub const YENGINE_STATE_LIST_DEPTH: &str = "yengine.state-list-depth";
 pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
@@ -826,6 +850,14 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The characters `llRegionSay`'s message may carry (Q365): the pin's
+/// `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10), which
+/// `CapCharacters` (1585-1591) cuts the text to before it speaks
+/// `ChatTypeEnum.Region`. That cut counts UTF-16 code units and not bytes, so
+/// it is a different bound from `script.chat-bytes` and a text of supplementary
+/// characters reaches a different length under each. Ferroan reports the
+/// truncate; the pin cuts silently.
+pub const SCRIPT_REGION_SAY_CHARACTERS: &str = "script.region-say-characters";
 /// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
 /// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
 /// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
@@ -838,6 +870,11 @@ pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
 /// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
 /// is silent.
 pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
+/// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
+/// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
+/// `string.Length`) and not bytes. Ferroan reports the truncate; the pin
+/// cuts silently.
+pub const SCRIPT_TEXT_BOX_CHARS: &str = "script.text-box-chars";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
@@ -947,6 +984,17 @@ pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
 pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
+
+/// UTF-16 code units in an `iwStringCodec` input string.
+pub const SCRIPT_CODEC_SOURCE_UNITS: &str = "script.codec-source-units";
+/// UTF-16 code units in an `iwStringCodec` codec name.
+pub const SCRIPT_CODEC_NAME_UNITS: &str = "script.codec-name-units";
+/// Source units one `iwStringCodec` call decodes across every `input codec` pair.
+pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
+/// Entries in an `iwStringCodec` `extraParams` list.
+pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
+/// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
+pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -1119,6 +1167,29 @@ pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 /// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
 
+/// Bytes one launch reply may hold — the region's `QueryAccess` answer
+/// (`SimulationServiceConnector.cs` 300–443 at Pin10) or its `CreateAgent`
+/// answer (109–174). The pin parses both at any size; Ferroan bounds the body
+/// read at 64 KiB and reports the refusal under this id, so a dead or hostile
+/// `ServerURI` cannot make the login buffer an unbounded reply. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_REPLY_BYTES: &str = "login.launch-reply-bytes";
+
+/// The relaunch attempts one login may make in total — the primary `CreateAgent`
+/// launch plus up to seven fallback relaunches (`LLLoginService.cs` 990–1012 at
+/// Pin10). The pin walks the grid database's fallback list uncapped and each
+/// attempt can block the full 30 s timeout, so Ferroan stops the loop at eight
+/// attempts and reports the stop under this id; the login then answers through
+/// the launch-failure path as the pin's exhausted loop does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
+
+/// Bytes the `[LoginService]` section snapshot may hold in total — every key
+/// and value the section carries (`LLLoginService.cs` 1115's per-login
+/// `GetKeys()` read at Pin10, taken once at startup and walked by the
+/// launch's `SRV_` merge). The pin walks the section's keys at any size;
+/// Ferroan bounds what it retains, measuring as it collects so the overflow
+/// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
@@ -1134,6 +1205,16 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one existing region persistence file may hold when the remote-admin
+/// create merges a section into it (`RegionInfo.cs` `SaveRegionToFile`
+/// 885–906 at Pin10). The pin's Nini load reads the whole file with no cap,
+/// and a file past this bound refuses the create call under this id instead of
+/// merging: the merge re-emits every byte it read, and the bound keeps the
+/// retained bytes finite. The value is `config.ini-bytes`'s — the same Nini
+/// text at the same cap. Charged on the refusal, under the route
+/// `remote-admin`.
+pub const REGION_FILE_BYTES: &str = "region.region-file-bytes";
 
 /// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
 /// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
