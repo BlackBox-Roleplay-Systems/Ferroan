@@ -3627,6 +3627,23 @@ fn start_region(
     )
 }
 
+/// The region's `[UserProfiles]` section for `RegionServer.ini`, which the
+/// shipped file carries commented out: `UserProfileModule` reads
+/// `ProfileServiceURL` at `Initialise` (`UserProfileModule.cs` 290) and stays
+/// disabled without it (288-294), so this line is what turns the module on
+/// and points its profile, pick, classified and note handlers at the service
+/// (Q34f). The GridCommon.ini rewrite does not carry it: the published
+/// example has no such key, and the section belongs to the region's own file.
+/// `None` renders as the empty string — the absent section is the module's
+/// disabled shape.
+#[cfg(any(target_os = "linux", test))]
+fn profiles_ini_section(uri: Option<&str>) -> String {
+    match uri {
+        Some(uri) => format!("\n[UserProfiles]\n    ProfileServiceURL = \"{uri}\"\n"),
+        None => String::new(),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn start_region_with(
     cwd: &Path,
@@ -3840,19 +3857,7 @@ fn start_region_with(
             ini.push_str("\n[Groups]\n    Enabled = true\n    Module = \"Groups Module V2\"\n    ServicesConnectorModule = \"Groups Local Service Connector\"\n");
         }
     }
-    if let Some(uri) = &spec.profiles_uri {
-        // The region's `[UserProfiles]` section, which the shipped
-        // RegionServer.ini carries commented out: `UserProfileModule` reads
-        // `ProfileServiceURL` at `Initialise` (`UserProfileModule.cs` 290)
-        // and stays disabled without it (288-294), so this line is what
-        // turns the module on and points its profile, pick, classified and
-        // note handlers at the service (Q34f). The GridCommon.ini rewrite
-        // does not carry it: the published example has no such key, and the
-        // section belongs to the region's own file.
-        ini.push_str(&format!(
-            "\n[UserProfiles]\n    ProfileServiceURL = \"{uri}\"\n"
-        ));
-    }
+    ini.push_str(&profiles_ini_section(spec.profiles_uri.as_deref()));
     live::write_secret(&config.join("RegionServer.ini"), &ini)?;
     let mut definition = regions_ini(&region);
     if spec.parcel_seed == Some(ParcelSeed::Legacy) {
@@ -4775,6 +4780,21 @@ mod tests {
         let ini = region_server_ini(&region).unwrap();
         assert_eq!(ini.matches("[ClientStack.LindenUDP]").count(), 1);
         assert!(ini.contains("[ClientStack.LindenUDP]\n    CaptureFile = \"capture-udp.cap\"\n    SupportViewerObjectsCache = false"));
+    }
+
+    #[test]
+    fn the_profiles_ini_section_carries_the_key_the_pin_reads() {
+        // The wiring `--rust profiles` turns on with: the section name and
+        // the key `UserProfileModule` reads at `Initialise`
+        // (`UserProfileModule.cs` 290), byte for byte — a wrong key name
+        // leaves the module silently disabled and nothing else in the suite
+        // would notice.
+        assert_eq!(
+            profiles_ini_section(Some("http://127.0.0.1:37197")),
+            "\n[UserProfiles]\n    ProfileServiceURL = \"http://127.0.0.1:37197\"\n"
+        );
+        // The absent section is the module's disabled shape: nothing pushed.
+        assert_eq!(profiles_ini_section(None), "");
     }
 
     #[test]
