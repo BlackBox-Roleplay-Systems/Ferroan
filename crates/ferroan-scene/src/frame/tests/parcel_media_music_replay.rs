@@ -1266,7 +1266,7 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
 
     // The stored fields. The frame's own parcel handle is the **load-time**
     // copy and not the live map a write replaces (`TerrainFrame::parcels`,
-    // frame.rs 3299-3311, and the same split every parcel edit makes), so the
+    // frame.rs 3371-3373, and the same split every parcel edit makes), so the
     // band the part stands in is read back through the two reads this row
     // binds — `llGetParcelMusicURL` for the music url and the query's five
     // codes for the six media fields — which is the same interface the
@@ -1392,7 +1392,7 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
     // then overwritten by its own argument, so the wire byte on a `sent update`
     // line is the local's and not the land's — the per-viewer comparison below
     // pins the walk's argument handling and not the stored field.
-    // `TerrainFrame::parcels()` (frame.rs 3299-3311) answers the load-time copy
+    // `TerrainFrame::parcels()` (frame.rs 3371-3373) answers the load-time copy
     // a write does not replace, so the frame's own handle cannot read it
     // either.
     for (band, group) in section.bands.iter().zip(&section.stored) {
@@ -1457,9 +1457,9 @@ fn pmm_run(frame: &TerrainFrame, viewers: &[PmmViewer], section: &PmmSection) {
 
     // The two stored bytes the reads above cannot reach, compared against the
     // live map through the one frame-thread request that answers it.
-    // `TerrainFrame::parcel_request` (frame.rs 4331) posts
-    // `Request::ParcelProperties`, whose handler (frame.rs 7722) runs
-    // `Scene::answer_parcel` (frame.rs 14612), and that reads `self.parcels` —
+    // `TerrainFrame::parcel_request` (frame.rs 4452) posts
+    // `Request::ParcelProperties`, whose handler (frame.rs 7849) runs
+    // `Scene::answer_parcel` (frame.rs 14814), and that reads `self.parcels` —
     // the map the walk's write replaced — while `encode`'s `MediaAutoScale` and
     // `MediaLoop` elements (`parcels/properties.rs` 926 and 965) carry it. The
     // recording's `stored` lines are the pin's own `LandData` after the same
@@ -1584,10 +1584,12 @@ fn the_group_owned_section_matches_the_pin() {
 /// the recording reaches: 11157 asks
 /// `World.RequestModuleInterface<IGroupsModule>()?.GetMembershipData(group, user)`
 /// (11169), and the oracle harness registers no groups module — only
-/// `IPermissionsModule` (ParcelMediaMusic.cs 877) — so the `?.` answers null and
+/// `IPermissionsModule` (ParcelMediaMusic.cs 940-943) — so the `?.` answers null and
 /// `HasGroupPower` returns false at 11170 for every agent it could ask about.
 /// docs/found/Q491.md records that gap beside the three mutations that leave it
-/// open.
+/// open, and its bullet 29 records that the gap is a line the recording does not
+/// have — the `agent` line carries a stamp and no group powers — and not a mock
+/// the pin cannot carry.
 #[test]
 fn the_group_id_section_matches_the_pin() {
     let recording = pmm_recording();
@@ -1636,7 +1638,7 @@ fn the_group_id_section_matches_the_pin() {
 /// user); if (m == null) return false; return powers == 0 || (m.GroupPowers &
 /// powers) != 0;`. The oracle harness registers no groups module —
 /// `SceneHelpers.SetupSceneModules` is handed a `ChatModule` and the pin's own
-/// `DefaultPermissionsModule` and nothing else (`ParcelMediaMusic.cs` 908-911)
+/// `DefaultPermissionsModule` and nothing else (`ParcelMediaMusic.cs` 940-943)
 /// — so the `?.` answers null and the pin refuses every agent on that leg. That
 /// is why `group-id` reaches 11156 and stops there, and why the leg is driven
 /// here instead, on the frame's own channel, with its expectations read off

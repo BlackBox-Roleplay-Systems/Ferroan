@@ -745,7 +745,10 @@ internal static partial class Program
     /// call. The membership leg at 11157 stays unreachable here: it asks
     /// `World.RequestModuleInterface<IGroupsModule>()` (11169), and the harness
     /// registers no groups module, so the `?.` answers null and
-    /// `HasGroupPower` returns false at 11170. docs/found/Q491.md records both.
+    /// `HasGroupPower` returns false at 11170. That is a fact about this
+    /// harness and not about the leg: docs/found/Q491.md records both, and its
+    /// bullet 29 names the fake the pin's own test tree already carries and the
+    /// one line a recorded case would need the recording to grow.
     /// </summary>
     private static SectionState PmmGroupId => new("group-id", true, true, true, PmmHostGroup);
 
