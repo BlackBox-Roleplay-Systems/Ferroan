@@ -3009,6 +3009,69 @@ mod tests {
         );
     }
 
+    /// The 204 cast at the gate, out of range: the pin's enum is sbyte-underlying
+    /// (`OpenMetaverse.AssetType` in `OpenMetaverse.Types` 1.2.0.0, measured on
+    /// the assembly the oracle builds the pin against), so `(AssetType)280`
+    /// stores 24 and is the enum's `Link`, and 255 stores -1, the enum's
+    /// `Unknown`. The port's `as i8` truncation answers the same byte, so an
+    /// item whose `AssetType` is 280 is kept out of the asset block exactly as
+    /// a 24 item is — its seeded asset is never gathered — and 255 enters the
+    /// block and gathers. Both members carry the raw int, as the pin's
+    /// serializer does.
+    #[test]
+    fn the_out_of_range_asset_type_follows_the_pins_wrapped_cast() {
+        let user = test_user();
+        let mut inventory = MemoryInventory::new();
+        inventory.seed_folder(root_of(&user));
+        // 280: the truncated byte is the enum's Link (24), so the asset block
+        // is skipped and the seeded asset is never gathered.
+        let mut wrap_link = item_of("wrap-280".to_owned(), 1, user.id, user.id, String::new());
+        wrap_link.asset_type = 280;
+        inventory.seed_asset(slot_of(1), asset_of(0, b"asset-bytes"));
+        inventory.seed_item(wrap_link);
+        // 255: the truncated byte re-signed is -1, the enum's Unknown, so the
+        // block runs and the gather writes the seeded asset.
+        let mut wrap_unknown = item_of("wrap-255".to_owned(), 2, user.id, user.id, String::new());
+        wrap_unknown.asset_type = 255;
+        inventory.seed_asset(slot_of(2), asset_of(0, b"asset-bytes"));
+        inventory.seed_item(wrap_unknown);
+        let (result, _out) = save_root(&user, &mut inventory);
+        let report = result.unwrap_or_else(|error| panic!("the save failed with {error}"));
+        assert_eq!(report.items, 2, "the save kept the wrong items");
+        // The 280 item's asset was never gathered: no `assets/` member for it.
+        assert!(
+            !report
+                .members
+                .iter()
+                .any(|member| member.kind == MemberKind::Asset
+                    && member.path.starts_with(&format!("assets/{}", slot_of(1)))),
+            "the wrapped-Link item's asset was gathered"
+        );
+        // The 255 item's asset was: gathered, fetched and named by the type the
+        // gather recorded — Texture, the seeded asset's own.
+        assert!(
+            report
+                .members
+                .iter()
+                .any(|member| member.kind == MemberKind::Asset
+                    && member.path == format!("assets/{}_texture.jp2", slot_of(2))),
+            "the wrapped-Unknown item's asset became no member"
+        );
+        // The members carry the raw int, as `UserInventoryItemSerializer`
+        // answers it: the port truncates at the gate and in the warning names,
+        // not in the body.
+        assert!(
+            String::from_utf8_lossy(&item_member(&report, "wrap-280").body)
+                .contains("<AssetType>280</AssetType>"),
+            "the 280 item's member does not carry the raw type"
+        );
+        assert!(
+            String::from_utf8_lossy(&item_member(&report, "wrap-255").body)
+                .contains("<AssetType>255</AssetType>"),
+            "the 255 item's member does not carry the raw type"
+        );
+    }
+
     /// The warning's possible half (246–252) and `AssetsRequest`'s
     /// `previousErrorsCount` (479, 186): an `LSLText` asset whose data embeds a
     /// missing id queues it uncertain, and its failure counts as a possible
