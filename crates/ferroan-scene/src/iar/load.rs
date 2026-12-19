@@ -1471,8 +1471,9 @@ mod tests {
     /// the member as a restore instead, on the `!analyzed.object` arm. The
     /// fixture cannot see the boundary: the two cases whose passing members
     /// are non-object (`valid-assets-50`, `asset-extensions`) record no
-    /// `part_b`, and the three cases that do record stores carry members that
-    /// never reach the arm — `assets-first`'s is refused under the ordering
+    /// `part_b`, and the three cases that do record `part_b` with an empty
+    /// store list carry members that never reach the arm — `assets-first`'s
+    /// is refused under the ordering
     /// check before the walk analyzes it, and `inventory-after-assets`'s and
     /// `asset-analysis-failures`'s non-object members fail the analysis
     /// itself. So the unit test carries both sides. The object member is a
