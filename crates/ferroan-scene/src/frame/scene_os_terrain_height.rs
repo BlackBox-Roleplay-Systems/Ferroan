@@ -393,10 +393,10 @@ impl Scene {
             return gone;
         };
         // 13762: the gate, skipped for a god owner.
-        if !self.is_god(part.owner_id) {
-            if let Err(text) = self.scene_gate(ThreatLevel::High, "osSetTerrainTexture") {
-                return SceneAnswer::Failed(text.into());
-            }
+        if !self.is_god(part.owner_id)
+            && let Err(text) = self.scene_gate(ThreatLevel::High, "osSetTerrainTexture")
+        {
+            return SceneAnswer::Failed(text.into());
         }
         // 228-254 and the tail (205-208).
         if os_set_terrain_base_texture(&mut self.terrain, *level, texture) {
@@ -434,10 +434,10 @@ impl Scene {
             return gone;
         };
         // 13771: the gate under the singular name, skipped for a god.
-        if !self.is_god(part.owner_id) {
-            if let Err(text) = self.scene_gate(ThreatLevel::High, "osSetTerrainTexture") {
-                return SceneAnswer::Failed(text.into());
-            }
+        if !self.is_god(part.owner_id)
+            && let Err(text) = self.scene_gate(ThreatLevel::High, "osSetTerrainTexture")
+        {
+            return SceneAnswer::Failed(text.into());
         }
         let (Some(list), Some(ltypes)) = (call.args.lists.first(), call.args.ints.first()) else {
             return SceneAnswer::Failed(
@@ -602,9 +602,14 @@ impl Scene {
 /// with its region), and the coordinate half reads the frame's extent, which
 /// is `World.RegionInfo.RegionSizeX/Y`'s 256 for every region the config
 /// accepts.
+///
+/// The pin tests `x > RegionSizeX - 1` (13440). `x < size_x` is the same
+/// predicate for `REGION_SIZE`'s fixed 256, and it is the one written here
+/// because a `- 1` on the extent would underflow if the extent were ever
+/// zero, which clippy's `int_plus_one` refuses and the pin never faces.
 fn terrain_in_bounds(x: i32, y: i32) -> bool {
     let (size_x, size_y) = (REGION_SIZE[0] as i32, REGION_SIZE[1] as i32);
-    x >= 0 && y >= 0 && x <= size_x - 1 && y <= size_y - 1
+    x >= 0 && y >= 0 && x < size_x && y < size_y
 }
 
 /// `FindInventoryItem` (`LSLSystemAPI.cs` 19519-19527): the asset id of the
@@ -908,8 +913,8 @@ mod tests {
         for level in 0..4 {
             assert!(os_set_terrain_base_texture(&mut settings, level, texture));
         }
-        for index in 0..4 {
-            assert_eq!(settings.textures[index], texture, "classic slot {index}");
+        for (index, slot) in settings.textures.iter().enumerate() {
+            assert_eq!(*slot, texture, "classic slot {index}");
         }
         assert_eq!(settings.pbr, fresh.pbr);
     }
