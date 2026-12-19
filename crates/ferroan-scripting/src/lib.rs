@@ -302,5 +302,5 @@ pub use wallclock::{
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{
     DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, EnvelopeRefusal, Outcome,
-    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Plan, plan_document,
+    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Perms, Plan, plan_document,
 };
