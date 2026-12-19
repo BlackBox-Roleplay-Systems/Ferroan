@@ -1,4 +1,93 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37, and the contributor lines and BSD grant at
+// 1–3 of the OpenSimulator files named below. The full Halcyon terms are also in
+// licenses/Halcyon.txt and the OpenSimulator terms in
+// licenses/OpenSimulator-BSD-3-Clause.txt.
+//
+// This port remains available under the licences above and forms part of
+// Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs (the fifteen bodies and the helpers
+//     they read: GetInventorySelf 527-555, llGetKey 1792, llGetOwner 1793,
+//     llGetCreator 1794, llGetObjectName 1795, llSetObjectName 1798-1804,
+//     llGetObjectDesc 1805, llSetObjectDesc 1807-1813, CapPrimName 1821-1825,
+//     llGetNumberOfPrims 1841-1846, llGetLinkNumber 1847-1848, llGetScriptName
+//     1850, llGetOwnerKey 4295-4304, GetLinkParts 7050-7080, GetLinkSitters
+//     7090-7112, llGetLinkKey 9407-9417, llGetObjectLinkKey 9419-9431,
+//     llGetLinkName 9441-9466 and llGetObjectPrimCount 11369-11374)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs (OwnerID
+//     1540-1545, CreatorID 566-571 and its CreatorIdentification setter
+//     599-624, the rez constructor's four-way assignment 486, Name 692-698 and
+//     its setter 699-718, Description 1152-1158, AddSittingAvatar 5863-5882 and
+//     RemoveSittingAvatar 5892-5914)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (GetSittingAvatars 6751-6755 with its remarks 6743-6750,
+//     GetSittingAvatarsCount 6777-6781, GetLinkNumPart 4192-4216, SetOwnerId
+//     3190-3206 and SetOwner 3918-3944)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs (GetSceneObjectPart
+//     1316-1335)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (Name 1200-1202)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q495's identity row (P4.G12.1, `TASKS.md` 665): the fifteen names, keys
@@ -146,7 +235,7 @@ impl Scene {
     /// UUID.Zero.ToString()` — the **calling prim's** owner, which for a script
     /// in a child prim is the same key the root's answers, because one group has
     /// one owner and a link does not transfer it. The stored `owner_id` is the
-    /// pin's `OwnerID` (`SceneObjectPart.cs` 190), seeded from the rezzer at 486
+    /// pin's `OwnerID` (`SceneObjectPart.cs` 1540-1545), seeded from the rezzer at 486
     /// and written by an ownership transfer, so a transferred object answers its
     /// new owner while `llGetCreator` beside it answers the one that rezzy it.
     ///
@@ -345,7 +434,7 @@ impl Scene {
     ///
     /// Note the constant table is `GetLinkParts`'s and not
     /// [`Self::identity_get_link_name`]'s: link 0 answers the **root** here
-    /// (7067-7069), the opposite of what `llGetLinkName` answers for 0 from
+    /// (7068-7070), the opposite of what `llGetLinkName` answers for 0 from
     /// the root, and `LINK_SET` in a two-prim linkset selects two prims and so
     /// answers the zero key. The pin's tests are
     /// `Tests/InWorldz.Phlox.Tests/LinkSelectorTests.cs` 141-185 and
@@ -542,9 +631,12 @@ impl Scene {
     /// `llSetObjectName` (`LSLSystemAPI.cs` 1798-1804): a gone host returns;
     /// else `m_host.Name = CapPrimName(name)`, `HasGroupChanged = true` when
     /// there is a group, and `m_host.SendPropertiesToAllClients()`. The
-    /// comment at 1796-1797 says why the push is there — the name rides the
-    /// full `ObjectProperties` reply (`LLClientView.cs` 6381), so a viewer that
-    /// is not pushed keeps what it had at its last select — and
+    /// comment at 1796-1797 says why the push is there: the name rides the full
+    /// `ObjectProperties` reply, so a viewer that is not pushed keeps what it had
+    /// at its last select. That reply's name field is written at
+    /// `LLClientView.cs` 6471, inside `CreateObjectPropertiesBlock` (6430); the
+    /// comment's own figure 6381 is not that field at Pin10, that line writing
+    /// `GravityMultiplier`. The pin's test
     /// `Tests/InWorldz.Phlox.Tests/TouchLabelToViewerTests.cs` 56, 58-77
     /// asserts both the stored name and that the prim reached
     /// `client.ObjectPropertiesSent`. No permission gate: any script may rename
@@ -573,7 +665,8 @@ impl Scene {
     /// `llSetObjectDesc` (`LSLSystemAPI.cs` 1807-1813), the name setter's shape
     /// with the description: `CapPrimDesc` at 127 UTF-8 bytes with a split
     /// character dropped whole, then the same group-changed mark and the same
-    /// properties push (`LLClientView.cs` 6384). No permission gate.
+    /// properties push, the description field at `LLClientView.cs` 6474 — the
+    /// comment at 1806 carries that older figure 6384 as well. No permission gate.
     ///
     /// The cut is the store's and not this handler's, and the two are one bound
     /// rather than two. `CapPrimDesc` (1832-1840) and
