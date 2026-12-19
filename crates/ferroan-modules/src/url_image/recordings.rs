@@ -994,6 +994,50 @@ fn a_transport_failure_returns_the_empty_data_the_pin_returns() {
     assert_eq!((fetched.width, fetched.height), (0, 0));
 }
 
+// A reader that fails once open, for the arm the transport test above does not
+// reach: `fetch` wraps it in the bound's `Take` and `read_to_end` answers `Err`,
+// which is 209's `.Result` throwing into the catch at 290 as far as Ferroan can
+// tell, and [`Failure::NoData`] covers that with 210's null stream — both pin
+// paths end at 295-301 with the empty array and the zero size.
+struct FailingStream;
+
+impl std::io::Read for FailingStream {
+    fn read(&mut self, _into: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the stream broke before the body was complete",
+        ))
+    }
+}
+
+#[test]
+fn a_stream_that_breaks_returns_the_empty_data_the_pin_returns() {
+    // 210 and 284: the response carried no readable content, the pin warns
+    // `[LOADIMAGEURLMODULE] No data returned` and 298-301 calls `ReturnData`
+    // with the empty array anyway.
+    //
+    // The name stops at the data for the reason the test below gives: no test in
+    // this repository asserts a log line, `log`'s logger being process-global.
+    // What this test pins is the arm's own observable — the variant, the empty
+    // data and the zero size — and that the failure is returned rather than
+    // refused, so it goes red if the variant changes, if the read error is
+    // propagated instead of answered, or if the `is_err` test is dropped and a
+    // broken stream falls through to the decode.
+    let outcome = fetch(
+        "http://example.test/a.png",
+        &mut filter(),
+        0,
+        &dns(),
+        |_| Ok(FailingStream),
+    );
+    let Outcome::Returned(fetched) = outcome else {
+        panic!("a broken stream is returned, not refused");
+    };
+    assert_eq!(fetched.failure, Some(Failure::NoData));
+    assert!(fetched.data.is_empty());
+    assert_eq!((fetched.width, fetched.height), (0, 0));
+}
+
 #[test]
 fn a_body_that_is_not_an_image_answers_the_empty_data_and_the_zero_size() {
     // 215: `SKImage.FromEncodedData` answers null and the `if (image != null)`
