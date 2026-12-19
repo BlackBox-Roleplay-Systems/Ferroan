@@ -223,7 +223,7 @@ const ENABLED_KEY: &str = "Enabled";
 /// pin's is and the same value a quoted spelling carries.
 const ACQUIRE_KEY: &str = "ExperienceCreators";
 /// The default that read gives when the section or the key is absent, and the
-/// `default:` arm `CanAcquireExperience` 348–350 takes for every value the
+/// `default:` arm `CanAcquireExperience` 348–349 takes for every value the
 /// switch names none of.
 const DEFAULT_ACQUIRE_POLICY: &str = "EstateManagersAndRegionOwners";
 /// `ExperienceFlags.Grid` (`IExperienceService.cs` 18): the property a
@@ -794,16 +794,17 @@ impl ExperienceCaps {
         )
     }
 
-    /// `HandleAgentExperiences` 278–337, the one URL the viewer's Owned tab
-    /// (GET) and its Acquire button (POST) reach through the
-    /// `RegisterSimpleHandler` `RegisterCaps` 141–145 registered.
+    /// `HandleAgentExperiences` 278–337, the one URL both of `AgentExperiences`'
+    /// methods reach through the `RegisterSimpleHandler` `RegisterCaps`
+    /// 141–145 registered.
     ///
     /// `CanAcquireExperience` 342–351 runs first and for every method (280),
     /// and its answer decides two things: whether the POST creates
     /// (284–305) and whether the `purchase` key is in the answer (330–331).
-    /// The key's *presence*, not its value, is what enables the viewer's
-    /// Acquire button (`llfloaterexperiences.cpp:240`), so a refused agent's
-    /// button stays disabled and the answer carries no `purchase`.
+    /// The key's *presence* and not its value is the difference, so a refused
+    /// agent's answer stops after `experience_ids` where a permitted one carries
+    /// `<key>purchase</key><integer>0</integer>` — the capture holds both, and
+    /// nothing at this pin says what reads the key.
     ///
     /// The POST creates a fresh experience owned by the agent — a random public
     /// id, the empty name and `ExperienceFlags.Grid` (291–297), the uniqueness
@@ -816,8 +817,9 @@ impl ExperienceCaps {
     /// the listener routes every method to a `RegisterSimpleHandler` name.
     ///
     /// The list is `GetAgentExperiences` 440–443 — the experiences the agent
-    /// owns, `owner_id = agent` — which the viewer snapshots before the POST
-    /// and diffs after it (273–277) to find the new id.
+    /// owns, `owner_id = agent` — so a permitted POST's answer carries the
+    /// created id beside the agent's own and a refused one's carries the list
+    /// unchanged, which the capture records for both.
     async fn agent_experiences(&self, exchange: &CapExchange) -> CapAnswer {
         if !self.experience.enabled() {
             return CapAnswer::miss();
@@ -2927,7 +2929,7 @@ mod tests {
         groups: std::sync::Mutex<Vec<u8>>,
         group_forms: std::sync::Mutex<Vec<String>>,
         /// The id a Q669 create row's POST posted, which is the id the recorded
-        /// replies carry where the pin's `UUID.Random()` (292) put its own.
+        /// replies carry where the pin's `UUID.Random()` (293) put its own.
         generated: std::sync::Mutex<Option<Uuid>>,
     }
 
@@ -3939,7 +3941,7 @@ mod tests {
 
     // ---- the Q669 capture ----
 
-    /// The token a Q669 row records where the pin's `UUID.Random()` (292) put
+    /// The token a Q669 row records where the pin's `UUID.Random()` (293) put
     /// the id it created, in a form, a reply, an owned list or an answer.
     const CREATED_TOKEN: &str = "{created_public_id}";
 
@@ -3976,7 +3978,7 @@ mod tests {
     /// registered, whose catch answers the 500; the two POST handlers are served
     /// over a loopback `BaseHttpServer` and posted to over HTTP, because
     /// `BaseStreamHandler.Handle` 54-76 catches nothing and the 500 of a throw
-    /// is `BaseHttpServer`'s own (869-880). Nothing here is re-encoded by this
+    /// is `BaseHttpServer`'s own (870-880). Nothing here is re-encoded by this
     /// crate: the bytes are the handlers', the service halves are the pin's
     /// connector's forms and the pin's served post handler's replies.
     fn write_fixture() -> Value {
@@ -4014,7 +4016,7 @@ mod tests {
 
     /// The gate a write replay binds: the region's estate identities from a
     /// config whose estate owner is `owner`, which is the arm
-    /// `CanAcquireExperience` 348-350's `CanIssueEstateCommand` reads through
+    /// `CanAcquireExperience` 348-349's `CanIssueEstateCommand` reads through
     /// `Scene.Permissions` 867-879. `owner` itself is estate staff and nobody
     /// else is, so the same gate answers the permitting and the refusing rows.
     fn write_gate(owner: Uuid) -> StaffGate {
@@ -4400,7 +4402,7 @@ mod tests {
     /// above, so the list cannot grow quietly.
     const WRITE_NOT_REPLAYED: &[(&str, &str)] = &[(
         "adminsonly permits an administrator",
-        "`IsAdministrator` 346 reads the gate's god path, which this replay's \
+        "`IsAdministrator` 347 reads the gate's god path, which this replay's \
              estate-owner gate does not answer true for",
     )];
 
