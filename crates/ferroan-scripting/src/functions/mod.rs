@@ -230,6 +230,13 @@ pub use lists::{
 pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
 
+// The two .NET conversions Q501's prim-params walk ports reach from the
+// scene side: `float.ToString()` text, which every list element the pin's
+// `.ToString()` reads carries, and `Convert.ToDouble` over a text element,
+// which the alpha component of PRIM_TEXT parses. Both were measured against
+// the pin's assemblies on this host before the walk took them.
+pub use net::{float_text, try_parse_double};
+
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
 // way Q506's rules reach the two parsers above.
