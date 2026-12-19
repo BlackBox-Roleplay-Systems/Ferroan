@@ -1,0 +1,79 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+section scene
+engine InWorldz.Phlox
+allow-damage false
+health 100
+invulnerable true
+section set-damage
+engine InWorldz.Phlox
+script 55991c665fee7e99a05c1ac549cb618fd0fd2686b80aa54ef9595f3ea06652fd
+said 0 7365742d64616d616765
+root-damage 40
+child-damage -1
+group-damage 40
+section set-damage-clamp-low
+engine InWorldz.Phlox
+script 3abef2f6020c76f6cd253a7e9d389e15e6cb7717cd7c645d8eb5216b772a7bab
+said 0 636c616d702d6c6f77
+root-damage 0
+section set-damage-clamp-high
+engine InWorldz.Phlox
+script 9c17e884c7f40c294c77863826ad0e7aab35e2eb788db78454758a954bbbc33e
+said 0 636c616d702d68696768
+root-damage 100
+section get-health
+engine InWorldz.Phlox
+script b242462655e518ff7008949e59b9c1e2dce953596b33f894f2de2f6b1b561082
+said 0 74617267657420313030
+said 0 626164202d31
+said 0 616273656e74202d31
+said 0 746f756368202d31
+said 0 746f75636820313030
+health 100
+section damage-enabled
+engine InWorldz.Phlox
+allow-damage true
+said 0 6f6e5f64616d6167652031
+said 0 61646a7573746564
+said 0 66696e616c5f64616d6167652031
+runstate Waiting
+health 96
+sends 1
+send 96
+section set-health
+engine InWorldz.Phlox
+allow-damage true
+script 8b554e9dccf16bab58138ec0608d00a80d2ef4534730ede45d0607bb87d2eb0f
+script a8ab52f3ac87c1e849da9a3bc274e1bb80685ab6f251d7b2132f166e871f3879
+health 50
+runstate Waiting
+health 75
+runstate Waiting
+sends 2
+send 50
+send 75
+section damage-disabled
+engine InWorldz.Phlox
+allow-damage false
+said-count 0
+runstate Waiting
+health 100
+sends 0
+section adjust-outside
+engine InWorldz.Phlox
+script 87f035613216341e7bd73cde907894fe581a811e7d402972c326106fb833323f
+said 2147483647 536372697074206572726f723a206c6c41646a75737444616d6167653a206f6e6c792076616c696420696e7369646520616e206f6e5f64616d6167652068616e646c6572
+said 0 6166746572
+health 100
+section adjust-range
+engine InWorldz.Phlox
+allow-damage true
+said 0 6f6e5f64616d6167652031
+said 0 706173742d7468652d656e64
+said 0 6e656761746976652d696e646578
+said 0 66696e616c5f64616d6167652031
+runstate Waiting
+health 90
+sends 1
+send 90
