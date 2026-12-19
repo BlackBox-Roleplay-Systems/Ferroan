@@ -270,6 +270,11 @@ pub(crate) enum ObjectRead {
 /// text both object readers see. `ModifySerializedObject` sanitizes at 387 and
 /// `FromOriginalXmlFormat` again at 58, and the second pass is idempotent, so
 /// one reading serves both and the IAR load's failure log names the same text.
+/// The IAR load derives it once per member and hands that one copy to
+/// [`read_object_asset_text`], [`coalesced_reader_threw`] and both
+/// `LogFailedXML` lines; deriving it per call would copy a member the
+/// `iar.object-bytes` cap lets reach 64 MiB up to four times over for a single
+/// malformed member.
 pub(crate) fn sanitized_object_text(data: &[u8]) -> String {
     crate::xml::sanitize_object_xml(&bytes_to_string(data))
 }
@@ -289,20 +294,29 @@ pub(crate) fn sanitized_object_text(data: &[u8]) -> String {
 /// read. A `CoalescedObject` root whose body `LoadXml` rejects (143–147) is the
 /// one shape this does not answer, and no fixture carries one.
 ///
-/// The OAR load logs neither pair, so this is the IAR load's question alone.
-pub(crate) fn coalesced_reader_threw(data: &[u8]) -> bool {
-    let xml = sanitized_object_text(data);
-    nul_before_root_end(&xml) || root_end(xml.as_bytes()).is_none()
+/// The OAR load logs neither pair, so this is the IAR load's question alone,
+/// and it takes the sanitized text the load already holds: the pin's catch
+/// names the text `ModifySerializedObject` handed `TryFromXml` (387, 388), not
+/// a second reading of the member's bytes.
+pub(crate) fn coalesced_reader_threw(xml: &str) -> bool {
+    nul_before_root_end(xml) || root_end(xml.as_bytes()).is_none()
 }
 
 /// `ModifySerializedObject` up to the modifier: the sanitizer, the two NUL
 /// checks, the root's end, the tail classification and the chosen format's
-/// reader.
+/// reader. The byte entry sanitizes the member; [`read_object_asset_text`]
+/// takes the sanitized text so a caller that logs the failure reuses that one
+/// copy instead of deriving it again per call.
 pub(crate) fn read_object_asset(data: &[u8], limits: XmlRoute) -> ObjectRead {
     let xml = sanitized_object_text(data);
+    read_object_asset_text(&xml, limits)
+}
+
+/// The same read over text [`sanitized_object_text`] has already produced.
+pub(crate) fn read_object_asset_text(xml: &str, limits: XmlRoute) -> ObjectRead {
     // Pin9 `CheckCharacters` throws on U+0000 while the reader is still inside
     // the root. That fails before either format is chosen.
-    if nul_before_root_end(&xml) {
+    if nul_before_root_end(xml) {
         return ObjectRead::Unreadable;
     }
     let Some(root_at) = root_end(xml.as_bytes()) else {
@@ -346,7 +360,7 @@ pub(crate) fn read_object_asset(data: &[u8], limits: XmlRoute) -> ObjectRead {
     if matches!(tail_kind, Tail::Rejected) {
         return ObjectRead::Unreadable;
     }
-    let Some(group) = crate::xml::first_stored_group(&xml) else {
+    let Some(group) = crate::xml::first_stored_group(xml) else {
         return ObjectRead::Unreadable;
     };
     ObjectRead::Parsed(ParsedObject {

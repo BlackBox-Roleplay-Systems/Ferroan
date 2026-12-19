@@ -75,7 +75,8 @@ use super::{
     MAX_LOAD_ITEMS, MAX_OBJECT_BYTES, NodeKind, Notice, OBJECT_EXTENSION, ascii_decode, iar_caps,
 };
 use crate::oar::assets::{
-    ObjectRead, coalesced_reader_threw, read_object_asset, write_object_asset,
+    ObjectRead, coalesced_reader_threw, read_object_asset_text, sanitized_object_text,
+    write_object_asset,
 };
 
 /// `GZipStream`'s refusal of input whose magic is not a gzip header. Input
@@ -792,44 +793,52 @@ fn rewrite_iar_object(
     // the part guard at 542 tests that hoisted flag; the item guard at 548
     // tests each item's own asset id against the same map.
     let asset_creator = state.creator_ids.get(&analyzed.id).copied();
-    let mut parsed = match read_object_asset(data, IAR_XML_ROUTE) {
-        ObjectRead::Parsed(parsed) => parsed,
-        ObjectRead::EmptyCoalesced => {
-            notices.push(Notice::warning(format!(
-                "[SERIALIZER]: Aborting load of coalesced object from asset {0} as it has zero loaded components",
-                analyzed.id
-            )));
-            return None;
-        }
-        ObjectRead::Unreadable => {
-            // `TryFromXml` runs first and logs a pair of its own when its
-            // reader throws (`CoalescedSceneObjectsSerializer.cs` 173–178),
-            // before `FromOriginalXmlFormat(string)`'s catch (63–72) logs
-            // this pair and answers null, and `ModifySerializedObject` then
-            // logs the abort at 410. The order is the pin's, and the first
-            // pair is conditional on the text failing before either reader
-            // chooses a format.
-            if coalesced_reader_threw(data) {
-                notices.push(Notice::error(
-                    "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed ",
-                ));
-                notices.push(Notice::error(log_failed_xml(
-                    "[COALESCED SCENE OBJECTS SERIALIZER]:",
-                    &crate::oar::assets::sanitized_object_text(data),
+    // The sanitized text is derived once and shared: the reader parses it, the
+    // coalesced-reader question tests it, and both `LogFailedXML` lines name
+    // it — the pin's `Util.LogFailedXML` (4574–4590) quotes the text
+    // `ModifySerializedObject` handed the readers (387–402), not a fresh
+    // reading of the member's bytes. Deriving it per call copied a member the
+    // `iar.object-bytes` cap lets reach 64 MiB up to four times over for one
+    // malformed member. The block ends before the modifier and the writer
+    // run, so the success path holds no second copy of the document either.
+    let mut parsed = {
+        let xml = sanitized_object_text(data);
+        match read_object_asset_text(&xml, IAR_XML_ROUTE) {
+            ObjectRead::Parsed(parsed) => parsed,
+            ObjectRead::EmptyCoalesced => {
+                notices.push(Notice::warning(format!(
+                    "[SERIALIZER]: Aborting load of coalesced object from asset {0} as it has zero loaded components",
+                    analyzed.id
                 )));
+                return None;
             }
-            notices.push(Notice::error(
-                "[SERIALIZER]: Deserialization of xml failed ",
-            ));
-            notices.push(Notice::error(log_failed_xml(
-                "[SERIALIZER]:",
-                &crate::oar::assets::sanitized_object_text(data),
-            )));
-            notices.push(Notice::warning(format!(
-                "[SERIALIZER]: Aborting load of object from asset {0} as deserialization failed",
-                analyzed.id
-            )));
-            return None;
+            ObjectRead::Unreadable => {
+                // `TryFromXml` runs first and logs a pair of its own when its
+                // reader throws (`CoalescedSceneObjectsSerializer.cs` 173–178),
+                // before `FromOriginalXmlFormat(string)`'s catch (63–72) logs
+                // this pair and answers null, and `ModifySerializedObject` then
+                // logs the abort at 410. The order is the pin's, and the first
+                // pair is conditional on the text failing before either reader
+                // chooses a format.
+                if coalesced_reader_threw(&xml) {
+                    notices.push(Notice::error(
+                        "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed ",
+                    ));
+                    notices.push(Notice::error(log_failed_xml(
+                        "[COALESCED SCENE OBJECTS SERIALIZER]:",
+                        &xml,
+                    )));
+                }
+                notices.push(Notice::error(
+                    "[SERIALIZER]: Deserialization of xml failed ",
+                ));
+                notices.push(Notice::error(log_failed_xml("[SERIALIZER]:", &xml)));
+                notices.push(Notice::warning(format!(
+                    "[SERIALIZER]: Aborting load of object from asset {0} as deserialization failed",
+                    analyzed.id
+                )));
+                return None;
+            }
         }
     };
     for group in &mut parsed.groups {
