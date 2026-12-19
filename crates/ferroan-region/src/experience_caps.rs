@@ -1721,24 +1721,29 @@ fn html_decode(text: &str) -> String {
             out.push_str(&text[start..index]);
             continue;
         }
-        // The `&` at `index`: read the entity up to the next `;`. The search
-        // window is 33 bytes past the `&` — one past the longest entity this
-        // decode takes — and the scan is over those bytes and no further, so a
-        // run of `&` with no `;` in it costs one window per `&` and not one walk
-        // of the whole remainder. The bound is the scan's and not only the
-        // guard's: a body at `region.experience-update-body`'s 1 MiB whose
-        // `extended_metadata` is a few hundred thousand `&` would otherwise make
-        // this quadratic in the body before any service call, and one agent can
-        // send that body as often as it likes. Every `;` the window can hold is
-        // at an offset of 32 or less, so the longest-entity rule needs no
-        // comparison of its own here.
-        let window = bytes.len().min(index + 1 + 33);
-        let end = match bytes[index + 1..window]
+        // The `&` at `index`: read the entity candidate up to its `;` — but a
+        // candidate is cut by the next `&` before its `;`, measured off the pin
+        // at the shared framework's `System.Web.HttpUtility`: `&&amp;` answers
+        // `&&`, and `&` + a run of fillers + `&amp;` answers the run as text
+        // and the nested entity decoded at every filler the probe measured.
+        // [docs/found/Q669.md](../../../docs/found/Q669.md) carries the probe,
+        // its controls and the bounded-window repair this replaced, which
+        // swallowed a nested entity wherever the window held the `;`. A cut
+        // candidate — and one with no `;` in the body at all — leaves the `&`
+        // as literal text and resumes the scan at the next byte. The cut is
+        // also the cost bound the window stood in for: every candidate walk
+        // stops at the next `&` or `;`, so a run of `&` with no `;` in it costs
+        // one step per `&` and not one walk of the whole remainder, and a body
+        // at `region.experience-update-body`'s 1 MiB of a few hundred thousand
+        // `&` is linear here where the unbounded first pass was square. A
+        // candidate's length is `decode_entity`'s to decide: its table and its
+        // eight-digit rule refuse every long one without examining it.
+        let end = match bytes[index + 1..]
             .iter()
-            .position(|byte| *byte == b';')
+            .position(|byte| *byte == b';' || *byte == b'&')
         {
-            Some(offset) => index + 1 + offset + 1,
-            None => {
+            Some(offset) if bytes[index + 1 + offset] == b';' => index + 1 + offset + 1,
+            _ => {
                 out.push('&');
                 index += 1;
                 continue;
@@ -5074,46 +5079,41 @@ mod tests {
 
     /// `html_decode`'s entity scan at the buffer edge, which no capture row
     /// reaches: every recorded row carries its `&` with the `;` inside the
-    /// text, so the no-semicolon branch never runs with the `&` on the last
+    /// text, so the no-terminator branch never runs with the `&` on the last
     /// byte. A body ending in a bare `&` is ordinary input, and the contract
     /// the capture's `unknown` row measures — what cannot be decoded stays as
-    /// the text it is — covers it: the scan's window is clamped to
-    /// `bytes.len()`, so the slice is empty rather than past the end. A window
-    /// written as a bare offset from `index` walks past the end on the last
-    /// byte and panics in a debug build; these cases are the witness that the
-    /// clamp stays. The fourth case pins the no-semicolon branch with a window
-    /// that is not the remainder — a `;` beyond 33 bytes answers the text, as
-    /// the pin leaves an undecodable entity standing — and answers the same
-    /// under either scan, which is why the edge cases above witness the clamp
-    /// and not this case; the test below witnesses the width.
+    /// the text it is — covers it: the candidate walk runs over the empty
+    /// slice at the body's end, so the `&` answers as literal text with no
+    /// walk past the end to panic in a debug build. The fourth case pins the
+    /// refused-candidate branch: a `;` far from the `&` closes a candidate
+    /// `decode_entity` refuses, and the pin leaves an undecodable entity
+    /// standing as the text it is.
     #[test]
     fn html_decode_answers_a_bare_ampersand_at_the_end_of_the_body() {
         assert_eq!(html_decode("a&"), "a&");
         assert_eq!(html_decode("&&&"), "&&&");
         assert_eq!(html_decode("&"), "&");
-        let past_the_window = format!("&{};", "x".repeat(40));
-        assert_eq!(html_decode(&past_the_window), past_the_window);
+        let distant_semicolon = format!("&{};", "x".repeat(40));
+        assert_eq!(html_decode(&distant_semicolon), distant_semicolon);
     }
 
-    /// The window's width, witnessed through the pin's own answers. Measured
-    /// against the .NET 10 shared framework's `System.Web.HttpUtility` — the
-    /// assembly the oracle resolves `HttpUtility` from at runtime, it is not
-    /// bundled in its output — a `&` + a run of fillers + `&amp;` answers the
-    /// run as text and the nested entity decoded at every filler the probe
-    /// measured, from 1 to 40, and the probe reproduced all twelve recorded
-    /// `HtmlDecode` rows before
-    /// any unmeasured shape was asked ([docs/found/Q669.md](../../../docs/found/Q669.md)
-    /// names the command and carries the shapes). The fillers below are the
-    /// ones the wider window reddens: their `;` falls beyond the 33-byte
-    /// window, so the whole-remainder scan swallows the nested `&amp;` into
-    /// the refused span and answers the whole span as text where the pin — and
-    /// the clamped scan — answer the run plus the decoded `&`. At fillers of
-    /// 28 and below the `;` falls inside the window and every scan swallows
-    /// alike, diverging from the pin together; the found doc's bounds section
-    /// records that divergence and its Open questions ask it.
+    /// The nested-entity shapes the pin probe measured, as the pin answers
+    /// them: a `&` whose candidate a later `&` cuts answers the `&` as literal
+    /// text, so `&&amp;` answers `&&` and `&` + a run of fillers + `&amp;`
+    /// answers the run as text and the nested entity decoded at every filler
+    /// the probe measured. The probe (Open questions in
+    /// [docs/found/Q669.md](../../../docs/found/Q669.md) names its command,
+    /// its assembly and its twelve-of-twelve controls) is the measurement
+    /// these answers come from; the bounded-window scan this replaced agreed
+    /// with the pin only from filler 29 up and swallowed at 28 and below, and
+    /// the swallow — a candidate read to its `;` across any nested `&` —
+    /// reddens this test at its first case.
     #[test]
-    fn html_decode_witnesses_its_window_with_an_entity_beyond_it() {
-        for n in [32usize, 40] {
+    fn html_decode_answers_the_nested_entity_shapes_the_pin_measured() {
+        assert_eq!(html_decode("&&amp;"), "&&");
+        assert_eq!(html_decode("&amp&nosuch;"), "&amp&nosuch;");
+        assert_eq!(html_decode("&nosuch;&amp;"), "&nosuch;&");
+        for n in [1usize, 2, 3, 5, 10, 15, 20, 27, 28, 31, 32, 33, 40] {
             let body = format!("&{}&amp;", "x".repeat(n));
             assert_eq!(
                 html_decode(&body),
@@ -5121,6 +5121,12 @@ mod tests {
                 "filler {n}: the pin answers the run as text and the nested entity decoded"
             );
         }
+        let tail = format!("&{}&amp;b", "x".repeat(40));
+        assert_eq!(
+            html_decode(&tail),
+            format!("&{}&b", "x".repeat(40)),
+            "the tail shape the probe measured"
+        );
     }
 
     /// The rows this replay does not serve, and why each one is not.
