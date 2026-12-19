@@ -81,6 +81,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::env;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use axum::Router;
@@ -454,9 +455,18 @@ fn run() -> Result<(), String> {
 }
 
 async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
-    axum::serve(ferroan_http::accepted_nodelay(listener), router)
-        .await
-        .map_err(|error| error.to_string())
+    // The served routes read the caller's address — the profiles wire layer's
+    // trust gate reads the peer the pin's server records for every request
+    // (`BaseHttpServer.cs`), and the replay tests carry it as
+    // `MockConnectInfo` — so every listener serves with the `ConnectInfo`
+    // extension, the composition `child_drive`'s serve uses. A router that
+    // extracts nothing ignores the extension.
+    axum::serve(
+        ferroan_http::accepted_nodelay(listener),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn arguments() -> Result<GridLoad, String> {
