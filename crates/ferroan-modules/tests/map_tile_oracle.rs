@@ -927,7 +927,10 @@ impl AssetCaseRecord {
     /// coordinates never reach); the module tests the bit alone, so the two
     /// answers are the same to it.
     fn land_flags(&self, x: i32, y: i32) -> Option<u32> {
-        let cell = (x / ferroan_modules::map_assets::LAND_UNIT, y / ferroan_modules::map_assets::LAND_UNIT);
+        let cell = (
+            x / ferroan_modules::map_assets::LAND_UNIT,
+            y / ferroan_modules::map_assets::LAND_UNIT,
+        );
         if self.sale_cells.contains(&cell) {
             Some(4)
         } else {
@@ -952,9 +955,7 @@ struct RecordedAsset {
 /// `fixtures/maptile/assets.txt` and the digest beside it, and the header's
 /// four constants against the Rust constants they name.
 fn asset_cases() -> Vec<AssetCaseRecord> {
-    use ferroan_modules::map_assets::{
-        ASSET_TYPE_TEXTURE, LAND_UNIT, MAPTILE_FLAG, REGION_SIZE,
-    };
+    use ferroan_modules::map_assets::{ASSET_TYPE_TEXTURE, LAND_UNIT, MAPTILE_FLAG, REGION_SIZE};
     let text = fs::read_to_string(fixtures().join("assets.txt"))
         .unwrap_or_else(|error| panic!("assets.txt: {error}"));
     let digest = fs::read_to_string(fixtures().join("assets-digest.txt"))
@@ -966,7 +967,9 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
     );
 
     let mut lines = text.lines();
-    let first = lines.next().unwrap_or_else(|| panic!("assets.txt is empty"));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("assets.txt is empty"));
     let Some(revision) = first.strip_prefix("pin ") else {
         panic!("assets.txt line 1 is not a pin: {first:?}");
     };
@@ -990,10 +993,26 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
     let maptile_flag = header(&mut lines, "maptile-flag ");
     let land_unit = header(&mut lines, "land-unit ");
     let region_size = header(&mut lines, "region-size ");
-    assert_eq!(asset_type.parse::<i8>().unwrap(), ASSET_TYPE_TEXTURE, "AssetType.Texture");
-    assert_eq!(maptile_flag.parse::<i32>().unwrap(), MAPTILE_FLAG, "AssetFlags.Maptile");
-    assert_eq!(land_unit.parse::<i32>().unwrap(), LAND_UNIT, "Constants.LandUnit");
-    assert_eq!(region_size.parse::<u32>().unwrap(), REGION_SIZE, "Constants.RegionSize");
+    assert_eq!(
+        asset_type.parse::<i8>().unwrap(),
+        ASSET_TYPE_TEXTURE,
+        "AssetType.Texture"
+    );
+    assert_eq!(
+        maptile_flag.parse::<i32>().unwrap(),
+        MAPTILE_FLAG,
+        "AssetFlags.Maptile"
+    );
+    assert_eq!(
+        land_unit.parse::<i32>().unwrap(),
+        LAND_UNIT,
+        "Constants.LandUnit"
+    );
+    assert_eq!(
+        region_size.parse::<u32>().unwrap(),
+        REGION_SIZE,
+        "Constants.RegionSize"
+    );
 
     let mut parsed = Vec::new();
     for (index, text_line) in lines.enumerate() {
@@ -1050,7 +1069,11 @@ fn asset_cases() -> Vec<AssetCaseRecord> {
         let after = 32 + records;
         let asset = |base: usize| -> Option<RecordedAsset> {
             if fields[base] != "true" {
-                assert_eq!(fields[base + 1..base + 9], ["-"; 8], "an absent asset's fields");
+                assert_eq!(
+                    fields[base + 1..base + 9],
+                    ["-"; 8],
+                    "an absent asset's fields"
+                );
                 return None;
             }
             Some(RecordedAsset {
@@ -1158,7 +1181,8 @@ fn decode_jpeg(bytes: &[u8], case: &str, side: &str) -> image::RgbaImage {
 /// and a rect painted anywhere else moves the MAE by hundredths.
 fn bright_centroid(bytes: &[u8], width: usize) -> Option<(f64, f64)> {
     let (mut sum_x, mut sum_y, mut count) = (0f64, 0f64, 0f64);
-    for (index, pixel) in bytes.chunks_exact(4).enumerate() {
+    let (pixels, _) = bytes.as_chunks::<4>();
+    for (index, pixel) in pixels.iter().enumerate() {
         let luma = 0.299 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.114 * pixel[2] as f64;
         if luma > 50.0 {
             sum_x += (index % width) as f64;
@@ -1281,7 +1305,8 @@ fn every_recorded_asset_case_matches_the_pin() {
             case.name
         );
         assert_eq!(
-            generated.cached_image_cleared, !case.old_terrain.is_nil(),
+            generated.cached_image_cleared,
+            !case.old_terrain.is_nil(),
             "case {}: the cached tile's clear does not follow the terrain delete",
             case.name
         );
@@ -1304,16 +1329,14 @@ fn every_recorded_asset_case_matches_the_pin() {
             assert!(
                 case.old_terrain_deleted,
                 "case {}: the pin's asset service still answers the old terrain id {}",
-                case.name,
-                case.old_terrain
+                case.name, case.old_terrain
             );
         }
         if !case.old_parcel.is_nil() {
             assert!(
                 case.old_parcel_deleted,
                 "case {}: the pin's asset service still answers the old parcel id {}",
-                case.name,
-                case.old_parcel
+                case.name, case.old_parcel
             );
         }
         // The store's count is the pin's: one stored asset per id the row
@@ -1372,9 +1395,13 @@ fn compare_stored_asset(
         case.parcel.as_ref()
     };
     match (recorded, generated) {
-        (None, None) => return,
+        (None, None) => {}
         (Some(recorded), Some(generated)) => {
-            assert_eq!(generated.name, recorded.name, "case {}: the {} name", case.name, side);
+            assert_eq!(
+                generated.name, recorded.name,
+                "case {}: the {} name",
+                case.name, side
+            );
             assert_eq!(
                 generated.description, recorded.description,
                 "case {}: the {} description",

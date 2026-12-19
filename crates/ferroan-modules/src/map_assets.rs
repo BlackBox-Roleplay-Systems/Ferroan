@@ -513,10 +513,8 @@ pub fn generate_overlay(
     // same bits, and `Bitmap::new` refuses either way.
     let width = region_size[0] as i32;
     let height = region_size[1] as i32;
-    let mut overlay = Bitmap::new(width, height).ok_or(MapTileFailure::OverlayDimensions {
-        width,
-        height,
-    })?;
+    let mut overlay =
+        Bitmap::new(width, height).ok_or(MapTileFailure::OverlayDimensions { width, height })?;
 
     // 1705-1708: the cell counts, integer division as the pin's. `Bitmap::new`
     // has just refused a side that is not positive, so both counts are in
@@ -625,7 +623,8 @@ pub fn encode_jpeg(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, TerrainFailu
     let height = bitmap.height() as u32;
     let bytes = bitmap.as_bytes();
     let mut premultiplied = Vec::with_capacity(bytes.len());
-    for pixel in bytes.chunks_exact(4) {
+    let (pixels, _) = bytes.as_chunks::<4>();
+    for pixel in pixels {
         let alpha = u32::from(pixel[3]);
         premultiplied.extend_from_slice(&[
             ((u32::from(pixel[0]) * alpha + 127) / 255) as u8,
@@ -634,17 +633,11 @@ pub fn encode_jpeg(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, TerrainFailu
             pixel[3],
         ]);
     }
-    let rgba =
-        RgbaImage::from_raw(width, height, premultiplied).ok_or(TerrainFailure::Encode)?;
+    let rgba = RgbaImage::from_raw(width, height, premultiplied).ok_or(TerrainFailure::Encode)?;
     let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, quality)
-        .write_image(
-            rgb.as_raw(),
-            width,
-            height,
-            ExtendedColorType::Rgb8,
-        )
+        .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
         .map_err(|_| TerrainFailure::Encode)?;
     Ok(out)
 }
@@ -940,15 +933,22 @@ mod tests {
         // 1629-1630, 1657-1658: the new ids are the stored assets' own, and
         // the old ones are gone from the row.
         let stored = assets.stored();
-        let terrain = stored.iter().find(|asset| asset.name.starts_with("terrainImage_"));
-        let parcel = stored.iter().find(|asset| asset.name.starts_with("parcelImage_"));
+        let terrain = stored
+            .iter()
+            .find(|asset| asset.name.starts_with("terrainImage_"));
+        let parcel = stored
+            .iter()
+            .find(|asset| asset.name.starts_with("parcelImage_"));
         assert!(terrain.is_some(), "the terrain asset was not stored");
         assert!(parcel.is_none(), "no parcel is for sale, so none is stored");
         assert_eq!(generated.terrain_image_id, terrain.unwrap().id);
         assert_ne!(generated.terrain_image_id, old_terrain);
         assert!(!generated.terrain_image_id.is_nil());
         assert_eq!(generated.parcel_image_id, Uuid::nil());
-        assert_eq!(generated.terrain.as_ref().map(|asset| asset.id), terrain.map(|asset| asset.id));
+        assert_eq!(
+            generated.terrain.as_ref().map(|asset| asset.id),
+            terrain.map(|asset| asset.id)
+        );
         // 1661-1662: the row was written and must be saved.
         assert!(generated.save_settings);
         assert!(generated.terrain_failure.is_none());
@@ -1186,7 +1186,9 @@ mod tests {
         // the flip that puts land row 0, the south, at the bitmap's bottom.
         // The colour is `SKColor(249, 223, 9, 192)` straight, hard-edged.
         let land = one_sale_cell(1, 1);
-        let overlay = generate_overlay([16, 16], &land).expect("a valid region").expect("a sale");
+        let overlay = generate_overlay([16, 16], &land)
+            .expect("a valid region")
+            .expect("a sale");
         assert_eq!((overlay.width(), overlay.height()), (16, 16));
         for y in 0..16 {
             for x in 0..16 {
@@ -1229,11 +1231,17 @@ mod tests {
         let land = one_sale_cell(0, 0);
         assert_eq!(
             generate_overlay([0, 256], &land).err(),
-            Some(MapTileFailure::OverlayDimensions { width: 0, height: 256 })
+            Some(MapTileFailure::OverlayDimensions {
+                width: 0,
+                height: 256
+            })
         );
         assert_eq!(
             generate_overlay([u32::MAX, 256], &land).err(),
-            Some(MapTileFailure::OverlayDimensions { width: -1, height: 256 })
+            Some(MapTileFailure::OverlayDimensions {
+                width: -1,
+                height: 256
+            })
         );
         assert_eq!(
             generate_overlay([5000, 256], &land).err(),
@@ -1315,6 +1323,42 @@ mod tests {
                     "pixel ({x}, {y}) did not survive quality 100"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_jpeg_carries_the_sale_colour_premultiplied() {
+        // Skia stores premultiplied and `EncodeSkBitmapToJpeg` writes those
+        // stored bytes with the alpha dropped, so the overlay's sale rect —
+        // `SKColor(249, 223, 9, 192)` at WorldMapModule.cs 1755 — reaches the
+        // JPEG as (187, 168, 7), not as the (249, 223, 9) the paint names. The
+        // measurement is docs/found/Q674.md. This runs at quality 100 because a
+        // flat bitmap is lossless there, as the test above shows, so the decode
+        // is the premultiplied colour exactly; the premultiply runs before the
+        // encode and is the same at the overlay's 95. An encode that skipped it
+        // answers (249, 223, 9) and fails here, which neither the whole
+        // overlay's MAE nor the sale case's centroid catches: 16 pixels of 65536
+        // move the MAE by about 0.01, and the centroid reads the rect's place,
+        // not its colour.
+        let bitmap = solid(8, 8, SALE_COLOUR);
+        let decoded = decode(&encode_jpeg(&bitmap, TERRAIN_QUALITY).expect("the encode"));
+        let pixel = decoded.get_pixel(3, 3);
+        // The decode is the premultiplied colour to within the JPEG's own
+        // round trip — (187, 168, 7) answers (187, 167, 6) at quality 100 — so
+        // the bound is the row's per-channel tolerance, which a straight
+        // (249, 223, 9) misses by 62 and 55 on the two channels the premultiply
+        // moves.
+        let premultiplied = [187u8, 168, 7];
+        for channel in 0..3 {
+            let got = [pixel[0], pixel[1], pixel[2]][channel];
+            assert!(
+                got.abs_diff(premultiplied[channel]) <= 3,
+                "the sale colour encoded to ({}, {}, {}), channel {channel} is {got}, not the premultiplied {}",
+                pixel[0],
+                pixel[1],
+                pixel[2],
+                premultiplied[channel]
+            );
         }
     }
 
