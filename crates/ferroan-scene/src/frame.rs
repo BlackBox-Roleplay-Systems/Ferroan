@@ -126,7 +126,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
     SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
     SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_MESSAGE_LINKED, SCENE_MESSAGE_OBJECT,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL,
     SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
     SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
     SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
@@ -259,6 +260,7 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+mod scene_link_object_message;
 mod scene_state;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
@@ -16506,6 +16508,12 @@ impl Scene {
             SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
             SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
+            // Q371's two calls (P4.F3.7): the link-message call and the
+            // object-message call. The bodies live in
+            // `scene_link_object_message.rs`, beside the row; the 50 ms
+            // back-pressure the link call can raise is P4.23/Q275's.
+            SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
+            SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
             SCENE_LOAD_URL => self.scene_load_url(call),
@@ -26332,6 +26340,7 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
+    mod link_object_message_replay;
     mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;
