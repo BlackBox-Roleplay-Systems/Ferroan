@@ -2158,9 +2158,12 @@ async fn read_one_request(
 /// members — the random circuit code (990), the random caps path
 /// (`CapsUtil.cs` 53–57) and the random session (367) — at any depth,
 /// arrays inheriting the member name. The two UUID members fold run by run
-/// (`[0-9a-fA-F-]{36}` to `<uuid>`, the pattern the recording's own fold
-/// uses), so a compound value's separators survive the fold and the bare
-/// random UUID answers the marker it always did. The secure session
+/// at the canonical UUID shape —
+/// `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+/// to `<uuid>`, the pattern the recording's own fold uses — so a compound
+/// value's separators survive the fold and the bare random UUID answers
+/// the marker it always did, while a value the wire does not carry as a
+/// UUID keeps its own text and fails the comparison. The secure session
 /// (487–489's token parse) is the case's own and is compared as it came.
 fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
     match value {
@@ -2176,10 +2179,21 @@ fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
             "circuit_code" => serde_json::Value::String("<uint32>".to_string()),
             "caps_path" | "session_id" => {
                 // The pattern, the subject and the replacement are fixed and
-                // small; a refused call answers the bare marker, so the fold
-                // stays deterministic either way.
-                let folded = ferroan_regex::replace("[0-9a-fA-F-]{36}", text, "<uuid>", -1, 0)
-                    .unwrap_or_else(|_| "<uuid>".to_string());
+                // small; the engine's bounds — a 65,536-UTF-16-unit subject
+                // and one 250 ms deadline for the call — are the only
+                // refusals this arm can earn, and a member the wire carries
+                // as a UUID earns neither. A refused call answers the value
+                // unfolded, so junk past the bound fails the comparison
+                // closed instead of folding to the marker the recording
+                // carries.
+                let folded = ferroan_regex::replace(
+                    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                    text,
+                    "<uuid>",
+                    -1,
+                    0,
+                )
+                .unwrap_or_else(|_| text.clone());
                 serde_json::Value::String(folded)
             }
             _ => serde_json::Value::String(text.clone()),
@@ -2218,6 +2232,65 @@ fn the_uuid_fold_keeps_a_compound_value_runs() {
             &serde_json::Value::String("1234567".to_string())
         ),
         serde_json::Value::String("<uint32>".to_string()),
+    );
+}
+
+/// The fold matches the canonical UUID shape and nothing else. The loose
+/// pattern the fold replaced (`[0-9a-fA-F-]{36}` — any 36 characters of
+/// hex and dashes) answered the bare marker for `----------------` and for
+/// 36 undashed hex characters, so a sender carrying junk in either member
+/// recorded the same `<uuid>` the pin's real value answers and passed the
+/// wire comparison on a value the wire does not carry. Every value here
+/// keeps its own text under the canonical pattern: the first three have no
+/// canonical run in them, the truncated and underscored ones miss the
+/// shape's exact lengths and separators, and the last is past the engine's
+/// 65,536-unit subject bound, where the refused call answers the value
+/// unfolded rather than the marker.
+#[test]
+fn the_uuid_fold_refuses_what_is_not_a_uuid_shape() {
+    let refused = [
+        "-".repeat(36),
+        "a".repeat(36),
+        "0123456789abcdef0123456789abcdef0123".to_string(),
+        "6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5".to_string(),
+        "6f9a1c2e_3d4b_4a59_8c7e_0f1e2d3c4b5a".to_string(),
+        "a".repeat(65_537),
+    ];
+    for value in &refused {
+        for member in ["caps_path", "session_id"] {
+            assert_eq!(
+                fold_member(member, &serde_json::Value::String(value.clone())),
+                serde_json::Value::String(value.clone()),
+                "{member}: a value that is not the canonical UUID shape must keep its own text"
+            );
+        }
+    }
+}
+
+/// The shape rule cuts both ways: junk glued around a canonical run keeps
+/// its own text beside the folded run, so the folded value is never the
+/// bare marker, and the upper-case spelling of a canonical run folds like
+/// the lower-case one — the pin spells its UUIDs lower-case, and the fold
+/// takes either.
+#[test]
+fn the_uuid_fold_keeps_junk_beside_the_run() {
+    let glued = serde_json::Value::String("x6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5ax".to_string());
+    let folded = fold_member("caps_path", &glued);
+    assert_ne!(
+        folded,
+        serde_json::Value::String("<uuid>".to_string()),
+        "junk beside a run must not fold to the bare marker"
+    );
+    assert_eq!(
+        folded,
+        serde_json::Value::String("x<uuid>x".to_string()),
+        "the run folds and the junk beside it survives"
+    );
+    let upper = serde_json::Value::String("6F9A1C2E-3D4B-4A59-8C7E-0F1E2D3C4B5A".to_string());
+    assert_eq!(
+        fold_member("session_id", &upper),
+        serde_json::Value::String("<uuid>".to_string()),
+        "the canonical shape folds in either case"
     );
 }
 
