@@ -2392,12 +2392,49 @@ mod tests {
                 let recorded = send_field(lines, &format!("send {index} ")).unwrap_or_else(|| {
                     panic!("section {name} records {sends} sends and no line {index}")
                 });
-                // The owner is the one the section's own arrangement line names,
-                // so a body that charged the send to another key fails.
-                assert!(
-                    recorded.contains(&format!("owner {owner}")),
-                    "section {name}: send {index} was charged to another owner: {recorded}"
+                let fields = recorded_send_fields(recorded);
+                // The key the send is charged to, read off the recording's own
+                // `send` line and matched against what Ferroan's body charged.
+                // The pin passes `m_host.OwnerID` for `llEmail` (15440) and
+                // `parent.OwnerID` for both `llTargetedEmail` forms (21602),
+                // and the two bodies here charge `host.owner` and
+                // `facts.group_owner` respectively, so a body that charged the
+                // send to another key — the recipient, the group, the root's
+                // creator, a nil UUID — fails here. Nothing about the
+                // recording's own text can see that: its `owner` field and the
+                // section's `owner` arrangement line are both fixture text, and
+                // comparing one against the other proves nothing about the
+                // body. This fixture sets `group_owner` to the section's owner
+                // line, so it does not tell the two charge keys apart; the unit
+                // tests do, on arrangements whose ids differ
+                // (`ll_email_sends_the_pins_five_arguments_and_sleeps_twenty_seconds`
+                // and `the_four_argument_form_doubles_the_sleep_for_type_two`
+                // hold `owner_id` to `door.host.owner`, and
+                // `the_three_argument_form_mails_the_object_owner` and
+                // `the_three_argument_form_mails_the_root_creator_when_the_item_matches`
+                // to `facts().group_owner`).
+                let recorded_owner = fields
+                    .iter()
+                    .find(|(field, _)| *field == "owner")
+                    .map(|(_, value)| *value)
+                    .unwrap_or_else(|| panic!("section {name}: send {index} records no owner"));
+                assert_eq!(
+                    sent.owner_id,
+                    Uuid::parse_str(recorded_owner).unwrap_or_else(|error| {
+                        panic!(
+                            "section {name}: send {index} records an owner that is not a UUID: {error}"
+                        )
+                    }),
+                    "section {name}: send {index} was charged to another owner than the pin's: {recorded}"
                 );
+                // The recording's `object` field is **not** matched here, for
+                // the same reason the three-argument form's address is not:
+                // this replay's host is Ferroan's own fixture part
+                // (`0x370_0001`) and the recording carries the oracle's own, so
+                // the comparison would be between two harnesses' part UUIDs and
+                // would say nothing about behaviour. The `m_host.UUID` charge
+                // is held instead by the four unit tests above, each of which
+                // asserts `sends[0].object_id` against `door.host.prim`.
                 // The recording's own three texts: the pin passed these five
                 // arguments to `SendEmail` (15440, 21602) and the oracle
                 // recorded them at the module (`EmailSends.cs` 123-127 and
@@ -2405,7 +2442,6 @@ mod tests {
                 // the body sent is a comparison against the pin. A body that
                 // swapped the subject and the message, dropped either, or sent
                 // a text the script did not write fails here.
-                let fields = recorded_send_fields(recorded);
                 let recorded_text = |key: &str| -> Vec<u8> {
                     let value = fields
                         .iter()
