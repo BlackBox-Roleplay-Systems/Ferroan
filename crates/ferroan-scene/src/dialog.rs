@@ -583,6 +583,29 @@ mod tests {
             "twenty-four foxes are forty-eight units, over the bound"
         );
 
+        // The float's largest divergent edge crosses this bound, and it is the
+        // one place the spelling changes the outcome and not only the label's
+        // text: `3.4e38` renders thirty-nine units here and refuses, where the
+        // pin's `3.4E+38` is seven and the dialog goes out. The divergence and
+        // its consequence are recorded in
+        // `docs/decisions/D-Q367-the-float-label-edge-crosses-the-bound.md` and
+        // in docs/found/Q367.md's F18. The other four divergent edges stay
+        // inside the bound, so `1e20` sends a twenty-one-unit label whose text
+        // is not the pin's. Both sides of the boundary are pinned here and not
+        // only through the helper below: the first assertion is the one a port
+        // of the pin's switch reddens, and the second the one a widened bound
+        // reddens.
+        assert_eq!(
+            render_button_labels(&[ListValue::Float(3.4e38)]),
+            Err(LabelRefusal::TooLong),
+            "thirty-nine units is over the bound, where the pin's seven send"
+        );
+        assert_eq!(
+            render_button_labels(&[ListValue::Float(1e20)]),
+            Ok(vec!["100000000000000000000".to_owned()]),
+            "twenty-one units is inside the bound, so this edge sends and its text differs"
+        );
+
         // The element renderings (1738's `o?.ToString()`): the integer's
         // decimal, the float's shortest round trip, the key's text — Phlox's
         // lists hold keys as strings (16128-16129) — and the two frames. The
