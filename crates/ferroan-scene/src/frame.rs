@@ -110,37 +110,40 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
     SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
-    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
-    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
-    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
-    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
-    SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
-    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
-    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
-    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
-    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
-    SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
-    SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY,
-    SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
-    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
-    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
-    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
+    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
+    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
+    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
+    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS,
+    SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT,
+    SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME,
+    SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT,
+    SCENE_GET_SCALE, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME,
+    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
+    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
+    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
+    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
+    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
+    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
+    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
+    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
+    SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
+    SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
+    SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
+    SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
     SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
@@ -16457,6 +16460,11 @@ impl Scene {
             SCENE_OWNER_SAY => self.scene_owner_say(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
+            SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
+            SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS => self.scene_set_link_primitive_params(call),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST => self.scene_set_link_primitive_params_fast(call),
+            SCENE_GET_LINK_PRIMITIVE_PARAMS => self.scene_get_link_primitive_params(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
             SCENE_SET_CLICK_ACTION => self.scene_set_click_action(call),
@@ -20591,6 +20599,618 @@ impl Scene {
                 SceneAnswer::Value(SceneValue::Vector([-slope[1], slope[0], 0.0]))
             }
             other => other,
+        }
+    }
+
+    // ── The prim-params walk of the G12.7a row (Q501) ───────────────────────────
+    //
+    // The pin's five bodies are `LSLSystemAPI.cs` 7009-7040 at Pin10
+    // `7dbaf74dd6`: `llSetPrimitiveParams` runs the setter walk over
+    // `[m_host]` and closes with `ScriptSleep(200)`; `llGetPrimitiveParams`
+    // runs the getter walk over `[m_host]` with the empty sitter list; the
+    // two link setters run the setter walk over `GetLinkParts(linknumber)`
+    // and `GetLinkSitters(linknumber)`, the fast form without the sleep; and
+    // `llGetLinkPrimitiveParams` runs the getter walk over the same two. The
+    // walks, the count tables and the conversions are the port in
+    // [`crate::prim_params`]; the per-rule reads and writes are here, over
+    // the stored scene's own paths — the change path Q497's pose handlers
+    // and Q432c's scale handler write through, the script-field path
+    // Q506's text handler writes through, and `set_text` for the two labels.
+    //
+    // Two of the pin's pieces have no counterpart here and
+    // docs/found/Q501.md records both: the seated-avatar branches
+    // (`GetLinkSitters` 7090, `SetSitterPrimRule` 8532-8564,
+    // `GetSitterPrimParams` 8643 onward) walk an empty list — Ferroan
+    // carries no sit order, no sitter link numbers and no script-writable
+    // sitter pose — and the pin's `ScriptSleep(200)` the two non-fast setter
+    // forms close with is the anti-abuse pause Q497's pose writes also close
+    // with and which changes no recorded value, so the bridge answers the
+    // walk without it, as it answers Q497's writes without theirs.
+    //
+    // The rules these handlers act on are the row's eight — PRIM_POSITION,
+    // PRIM_SIZE, PRIM_ROTATION, PRIM_TEXT, PRIM_NAME, PRIM_DESC,
+    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing. The pin's reader
+    // and setter answer many more (colour, texture, shape, the material
+    // rules and the rest); the walk skips those whole here, the way it skips
+    // every rule the pin's own table does not define, and the recording
+    // carries none of them. A later row widens the two switches.
+
+    /// The setter walk over the caller's selection, and the answer the pin's
+    /// setter bodies answer: nothing for a walk that ran to its end, and the
+    /// walk's own shout for a walk that stopped with one. The pin's
+    /// `ShoutError` speaks inside the call and the call still answers its
+    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
+    /// way Q432d's inventory reads ride it; the sleep the pin closes the two
+    /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
+    /// is zero. A walk that stops on the application cap — Ferroan's guard,
+    /// `script.prim-params-set-applies`, which the pin has none of — refuses
+    /// the call: the frame thread answers the scene call (D39), so the cap
+    /// bounds one call's scene work, and the rules before it stay applied as
+    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
+    fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
+        let mut parts = parts;
+        let end = crate::prim_params::set_walk(
+            list,
+            &mut parts,
+            &|link| self.objects.link_parts(host, link),
+            &mut |part, code, values| self.prim_param_write(part, code, values),
+        );
+        match end {
+            crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
+            crate::prim_params::SetWalkEnd::Shouted(stop) => SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&stop.body())),
+            },
+            crate::prim_params::SetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::SET_WALK_APPLY_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            }
+        }
+    }
+
+    /// The getter walk over the caller's selection, and the answers list —
+    /// every rule for every prim before the next rule, the `PRIM_LINK_TARGET`
+    /// re-points the rules after it, and nothing for a rule the reader does
+    /// not answer (the getter walk never shouts, 8573-8615). The walk charges
+    /// what it appends under `script.scene-list-bytes` as it appends it, with
+    /// the encoder's own accounting, so an answer past the budget is refused
+    /// before the frame builds it, with the encoder's own refusal text riding
+    /// the call (Q501's review round, docs/found/Q501.md). A walk that stops
+    /// on the read cap — Ferroan's guard, `script.prim-params-get-reads`,
+    /// which the pin has none of — refuses the call as well: a rule the
+    /// reader does not answer builds no entry for the byte charge to trip
+    /// on, so the cap is what bounds the reads the frame thread runs.
+    fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
+        match crate::prim_params::get_walk(
+            list,
+            parts,
+            &|link| self.objects.link_parts(host, link),
+            &mut |part, slice, out| self.prim_param_read(part, slice, out),
+        ) {
+            crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
+            // This arm stays silent on purpose: the charge that stopped the
+            // walk has already reported the refusal on `script.scene-list-bytes`
+            // with the charge that tripped — `charge_answer_items` runs the
+            // encoder's own `charge_ok`, and `charge_ok` is the reporter on
+            // every limit it runs (ferroan-scripting's `scene.rs`). Reporting
+            // again here would leave two readouts for one over-budget call, so
+            // the arm answers and the budget test holds the counter delta at
+            // the one report the charge made.
+            crate::prim_params::GetWalkEnd::Refused => {
+                SceneAnswer::Failed("scene list answer is past its budget".into())
+            }
+            crate::prim_params::GetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_GET_READS,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::GET_WALK_READ_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params getter walk past its read cap".into())
+            }
+        }
+    }
+
+    /// `llSetPrimitiveParams` (7009-7014): the setter walk over the host
+    /// alone. The null host answers nothing, and sleeps nothing (7010).
+    fn scene_set_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(list) = call.args.lists.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its list is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llSetPrimitiveParams arrived without its rules".into());
+        };
+        self.prim_params_set(host, vec![host], list)
+    }
+
+    /// `llSetLinkPrimitiveParams` (7022-7028): the setter walk over the link
+    /// number's selection, the pin's own resolver through `link_parts`.
+    fn scene_set_link_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParams arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParams arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_set(host, parts, list)
+    }
+
+    /// `llSetLinkPrimitiveParamsFast` (7030-7035): the same walk and the same
+    /// answer — the pin's one difference is the sleep its sibling closes
+    /// with, which the bridge carries for neither form (docs/found/Q497.md,
+    /// docs/found/Q501.md).
+    fn scene_set_link_primitive_params_fast(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParamsFast arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParamsFast arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_set(host, parts, list)
+    }
+
+    /// `llGetPrimitiveParams` (7016-7021): the getter walk over the host;
+    /// the null host answers the empty list (7017).
+    fn scene_get_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llGetPrimitiveParams arrived without its rules".into());
+        };
+        self.prim_params_get(host, &[host], list)
+    }
+
+    /// `llGetLinkPrimitiveParams` (7036-7040): the getter walk over the link
+    /// number's selection.
+    fn scene_get_link_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llGetLinkPrimitiveParams arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llGetLinkPrimitiveParams arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_get(host, &parts, list)
+    }
+
+    /// One setter rule on one prim: the cases of the pin's `SetPrimRule`
+    /// (7871) that Q501 ports — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
+    /// PRIM_POSITION and PRIM_POS_LOCAL 8005, PRIM_ROTATION 8034, PRIM_TEXT
+    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496. A rule the switch does not
+    /// name is the pin's unimplemented rule: the walk skips it whole, and the
+    /// pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
+    /// the server log, which no recording sees and Ferroan does not carry.
+    fn prim_param_write(&self, local_id: u32, code: i32, values: &[ListValue]) {
+        use crate::prim_params::{
+            PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
+            PRIM_SIZE, PRIM_TEXT,
+        };
+        match code {
+            PRIM_SIZE => {
+                // 7983-7994: the vector cast the pin's `catch` turns into a
+                // skipped rule, the per-axis clamp into [0.01, 64] — .NET's
+                // `Math.Min` and `Math.Max` answer NaN when either argument
+                // is one, and so does the clamp — and the resize, with no
+                // physics gate (unlike `llSetScale`'s `UsesPhysics` check at
+                // 2043-2044: the rule reaches `Resize` whatever the prim is). The
+                // resize clamps again to the scene's limits and fires the
+                // Scale setter's changed event (`SceneObjectPart.cs`
+                // 3304-3326), which the post carries before the viewer
+                // packet, as `scene_set_scale`'s does; the pin's `PhySleep`
+                // after it is a no-op at the harness's physics settings and
+                // has no counterpart, as `scene_set_scale`'s is.
+                let Some(ListValue::Vector([x, y, z])) = values.first() else {
+                    return;
+                };
+                let scale = [
+                    x.clamp(0.01, 64.0),
+                    y.clamp(0.01, 64.0),
+                    z.clamp(0.01, 64.0),
+                ];
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind: object_change::SCALE,
+                        position: [0.0; 3],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale,
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.post_part_changed(local_id, Self::CHANGED_SCALE);
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_ROT_LOCAL => {
+                // 7996-8003: `UpdateRotation` on the raw value — the rule,
+                // unlike `llSetLocalRot`'s body (2020-2025), does not
+                // normalise first — and the read-back the position recording
+                // fixed for the same setter (docs/found/Q497.md): a root in
+                // the scene reads its actor's `Orientation`, the value
+                // written, and a child the setter's normalise of it. So the
+                // root stores the raw rotation and the child the normalised
+                // one, the two writes `scene_set_local_rot` runs for a
+                // normalised input.
+                let Some(ListValue::Rotation(raw)) = values.first() else {
+                    return;
+                };
+                let Some(pose) = self.objects.part_pose(local_id) else {
+                    return;
+                };
+                let (kind, rotation) = if pose.is_root {
+                    (object_change::GROUP | object_change::ROTATION, *raw)
+                } else {
+                    (object_change::ROTATION, pin_normalize(*raw))
+                };
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind,
+                        position: [0.0; 3],
+                        rotation,
+                        scale: [0.0; 3],
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_POSITION | PRIM_POS_LOCAL => {
+                // 8005-8015: `SetPrimLocalPos` (7583-7604), the same write
+                // `scene_set_pos` runs for `llSetPos` — Halcyon's comment
+                // says both forms are "same as PRIM_POSITION on a SET
+                // operation" — so the helper below carries its shape: the
+                // in-transit object keeps its place, an attachment's root
+                // answers the pin's void and writes nothing (the attach
+                // rows own its target, the documented Q497 gap), and the
+                // move caps at 10 m for an unattached root from where it
+                // is, 54 m for an attachment's child and 256 m for any
+                // other child, stopping at the cap along the same line.
+                // Halcyon's caps apply per rule, so a list that repeats the
+                // rule moves once per rule.
+                let Some(ListValue::Vector(pos)) = values.first() else {
+                    return;
+                };
+                self.prim_set_local_pos(local_id, *pos);
+            }
+            PRIM_ROTATION => {
+                // 8034-8045: the normalise (`NormalizedRot`, 2028-2032),
+                // then the root turns the whole object to the rotation given
+                // and a child takes the root's rotation times the one given
+                // (SL's child-prim quirk, SVC-93) — the same two writes
+                // `scene_set_rot` runs and the same read-backs the position
+                // recording fixed: a root stores the normalised value it
+                // reads back, a child the normalised product. The rule
+                // carries no in-transit gate, which `llSetRot`'s body has
+                // (2011) and `SetPrimRule`'s does not.
+                let Some(ListValue::Rotation(raw)) = values.first() else {
+                    return;
+                };
+                let Some(pose) = self.objects.part_pose(local_id) else {
+                    return;
+                };
+                let rot = normalized_rot(*raw);
+                let (kind, rotation) = if pose.is_root {
+                    (object_change::GROUP | object_change::ROTATION, rot)
+                } else {
+                    (
+                        object_change::ROTATION,
+                        pin_normalize(quat_mul(pose.root_rotation, rot)),
+                    )
+                };
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind,
+                        position: [0.0; 3],
+                        rotation,
+                        scale: [0.0; 3],
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_TEXT => {
+                // 8047-8056: `[ PRIM_TEXT, text, vector color, float alpha ]`
+                // as `llSetText` on this prim — `PrimSetText` (7559-7573) —
+                // with the element's `.ToString()` for the text (the null the
+                // pin's `?.` guards answers the empty text, and the
+                // engine-unreachable list shape answers nothing), the colour
+                // that must be a vector, and the alpha through
+                // `Convert.ToDouble`, whose parse the pin's `catch` turns
+                // into a skipped rule. The 254-byte whole-character cut and
+                // the colour and alpha clamps ride the script-field path
+                // `scene_set_text` runs, as `llSetText`'s do, and the pack is
+                // the same `(int)(v * 0xff)` truncation `SetText` makes
+                // (`SceneObjectPart.cs` 4307-4333).
+                let Some(text) = values.first() else {
+                    return;
+                };
+                let text = match crate::prim_params::element_to_string(text) {
+                    Some(text) => text,
+                    None => match text {
+                        ListValue::Null => String::new(),
+                        ListValue::List(_) => return,
+                        _ => return,
+                    },
+                };
+                let Some(ListValue::Vector([x, y, z])) = values.get(1) else {
+                    return;
+                };
+                let Some(alpha) = values.get(2).and_then(crate::prim_params::alpha_to_f64) else {
+                    return;
+                };
+                let clamped = [
+                    x.clamp(0.0, 1.0),
+                    y.clamp(0.0, 1.0),
+                    z.clamp(0.0, 1.0),
+                    (alpha as f32).clamp(0.0, 1.0),
+                ];
+                let argb = ((clamped[3] as f64 * 255.0) as u32) << 24
+                    | ((clamped[0] * 255.0) as u32) << 16
+                    | ((clamped[1] * 255.0) as u32) << 8
+                    | (clamped[2] * 255.0) as u32;
+                let effect = self
+                    .objects
+                    .apply_script_field(local_id, &ScriptFieldEdit::Text { text, color: argb });
+                self.offer_script_effect(&effect);
+            }
+            PRIM_NAME => {
+                // 8488-8494: the element's `.ToString()`, then `CapPrimName`
+                // (1821-1825), the 63-UTF-16-unit cut — the setter's own
+                // 63-byte `osUTF8Name` field is not what the `Name` getter
+                // reads back (the getter answers the uncapped
+                // `osUTF8LargeName`, `SceneObjectPart.cs` 691-698), so the
+                // unit cut is the whole of it and the recording's multibyte
+                // name case is the record of that. The pin's setter
+                // schedules no update and marks no group change for a name,
+                // and neither does `set_text`'s store stamp a viewer offer.
+                let Some(value) = values.first() else {
+                    return;
+                };
+                let Some(name) = crate::prim_params::element_to_string(value) else {
+                    // The pin's `.ToString()` on a null throws uncaught and a
+                    // list element answers its type name; both shapes the
+                    // engine's marshalling cannot produce, and the rule is
+                    // skipped for them.
+                    return;
+                };
+                self.objects.set_text(
+                    local_id,
+                    Some(crate::prim_params::cap_prim_name(&name)),
+                    None,
+                );
+            }
+            PRIM_DESC => {
+                // 8496-8502: the element's `.ToString()`, then `CapPrimDesc`
+                // (1832-1840) — the 127-byte whole-character cut `set_text`
+                // runs through `cut_description`, the same cut the pin's
+                // setter runs on the field it stores.
+                let Some(value) = values.first() else {
+                    return;
+                };
+                let Some(desc) = crate::prim_params::element_to_string(value) else {
+                    return;
+                };
+                self.objects.set_text(local_id, None, Some(desc));
+            }
+            _ => {}
+        }
+    }
+
+    /// `SetPrimLocalPos` for one prim (7583-7604), the write `scene_set_pos`
+    /// runs for `llSetPos` and the position rules of the walk reach: the
+    /// in-transit gate, the attachment-root gap, the per-rule caps and the
+    /// two change kinds, as that handler's.
+    fn prim_set_local_pos(&self, local_id: u32, target: [f32; 3]) {
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return;
+        };
+        if self.objects.in_transit(local_id) {
+            return;
+        }
+        // The attachment root's write target is the root's `AttachedPos`
+        // (`SceneObjectGroup.cs` 5861-5863), which the attach rows (P2.13c)
+        // own and the change path does not carry: the rule answers the pin's
+        // void and writes nothing here (docs/found/Q497.md).
+        if pose.is_root && pose.attachment {
+            return;
+        }
+        let (anchor, limit) = if pose.is_root {
+            (pose.world_position, 10.0)
+        } else if pose.attachment {
+            ([0.0; 3], 54.0)
+        } else {
+            ([0.0; 3], 256.0)
+        };
+        let target = cap_move(target, anchor, limit);
+        let applied = if pose.is_root {
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::GROUP | object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: true,
+                },
+            )
+        } else {
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: false,
+                },
+            )
+        };
+        self.offer_edit(&applied.offers);
+    }
+
+    /// The per-part getter reader: one rule's slice and the answers the
+    /// slice's rules give for the part — the pin's `GetPrimParams(part,
+    /// parms)` (9034-9406) over the rules Q501 reads. The rule code is the
+    /// reader's own lenient conversion (9044's `Convert.ToInt32`,
+    /// [`crate::prim_params::get_code`]), which the outer walk's exact
+    /// `is int` pattern is not; a rule the switch does not name consumes its
+    /// getter value counts and contributes nothing (9400-9402), as the pin's
+    /// default does; and a part the store no longer resolves answers nothing,
+    /// as the pin's null part does (9035). The reads are the stored scene's
+    /// own: the pose through `part_pose` — the same resolution Q497's
+    /// handlers read — the labels and the text through `view` with the
+    /// admitted-part overlays applied, the read `scene_get_object_details`
+    /// takes for the same two fields.
+    fn prim_param_read(&self, local_id: u32, slice: &[ListValue], out: &mut Vec<ListValue>) {
+        let pose = self.objects.part_pose(local_id);
+        let scale = self.objects.part_scale(local_id);
+        let part = self
+            .objects
+            .view(local_id)
+            .map(|view| self.objects.with_edits(view.part));
+        let mut idx = 0usize;
+        while idx < slice.len() {
+            let Some(code) = slice.get(idx).and_then(crate::prim_params::get_code) else {
+                break;
+            };
+            idx += 1;
+            match code {
+                crate::prim_params::PRIM_LINK_TARGET => {
+                    // 9048-9052: the link is the caller's walk's routing; the
+                    // reader skips it and reads on.
+                    if idx >= slice.len() {
+                        break;
+                    }
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_POSITION => {
+                    // 9232-9234: `SlCompatiblePosition` (1973-1980), the read
+                    // `llGetPos` runs — the pose's world position.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Vector(pose.world_position));
+                    }
+                }
+                crate::prim_params::PRIM_POS_LOCAL => {
+                    // 9236-9238: `PartLocalPos` (7606-7613) — the root's
+                    // region position, an attachment's its `AttachedPos`, a
+                    // child its offset.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Vector(pose.local_position));
+                    }
+                }
+                crate::prim_params::PRIM_SIZE => {
+                    // 9240-9242: `part.Scale`.
+                    if let Some(scale) = scale {
+                        out.push(ListValue::Vector(scale));
+                    }
+                }
+                crate::prim_params::PRIM_ROTATION => {
+                    // 9244-9246: `PartRegionRot` (7621-7640) — the prim's
+                    // region rotation, the pose's world rotation.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Rotation(pose.world_rotation));
+                    }
+                }
+                crate::prim_params::PRIM_ROT_LOCAL => {
+                    // 9248-9252: `part.RotationOffset` — the part's local
+                    // rotation, a child's relative to the root.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Rotation(pose.local_rotation));
+                    }
+                }
+                crate::prim_params::PRIM_NAME => {
+                    // 9368-9370: `part.Name` — the field `set_text` and the
+                    // name rule store, the overlays applied.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Text(part.name.as_bytes().to_vec()));
+                    }
+                }
+                crate::prim_params::PRIM_DESC => {
+                    // 9372-9374: `part.Description`.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Text(part.description.as_bytes().to_vec()));
+                    }
+                }
+                crate::prim_params::PRIM_TEXT => {
+                    // 9376-9385: `[ string text, vector color, float alpha ]`
+                    // — the stored text, the colour's RGB as a vector and the
+                    // alpha, through `GetTextColor`'s byte-over-255 unpack
+                    // (`SceneObjectPart.cs` 5825-5833).
+                    if let Some(part) = &part {
+                        let argb = part.color;
+                        let r = ((argb >> 16) & 0xFF) as f32 / 255.0;
+                        let g = ((argb >> 8) & 0xFF) as f32 / 255.0;
+                        let b = (argb & 0xFF) as f32 / 255.0;
+                        let a = ((argb >> 24) & 0xFF) as f32 / 255.0;
+                        out.push(ListValue::Text(part.text.as_bytes().to_vec()));
+                        out.push(ListValue::Vector([r, g, b]));
+                        out.push(ListValue::Float(a));
+                    }
+                }
+                _ => {
+                    // 9400-9402: the unknown rule consumes its getter value
+                    // counts and contributes nothing.
+                    idx += crate::prim_params::get_value_count(code) as usize;
+                }
+            }
         }
     }
 
@@ -25725,6 +26345,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;
+    mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
