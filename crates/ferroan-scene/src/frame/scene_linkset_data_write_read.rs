@@ -36,9 +36,10 @@ use super::*;
 /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
 /// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10) — so a walk past it offers
 /// the event to a region that cannot hold the offers: the command channel takes
-/// 64 (`script.command-queue`) and refuses the rest, one readout and one log
-/// line per refusal, and every part of the group is cloned to read its
-/// inventory however many of its items are refused. The pin caps no count
+/// 64 (`script.command-queue`) and refuses the rest, one readout per refusal
+/// and one line for the whole event carrying the count of them, and every part
+/// of the group is cloned to read its inventory however many of its items are
+/// refused. The pin caps no count
 /// (`PhloxEngine.cs` 2070-2088 walks `group.Parts` and posts to every LSL item
 /// of each), so this is Ferroan's own bound, reported on
 /// `script.linkset-data-fanout`, and the event is dropped rather than cut —
@@ -217,12 +218,33 @@ impl Scene {
             name: Arc::from(name.as_bytes()),
             value: Arc::from(value.as_bytes()),
         };
+        // One line for the whole fan-out and not one per item. The refusal's
+        // own text names no item — it is the command channel's state, the same
+        // for every post it turned away — and a script may ask for this event
+        // again and again, so a per-item line would let one call write up to
+        // the bound's 4,096 lines into a ring that holds 1000. Each refusal
+        // still reports on `script.command-queue` inside `post_linkset_data`,
+        // whose readout suppresses the repeats within its minute; this line is
+        // the scene's own summary of the event, with the count of the posts the
+        // channel turned away and the first refusal's text.
+        let offered = reached.len();
+        let mut refused = 0usize;
+        let mut first = None;
         for item in reached {
-            if let Err(error) = thread.post_linkset_data(item, event.clone()) {
-                log::warn!(
-                    "ferroan-scene: a linkset_data event did not reach the script thread: {error}"
-                );
+            match thread.post_linkset_data(item, event.clone()) {
+                Ok(()) => {}
+                Err(error) => {
+                    refused += 1;
+                    if first.is_none() {
+                        first = Some(error);
+                    }
+                }
             }
+        }
+        if let Some(error) = first {
+            log::warn!(
+                "ferroan-scene: {refused} of {offered} linkset_data posts did not reach the script thread; the first refusal was {error}"
+            );
         }
     }
 }
