@@ -191,11 +191,15 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 pub const START_SAYS: usize = 128;
 pub const START_SAY_BYTES: usize = 131_072;
 
-/// Slices one drive of a held region-start session runs, each a 2.5 ms
-/// engine window, before the rest of the start goes back to the run queue.
-/// The pin's scheduler gives each script `SCRIPT_TIMESLICE` (8) interpreter
-/// ticks a pass (`PhloxExecutionScheduler.cs` 66-68, `DoTimeslices`); the
-/// SLua engine's windows are timed instead. A drive that stops here is
+/// Slices one drive of a held region-start session runs, each a window of
+/// interpreter work on the engine's work clock, before the rest of the
+/// start goes back to the run queue. The pin's scheduler gives each script
+/// `SCRIPT_TIMESLICE` (8) interpreter ticks a pass
+/// (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices`), and since Q630a
+/// the SLua engine's windows are bounded the same way — by safepoint reads
+/// of a clock that advances per read (`kRegionStartWorkQuanta` in
+/// `executor.cpp`) — instead of by charged wall time, so a drive's answer
+/// no longer depends on how slow the host is. A drive that stops here is
 /// reported as the `script.region-start-slices` delay. The same count is
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
@@ -2012,7 +2016,10 @@ pub(crate) struct DocumentRestore {
 /// applied (P4.13a, Q247).
 ///
 /// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
-/// the index its plan resolved and `running` the document's flag; everything
+/// the index its plan resolved, `running` the document's flag and
+/// `granter`/`perms_mask` the grant the document's `<Permissions>` case
+/// left the reader holding (P4.13d, Q250) — the granter its canonical text,
+/// which the shim bounds at [`PERMS_KEY_BYTES`] as contract hygiene; everything
 /// else is [`region_open`]'s. The blob parse's budget and depth crossings
 /// report through their snapshot limit ids, as the snapshot path's do, and
 /// the script thread answers them with the fresh default start the pin's
@@ -2030,6 +2037,8 @@ pub(crate) fn region_open_document(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2037,7 +2046,9 @@ pub(crate) fn region_open_document(
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, DocumentRestore), RegionFault> {
     set_drive_facts(facts);
-    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    let result = region_open_document_inner(
+        source, blob, state, running, granter, perms_mask, change, run, clock, url,
+    );
     set_drive_facts(None);
     result
 }
@@ -2048,6 +2059,8 @@ fn region_open_document_inner(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2127,21 +2140,23 @@ fn region_open_document_inner(
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
     // nothing else frees it. The bridge box belongs to the returned
     // `RegionSession`, which frees it after the handle closes; a refused
-    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
-    // for the call: the shim compiles and copies what it reads.
+    // open frees it here. `source`, `blob`, `granter`, `says` and `err` are
+    // borrowed for the call: the shim compiles and copies what it reads.
     // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
     // `parse_fault`, `parse_observed` and the integer outs for the call
-    // only, and the record keeps a copy of the bridge struct; the struct's
-    // `user` points at the box, which outlives the handle. The record's
-    // host context points into the session itself, never into anything the
-    // caller owns.
+    // only, and the record keeps copies of the bridge struct and the grant
+    // text; the struct's `user` points at the box, which outlives the
+    // handle. The record's host context points into the session itself,
+    // never into anything the caller owns.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
     // A say callback and the bridge entries run on this same thread, and
     // the shim flags a say from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `blob.len()` is at most
-    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // `SNAPSHOT_BYTES`, checked above. `granter` is the plan's canonical key
+    // text and its length the shim bounds at `PERMS_KEY_BYTES`, refusing the
+    // open past it. `says.len()` is `SAYS_BUFFER`, the
     // outbox cap the shim packs into. `err.len()` is the capacity the shim
     // writes. `ran_codes` is the ran-event array, and its length crosses
     // the boundary as the fill capacity (`ran_count`), the way `says_cap`
@@ -2158,6 +2173,9 @@ fn region_open_document_inner(
             blob.len(),
             c_int::from(state),
             c_int::from(running),
+            granter.as_ptr().cast::<c_char>(),
+            granter.len(),
+            perms_mask,
             change,
             c_int::from(run),
             clock.sim_fps,
@@ -3166,6 +3184,52 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
         _ => Err(ExecError::Engine(
             "the shim refused the posted-event handler query".to_owned(),
         )),
+    }
+}
+
+/// Test-only injection seam (Q630a): write `seconds` as the session's
+/// engine sleep without the host-glue mark, the shape the engine's
+/// slowness punishment has at the engine's `getSleep()`. Under the drive's
+/// work clock nothing natural writes an unmarked sleep
+/// (`docs/found/Q630a.md`), so this is the only surface that can feed the
+/// drive's discrimination a sleep it must drop: the committed test sets it
+/// between drives, and the next drive that does not clear the sleep first
+/// (the posted-event entry) meets it at the top of its first slice and must
+/// drop it there, never reporting or serving it as the script's own park.
+/// Production never calls this; the script thread is the caller and the
+/// command loop runs only between execute calls, which the shim's own
+/// executing guard backs. A refusal (a null handle, a duration that is not
+/// finite and positive, a session that holds no script, or a session inside
+/// an execute call) changes nothing.
+pub(crate) fn region_inject_unmarked_sleep(
+    session: &RegionSession,
+    seconds: f32,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. `seconds` crosses
+    // by value and `err` is ours and lives past the call.
+    // Lifetime: the shim writes the sleep into the session's script and the
+    // refusal text for the call only; nothing it writes outlives the call.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and no drive runs while this command is taken up, so the
+    // write lands between drives.
+    // Bounds: the call reads no buffer; `err.len()` is the capacity the
+    // shim writes, and the duration is one float the shim bounds to finite
+    // and positive before it writes it.
+    let code = unsafe {
+        ferroan_executor_region_inject_unmarked_sleep(
+            session.raw,
+            seconds,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
     }
 }
 
@@ -5259,6 +5323,9 @@ unsafe extern "C" {
         blob_len: usize,
         state: c_int,
         running: c_int,
+        granter: *const c_char,
+        granter_len: usize,
+        perms_mask: i32,
         change: i32,
         run: c_int,
         sim_fps: f32,
@@ -5414,6 +5481,12 @@ unsafe extern "C" {
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
     fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
+    fn ferroan_executor_region_inject_unmarked_sleep(
+        region: *mut FerroanRegion,
+        seconds: f32,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,

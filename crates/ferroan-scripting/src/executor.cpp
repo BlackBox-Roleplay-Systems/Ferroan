@@ -415,6 +415,11 @@ void write_cstr(char *err, size_t cap, const char *msg) {
 // on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
 
+// Defined with the region start's permission grant (P4.13d, Q250): the three
+// calls the start environment answers from the session's grant, installed
+// with the rest of the start bindings.
+void register_start_perms(lua_State *L, const char *table);
+
 // Defined with the F1.9 hash family. The same three run sites the say and
 // integer-conversion bindings install at (Q336): the default-script run, the
 // region start and the quanta sessions.
@@ -612,7 +617,32 @@ struct HostRecord {
     ChatSink chat_sink = ChatSink::None;
     HostRecordKind kind = HostRecordKind::Say;
     int32_t sleep_ms = 0;
+    // Q630a: set by every host glue that writes an engine sleep — llSleep's
+    // binding, the scene answer's pause, the format call's sleep write, and
+    // the module trampolines' ScriptSleep writes. The region drive reads it
+    // beside getSleep() to tell the script's own park from the engine's
+    // slowness punishment: a sleep the host did not write is the engine's,
+    // and the drive never reports or serves it as the script's.
+    // Session-cumulative — the region session clears it where the sleep is
+    // served or dropped, and begin_drive does not reset it.
+    bool host_sleep = false;
 };
+
+// Q630a: the record mark of a sleep the host glue wrote for the script.
+// Every glue that writes an engine sleep marks through this, beside its
+// setSleep, so the drive's getSleep() reads tell the script's own park from
+// the engine's slowness punishment — an unmarked sleep is the engine's, and
+// the drive drops it, never reporting or serving it as the script's. The
+// binding fragments under src/bindings/ are included into this translation
+// unit, so they call this too.
+void mark_host_sleep(Script *script) {
+    if (script == nullptr) {
+        return;
+    }
+    if (auto *record = static_cast<HostRecord *>(script->getHostContext())) {
+        record->host_sleep = true;
+    }
+}
 
 struct SayRecord : HostRecord {
     bool have = false;
@@ -1941,6 +1971,17 @@ int pure_push_entry(lua_State *L) {
 // 658-662) and the pin's kill shout lands.
 constexpr int32_t kDebugChannel = 2147483647;
 
+// SlConst.PERMISSION_TAKE_CONTROLS, the bit the pin's llTakeControls mask
+// check names (SlConst.cs 218; the check is LSLSystemAPI.cs 3420-3429).
+constexpr int32_t kTakeControlsBit = 4;
+
+// The zero key's canonical text, `UUID.Zero.ToString()` (UUID.cs 1191): what
+// the pin's item holds as `PermsGranter` before any grant (XMRInstCtor.cs
+// 814-815) and what a document whose gates reject the grant keeps. The
+// engine's key push renders it back to the same 36 characters, which is the
+// text the restored scripts say (P4.13d's recording).
+constexpr const char kZeroKeyText[] = "00000000-0000-0000-0000-000000000000";
+
 // Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
 // the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
 // not implemented" shout does: the say lands where a script's say lands, and
@@ -3153,6 +3194,8 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
         Script *script = Script::fromLuaState(L);
         if (script != nullptr) {
             script->setSleep(static_cast<float>(result->sleep_ms) / 1000.0f);
+            // The pause is a sleep the host glue wrote for the script (Q630a).
+            mark_host_sleep(script);
         }
     }
 }
@@ -3674,6 +3717,19 @@ void register_iw(lua_State *L) {
     scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
     scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
     scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
+    // Q557's seven of P4.G27.1's nine getters — the count, the type, the
+    // permission mask, the name, the prim's last owner, the description and
+    // the item's last owner — on the same convention as Q375's four: the
+    // markers name the `iw` table and carry the full names, so the generated
+    // `register_scene(L, "iw")` installs those and the cut names go in here.
+    // The frame's scene handlers answer all seven (D39).
+    scene_set(L, "GetLinkInventoryNumber", iw_get_link_inventory_number);
+    scene_set(L, "GetLinkInventoryType", iw_get_link_inventory_type);
+    scene_set(L, "GetLinkInventoryPermMask", iw_get_link_inventory_perm_mask);
+    scene_set(L, "GetLinkInventoryName", iw_get_link_inventory_name);
+    scene_set(L, "GetLastOwner", iw_get_last_owner);
+    scene_set(L, "GetLinkInventoryDesc", iw_get_link_inventory_desc);
+    scene_set(L, "GetLinkInventoryLastOwner", iw_get_link_inventory_last_owner);
     // Q558's five P4.G27.2 calls — the two item searches, the two link searches
     // and the link inventory remove — on Q375's convention: each marker names
     // the `iw` table outright and its `lsl` already carries the prefix, so the
@@ -4767,6 +4823,12 @@ int format_invoke(lua_State *L, int32_t func) {
         Script *script = Script::fromLuaState(L);
         if (script != nullptr) {
             script->setSleep(static_cast<float>(out.sleep_ms) / 1000.0f);
+            // The call's sleep is one the host glue wrote for the script
+            // (Q630a). A zero-millisecond answer writes no sleep and marks
+            // nothing.
+            if (out.sleep_ms > 0) {
+                mark_host_sleep(script);
+            }
         }
     }
     // The result push runs inside a protected call, the way `pure_invoke`
@@ -10373,6 +10435,18 @@ struct StartRecord : HostRecord {
     int32_t state_exit_dropped = 0;
     int32_t active_listens = 0;
 
+    // The item's permission grant (P4.13d, Q250): `PermsMask` and
+    // `PermsGranter` as the pin's reader leaves them on the document read
+    // (XMRInstCtor.cs 814-815, 1058-1080, 1107-1110). A fresh start keeps
+    // the zero key and 0 the pin's item holds before any grant; a document
+    // start takes the grant the plan holds. `llGetPermissions` and
+    // `llGetPermissionsKey` read these (LSLSystemAPI.cs 3406-3419, YEngine
+    // LSL_Api.cs 4880-4895), and `llTakeControls`'s mask check reads the
+    // mask (LSLSystemAPI.cs 3420-3429). Per-session: the grant outlives one
+    // drive, as the pin's item fields do.
+    std::string perms_granter = kZeroKeyText;
+    int32_t perms_mask = 0;
+
     // The service-call lane (P4.21). A lane host function records its request
     // here and parks the script at its own yield point; the scheduler takes
     // the request, runs the call on the lane and stores the answer, and the
@@ -10889,6 +10963,8 @@ int ll_start_sleep(lua_State *L) {
     double duration = lua_tonumberx(L, 1, nullptr);
     if (duration > 0.0) {
         script->setSleep(script->getSleep() + static_cast<float>(duration));
+        // The sleep is the script's own (Q630a).
+        mark_host_sleep(script);
     }
     return 0;
 }
@@ -11369,6 +11445,10 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    // The permission grant the session holds (P4.13d, Q250): the two getters
+    // and the take-controls check the restored and fresh scripts run.
+    register_start_perms(L, "ll");
+    register_start_perms(L, "llcompat");
     register_url(L, "ll");
     register_url(L, "llcompat");
     register_pure(L, "ll");
@@ -11803,6 +11883,58 @@ void push_link_message_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->lm_key);
 }
 
+// The work clock of a drive (Q630a). The engine reads its quanta clock at
+// the window's start (Script.cpp beginRunWindow) and at every safepoint
+// interrupt (Script.cpp interruptHandler — the VM's interrupt points are the
+// calls, back-edges, concatenations and the table and closure allocations),
+// so a clock that advances by `step` on every read bounds a run window by
+// interpreter work instead of by charged wall time: the pin's own bound is
+// a count of interpreter ticks a pass (PhloxExecutionScheduler.cs 66-69 at
+// Pin10, INSTRUCTION_FREQUENCY = 48 ticks per DoWork pass and
+// SCRIPT_TIMESLICE = 8 per script), not charged time. The region drive
+// installs one per slice with ClockUse; the quanta runner installs its own
+// per resume.
+//
+// The last clock installed on a thread wins for that thread's run: the
+// engine reads the quanta clock on the thread executing the VM — the region
+// sessions and the quanta runner both take the Resident policy, whose
+// handler stays resident and checks the clock itself, and the deadline
+// installers' own scheduling reads the wall clock, not this one — so a
+// region drive on the script thread and a quanta call on its caller never
+// step one another's clock: the thread-local `current` is what separates
+// them, and the quanta mutex beside the runner keeps two quanta calls from
+// interleaving inside one environment. This is not a watchdog thread.
+struct StepClock {
+    double clock = 0.0;
+    double step = 0.0;
+    static thread_local StepClock *current;
+
+    static double read() {
+        if (current == nullptr) {
+            return 0.0;
+        }
+        current->clock += current->step;
+        return current->clock;
+    }
+};
+
+thread_local StepClock *StepClock::current = nullptr;
+
+struct ClockUse {
+    StepClock *previous = nullptr;
+    StepClock clock;
+
+    explicit ClockUse(double step) : previous(StepClock::current) {
+        clock.step = step;
+        StepClock::current = &clock;
+    }
+
+    ~ClockUse() { StepClock::current = previous; }
+
+    ClockUse(const ClockUse &) = delete;
+    ClockUse &operator=(const ClockUse &) = delete;
+};
+
 // Why a drive stopped.
 struct DriveOutcome {
     // The start sequence ran to its end: no pending event, no active
@@ -11829,15 +11961,33 @@ struct DriveOutcome {
 // delay (docs/LIMITS.md).
 constexpr int kRegionStartSlices = FERROAN_EXECUTOR_REGION_START_SLICES;
 
-// One slice's window, in the engine's quanta clock seconds. The pin's
-// scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
-// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's
-// windows are timed instead, so one drive is at most about 20 ms of script
-// time and a long start goes back to the run queue rather than holding the
-// script thread. The engine adds a punishment sleep to a window that
-// overruns three times its quanta (Script.cpp tryYield); 2.5 ms keeps a
-// short host stall from reading as an overrun.
-constexpr double kRegionStartQuanta = 0.0025;
+// One slice's window, in the work clock's units (Q630a). The region clock
+// advances one unit on every read (StepClock above), and the engine reads
+// it at the window's start and at every safepoint interrupt, so a window of
+// this many units ends after about this many safepoints of interpreter work
+// however slow the host is: the bound is interpreter work, as the pin's is
+// (PhloxExecutionScheduler.cs 66-69 at Pin10: INSTRUCTION_FREQUENCY = 48
+// ticks a DoWork pass, SCRIPT_TIMESLICE = 8 ticks per script), not charged
+// time. One drive is at most kRegionStartSlices windows of it, and a long
+// start goes back to the run queue rather than holding the script thread.
+// The engine bills allocations as time beside the reads (getAllocationCharge,
+// 50 ns each); the allocation opcodes are safepoints themselves, so
+// garbage-producing code still spends the window. The engine adds a
+// punishment sleep to a window that overruns three times its quanta
+// (Script.cpp tryYield); a deschedule no longer overruns a work window, and
+// a punishment the drive meets is dropped, never served as the script's
+// park (the slice-top check below).
+// The value is sized from the recorded runs, not from the pin's tick count:
+// the heaviest start a first-drive readout needs whole measures 1,092 reads
+// per drive — the colour replay's sections, the animation replay's 780 — and
+// 8 windows of 8,192 units leave that start about 60 times of headroom, so
+// a start this heavy still answers one drive on any host. The cap's work
+// stays the cap's: the 2,000,000-iteration URL handler loop of
+// `url_bounds.rs` measures 2,000,003 reads in a window and so outruns the
+// drive's 65,536-unit budget, and the delay the limit reports keeps firing
+// for the runs it exists for.
+constexpr double kRegionStartWorkStep = 1.0;
+constexpr double kRegionStartWorkQuanta = 8192.0;
 
 // Drives the start sequence as far as it goes, following the engine's own
 // harness (CLI/src/Harness.cpp run_to_completion) and the pin's scheduler:
@@ -11876,10 +12026,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
-        // the host's bug, not the script's.
+        // the host's bug, not the script's. The park is the script's own
+        // only when the host glue wrote the sleep (Q630a): the engine's
+        // slowness punishment lands in the same getSleep(), and a drive
+        // never reports or serves it as the script's — it drops it, and
+        // the next slice resumes the handler that safepoint broke under a
+        // fresh window. The pin has no punishment at all: its slices are
+        // counted interpreter work (PhloxExecutionScheduler.cs DoTimeslices),
+        // and a slow pass costs the script nothing but the wall time it took.
         if (script->getSleep() > 0.0f) {
-            out.sleep = script->getSleep();
-            return 0;
+            if (session.record.host_sleep) {
+                out.sleep = script->getSleep();
+                return 0;
+            }
+            script->setSleep(0.0f);
         }
         // A lane call parks the script (P4.21): the drive neither resumes the
         // parked handler nor runs the session's remaining events. The lane
@@ -12120,7 +12280,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.starts.push_back(
                 {ran_code(event), session.record.min_delay_ms});
         }
-        RunWindow window(*script, kRegionStartQuanta);
+        // The slice runs under the work clock (Q630a): this slice's own
+        // clock, installed before the window so the window's reads step it
+        // and endRunWindow still runs under it.
+        ClockUse clock(kRegionStartWorkStep);
+        RunWindow window(*script, kRegionStartWorkQuanta);
         RunResult result;
         if (posted_pick) {
             // A posted event of the region (P4.10) takes its one integer
@@ -12244,6 +12408,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.active_listens = 0;
             session.record.listen_handles = 0;
             session.record.reset = true;
+            // The reset reloaded the default state, which zeroes the sleep
+            // (Script.cpp loadDefaultState): no host sleep stands, and the
+            // marker that stood for it does not either (Q630a).
+            session.record.host_sleep = false;
             out.sleep = 0.0f;
             out.finished = false;
             out.more = true;
@@ -12386,7 +12554,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     }
     // The cap stopped the drive. Say whether work is left, and report a
     // sleep the last slice set: the sleep check at the top of each slice
-    // would have parked it, but the cap ended the loop first.
+    // would have parked it, but the cap ended the loop first. A sleep the
+    // host glue did not write is the engine's punishment, not the script's
+    // park (Q630a): the drive drops it, as the slice-top check does, and
+    // answers no sleep.
+    if (script->getSleep() > 0.0f && !session.record.host_sleep) {
+        script->setSleep(0.0f);
+    }
     out.sleep = script->getSleep();
     out.more = script->isHandlerActive() || script->isStateChangePending() ||
                (script->getCurrentEvents() &
@@ -13382,6 +13556,116 @@ void host_yengine_error(lua_State *L, const std::string &text) {
     speak_debug_channel(record, cap_yengine_error(text));
 }
 
+// ── The region start's permission grant (P4.13d, Q250) ────────────────────
+//
+// The three calls a region session answers from the grant the pin's reader
+// leaves on the item, from Source/Phlox.ScriptEngine/LSLSystemAPI.cs and
+// Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs at Pin10
+// 7dbaf74dd6: llGetPermissionsKey reads `PermsGranter` as a key (LSLSystemAPI.cs
+// 3406-3411; LSL_Api.cs 4880-4884), llGetPermissions reads `PermsMask`
+// (3413-3419; LSL_Api.cs 4886-4895 — the pin's AutomaticLinkPermission term
+// is the region's linked-prim state, and the session reads the mask the
+// grant carries, as the P4.12 session does), and llTakeControls checks the
+// mask first (3420-3442). The P4.12 permission session further down carries
+// the grant flow P4.19h's recording runs; this is the read half the restored
+// scripts run, and the empty-mask denial P4.13d names — the call P4.12
+// defined, refused with the pin's text on DEBUG_CHANNEL (ShoutError
+// 658-662) exactly as P4.19l's recording carries it.
+
+// The region record's guard, as the start say runs it: the script, its
+// record, a record not already bad, and the owning thread. A read is not
+// stopped by the say outbox's caps, so `truncated` is not in the guard.
+StartRecord *start_perms_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return nullptr;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return nullptr;
+    }
+    return record;
+}
+
+// llGetPermissions (LSLSystemAPI.cs 3413-3419; LSL_Api.cs 4886-4895): the
+// item's PermsMask, the integer the memory functions push.
+int ll_start_get_permissions(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushnativeinteger(L, record->perms_mask);
+    return 1;
+}
+
+// llGetPermissionsKey (LSLSystemAPI.cs 3406-3411; LSL_Api.cs 4880-4884):
+// the item's PermsGranter as the engine's key. builtins.txt 182 declares
+// `key llGetPermissionsKey()`, and the push parses the canonical text into
+// the compact key form the engine interns, so a `(string)` cast renders the
+// canonical text the recording carries and a key comparison compares the
+// interned key (llsl.cpp `push_uuid_common` 1142-1188, the reading Q247's
+// key gate rides). The zero key renders back to its own 36 characters, the
+// text the empty and zerogranter sections say.
+int ll_start_get_permissions_key(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushuuidlstring(L, record->perms_granter.data(), record->perms_granter.size());
+    return 1;
+}
+
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With
+// the take-controls bit missing the pin refuses and shouts its text on
+// DEBUG_CHANNEL, and writes nothing. With the bit set the pin proceeds into
+// the scene's half — the granter's presence and child-agent check (3430-
+// 3431), the controls registration and the parcel check (3434-3441) — which
+// is the region wiring's: the session holds no presence and registers no
+// controls, and the pin's own answer when the granter is not in the scene
+// is the same silence. The arguments are validated as the P4.12 session
+// validates them, a call whose argument is not an integer marking the
+// record bad.
+int ll_start_take_controls(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int ok_one = 0;
+    int ok_two = 0;
+    int ok_three = 0;
+    lua_tointegerx(L, 1, &ok_one);
+    lua_tointegerx(L, 2, &ok_two);
+    lua_tointegerx(L, 3, &ok_three);
+    if (ok_one == 0 || ok_two == 0 || ok_three == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if ((record->perms_mask & kTakeControlsBit) == 0) {
+        host_shout(L, "llTakeControls: PERMISSION_TAKE_CONTROLS not granted.");
+    }
+    return 0;
+}
+
+// The three on both tables, as the start say and the P4.12 session's
+// registration do.
+void register_start_perms(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_get_permissions, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
+        lua_pushcfunction(L, ll_start_get_permissions_key, "GetPermissionsKey");
+        lua_rawsetfield(L, -2, "GetPermissionsKey");
+        lua_pushcfunction(L, ll_start_take_controls, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
 // Whether the algorithm argument `text` (len bytes) is `name` under the
 // pin's matching, `(algorithm ?? "").ToLowerInvariant()` against the six
 // names (LSLSystemAPI.cs 15949 and 16000), folded to ASCII lowercase on
@@ -13917,6 +14201,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         }
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(true, 0);
@@ -14044,10 +14332,13 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 // name table resolved and the document's Running flag beside it. The entry
 // compiles, builds and instantiates as ferroan_executor_region_open does,
 // then between loadDefaultState and the drive: parses the blob, places its
-// globals with write_globals, and moves the script into the imported state
-// with importState (slua-patch/state-import.patch). The import posts no
-// state_entry — importState clears the event register — and changed posts
-// only when the Running flag is set and the imported state handles it.
+// globals with write_globals, moves the script into the imported state with
+// importState (slua-patch/state-import.patch), and takes the grant the
+// document's `<Permissions>` case left holding (P4.13d, Q250) onto the
+// session's record, where the start environment's permission calls read it.
+// The import posts no state_entry — importState clears the event register —
+// and changed posts only when the Running flag is set and the imported state
+// handles it.
 // *current_state is the engine's state register after the drive, *imported
 // is 0 when the engine refused the import (the host-bug net: the index
 // comes from the same name table the plan resolved it against), and
@@ -14061,7 +14352,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
                                                                 const uint8_t *blob,
                                                                 size_t blob_len, int state,
-                                                                int running, int32_t change,
+                                                                int running,
+                                                                const char *granter,
+                                                                size_t granter_len,
+                                                                int32_t perms_mask,
+                                                                int32_t change,
                                                                 int run, float sim_fps,
                                                                 float time_dilation,
                                                                 uint8_t *says, size_t says_cap,
@@ -14159,6 +14454,16 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         write_cstr(err, err_cap, "unknown running flag");
         return nullptr;
     }
+    if (granter == nullptr || granter_len == 0 || granter_len > FERROAN_PERMS_KEY_BYTES) {
+        // The grant key crosses as the canonical 36-character text the plan
+        // rendered (P4.13d). The session key bound is the cap applied here
+        // as contract hygiene — the document the key was read from is
+        // bounded by script.document-bytes, and a granter missing or past
+        // this is a caller bug, not outside input, so it carries no limit
+        // id of its own.
+        write_cstr(err, err_cap, "granter text is missing or past the key bound");
+        return nullptr;
+    }
     if (bridge != nullptr &&
         (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
          bridge->release == nullptr)) {
@@ -14190,6 +14495,14 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         // A region session routes every say, shouts included, into the
         // drive's outbox in order, as ferroan_executor_region_open does.
         session->record.chat_sink = ChatSink::Outbox;
+        // The grant the document's reader left holding (P4.13d, Q250): what
+        // the pin assigns to the item at the end of the read
+        // (XMRInstCtor.cs 1107-1110), taken onto the session's record before
+        // the drive, so the restored script's first read is the grant. The
+        // text is the plan's canonical rendering; the engine's key push
+        // parses it into the interned key form.
+        session->record.perms_granter.assign(granter, granter_len);
+        session->record.perms_mask = perms_mask;
         session->change = change;
         if (bridge != nullptr) {
             // The struct is copied; `user` and the entries belong to the
@@ -14199,6 +14512,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         }
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(true, 0);
@@ -14545,9 +14862,15 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     try {
         // The scheduler served the sleep: clear it before the window, the
         // same shape as the pin's resume (Script.h getSleep: the host
-        // zeroes it once the sleep is served). A finished script's drive is
-        // a no-op that reports finished.
+        // zeroes it once the sleep is served). The window is the drive's:
+        // region_continue opens none of its own — both arms call
+        // drive_region_start, whose every slice runs under that slice's
+        // ClockUse (Q630a) — so a woken handler is cut by the same work
+        // bound as a fresh one. A finished script's drive is a no-op that
+        // reports finished. The marker goes with it (Q630a): the sleep it
+        // stood for has been served.
         session->script->setSleep(0.0f);
+        session->record.host_sleep = false;
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
         session->record.begin_drive();
@@ -14854,6 +15177,48 @@ extern "C" int ferroan_executor_region_handler_active(const FerroanRegion *handl
     return session->script->isHandlerActive() ? 1 : 0;
 }
 
+// The test-only injection seam (Q630a): the drive's discrimination between
+// the script's own park and the engine's sleep had no committed test that
+// could feed it, because under the work clock nothing natural writes an
+// unmarked sleep (docs/found/Q630a.md). This entry writes one — a sleep
+// the host glue did not write, in the shape the engine's slowness
+// punishment has at getSleep() — so a committed test can set it between
+// drives and watch the next drive that does not clear the sleep first (the
+// posted-event entry) drop it at the top of its first slice. Production
+// never calls it. The script thread is the caller, as it is of every
+// region entry, and the thread's command loop runs only between execute
+// calls; the executing guard below is the second line, the same shape the
+// save entry takes. setSleep is a plain field write between drives
+// (Script.cpp 319-324: it installs an interrupt only with a run window
+// open, and no window stands between drives).
+extern "C" int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *handle, float seconds,
+                                                             char *err, size_t err_cap) {
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing region start");
+        return 1;
+    }
+    if (!std::isfinite(seconds) || seconds <= 0.0f) {
+        write_cstr(err, err_cap, "the injected sleep is not a positive duration");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (!session->script) {
+        write_cstr(err, err_cap, "the session holds no script");
+        return 1;
+    }
+    if (session->executing) {
+        write_cstr(err, err_cap, "the session is inside an execute call");
+        return 1;
+    }
+    // The write itself, and the only one: the sleep stands unmarked, the
+    // mark (HostRecord.host_sleep) being what tells the drive's
+    // getSleep() reads the script's own park from the engine's. A marked
+    // write here would be served as the park — the behavior under test,
+    // not the injection — so this entry never calls mark_host_sleep.
+    session->script->setSleep(seconds);
+    return 0;
+}
+
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
                                             size_t *out_len, size_t *big_len, char *err,
                                             size_t err_cap) {
@@ -14990,6 +15355,10 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
         session->record.time_dilation = time_dilation;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
@@ -15049,6 +15418,15 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
             write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
             delete session;
             return nullptr;
+        }
+        // A restored session's sleep came from its save payload, and a
+        // payload's sleep is one the host glue wrote before the save: a
+        // drive never leaves the engine's punishment standing (Q630a drops
+        // it where it reads the sleep). Mark it the script's own, so the
+        // first drive serves it as its park, as this entry's sleep readout
+        // already reports it.
+        if (session->script->getSleep() > 0.0f) {
+            session->record.host_sleep = true;
         }
         // A restored session posts nothing: the pending work is what the
         // payload's registers carry, and the changed post of a fresh start
@@ -15995,38 +16373,9 @@ extern "C" int ferroan_executor_memory_fault(const uint8_t *source, size_t len, 
 
 namespace {
 
-// Last installed clock wins for the duration of one call. The mutex keeps a
-// second call from stepping the same clock. This is not a watchdog thread.
-struct StepClock {
-    double clock = 0.0;
-    double step = 0.0;
-    static StepClock *current;
-
-    static double read() {
-        if (current == nullptr) {
-            return 0.0;
-        }
-        current->clock += current->step;
-        return current->clock;
-    }
-};
-
-StepClock *StepClock::current = nullptr;
-
-struct ClockUse {
-    StepClock *previous = nullptr;
-    StepClock clock;
-
-    explicit ClockUse(double step) : previous(StepClock::current) {
-        clock.step = step;
-        StepClock::current = &clock;
-    }
-
-    ~ClockUse() { StepClock::current = previous; }
-
-    ClockUse(const ClockUse &) = delete;
-    ClockUse &operator=(const ClockUse &) = delete;
-};
+// StepClock and ClockUse live above the region drive (Q630a): the region
+// sessions and the quanta runner install their work clocks through this
+// one pair, and each ClockUse carries its own StepClock.
 
 struct PrintRecord : HostRecord {
     std::string text;
@@ -18929,7 +19278,7 @@ int ll_request_permissions(lua_State *L) {
 const char kTakeControlsDenial[] =
     "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
 
-// llTakeControls (LSLSystemAPI.cs 3420-3443): the mask check first. With the
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With the
 // take-controls bit missing the pin refuses and shouts its text on
 // DEBUG_CHANNEL (ShoutError 658-663, cut as chat is cut), and writes nothing.
 // With the bit set the call proceeds and writes the Control record
