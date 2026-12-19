@@ -2111,6 +2111,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
                 }
+                // The frame built the `ScriptControlChange` whole from the
+                // script's `llTakeControls` (Q475): the controls word and the
+                // two flags. It carries no `AgentData`, so as with the parcel
+                // media packets above there is no session for the circuit to
+                // stamp.
+                ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
+                }
             }
         }
         out
