@@ -24,11 +24,23 @@
 //! recording beside them, and every answer, shout, stored field and packet the
 //! pin's run produced is compared.
 //!
-//! One section does carry no sleep at all and is replayed through the
-//! production region start as well: `no-land`, where every gate refuses and a
-//! refusal runs no sleep (`LSLSystemAPI.cs` 10890, 10909, 11067). That is the
-//! end-to-end wiring check — the binding, the shim, the frame and the stored
-//! parcel, through the entry the production region start runs.
+//! Two sections are replayed through the production region start as well, and
+//! between them they read the sleep from both sides. `owned-music` admits its
+//! gate and its second case writes, so the drive parks on the pin's
+//! `ScriptSleep(2000)` (10893) and the test asserts the hold is two seconds;
+//! `other-owner` refuses its gate on every case and a refusal runs no sleep
+//! (10890, 10909, 11067), so that battery runs to its last case and the test
+//! asserts `finished`, a zero hold and all fifteen of its says. Both go through
+//! the entry the production region start runs — the binding, the shim, the
+//! frame and the stored parcel — and that is the end-to-end wiring check.
+//!
+//! The recording carries no parcel-less section, so the four bodies' nil-land
+//! branches are read off the C# instead: `PhloxEngine.ParcelAllowsScripts`
+//! (`PhloxEngine.cs` 1487-1494) answers false for no parcel, the engine never
+//! starts a script on a parcel-less position, and
+//! `no_parcel_under_the_part_refuses_and_reads_empty` drives the four calls on
+//! a frame that carries no parcel map — the shape `region_identity_replay.rs`'s
+//! gone-part test takes for a rule a recording cannot carry.
 //!
 //! ## What each case compares
 //!
@@ -1419,11 +1431,16 @@ fn the_other_owner_section_matches_the_pin() {
 /// gate still admits: `HasParcelPowers` (11149-11164) tests
 /// `land.OwnerID == user` at 11153 and returns before the group branch at
 /// 11154-11158 is reached. So `IsGroupOwned` on its own does not move a parcel
-/// out of its owner's hands, and this section is the reading that says so —
-/// the writes it lets through are the `owned` battery's, and the pin's own
-/// asymmetry rides along: the send carries `loop` (11050) while the land's
-/// `MediaLoop` is never written (11040-11046), which the `stored media-loop`
-/// line and the last `sent update` line disagree about on purpose.
+/// out of its owner's hands, and this section is the reading that says so: the
+/// music battery's five writes land here exactly as they land in `owned-music`,
+/// and a port that gated on group-ownership alone — or that read the group
+/// branch before the owner's — writes nothing and fails every `stored` line.
+///
+/// The section runs the music battery only and so carries no `sent` line, which
+/// is also why the pin's `MediaLoop` asymmetry cannot be read here: the send
+/// carries the local `loop` (11050) while the land's `MediaLoop` is never
+/// written (11040-11046), and the two disagreeing lines are both in
+/// `owned-commands`, the one section that runs the command walk.
 #[test]
 fn the_group_owned_section_matches_the_pin() {
     pmm_run_section("group-owned");
