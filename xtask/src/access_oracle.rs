@@ -24,6 +24,26 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
     }
 }
 
+/// [`run_into`] with the tool's `--doc <doc>` argument appended to the action.
+/// The experience tool writes two documents from one build — Q643's
+/// `caps.json` and Q644's `preferences.json` — and both take the same fixture
+/// directory and the same revision.
+pub fn run_into_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: &str,
+    writing: bool,
+) -> ExitCode {
+    match run_inner_doc(name, project, fixtures, Some(doc), writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `oar-save verify` plus the D180 load proof. Once the pinned writer has
 /// reproduced `fixtures/oar-save`, the gated scene test writes the tall
 /// (4095 m cell) archive through `save_oar` and the oracle reads its
@@ -106,6 +126,16 @@ pub fn run_oar_save_verify() -> ExitCode {
 }
 
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
+    run_inner_doc(name, project, fixtures, None, writing)
+}
+
+fn run_inner_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: Option<&str>,
+    writing: bool,
+) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
     let reference =
@@ -119,13 +149,63 @@ fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result
     }
     restore_clone(&reference)?;
     let action = if writing { "generate" } else { "verify" };
-    let args = vec![
+    let mut args = vec![
         action.to_owned(),
         root.join("fixtures").join(fixtures).display().to_string(),
         "--revision".into(),
         revision,
     ];
+    if let Some(doc) = doc {
+        args.push("--doc".into());
+        args.push(doc.to_owned());
+    }
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
+        return Err(after_failure(&reference, "C# observations failed"));
+    }
+    restore_clone(&reference)?;
+    Ok(())
+}
+
+/// Build one oracle and run an action that is neither `generate` nor `verify`.
+///
+/// [`run`] always ends in the fixture directory and the revision. The IAR save's
+/// cross-direction check hands the oracle a directory of archives Ferroan wrote
+/// and a file to record the trees the pin places from them, which is neither, and
+/// the build it needs is the same one `run` would do.
+pub fn run_action(name: &str, project: &str, program_args: &[String]) -> ExitCode {
+    match run_action_inner(name, project, program_args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_action_inner(name: &str, project: &str, program_args: &[String]) -> Result<(), String> {
+    let root = crate::repo_root();
+    scrub_scratch_clone(&root);
+    let reference =
+        crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare)?;
+    // The pin is checked even though the action takes no revision: an oracle
+    // built against another checkout would record trees nothing can compare.
+    crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let artifacts = root.join(format!(".scratch/{name}-oracle/artifacts"));
+    fs::create_dir_all(&artifacts).map_err(|error| error.to_string())?;
+    let project = root.join(format!("tools/{name}-oracle/{project}.csproj"));
+    if !dotnet(&root, &reference, &artifacts, &project, "build", false, &[]) {
+        return Err(after_failure(&reference, "C# build failed"));
+    }
+    restore_clone(&reference)?;
+    if !dotnet(
+        &root,
+        &reference,
+        &artifacts,
+        &project,
+        "run",
+        true,
+        program_args,
+    ) {
         return Err(after_failure(&reference, "C# observations failed"));
     }
     restore_clone(&reference)?;

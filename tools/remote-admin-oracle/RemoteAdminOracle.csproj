@@ -35,14 +35,46 @@
   </Target>
 
   <ItemGroup>
+    <!-- The two edges carry only GeneratePackageOnBuild=false, which the xtask
+         also passes on the command line, so every path to a project carries the
+         same global properties and MSBuild builds each project once (Q794).
+         Do not add TreatWarningsAsErrors here. The pin sets it nowhere that
+         reaches this graph — its Directory.Build.props line is commented out,
+         and the one project that sets it, OpenSimNGC.Appearance.Baking, is not
+         in the graph — and a property that only these edges carry split this
+         graph in two: OpenSim.Framework.Servers.HttpServer is reached by an edge
+         that carries the property and by RemoteController's own reference that
+         carries none, so MSBuild built it twice, with different global
+         properties, and the split ran through most of the graph rather than down
+         one subtree: 17 of the 21 projects the failing build printed were
+         printed twice. The parallel scheduler builds the two instances into the
+         same artifacts output at once, and the concurrent writes fail the build
+         intermittently (MSB4018 from GenerateDepsFile, MSB3371 from the Up2Date
+         check, both "being used by another process"). If a future pin enables
+         TreatWarningsAsErrors, pass it as a command-line property
+         (-p:TreatWarningsAsErrors=false), which every path then carries. -->
     <!-- The plugin whose InvokeXmlRpcMethod, FailIfRemoteAdminNotAllowed and
          CheckStringParameters answer the auth cases. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.ApplicationPlugins.RemoteController/OpenSim.ApplicationPlugins.RemoteController.csproj">
-      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <!-- BaseHttpServer, which owns HandleXmlRpcRequests and AddXmlRPCHandler. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
-      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The pinned test stack, which owns `SceneHelpers`, `TestClient` and
+         `TestHelpers`: the only place in the repository that seats root and
+         child presences on a real `Scene` and watches what their clients
+         receive. The P5.75b recording (Q691) needs one, because the alert,
+         broadcast and dialog bodies reach the seated presences and the count
+         body reads the counter the seats raise, and `SceneHelpers` also
+         brings the region module graph transitively, which is where the
+         `DialogModule` the two walk bodies reach comes from. Every path to a
+         project carries `GeneratePackageOnBuild=false`, which the xtask also
+         passes on the command line, so this edge follows the rule the two
+         edges above carry (Q794). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <!-- The assembly the region and grid servers compile against. -->
     <Reference Include="xmlrpc">

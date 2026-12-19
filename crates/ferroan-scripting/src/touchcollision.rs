@@ -642,9 +642,15 @@ mod tests {
     /// The longest a run waits for the scheduler to hand a note over.
     const NOTE_WAIT: Duration = Duration::from_secs(20);
 
-    fn push_trace(ran: &[RanEvent], trace: &mut Vec<String>) {
-        for event in ran {
-            if event.object_event().is_none() {
+    /// The ran notes' trace lines: the events that are not object events.
+    /// Q245 gives the drive's completion list a flag per entry, `false` for
+    /// one the pin dropped without running it; those are not "ran" lines, so
+    /// they carry no trace entry here, as they carried none before the flag
+    /// existed. The object events' lines stay out because the recording's
+    /// trace is the tap's and the posted log carries what the tap saw.
+    fn push_trace(ran: &[(RanEvent, bool)], trace: &mut Vec<String>) {
+        for (event, ran_ok) in ran {
+            if *ran_ok && event.object_event().is_none() {
                 trace.push(format!("{event} ran"));
             }
         }
@@ -820,6 +826,10 @@ mod tests {
             touch_st: TOUCH_INVALID_TEXCOORD,
             touch_uv: TOUCH_INVALID_TEXCOORD,
             touch_pos: [0.0; 3],
+            // Q494's four fields: this recording's lines name none of them,
+            // so they keep the record's defaults here and the row's own
+            // recording is what measures them.
+            ..DetectRecord::default()
         }
     }
 

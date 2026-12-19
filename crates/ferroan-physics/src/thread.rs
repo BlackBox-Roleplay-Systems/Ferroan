@@ -60,6 +60,24 @@ use crate::substep::SubstepAccumulator;
 #[cfg(test)]
 type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
 
+/// The size read-out as a plain tuple — capsule half-height, capsule radius,
+/// supporting radius, the record's mass, the controller's mass, the stand
+/// half, the marker's body id, the marker's handle, the user data, the
+/// controller's id and the supporting plane's distance. Q151's test-only
+/// plumbing, on the step-up gate's precedent:
+/// `Physics::scene_character_shape` destructures the native module's
+/// `SceneCharacterShape` into this, so the test type never leaves that module.
+#[cfg(test)]
+type SizeReadout = (f32, f32, f32, f32, f32, f32, u32, u32, u32, u32, f32);
+
+/// The position read-out as a plain tuple — the controller's position, its
+/// rotation, its own linear velocity and its raw ground body id. Q150's
+/// test-only plumbing, on the size read-out's precedent:
+/// `Physics::scene_character_pose` destructures the native module's
+/// `PoseReadout` into this, so the test type never leaves that module.
+#[cfg(test)]
+type PoseReadout = ([f32; 3], [f32; 4], [f32; 3], u32);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -1226,10 +1244,132 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
     }
 
+    /// `SetCharacterMass` (`JoltPhysicsBackend.cs` 3904-3912): the record's
+    /// own mass, which `StepCharacter` hands the controller at its next step
+    /// (4260-4262) and which a strike meets an object with. C# counts a
+    /// non-finite or a non-positive mass and leaves the stored one; the thread
+    /// API refuses it and leaves the scene unchanged. A handle the scene does
+    /// not hold answers `Body`.
+    pub fn set_scene_character_mass(&self, handle: u32, mass: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_mass(handle, mass))
+    }
+
+    /// `SetCharacterShape` (`JoltPhysicsBackend.cs` 3867-3902): the avatar's
+    /// new capsule, on its live controller and on its query marker. The
+    /// controller's swap runs at the pin's `float.MaxValue` penetration depth,
+    /// so it touches no allocator; the old shape pair leaves, the marker keeps
+    /// its body id and takes the new shape, and a radius that moved rebuilds
+    /// the controller over the new supporting plane (3893-3894). C# counts a
+    /// non-finite half-height or radius and leaves the character alone; the
+    /// thread API refuses it and leaves the scene unchanged. A refused swap
+    /// answers `Ok` as the pin's `void` does, keeping the old shape.
+    pub fn set_scene_character_shape(
+        &self,
+        handle: u32,
+        half_height: f32,
+        radius: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_shape(handle, half_height, radius))
+    }
+
+    /// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807): the
+    /// position set, which the actor's `Position` setter
+    /// (`JoltCharacter.cs` 281-293 — the teleport or direct set ScenePresence
+    /// writes) forwards while the character is valid. The controller takes the
+    /// position and the rotation and is marked `Placed`, so the next step
+    /// reads the placed set-out; the velocity is carried, not cleared — the
+    /// un-bury that clears it is [`Self::reground_scene_character`]. C# counts
+    /// a non-finite position or an unusable orientation and leaves the
+    /// character alone; the thread API refuses it and leaves the scene
+    /// unchanged. A handle the scene does not hold answers `Body`.
+    pub fn set_scene_character_transform(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_transform(handle, position, orientation))
+    }
+
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819-3839): snap the
+    /// capsule to `position` and clear what the step carries — the
+    /// controller's velocity and the record's moved velocity — so a
+    /// just-lifted avatar does not bring its accumulated fall speed into the
+    /// next step. The actor's `ReGround` law (`character.rs`) zeroes its own
+    /// two velocity fields and forwards here while the character is valid;
+    /// the scene's post-terrain-edit pass reaches the same call. C# counts a
+    /// non-finite position and leaves the character alone; the thread API
+    /// refuses it and leaves the scene unchanged. A handle the scene does not
+    /// hold answers `Body`.
+    pub fn reground_scene_character(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.re_ground_character(handle, position))
+    }
+
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.character_states())
+    }
+
+    /// Test read-out: the record's and the controller's shape state for one
+    /// character (3867-3912), or `None` when the scene holds no such
+    /// character. Q151's size recording reflects the same fields off the pin's
+    /// record and controller (`avatar-size.txt`), so its `before_*` and
+    /// `after_*` lines compare against what the port carries instead of
+    /// against a second derivation of the two methods inside the test. The
+    /// read-out is destructured into a plain tuple — capsule half-height,
+    /// capsule radius, supporting radius, the record's mass, the controller's
+    /// mass, the stand half, the marker's body id, the marker's handle, the
+    /// user data, the controller's id and the supporting plane's distance —
+    /// the same way as the step-up gate's, so the native module's test type
+    /// never leaves it.
+    #[cfg(test)]
+    pub fn scene_character_shape(&self, handle: u32) -> Result<Option<SizeReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene.read_character_shape(handle).map(|read| {
+                (
+                    read.capsule_half_height,
+                    read.capsule_radius,
+                    read.support_radius,
+                    read.mass,
+                    read.controller_mass,
+                    read.stand_half,
+                    read.marker_body,
+                    read.marker_handle,
+                    read.user_data,
+                    read.controller_id,
+                    read.support_plane_distance,
+                )
+            }))
+        })
+    }
+
+    /// Test read-out: the controller's pose for one character — position,
+    /// rotation, its own linear velocity and its raw ground body id — or
+    /// `None` when the scene holds no such character. Q150's position
+    /// recording reflects the same fields off the pin's controller
+    /// (`avatar-position.txt`), so its transform writes, the velocity a set
+    /// carries and a reground clears, and its ground comparisons read back
+    /// through this instead of through a second derivation of 3795-3807 and
+    /// 3819-3839 inside the test. Destructured into a plain tuple the way the
+    /// size and gate read-outs are, so the native module's test type never
+    /// leaves it.
+    #[cfg(test)]
+    pub fn scene_character_pose(&self, handle: u32) -> Result<Option<PoseReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene.read_character_pose(handle).map(|read| {
+                (
+                    read.position,
+                    read.rotation,
+                    read.linear_velocity,
+                    read.ground,
+                )
+            }))
+        })
     }
 
     /// Test read-out: the `ExtendedUpdateSettings` the last step handed
@@ -1350,6 +1490,35 @@ impl Physics {
                 })
                 .count())
         })
+    }
+
+    /// `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs`
+    /// 101–126): the hint that keyframed motion is moving a part now. Core
+    /// plays llSetKeyframedMotion: the hint goes on before the motion and off
+    /// at its last tick, and the pose sets in between go through
+    /// [`Self::scene_prim_keyframed_pose`]. `false` answers every refusal the
+    /// pin makes silently — a part the scene does not hold, a welded child or
+    /// a root with children, a physical, phantom or volume-detect part,
+    /// `[Jolt] KeyframedMotionCarriesRiders` off, and a hint state already
+    /// the one asked for. Q195 (P3.75); the recording is
+    /// `fixtures/jolt-record/shuttle-keyframed-0.txt`.
+    pub fn scene_prim_keyframed(&self, local: u32, on: bool) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_keyframed(local, on)))
+    }
+
+    /// The Position set on a moving support (`JoltPrim.cs` 1059 →
+    /// `NoteKinematicPose`, `JoltPrim.Kinematic.cs` 172–189): the pose is
+    /// recorded for the next heartbeat's covered time, and the body itself is
+    /// left to the step the heartbeat runs. `false` answers a pose that is not
+    /// a number, a part the scene does not hold or that is not a moving
+    /// support, and a pose equal to the one the object cache holds. Q195
+    /// (P3.75).
+    pub fn scene_prim_keyframed_pose(
+        &self,
+        local: u32,
+        position: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.note_prim_pose(local, position)))
     }
 
     /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
@@ -1673,6 +1842,27 @@ impl Physics {
         self.with_scene(move |scene| scene.add_angular_force(local, torque, push))
     }
 
+    /// `JoltPrim.LockAngularMotion` for one placed part (`JoltPrim.cs`
+    /// 2150–2155, Pin9): one of the six axis-lock and unlock controls. A
+    /// child forwards to its root, and the root masks the byte with 0x0E
+    /// (`axisSelect`'s 0x02 X, 0x04 Y, 0x08 Z, set = locked), stores it and
+    /// writes it to the body: a locked axis gets an infinite inertia, so a
+    /// fixed backend impulse that would spin a free body does not spin a
+    /// locked one, and locking stops a turning body (`SetBodyRotationLocks`'
+    /// zero rule, `JoltPhysicsBackend.cs` 2511–2514). The byte survives the
+    /// part's next body — a rebuild, a re-place or a physicality toggle
+    /// re-applies it (`JoltPrim.cs` 650–651, 894–895).
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`].
+    pub fn lock_scene_prim_angular_motion(
+        &self,
+        local: u32,
+        axislocks: u8,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.lock_angular_motion(local, axislocks))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1927,6 +2117,13 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] KeyframedMotionCarriesRiders`
+                        // (`JoltConfig.cs` 141): the hint arm of
+                        // `KinematicWanted` (`JoltPrim.Kinematic.cs`
+                        // 137–139) — Q195 (P3.75).
+                        .with_keyframed_motion_carries_riders(
+                            loaded.config.keyframed_motion_carries_riders,
+                        )
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),

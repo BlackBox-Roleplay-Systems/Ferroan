@@ -536,6 +536,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q271 | P4.19o: Oracle: function sleeps | READY after Q256 |
 | Q272 | P4.20: Touch and collision posts | READY after Q239, Q269 and Q119 |
 | Q273 | P4.21: Service-call lane | READY after Q237 and Q270 |
+| Q273a | P4.21a: Service wiring for the service-call lane | IN PROGRESS (`refactor/q273a-service-wiring`) |
 | Q274 | P4.22: Between-events store, and object XML | READY after Q248, Q249 and Q250 |
 | Q275 | P4.23: Function sleep numbers | READY after Q237 and Q271 |
 | Q276 | P4.24: YEngine token stream, source hash and global declarations |  DONE (#382) |
@@ -632,7 +633,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q367 | P4.F3.4: dialog, text box, load URL, and map | READY after Q232, Q256 and Q273 |
 | Q368 | P4.F3.4a: viewer dialog, load URL, and map beacon | READY after Q233, Q241 and Q367 |
 | Q369 | P4.F3.5: instant message | READY after Q232, Q256, Q270, Q273 and Q331 |
-| Q370 | P4.F3.6: email | READY after Q232, Q256, Q270, Q273 and Q332 |
+| Q370 | P4.F3.6: email | READY after Q232, Q256, Q270, Q273, Q273a and Q332 |
 | Q371 | P4.F3.7: link message and object message | READY after Q232, Q234, Q239, Q243, Q253, Q256 and Q261 |
 | Q372 | P4.F3.8: `llHTTPRequest` | READY after Q232, Q234, Q256, Q271 and Q333 |
 | Q373 | P4.F3.9: URL request and release | READY after Q232, Q253, Q256 and Q334 |
@@ -640,6 +641,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q375 | P4.F3.11: async notecard reads | READY after Q232, Q234, Q256 and Q271 |
 | Q376 | P4.F3.12: synchronous and `os` notecard reads | READY after Q232, Q253, Q256, Q270, Q273 and Q327 |
 | Q432c | Phase 4: the script-to-scene bridge for generated bindings, the third part after Q432 and Q432b | DONE (#653) |
+| Q432d | Phase 4: extensions to the script-to-scene bridge for generated bindings — more argument slots, a list kind, float and vector arguments, a shouting answer and the frame-to-script event channel — the fourth part after Q432c | IN PROGRESS (`refactor/q432d-bridge-extensions`) |
 | Q440 | P4.G4.1: Write, read, count and reset | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256 and Q432 |
 | Q441 | P4.G4.2: Protected entries and delete | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256, Q432 and Q440 |
 | Q442 | P4.G4.3: Find, list and delete found | BLOCKED (waits on P5.49 (Q601)); then READY after Q232, Q256, Q432, Q325 and Q440 |
@@ -648,7 +650,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q445 | P4.G5.3: Key-value create, read and update | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273 and Q270 |
 | Q446 | P4.G5.4: Key-value delete, count, keys, size and clear | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273, Q270 and Q445 |
 | Q447 | P4.G6.1: Inventory getters | READY after Q232, Q256, Q432 and Q54 |
-| Q448 | P4.G6.2: Inventory edits and the inventory data request | READY after Q232, Q256, Q432, Q54 and Q74 |
+| Q448 | P4.G6.2: Inventory edits and the inventory data request | READY after Q232, Q256, Q432, Q273a, Q54 and Q74 |
 | Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32 (Q625), P5.33 (Q626) and P5.35 (Q666)); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
 | Q450 | P4.G6.4: Rez | READY after Q232, Q256, Q432, Q273, Q270, Q73 and Q235 |
 | Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32 (Q625)); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |
@@ -676,7 +678,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q472 | P4.G8.9: Vehicle parameters | READY after Q232, Q256, Q432, Q159 and Q161 |
 | Q473 | P4.G8.10: Pathfinding | BLOCKED (waits on P5.41 (Q628), P5.42 (Q629), P5.45 (Q631), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256 and Q432 |
 | Q474 | P4.G8.11: Damage and health | READY after Q232, Q256, Q432, Q273, Q270, Q272 and Q572 |
-| Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432 and Q246 |
+| Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432, Q246 and Q432d |
 | Q476 | P4.G9.2: Avatar animation and overrides | READY after Q232, Q256, Q432, Q246 and Q50 |
 | Q477 | P4.G9.3: Object animation | READY after Q232, Q256, Q432 and Q65 |
 | Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246, Q571a, Q571c and Q571d |
@@ -684,6 +686,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q480 | P4.G9.6: Camera | READY after Q232, Q256, Q432 and Q246 |
 | Q481 | P4.G9.7: Game control, floaters and point-at | READY after Q232, Q256 and Q432 |
 | Q482 | P4.G9.8: Teleport and agent rotation | READY after Q232, Q256, Q432, Q246, Q273, Q270 and Q18c |
+| Q482c | P4.G9.8c: Server-initiated teleport | IN PROGRESS (feat/q482c-server-teleport) |
+| Q482b | P4.G9.8b: Agent teleport | READY after Q482c |
 | Q483 | P4.G9.9: Agent information | READY after Q232, Q256, Q432, Q31 and Q52 |
 | Q484 | P4.G9.10: Names | READY after Q232, Q256, Q432, Q273, Q270 and Q84 |
 | Q485 | P4.G9.11: Agent data and user key | READY after Q232, Q256, Q432, Q273, Q270, Q31 and Q34e |
@@ -701,14 +705,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69, Q123 and Q432c |
 | Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210, Q122 and Q432c |
 | Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432, Q210 and Q432c |
-| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54 and Q432c |
+| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54, Q432c and Q432d |
 | Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122, Q123 and Q432c |
 | Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501, Q210 and Q432c |
 | Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210, Q65c3b and Q432c |
 | Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198, Q474 and Q432c |
 | Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b, Q210 and Q432c |
 | Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208, Q210 and Q432c |
-| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246 and Q432c |
+| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246, Q432c and Q432d |
 | Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213, Q450 and Q432c |
 | Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
 | Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432, Q237 and Q432c |
@@ -723,8 +727,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
 | Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13 (Q616)); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
 | Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
+| Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
 | Q524 | P4.G16.3: Dynamic texture data and string size | BLOCKED (waits on P5.60 (Q604), P5.60b (Q606), P5.61 (Q602), P5.61a (Q603) and P5.62 (Q607)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q525 | P4.G16.4: Dynamic texture URL | BLOCKED (waits on P5.60a (Q605) and P5.60b (Q606)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q526 | P4.G17.1: Create, remove and list | BLOCKED (waits on P5.41 (Q628), P5.44 (Q652) and P5.45 (Q631)); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
@@ -758,8 +762,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q554 | P4.G26.6: Chat, IM, typing, listen and link message | BLOCKED (waits on P5.47 (Q636)); then READY after Q232, Q256, Q432, Q548, Q273, Q270, Q331, Q241 and Q243 |
 | Q555 | P4.G26.7: Sit, stand, touch, animation and give | BLOCKED (waits on P5.47 (Q636) and P5.47a (Q637)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
 | Q556 | P4.G26.8: Profile, events and sensors | BLOCKED (waits on P5.47a (Q637) and P5.47b (Q639)); then READY after Q232, Q256, Q432, Q548 and Q242 |
-| Q557 | P4.G27.1: Link inventory getters | READY after Q232, Q256, Q432, Q418 and Q54 |
-| Q558 | P4.G27.2: Inventory and link search, and link inventory remove | READY after Q232, Q256, Q432, Q418, Q54 and Q74 |
+| Q557 | P4.G27.1: Link inventory getters | READY after Q232, Q256, Q432, Q418, Q54 and Q432d |
+| Q558 | P4.G27.2: Inventory and link search, and link inventory remove | READY after Q232, Q256, Q432, Q418, Q54, Q74 and Q432d |
 | Q559 | P4.G27.3: Give and deliver | READY after Q232, Q256, Q432, Q418 and Q449 |
 | Q560 | P4.G27.4: Rez | READY after Q232, Q256, Q432, Q418 and Q450 |
 | Q561 | P4.G27.5: Notecard and remote script | READY after Q232, Q256, Q432, Q418, Q537 and Q452 |
@@ -823,6 +827,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q628 | P5.41: Create and delete an NPC | DONE (#662) |
 | Q629 | P5.42: Move, sit and stand | READY after Q628 |
 | Q630 | P5.43: NPC say, shout, whisper and broadcast | READY after Q241 and Q628 |
+| Q630a | P5.43a: the region-start drive bound — interpreter work, not charged time — fixes the Windows region-start flake | READY (priority) |
 | Q631 | P5.45: Bot session in memory | READY after Q628 |
 | Q632 | P5.45a: Bot persistence file, schema and caps | READY after Q631 |
 | Q633 | P5.45b: Bot respawn, cleanup, position save and console | READY after Q632 |
@@ -969,8 +974,11 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q771 | P5.29: Notice attachments | READY after Q625 and Q767 |
 | Q772 | P4.G12.2a: Per-item script accounting behind object-detail codes 9, 11, 12 and 10001 | READY after Q496 |
 | Q591b | live scenarios limit 60 -> 90; splitting the `scenarios` job is the lasting fix | DONE (this PR) |
+| Q591c | live scenarios split into three parallel jobs by area, each with its own timeout sized from measured step times; the gate job lists them | DONE (this PR) |
 | Q791 | run CI on GitHub merge-queue batches: `merge_group` in ci.yml and live.yml, batch diff base, macOS check reported | IN PROGRESS (`ci/q791-merge-group`) |
 | Q792 | repository metadata names the new home `BlackBox-Roleplay-Systems/Ferroan` after the 15 Dec 2026 transfer; old URLs still redirect | DONE (this PR) |
+| Q793 | cut CI load so the merge queue gets runners: every job skips a draft pull request, the full live harness runs only on merge-queue batches, pushes to `main`, the nightly schedule and manual runs, and the live gate takes a pull-request quick path; the push trigger also leaves a live run behind every landing that bypassed the queue | IN PROGRESS (`ci/q793-ci-load`) |
+| Q800 | CI: retry the pinned-reference fetch in the live setup: the blobless clone, the jolt fetch, both checkouts and the version.json blob fetches run up to four times with 15, 30 and 60-second waits and one printed line per retry, a failed clone's remnant is removed before the next attempt, and the step exports `GIT_HTTP_LOW_SPEED_LIMIT`/`GIT_HTTP_LOW_SPEED_TIME`, which bound a transfer that is open but stalled to about a minute; a connection that never completes still costs curl's 300-second connect timeout per attempt; the bound is per operation and the job's `timeout-minutes` backstops the step | IN PROGRESS (`ci/q800-reference-fetch-retry`) |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
 

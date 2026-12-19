@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>CasemapOracle</AssemblyName>
+    <RootNamespace>Ferroan.CasemapOracle</RootNamespace>
+    <Description>The whole-space scan of .NET's char.ToUpperInvariant behind Q447's long-s name-order arm, re-run against a committed table.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <!-- No package: the measurement is the runtime's own invariant case table,
+       read through BCL's char.ToUpperInvariant, and the pin consumes that
+       table at Source/Phlox.ScriptEngine/LSLSystemAPI.cs 5388-5397 (Pin10
+       7dbaf74dd6d4c520d31875b7e37a31fade29323a). What can move the answers
+       is the .NET runtime, so the header line names the runtime every run
+       took. -->
+</Project>

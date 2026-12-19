@@ -58,9 +58,12 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
     // LandManagementModule.EventManagerOnRegisterCaps registers
-    // RemoteParcelRequest on every agent's cap set, independent of the
-    // client-stack section below, so it is granted like the inventory upload.
+    // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
+    // set, independent of the client-stack section below, so both are
+    // granted like the inventory upload (the pin's own registrations,
+    // LandManagementModule.cs 2085 and 2087-2091).
     grants.grant("RemoteParcelRequest", CapTarget::Local);
+    grants.grant("ParcelPropertiesUpdate", CapTarget::Local);
     // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
     // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
     // unconditional group and before the section check below.
@@ -69,6 +72,13 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
+    // ExperienceModule registers the ten read caps from RegionLoaded's
+    // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
+    // on the region's own event and independent of the `[ClientStack.LindenCaps]`
+    // section below. Its `Initialise` reads `Enabled` with `GetString` and a
+    // string compare, which throws nothing, so the grant returns no error the
+    // way the media grant's Nini `GetBoolean` throw does.
+    crate::experience_caps::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }
@@ -162,14 +172,71 @@ mod tests {
     #[test]
     fn a_missing_section_grants_the_unconditional_caps() {
         // BunchOfCaps' upload and region-info caps and LandManagementModule's
-        // parcel-id cap are registered on every region; the client-stack caps
-        // are not, without the section.
+        // parcel-id and parcel-properties caps are registered on every region;
+        // the client-stack caps are not, without the section.
         let grants = grants("[Startup]\n");
         assert!(grants.contains("NewFileAgentInventory"));
         assert!(grants.contains("RemoteParcelRequest"));
+        assert!(grants.contains("ParcelPropertiesUpdate"));
         assert!(grants.contains("DispatchRegionInfo"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
+    }
+
+    /// `ExperienceModule.RegisterCaps` fires on the region's own
+    /// `OnRegisterCaps` event, so the ten read names and — since Q644, which
+    /// ports the cap's GET — `ExperiencePreferences` are granted without the
+    /// `[ClientStack.LindenCaps]` section and are absent whenever
+    /// `Initialise`'s string compare reads off. This is the wiring test for
+    /// the grant call in [`cap_grants`]: dropping that call, or moving it
+    /// below the section check, fails here rather than passing every other
+    /// test.
+    #[test]
+    fn the_experience_read_caps_need_their_own_section_alone() {
+        const READ: [&str; 10] = [
+            "GetExperiences",
+            "GetAdminExperiences",
+            "GetCreatorExperiences",
+            "GetExperienceInfo",
+            "IsExperienceAdmin",
+            "IsExperienceContributor",
+            "RegionExperiences",
+            "GroupExperiences",
+            "FindExperienceByName",
+            "ExperienceQuery",
+        ];
+        // Q644 grants the preferences name for the cap's GET; its PUT and
+        // DELETE are Q669's.
+        const PREFS: &str = "ExperiencePreferences";
+        // The remaining write half is P5.51c (Q669); this row grants none.
+        const LATER: [&str; 3] = ["AgentExperiences", "UpdateExperience", "GetMetadata"];
+        for text in [
+            "[Startup]\n[Experience]\nEnabled = true\n",
+            "[Startup]\n[ClientStack.LindenCaps]\n[Experience]\nEnabled = true\n",
+        ] {
+            let granted = grants(text);
+            for name in READ.iter().copied().chain([PREFS]) {
+                assert!(granted.contains(name), "{name} missing from {text:?}");
+            }
+            for name in LATER {
+                assert!(!granted.contains(name), "{name} is not this row's");
+            }
+        }
+        // Every shape the pin's `GetString` compare reads off, including the
+        // value a quoted config entry carries with its inner spaces.
+        for text in [
+            "[Startup]\n",
+            "[Experience]\n",
+            "[Experience]\nEnabled = false\n",
+            "[Experience]\nEnabled = True\n",
+            "[Experience]\nEnabled = 1\n",
+            "[Experience]\nEnabled = \" true \"\n",
+        ] {
+            let granted = grants(text);
+            for name in READ.iter().chain(LATER.iter()).chain([PREFS].iter()) {
+                assert!(!granted.contains(name), "{name} granted by {text:?}");
+            }
+        }
     }
 
     #[test]

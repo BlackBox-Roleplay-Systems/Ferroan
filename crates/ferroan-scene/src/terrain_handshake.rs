@@ -35,8 +35,9 @@
 //     (SendRegionHandshake 930-1049)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The clamp the elevation properties make is measured, not read:
-// fixtures/region-write/cases.txt carries the pin's own `RegionSettings`
-// assignments, generated at that pin through tools/region-write-oracle.
+// fixtures/region-write/cases/terrain260.txt carries the pin's own
+// `RegionSettings` assignments, generated at that pin through
+// tools/region-write-oracle.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -233,7 +234,12 @@ impl TerrainWrite {
 }
 
 /// The pin's corner, 0 to 3, as an index; `None` is its `default:`.
-fn corner_index(corner: i32) -> Option<usize> {
+///
+/// The console setters (Q727) reach this too: `EstateManagementCommands.cs`
+/// 106-120 and 220-235 carry the same four cases, and 210-219 adds −1 for all
+/// four, which [`crate::estate_console::ALL_CORNERS`] tests before this is
+/// called.
+pub(crate) fn corner_index(corner: i32) -> Option<usize> {
     usize::try_from(corner).ok().filter(|index| *index < 4)
 }
 
@@ -246,12 +252,13 @@ fn corner_index(corner: i32) -> Option<usize> {
 ///
 /// A packet can hand the clamp a NaN or an infinity, and the clamp answers the
 /// maximum for both. `Convert.ToSingle` under `Float | AllowThousands` takes
-/// the culture's `nan` symbol word (`fixtures/region-write/cases.txt`, the
+/// the culture's `nan` symbol word
+/// (`fixtures/region-write/cases/terrain260.txt`, the
 /// `terrain260 single [nan]` and `[1e400]` rows) and saturates past the `float`
 /// range, so a field of `nan` or `1e400` reaches the property;
 /// `terrain260 heights low_nan` and `high_infinite` are the pin's own answers,
 /// 4000 for each.
-fn terrain_height(value: f64) -> f64 {
+pub(crate) fn terrain_height(value: f64) -> f64 {
     clamp_csharp(value, MIN_TERRAIN, MAX_TERRAIN)
 }
 
