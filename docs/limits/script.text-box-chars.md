@@ -1,0 +1,5 @@
+# `script.text-box-chars`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.text-box-chars` | 1,024 characters | `crates/ferroan-scene/src/dialog.rs` | hard | no | Phlox `llTextBox` (`LSLSystemAPI.cs` 1785 at Pin10): a message over `string.Length` 1024 is cut with `Substring(0, 1024)`. The count is UTF-16 code units, .NET `string.Length`, and not bytes: 1023 ASCII characters and one two-byte character stay whole, and a supplementary character counts as the two units it is. A character the cut would split — the over-cap case whose 1024th unit opens a pair — leaves its high unit behind, which the pin's own UTF-8 encoding answers as U+FFFD and the handler's lossy read answers the same. The readout is a truncate with the message's own unit count. The pin cuts silently. |

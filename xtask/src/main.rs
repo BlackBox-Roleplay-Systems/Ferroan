@@ -316,6 +316,23 @@
 //! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
 //! arrange. It does not start the live harness.
 //!
+//! `terrain-formats generate` and `verify` rebuild the terrain formats oracle
+//! at the pin (P5.18i, Q733). It reads the loader table back through
+//! reflection from a module whose `AddRegion` ran, so what it measures is the
+//! table's end state — `InstallDefaultEffects` 735-745's eleven keys plus the
+//! `.gsd` the `LoadPlugins` self-scan (627-682) registers — every key in the
+//! dictionary's own iteration order with the loader it holds, and the three
+//! alias pairs' instance facts. It drives `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over real scenes: the thin overload for every registered
+//! extension and for three names no key matches, the five-argument overload
+//! over a filled channel for the merge's displacement, Z, rotation and
+//! smoothing branches, and the save gate's strict `SupportedHeight >
+//! MaxHeight()` over four scenes whose maximum sits at 252, 256, 4096 and
+//! `int.MinValue`. The one committed input is the hand-built 16x16 BMP; the
+//! four derived bodies are the pin's own savers over one ladder map, written
+//! in generate mode and compared byte for byte in verify mode. It does not
+//! start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -476,6 +493,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
        cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
+       cargo xtask frame-split banners [--list] <area|all>...   (Q795c's move: cut each banner group of frame.rs's impl Scene out into its own child module, widen its members to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs and refusing one that already declares the modules. The areas are the ten banner groups whose run holds nothing but the banner's own feature; --list prints every banner and the module that moves it)
        cargo xtask frame-split split-region [--list] <startup|circuit_dispatch|scene_call|all>...   (Q795d's move: cut the areas' items out of the region binary's main.rs, cut serve into its stages, widen the moved items to pub(super), rewrite the three child modules and re-cut main.rs's use block and the two source-text tests; re-runnable against an unsplit main.rs -- while the branch is unmerged a merge round is take main's main.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
@@ -609,6 +627,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -728,6 +747,7 @@ fn main() -> ExitCode {
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
         ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
+        ["frame-split", "banners", ..] => frame_split::banners(&refs[2..]),
         ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
@@ -1301,6 +1321,12 @@ fn main() -> ExitCode {
         }
         ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
         ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["terrain-formats", "generate"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
+        }
+        ["terrain-formats", "verify"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
