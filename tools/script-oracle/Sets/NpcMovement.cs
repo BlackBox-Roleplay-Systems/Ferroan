@@ -362,8 +362,8 @@ internal static partial class Program
 
     // The position and rotation literals every script names, as LSL text. The
     // position is the seat the NPC is created at and the target every move
-    // section sends it at; the first rotation is a 90-degree turn about Y and
-    // the second a 45-degree turn about Z, both normal, and the third the
+    // section sends it at; the first rotation is a 45-degree turn about Y and
+    // the second a 90-degree turn about Z, both normal, and the third the
     // presence's own guard refuses (`ScenePresence.cs` 987-991 wants a squared
     // length of at least 1e-6 and 0.0001 squared is 1e-8).
     private const string NpcTargetText = "<140.5, 129.25, 30>";
