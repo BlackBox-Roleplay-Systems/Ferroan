@@ -929,7 +929,7 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 /// pin parses with LitJson and Ferroan does not: those bodies answer 400
 /// here (docs/found/Q616.md). A body shorter than the header fails every
 /// test and lands in the same 400, as the pin's does.
-fn parse_body(body: &[u8]) -> Option<Llsd> {
+pub(crate) fn parse_body(body: &[u8]) -> Option<Llsd> {
     if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
     {
         from_xml(body).ok()
@@ -959,7 +959,7 @@ enum CoercionThrow {
 /// form and coerces identically to `String` here (the two cases differ only
 /// in casing comparison, and both reject the empty string, `"0"` and
 /// `"false"`).
-fn osd_bool(value: &Llsd) -> bool {
+pub(crate) fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
         Llsd::Integer(number) => *number != 0,
