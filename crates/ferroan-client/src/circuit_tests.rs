@@ -13556,7 +13556,7 @@ async fn the_preload_datagram_leaves_through_the_pins_zerocode_rule() {
         );
         assert!(
             raw.len() <= case["length"].as_i64().expect("number") as usize,
-            "{name}: the coded datagram is not shorter than the raw one"
+            "{name}: the coded datagram is no longer than the raw one"
         );
 
         // The decode back: the one block and the three ids, whatever coding
