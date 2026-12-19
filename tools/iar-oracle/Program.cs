@@ -3117,6 +3117,22 @@ static class CaseList
                     ("Script", taskAsset, creator),
                 ],
                 Coalesced: true),
+            // The binary branch of `Util.LogFailedXML`, the one part of the
+            // failure line no recording carried. `object-failed-xml` places
+            // its U+0001 past the cut, so the pin shows text there; this
+            // member puts U+0001 at unit 0 and has no root for either reader
+            // to finish, so the cut at 4577-4578 runs first, the
+            // control-character test at 4580-4587 finds the character inside
+            // the shown text, and the pin logs its replacement on both pairs:
+            // `Failed XML (260 bytes) = Unprintable binary data`, with the
+            // whole text's length beside it — a line that quoted the shown
+            // text's 253 characters would be a mutant's, not the pin's.
+            new("object-binary-data", 12, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: BinaryProbeMember()),
         ];
     }
 
@@ -3146,6 +3162,18 @@ static class CaseList
     static string CutProbeMember()
     {
         return new string('a', 248) + "\U0001F642" + "b" + "\u0001" + new string('c', 60);
+    }
+
+    /// The member `object-binary-data` carries: U+0001 and 259 `a`s, 260
+    /// UTF-16 code units with no root for either reader to finish. The control
+    /// character sits at unit 0, so when `Util.LogFailedXML`'s cut at
+    /// 4577-4578 has trimmed the text to 250 units and the ellipsis, the
+    /// control-character test at 4580-4587 finds it inside the shown text and
+    /// the pin logs `Unprintable binary data` in its place — the branch
+    /// `object-failed-xml`'s past-the-cut control character never reaches.
+    static string BinaryProbeMember()
+    {
+        return "\u0001" + new string('a', 259);
     }
 
     /// One archived object document, written by the pin's own serializer so the

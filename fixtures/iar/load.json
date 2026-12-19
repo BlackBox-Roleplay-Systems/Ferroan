@@ -12911,6 +12911,235 @@
         ],
         "refuse_items": []
       }
+    },
+    {
+      "name": "object-binary-data",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByXz2\u002BbMBTHvWv\u002BCos7sQ3GRpPjrmo0DSnbaT0jF9yODuwIaNT\u002B95NDiEguaasmEyqfg40f75kfz1/zUHX2p9jo\u002BXNVgnOBMcac865n9KB3BCQEhGDCccjDMACY4CAMAMRgROCOfT8SxNVzVcKNrpvCmoVH5tiD2mQ2L8zDwntq7/3Yu5Izobp1Aiv1aOt07489WBVmaAk9OYNQqKbRbZMWJiufcp3L76pstEDH5plAu5nl7H\u002B/ik9JYTbatLZ\u002BQStr2zSNdviMMeZTzrkfx3Hsd6ua3rsWfbD\u002BnVwO9R8RzAGMwIjA49T/HM3Rt5U1D6vC/D3TNU7ln9DoeP8njAC4AiMCjzP/xXv0/8OWua7TNNzhU0qpT11Y7MIGztlZK4uJMeT/lP5DFhzqPwg4m\u002Bq/iyCSfgEkra6kSJbyNVkVKFlK8UtVWnaLQaDtQFy7Ai9ZShfbxe\u002Bb2DWDSYhAvXcX9vtlrWVv3Q7c3fXW/lDc1Fq1tr69TZbSNmv11Sx\u002BqvVa53B3RqChyzZy8IiXea9joSvI0WvSldq7R521b9/QT\u002Bmf4uPvfxQEbPr/uwRf1ASYmJiYAJ\u002BPfwAAAP//AwDIEsrvABYAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000004f0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000004f0008",
+            "first": "Mapped",
+            "last": "Creator",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000004f0000",
+            "owner": "00000000-0000-4000-8000-0000004f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004f0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[COALESCED SCENE OBJECTS SERIALIZER]: Failed XML (260 bytes) = Unprintable binary data"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (260 bytes) = Unprintable binary data"
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004f0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000004f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004f0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004f0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004f0008",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000004f0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Holder",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-0000004f0001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000004f0008",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-0000004f0000/ from IAR"
+          },
+          {
+            "level": "Error",
+            "message": "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[COALESCED SCENE OBJECTS SERIALIZER]: Failed XML (260 bytes) = Unprintable binary data"
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Deserialization of xml failed "
+          },
+          {
+            "level": "Error",
+            "message": "[SERIALIZER]: Failed XML (260 bytes) = Unprintable binary data"
+          },
+          {
+            "level": "Warning",
+            "message": "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-0000004f0001 as deserialization failed"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 assets..."
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
     }
   ],
   "sources": [

@@ -1370,13 +1370,16 @@ mod tests {
             log_failed_xml("[SERIALIZER]:", &text),
             format!("[SERIALIZER]: Failed XML (312 bytes) = {shown}🙂...")
         );
-        // One control character inside the cut replaces the shown text whole,
-        // and a text of exactly `FAILED_XML_CHARS` units is not cut at all:
-        // `length > 250` at 4577.
-        let inside = format!("{}\u{1}", "a".repeat(FAILED_XML_CHARS - 1));
+        // A text of exactly `FAILED_XML_CHARS` units is not cut at all:
+        // `length > 250` at 4577. A control character inside the cut is not
+        // asserted here: that branch's line is the recording's to carry —
+        // `object-binary-data` puts U+0001 at unit 0 and the pin logs what it
+        // logs there, beside the whole text's length — and this test keeps the
+        // arithmetic.
+        let exact = "a".repeat(FAILED_XML_CHARS);
         assert_eq!(
-            log_failed_xml("[SERIALIZER]:", &inside),
-            "[SERIALIZER]: Failed XML (250 bytes) = Unprintable binary data"
+            log_failed_xml("[SERIALIZER]:", &exact),
+            format!("[SERIALIZER]: Failed XML ({FAILED_XML_CHARS} bytes) = {exact}")
         );
     }
 
