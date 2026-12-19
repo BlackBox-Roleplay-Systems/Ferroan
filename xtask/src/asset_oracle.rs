@@ -1432,7 +1432,12 @@ fn profiles_service_sqlite_verify() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match compare_captures(&pin, &fresh, &root.join("fixtures/profiles/service.json")) {
+    match compare_captures(
+        &pin,
+        &fresh,
+        &root.join("fixtures/profiles/service.json"),
+        "sqlite",
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("profiles: {message}");
@@ -1577,7 +1582,7 @@ fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
         let fixture = root
             .join("fixtures/profiles")
             .join(format!("service-{backend}.json"));
-        compare_captures(&pin, &fresh, &fixture)
+        compare_captures(&pin, &fresh, &fixture, backend)
     })();
     if let Err(error) = drop_database(engine, &name) {
         eprintln!("profiles: cleanup {name}: {error}");
@@ -1650,7 +1655,12 @@ pub fn profiles_trust_verify() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match compare_captures(&pin, &fresh, &root.join("fixtures/profiles/trust.json")) {
+    match compare_captures(
+        &pin,
+        &fresh,
+        &root.join("fixtures/profiles/trust.json"),
+        "sqlite",
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("profiles: {message}");
@@ -1659,41 +1669,83 @@ pub fn profiles_trust_verify() -> ExitCode {
     }
 }
 
-/// The fresh capture against the committed one, step by step. Both must be
-/// recorded at the pin this build checked, and the step counts must agree;
-/// then every field of every step is exact, the stamped steps have their two
-/// epoch numbers masked with each side's own recorded `clock` and the
-/// expiration arithmetic compared within the two runs' recorded write
-/// intervals, and the unstamped steps have their reply compared as recorded.
-fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Result<(), String> {
+/// The fresh capture against the committed one, step by step, over the store
+/// `backend` names. Both must be recorded at the pin this build checked, must
+/// name that backend, and must carry the same step count; then every field of
+/// every step is exact, the stamped steps have their two epoch numbers masked
+/// with each side's own recorded `clock` and their expiration arithmetic
+/// compared — exactly on every backend but the one whose `creationdate` is
+/// frozen (see [`compare_captures_values`]) — and the unstamped steps have
+/// their reply compared as recorded.
+fn compare_captures(
+    pin: &str,
+    fresh_path: &Path,
+    committed_path: &Path,
+    backend: &str,
+) -> Result<(), String> {
     let fresh = read_capture(fresh_path)?;
     let committed = read_capture(committed_path)?;
-    compare_captures_values(pin, &fresh, &committed)
+    compare_captures_values(pin, &fresh, &committed, backend)
 }
 
-/// `compare_captures` over captures already read.
+/// The one backend whose stamped spans move between runs. Its classifieds
+/// upsert re-stamps `expirationdate` and leaves `creationdate` at the row's
+/// first write — the `ON DUPLICATE KEY UPDATE` arm names ten columns and omits
+/// it (Pin10 `MySQLUserProfilesData.cs` 163-173, TB396) — so an echo of a
+/// twice-written row answers the base span plus the seconds between the two
+/// writes. The other two plugins re-stamp both columns and their spans are the
+/// duration rule alone: SQLite shapes the write as `INSERT OR REPLACE` naming
+/// `creationdate` (Pin10 `SQLiteUserProfilesData.cs` 126, 129-130) and
+/// PostgreSQL's UPDATE arm names `creationdate = :CreatedDate` and
+/// `expirationdate = :ExpirationDate` (Pin10 `PGSQLUserProfilesData.cs`
+/// 136-138). Only this backend earns the write-interval window below, and the
+/// run's own leg states it, so a capture cannot earn the window by declaring
+/// itself this backend and a compare of another store stays exact.
+const FROZEN_CREATIONDATE_BACKEND: &str = "mysql";
+
+/// `compare_captures` over captures already read, over the store `backend`
+/// names.
 ///
 /// The arithmetic a stamped step's two epoch numbers carry is the pin's
-/// behavior except where the recording's own timing reaches it: the MySQL
-/// classifieds upsert re-stamps `expirationdate` and leaves `creationdate` at
-/// the row's first write — its `ON DUPLICATE KEY UPDATE` list omits the column
-/// — so an info query echoing a twice-written row answers the base span plus
-/// the seconds between the two writes, which differ from run to run. SQLite
-/// (`INSERT OR REPLACE`) and PostgreSQL (whose UPDATE names `creationdate`)
-/// re-stamp both and their spans are constant. Each side's write interval —
-/// the spread of the clocks it recorded — bounds what a drift can add, since
-/// both writes of a row carry their clock in the capture, so a difference the
-/// two intervals cannot explain is still a failure.
+/// behavior on every backend except [`FROZEN_CREATIONDATE_BACKEND`], where the
+/// recording's own timing reaches it: a twice-written row's echo answers the
+/// base span plus the seconds between the two writes, which differ from run to
+/// run. There the compare allows each side's write interval — the spread of
+/// the clocks it recorded — because the re-write's own clock is not in the
+/// record (the echo carries the frozen `creationdate` as its `clock`), and the
+/// spread is the widest interval the recording's stamps show. Every other
+/// backend re-stamps `creationdate`, so its spans are constant and the compare
+/// is exact: a one-second drift reddens it, which is what tells a moving stamp
+/// computation apart from a recording's timing. A difference the two sides'
+/// intervals cannot explain is still a failure on the MySQL leg.
 fn compare_captures_values(
     pin: &str,
     fresh: &serde_json::Value,
     committed: &serde_json::Value,
+    backend: &str,
 ) -> Result<(), String> {
     for (side, capture) in [("fresh", &fresh), ("committed", &committed)] {
         if capture["pin"].as_str() != Some(pin) {
             return Err(format!(
                 "{side} capture was recorded at {}, not at {pin}",
                 capture["pin"]
+            ));
+        }
+        // The recording's own backend must be the one the leg recorded and a
+        // known name: the allowance below follows from it, so neither side may
+        // loosen the window by what it says about itself, and a fresh recording
+        // of one store compared against another store's fixture is the mismatch
+        // rather than a compare.
+        let named = capture["backend"].as_str().unwrap_or_default();
+        if !["sqlite", "mysql", "postgres"].contains(&named) {
+            return Err(format!(
+                "the {side} capture names the backend {named:?}, which is not one of \
+                 sqlite, mysql or postgres"
+            ));
+        }
+        if named != backend {
+            return Err(format!(
+                "the {side} capture records the {named} store and the run recorded {backend}"
             ));
         }
     }
@@ -1710,8 +1762,18 @@ fn compare_captures_values(
             committed_steps.len()
         ));
     }
-    let fresh_spread = stamp_clock_spread(fresh_steps);
-    let committed_spread = stamp_clock_spread(committed_steps);
+    // The window a stamped step's span may differ by, read once for the whole
+    // compare: the frozen-`creationdate` backend's is the sum of the two runs'
+    // recorded write intervals, every other backend's is zero.
+    let allowed = if backend == FROZEN_CREATIONDATE_BACKEND {
+        // Both spreads are max − min of the recorded clocks and so
+        // non-negative; the comparison happens in `u64`.
+        let fresh_spread = stamp_clock_spread(fresh_steps);
+        let committed_spread = stamp_clock_spread(committed_steps);
+        (fresh_spread + committed_spread).unsigned_abs()
+    } else {
+        0
+    };
     for (index, (fresh, committed)) in fresh_steps.iter().zip(committed_steps.iter()).enumerate() {
         let label = committed["label"].as_str().unwrap_or("?");
         for field in [
@@ -1736,17 +1798,24 @@ fn compare_captures_values(
                 })?;
                 let fresh_span = fresh_expiration - fresh_clock;
                 let committed_span = committed_expiration - committed_clock;
-                // Both spreads are max − min of the recorded clocks and so
-                // non-negative; the comparison happens in `u64`.
-                let allowed = (fresh_spread + committed_spread).unsigned_abs();
                 if fresh_span != committed_span
                     && (fresh_span - committed_span).unsigned_abs() > allowed
                 {
+                    let bound = if allowed == 0 {
+                        format!(
+                            "and the {backend} store re-stamps creationdate on every write, \
+                             so a span is the duration rule alone"
+                        )
+                    } else {
+                        format!(
+                            "more than the {allowed} seconds the two runs' recorded write \
+                             intervals allow"
+                        )
+                    };
                     return Err(format!(
                         "step {index} ({label}): the expiration arithmetic differs \
                          ({fresh_span} seconds fresh, {committed_span} seconds committed, \
-                         more than the {allowed} seconds the two runs' recorded write \
-                         intervals allow)"
+                         {bound})"
                     ));
                 }
                 let fresh_reply = decode_reply(&fresh["reply"], index, label)?;
@@ -1773,9 +1842,16 @@ fn compare_captures_values(
 }
 
 /// One side's recorded write interval: the spread of its stamped steps'
-/// clocks. Every write a row receives carries its clock in the capture, so
-/// the seconds between a row's first and last write — the most a frozen
-/// `creationdate` echo's span can exceed the base by — cannot pass this.
+/// clocks, the widest gap between two writes the recording's stamps show.
+///
+/// Read only on the frozen-`creationdate` leg, where a re-write's own clock is
+/// not in the record — the echo carries the frozen `creationdate` as its
+/// `clock` — so the spread is the bound available for the seconds between a
+/// row's two writes. In the 61-step sequence the last stamped step is a write
+/// (`classified_update bad uuid`) that follows every re-write, so the spread
+/// covers the drift; a recording whose stamps stopped before a re-write would
+/// make the window too small and redden, which is the direction this compare
+/// should err in.
 fn stamp_clock_spread(steps: &[serde_json::Value]) -> i64 {
     let clocks: Vec<i64> = steps
         .iter()
@@ -2647,9 +2723,9 @@ mod tests {
         })
     }
 
-    /// A capture over the steps given.
-    fn capture_at(pin: &str, steps: &[serde_json::Value]) -> serde_json::Value {
-        serde_json::json!({ "pin": pin, "backend": "mysql", "steps": steps })
+    /// A capture over the steps given, on the store `backend` names.
+    fn capture_at(backend: &str, pin: &str, steps: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!({ "pin": pin, "backend": backend, "steps": steps })
     }
 
     /// The MySQL classifieds upsert re-stamps `expirationdate` and leaves
@@ -2663,6 +2739,7 @@ mod tests {
         const BASE: i64 = 31_536_000;
         let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
         let committed = capture_at(
+            "mysql",
             "the-pin",
             &[
                 stamped_step("classified_update", 1000, 1000 + BASE, &reply),
@@ -2676,6 +2753,7 @@ mod tests {
             ],
         );
         let fresh = capture_at(
+            "mysql",
             "the-pin",
             &[
                 stamped_step("classified_update", 1000, 1000 + BASE, &reply),
@@ -2690,38 +2768,179 @@ mod tests {
                 ),
             ],
         );
-        compare_captures_values("the-pin", &fresh, &committed)
+        compare_captures_values("the-pin", &fresh, &committed, "mysql")
             .expect("a one-second drift inside the recorded write interval");
     }
 
     /// A span the two runs' write intervals cannot explain is the stamp
     /// computation moving, which is the failure the arithmetic check exists
-    /// for: every clock identical, the echo's expiration five seconds past
-    /// the base the committed side recorded.
+    /// for: the fresh side's writes three seconds apart, the echo five seconds
+    /// past the base the committed side recorded.
     #[test]
     fn a_span_beyond_the_recorded_write_interval_fails() {
         const BASE: i64 = 31_536_000;
         let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
-        let steps = |expiration: i64| {
-            vec![
+        let committed = capture_at(
+            "mysql",
+            "the-pin",
+            &[
                 stamped_step("classified_update", 1000, 1000 + BASE, &reply),
                 stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
                 stamped_step(
                     "classifieds_info_query flags after",
                     1000,
-                    expiration,
+                    1000 + BASE,
                     &reply,
                 ),
-            ]
-        };
-        let committed = capture_at("the-pin", &steps(1000 + BASE));
-        let fresh = capture_at("the-pin", &steps(1000 + BASE + 5));
-        let error = compare_captures_values("the-pin", &fresh, &committed)
-            .expect_err("five seconds past the base with no recorded interval to cover it");
+            ],
+        );
+        let fresh = capture_at(
+            "mysql",
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1003, 1003 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1005 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        let error = compare_captures_values("the-pin", &fresh, &committed, "mysql")
+            .expect_err("five seconds past the base with a three-second interval to cover it");
         assert!(
             error.contains("the expiration arithmetic differs"),
             "the failure names the arithmetic: {error}"
         );
+        assert!(
+            error.contains("more than the 3 seconds"),
+            "the failure names the window it measured against: {error}"
+        );
+    }
+
+    /// The write-interval window belongs to the frozen-`creationdate` leg
+    /// alone. The same pair — the fresh side's writes three seconds apart and
+    /// its echo one second past the committed span — passes on MySQL, where the
+    /// recording's own timing moves the span, and reddens on SQLite and
+    /// PostgreSQL, whose plugins re-stamp `creationdate` on every write (Pin10
+    /// `SQLiteUserProfilesData.cs` 126, 129-130 and `PGSQLUserProfilesData.cs`
+    /// 136-138), so their spans are the duration rule alone. A window earned by
+    /// the helper rather than by the backend would pass all three and this test
+    /// goes green on the loosened compare.
+    #[test]
+    fn only_the_frozen_backend_earns_the_write_interval_window() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let committed_steps = vec![
+            stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+            stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+            stamped_step(
+                "classifieds_info_query flags after",
+                1000,
+                1000 + BASE,
+                &reply,
+            ),
+        ];
+        let fresh_steps = vec![
+            stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+            stamped_step("classified_update no flags", 1003, 1003 + BASE, &reply),
+            stamped_step(
+                "classifieds_info_query flags after",
+                1000,
+                1001 + BASE,
+                &reply,
+            ),
+        ];
+        for (backend, drift_passes) in [("mysql", true), ("sqlite", false), ("postgres", false)] {
+            let outcome = compare_captures_values(
+                "the-pin",
+                &capture_at(backend, "the-pin", &fresh_steps),
+                &capture_at(backend, "the-pin", &committed_steps),
+                backend,
+            );
+            if drift_passes {
+                outcome.expect("the frozen-creationdate leg's window covers the drift");
+            } else {
+                let error =
+                    outcome.expect_err("a store that re-stamps creationdate compares exactly");
+                assert!(
+                    error.contains("the expiration arithmetic differs"),
+                    "{backend}: the failure names the arithmetic: {error}"
+                );
+                assert!(
+                    error.contains(&format!("the {backend} store re-stamps creationdate")),
+                    "{backend}: the failure names the rule this store applies: {error}"
+                );
+            }
+        }
+    }
+
+    /// The recording's own backend does not earn the window either: both sides
+    /// must name the store the leg recorded, so a fresh MySQL recording compared
+    /// against a SQLite fixture — the swap that would let one store's recording
+    /// answer for another's — is the mismatch and not a compare, and a leg that
+    /// names a store neither capture recorded is refused the same way.
+    #[test]
+    fn the_two_sides_must_name_the_backend_the_leg_recorded() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let steps = vec![stamped_step("classified_update", 1000, 1000 + BASE, &reply)];
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("mysql", "the-pin", &steps),
+            &capture_at("sqlite", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("a fresh recording of another store");
+        assert!(
+            error.contains("the fresh capture records the mysql store"),
+            "{error}"
+        );
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("sqlite", "the-pin", &steps),
+            &capture_at("mysql", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("a committed fixture of another store");
+        assert!(
+            error.contains("the committed capture records the mysql store"),
+            "{error}"
+        );
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("mysql", "the-pin", &steps),
+            &capture_at("mysql", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("the leg naming a store neither capture recorded");
+        assert!(error.contains("the run recorded sqlite"), "{error}");
+    }
+
+    /// A capture that names no store, or one naming a store this repository
+    /// does not record, is refused rather than compared: the allowance follows
+    /// from the name, so an unknown one has no rule to fall back on.
+    #[test]
+    fn a_capture_naming_no_known_backend_is_refused() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let steps = vec![stamped_step("classified_update", 1000, 1000 + BASE, &reply)];
+        let unnamed = serde_json::json!({ "pin": "the-pin", "steps": steps });
+        for capture in [unnamed, capture_at("oracle", "the-pin", &steps)] {
+            let error = compare_captures_values(
+                "the-pin",
+                &capture,
+                &capture_at("sqlite", "the-pin", &steps),
+                "sqlite",
+            )
+            .expect_err("a capture whose backend is not one of the three");
+            assert!(
+                error.contains("not one of sqlite, mysql or postgres"),
+                "{error}"
+            );
+        }
     }
 
     /// A stamp number sitting at the end of the string: the mask is shorter
