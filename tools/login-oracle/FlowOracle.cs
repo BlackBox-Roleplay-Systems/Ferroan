@@ -3568,9 +3568,10 @@ static class FlowOracle
         builder.Append("Keep-Alive, Connection), the body gunzipped when the send compressed it and\n");
         builder.Append("folded over the three members nothing outside fixes: the random circuit code\n");
         builder.Append("(990), the random caps path (CapsUtil.cs 53-57) and the random session (367),\n");
-        builder.Append("each to its shape marker (the two UUID members run by run, so a compound value's\n");
-        builder.Append("separators survive the fold), and the body's byte count where the body carries no\n");
-        builder.Append("random member — the access questions' own count, byte for byte; the create\n");
+        builder.Append("each to its shape marker (the two UUID members fold their canonical 8-4-4-4-12\n");
+        builder.Append("runs, so a compound value's separators survive the fold and a value that is not\n");
+        builder.Append("UUID-shaped keeps its own text), and the body's byte count where the body carries\n");
+        builder.Append("no random member — the access questions' own count, byte for byte; the create\n");
         builder.Append("posts' counts answer null, because the random members' digit counts leak into\n");
         builder.Append("every raw length and the fold replaces the values but not the bytes, and\n");
         builder.Append("their folded bodies carry the comparison. The secure session, the service\n");
@@ -3678,9 +3679,10 @@ static class FlowOracle
     /// A body as JSON with the members nothing outside fixes folded to their
     /// shape: the random circuit code (990), the random caps path
     /// (CapsUtil.cs 53-57) and the random session (367) — the circuit code
-    /// to its class marker, the two UUIDs run by run, so a compound value's
-    /// separators survive the fold and the bare random UUID answers the
-    /// marker it always did. The secure session
+    /// to its class marker, the two UUIDs run by run at the canonical
+    /// 8-4-4-4-12 shape, so a compound value's separators survive the fold,
+    /// the bare random UUID answers the marker it always did and a value
+    /// that is not UUID-shaped keeps its own text. The secure session
     /// (487-489's token parse), the service session id (96-107's rotation),
     /// the versions and positions the answers script and everything the
     /// appearance conversion produced are the case's own and are recorded as
@@ -3711,15 +3713,21 @@ static class FlowOracle
             case JsonValueKind.String when member == "circuit_code":
                 return "\"<uint32>\"";
             case JsonValueKind.String when member is "caps_path" or "session_id":
-                // The UUID text folds run by run, so the value's own shape
-                // survives: the bare random UUID (CapsUtil.cs 53-57, 367)
-                // answers "<uuid>" exactly as the whole-value marker did,
-                // and a compound path would answer "<uuid>/<uuid>" rather
-                // than the bare marker.
+                // The UUID text folds run by run at the canonical UUID
+                // shape, so the value's own shape survives: the bare random
+                // UUID (CapsUtil.cs 53-57, 367 — UUID.Random().ToString(),
+                // the canonical 8-4-4-4-12 form) answers "<uuid>" exactly
+                // as the whole-value marker did, and a compound path would
+                // answer "<uuid>/<uuid>" rather than the bare marker. The
+                // pattern is the canonical shape and not any 36 characters
+                // of hex and dashes, so a dash run or an undashed hex run
+                // keeps its own text: a value the wire does not carry as a
+                // UUID fails the comparison instead of folding to the
+                // marker the recording carries.
                 return JsonString(
                     Regex.Replace(
                         element.GetString() ?? string.Empty,
-                        "[0-9a-fA-F-]{36}",
+                        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
                         "<uuid>"
                     )
                 );
