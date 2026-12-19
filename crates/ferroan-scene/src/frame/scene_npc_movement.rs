@@ -182,10 +182,10 @@ impl Scene {
         let mut rotation = [0.0, 0.0, 0.0, 1.0];
         if let Some(avatar) = self.presences.get(&id) {
             rotation = avatar.pose.rotation;
-            if let Some(seat) = avatar.body.sitting_on() {
-                if let Some(facts) = self.objects.sit_facts(seat.part) {
-                    rotation = quat_mul(facts.world_rotation, rotation);
-                }
+            if let Some(seat) = avatar.body.sitting_on()
+                && let Some(facts) = self.objects.sit_facts(seat.part)
+            {
+                rotation = quat_mul(facts.world_rotation, rotation);
             }
         }
         SceneAnswer::Value(SceneValue::Rotation(rotation))

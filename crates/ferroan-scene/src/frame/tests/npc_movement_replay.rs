@@ -1340,6 +1340,14 @@ fn the_stop_section_clears_the_list_and_leaves_the_mode() {
 /// line's `<+0,+0,+11863284p-24,+11863284p-24>`), so the expected texts below
 /// are the recording's own component spellings of the same f32 and not new
 /// renderings.
+///
+/// The decimal is the recording's own and its f32 (`0x3f3504f4`) is one ulp
+/// above `f32::consts::FRAC_1_SQRT_2`'s (`0x3f3504f3`), which renders
+/// `+11863283p-24` and not the recording's `+11863284p-24`: the lint's
+/// "consider using the constant directly" would not reproduce the recording,
+/// so the allow is this const's own and the difference is documented here
+/// rather than silenced -- the shape `compress.rs`'s `dct_scale` module takes.
+#[allow(clippy::approx_constant)]
 const SEATED_ROOT_ROTATION: [f32; 4] = [0.0, 0.0, 0.7071068, 0.7071068];
 
 /// The read-back script the seated check runs: the pose section's own `F` and
