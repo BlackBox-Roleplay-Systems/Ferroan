@@ -116,22 +116,23 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
     SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS,
-    SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT,
-    SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT,
-    SCENE_GET_SCALE, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME,
-    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND,
-    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
-    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_OPEN_REMOTE_DATA_CHANNEL,
-    SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
-    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
-    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY,
+    SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK,
+    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
+    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
+    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
+    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
+    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
+    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
+    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
+    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
+    SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
     SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
@@ -148,16 +149,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
     SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
-    SCENE_WATER, SCENE_WHISPER,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX,
+    SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
-    ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
-    POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SessionId,
-    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
-    lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
+    HostSay, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
+    POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
+    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -173,6 +175,7 @@ use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
+use crate::controls::ControlState;
 use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
 // The dialog door's own error shares the instant-message door's name, and
@@ -910,6 +913,10 @@ const AUDIBLE_FULLY: u8 = 1;
 /// `llStartAnimation` and `llStopAnimation` gate on (`LSLSystemAPI.cs`
 /// 4756 and 4772).
 const PERM_TRIGGER_ANIMATION: i32 = 16;
+/// `SlConst.PERMISSION_TAKE_CONTROLS` (`SlConst.cs` 218 at Pin10): the bit
+/// `llTakeControls` gates on (`LSLSystemAPI.cs` 3426) and the bit
+/// `llReleaseControls` ends through `EndPermissions` (3449).
+const PERM_TAKE_CONTROLS: i32 = 4;
 /// `SlConst.PERMISSION_CHANGE_LINKS` (`SlConst.cs` 212 at Pin10, `0x80` as
 /// `LSL_Constants.cs` 83): the bit Q507's three link calls gate on
 /// (`LSLSystemAPI.cs` 6806, 6888 and 6970), read off the script's own item's
@@ -1822,6 +1829,13 @@ pub(crate) enum Request {
         agent: Uuid,
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
+    },
+    /// One presence's taken-controls state, for the controls scene-call
+    /// replay test (Q475). Test-only.
+    #[cfg(test)]
+    ControlState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentControlState>>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -2934,6 +2948,28 @@ pub(crate) struct PartMaterialsState {
 pub(crate) struct AgentAnimationState {
     pub animations: Vec<(Uuid, Uuid)>,
     pub overrides: Vec<(String, Uuid)>,
+}
+
+/// One presence's taken-controls state as the recording's state lines carry
+/// it (Q475): the registrations in the pin's enumeration order — each the
+/// item id and the two words the pin's `ScriptControllers` declares, the
+/// ignore word first and the event word second (61-67) — beside the two
+/// presence words, `IgnoredControls` and `LastCommands` (305-306). The
+/// controls recording's `reg` lines carry the words the other way round
+/// (event first, then ignore), and the replay maps one onto the other by
+/// name. Tests only: the scene-call replay reads them back through the frame
+/// after the script's calls and the viewer's updates landed, as Q476's
+/// animation state is read.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentControlState {
+    pub registrations: Vec<(Uuid, u32, u32)>,
+    pub ignored_controls: u32,
+    pub last_commands: u32,
+    /// The presence's control flags after the ignored-control filter ran over
+    /// the update's words — the value the movement half reads, so a taken
+    /// direction bit shows clear here where the raw update carried it (Q475).
+    pub pose_control_flags: u32,
 }
 
 /// One part's flag state as the recording's flags lines carry it (Q531):
@@ -6928,6 +6964,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's taken-controls state, read the way the recording's
+    /// state lines carry it (Q475). Tests only: the controls replay drives
+    /// the script through the real path and reads the registrations and the
+    /// two presence words back through the frame, on the frame thread, after
+    /// the calls and the viewer updates landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn control_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<AgentControlState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ControlState { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The script thread's handle, for the Time row's replay (Q510): the
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
@@ -7480,6 +7531,21 @@ fn answer(
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
             let _ = reply.send(avatar.pose);
+        }
+        #[cfg(test)]
+        Request::ControlState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
+                registrations: avatar
+                    .controls
+                    .registrations()
+                    .iter()
+                    .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
+                    .collect(),
+                ignored_controls: avatar.controls.ignored_controls,
+                last_commands: avatar.controls.last_commands,
+                pose_control_flags: avatar.pose.control_flags,
+            });
+            let _ = reply.send(state);
         }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
@@ -16609,6 +16675,12 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            // The Q475 controls and permission key: the grant-gated take and
+            // the release write the presence's control state and the stored
+            // item's grant, and the key reads the stored item.
+            SCENE_TAKE_CONTROLS => self.scene_take_controls(call),
+            SCENE_RELEASE_CONTROLS => self.scene_release_controls(call),
+            SCENE_GET_PERMISSIONS_KEY => self.scene_get_permissions_key(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -17603,6 +17675,312 @@ impl Scene {
                 );
             }
         }
+    }
+
+    // ── The Q475 controls and permission-key bindings ───────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 3406-3411
+    // (`llGetPermissionsKey`), 3420-3443 (`llTakeControls`) and 3449
+    // (`llReleaseControls`, over `EndPermissions` 3472-3500 and
+    // `ControlsHolder` 3509-3527), with the region's own
+    // `ScenePresence.RegisterControlEventsToScript` (6455-6512),
+    // `UnRegisterControlEventsToScript` (6651-6677) and
+    // `LLClientView.SendTakeControls` (`LLClientView.cs` 2948-2964) at Pin10
+    // 7dbaf74dd6. The state half — the truth tables, the control words and
+    // the ignored filter — is [`crate::controls`]; this is the frame's half
+    // of the same methods: the stored item's grant, the granter's presence,
+    // the viewer's packets and the script thread's posts.
+    //
+    // Four parts of the pin's flow have no counterpart here, each recorded
+    // in `docs/found/Q475.md`: the engine-side `Control` record in the
+    // script's state (3439-3440 — the registration carries the same three
+    // words until the permission-lifecycle row gives the record its engine
+    // home), the `RequestParcelCheck` the take and the release ask for
+    // (3441 and 3491 — the parcel answer is that the parcel allows the
+    // script until Phase 5 supplies parcel script rules, as
+    // `region_scripts.rs` records), the `WhileOurs`/`WhileHeld` thread
+    // guards (the frame thread owns the state alone, D39), and the
+    // engine-side `TriggerScriptControlsReleased` listeners (the parcel
+    // recheck and the core-release lifecycle, the lifecycle's follow-on
+    // rows).
+
+    /// `ScenePresence.SendControlsToScripts` (6679-6741 at Pin10, Q475):
+    /// the viewer's control input to the scripts holding the controls. The
+    /// pin calls it from `HandleAgentUpdate` at both exits (2859 and 3027)
+    /// with the raw agent-update flags; the frame calls it from the same
+    /// place, after the movement half, over the presence's control state
+    /// ([`crate::controls`]'s port of the method's body). The presence is
+    /// read and written through the frame's own map: the pin's lock guards
+    /// the dictionary alone, and the frame thread owns it (D39).
+    ///
+    /// The posts are the never-wait `control` channel Q432d built
+    /// (`ScriptThread::post_control`): the frame posts while the script
+    /// thread may sit inside a scene call whose answer the frame owes, an
+    /// item the thread does not hold drops as the pin's `PostScriptEvent`
+    /// answers false, and a refused post is logged and dropped, as the
+    /// changed fan-out's is. The agent key rides as the 16 bytes the engine
+    /// interns — `Uuid::as_bytes`, the order [`ControlPost`] documents.
+    fn send_controls_to_scripts(&mut self, agent: &Uuid, flags: u32) {
+        let events = match self.presences.get_mut(agent) {
+            Some(avatar) => avatar.controls.control_update(flags),
+            None => return,
+        };
+        if events.is_empty() {
+            return;
+        }
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread runs: nothing holds a session to post to, and
+            // the pin's PostScriptEvent answers false for the same shape.
+            return;
+        };
+        for event in events {
+            let post = ControlPost {
+                agent: *agent.as_bytes(),
+                // The pin's `(int)` casts over the uint words
+                // (PhloxEngine.cs 1958-1966): the reinterpretation, so a
+                // word above 2^31 rides negative exactly as the pin's posts
+                // it.
+                held: event.held as i32,
+                changed: event.changed as i32,
+            };
+            if let Err(error) = thread.post_control(event.item, post) {
+                log::warn!(
+                    "ferroan-scene: a control event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
+    /// `LLClientView.SendTakeControls` (2948-2964 at Pin10, Q475): one
+    /// `ScriptControlChange` to the controlling viewer — the one DataBlock
+    /// carrying the controls word and the two flags, built as the pin builds
+    /// it. C# writes it with `OutPacket` on the `Task` category; the circuit
+    /// carries it reliable and plain as the template marks 189
+    /// (`AvatarPacket::ScriptControlChange`).
+    fn send_take_controls(
+        &self,
+        agent: &Uuid,
+        controls: u32,
+        pass_to_agent: bool,
+        take_controls: bool,
+    ) {
+        use ferroan_protocol::msgs::{
+            ScriptControlChange, script_control_change::Data as ScriptControlChangeData,
+        };
+        let mut packet = ScriptControlChange::default();
+        packet.data.push(ScriptControlChangeData {
+            take_controls,
+            controls,
+            pass_to_agent,
+        });
+        self.send(agent, AvatarPacket::ScriptControlChange(Box::new(packet)));
+    }
+
+    /// `llTakeControls` (Q475): `LSLSystemAPI.cs` 3420-3443 — the script's
+    /// own item's grant gates the call, the granter's presence answers it,
+    /// and with both in place the registration rides
+    /// [`ControlState::register`](crate::controls::ControlState::register),
+    /// wrapped in the pin's three `SendTakeControls` packets (6461-6462 and
+    /// 6510). The refusal is the pin's shout, cut as chat is cut: the pin
+    /// runs it inside the call through the bridge's shout answer, the same
+    /// shape Q432d's inventory reads carry.
+    fn scene_take_controls(&mut self, call: &SceneCall) -> SceneAnswer {
+        // The pin's preamble, in the pin's order (3422-3429): the item
+        // first — the null host, the null item (a rezzed drive's call names
+        // none) and the missing row all answer silently, as `GetInventorySelf`
+        // null's — then the mask, whose refusal shouts.
+        let gone = || SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone();
+        };
+        let Some(item_id) = call.item else {
+            return gone();
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone();
+        };
+        let Some(&controls) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llTakeControls arrived without its controls".into());
+        };
+        let Some(&accept) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llTakeControls arrived without its accept".into());
+        };
+        let Some(&pass_on) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("llTakeControls arrived without its pass_on".into());
+        };
+        if mask & PERM_TAKE_CONTROLS == 0 {
+            // The pin's refusal (3426-3429): the text on DEBUG_CHANNEL
+            // through `ShoutError` (658-663, the whole line cut to the chat's
+            // 1024 bytes), and nothing written.
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llTakeControls: PERMISSION_TAKE_CONTROLS not granted.",
+                )),
+            };
+        }
+        // The granter's presence answers the call (3433-3434): an absent
+        // granter and a child both return silently, before any packet and
+        // before any state.
+        let granter_child = self
+            .presences
+            .get(&granter)
+            .is_some_and(|avatar| avatar.body.is_child());
+        if granter_child || !self.presences.contains_key(&granter) {
+            return gone();
+        }
+        // The registration's group id: the pin's `part.ParentGroup.UUID`
+        // (6468), which is the root part's UUID (`SceneObjectGroup.cs`
+        // 2033-2035), and its `part == null` return (6457-6458) sits before
+        // the packets, so a gone part sends none.
+        let Some(object_id) = self.objects.parts_of(local_id).map(|(_, root)| root.uuid) else {
+            return gone();
+        };
+        let controls = controls as u32;
+        // The two packets before the truth table (6461-6462), then the state
+        // (6464-6503), then the third packet (6510) with the pass-on flag.
+        self.send_take_controls(&granter, controls, false, false);
+        self.send_take_controls(&granter, controls, true, false);
+        // The registration itself. The `released` word (6497-6505) only
+        // raises the pin's `TriggerScriptControlsReleased` (6511-6512), whose
+        // handler asks the parcel recheck — no counterpart here yet
+        // (docs/found/Q475.md).
+        if let Some(avatar) = self.presences.get_mut(&granter) {
+            avatar
+                .controls
+                .register(controls, accept, pass_on, object_id, item_id);
+        }
+        self.send_take_controls(&granter, controls, pass_on == 1, true);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llReleaseControls` (Q475): the pin's one line (3449) over
+    /// `EndPermissions(PERMISSION_TAKE_CONTROLS, releaseControls: true,
+    /// forgetControls: true)` (3472-3500) — the holder's unregistration with
+    /// its two packets and the ignore-union recomputation, then the grant
+    /// end on the stored item: the mask loses the bit, the granter goes zero
+    /// with the mask, and the changed write persists without a viewer update
+    /// (the pin schedules none; [`StoredScene::set_item_grant`]).
+    ///
+    /// The pin's `hadRecord` reads the script's `Control` record; the
+    /// record's Ferroan home is the registration itself — every registration
+    /// the pin can hold was written by a take that also wrote the record,
+    /// and every record whose registration was removed leaves the release's
+    /// holder scan finding nothing either way (docs/found/Q475.md).
+    fn scene_release_controls(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = || SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone();
+        };
+        let Some(item_id) = call.item else {
+            // The pin's null item (3474): `item?.PermsGranter ?? Zero` reads
+            // as the zero grant, and no registration can outlive the item id
+            // it was keyed by, so the release leg finds no holder and the
+            // grant end writes nothing (3493).
+            return gone();
+        };
+        // The pin's `item?.PermsGranter ?? UUID.Zero` and `item.PermsMask`
+        // (3487 and 3495): a gone row reads as the zero grant, and the
+        // release leg still scans for a holder — the pin's `hadRecord` path
+        // runs before the `item == null` return. The grant end below writes
+        // nothing for the zero grant, as the pin's return does.
+        let (granter, mask) = self
+            .objects
+            .part_item_grant(local_id, item_id)
+            .unwrap_or((Uuid::nil(), 0));
+        // `ControlsHolder` (3509-3527): the granter when it holds them and
+        // is not a child; else, with a record, any root avatar that does. A
+        // child is never asked: its controls went with the crossing.
+        let had_record = self
+            .presences
+            .values()
+            .any(|avatar| avatar.controls.has_script_controls(item_id));
+        let holder = self
+            .presences
+            .get(&granter)
+            .filter(|avatar| !avatar.body.is_child())
+            .filter(|avatar| avatar.controls.has_script_controls(item_id))
+            .map(|_| granter)
+            .or_else(|| {
+                if !had_record {
+                    return None;
+                }
+                self.presences
+                    .iter()
+                    .find(|(_, avatar)| {
+                        !avatar.body.is_child() && avatar.controls.has_script_controls(item_id)
+                    })
+                    .map(|(agent, _)| *agent)
+            });
+        let Some(holder) = holder else {
+            // No holder: the unregistration leg answers nothing (the pin's
+            // `holder != null` at 3488), and the grant end still runs.
+            return self.finish_release(local_id, item_id, granter, mask);
+        };
+        // `UnRegisterControlEventsToScript` (6657-6674): the two packets
+        // carry the removed registration's event word, then the removal and
+        // the ignore-union recomputation ride.
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(item, _)| *item == item_id)
+                .map(|(_, held)| held.event_controls)
+        });
+        if let Some(event_controls) = event_controls {
+            self.send_take_controls(&holder, event_controls, false, false);
+            self.send_take_controls(&holder, event_controls, true, false);
+        }
+        if let Some(avatar) = self.presences.get_mut(&holder) {
+            avatar.controls.unregister(item_id);
+        }
+        self.finish_release(local_id, item_id, granter, mask)
+    }
+
+    /// `EndPermissions`' grant end (3493-3499 at Pin10, Q475): the mask
+    /// loses the take-controls bit, the granter goes zero with the mask, and
+    /// the changed pair writes the stored item — `PermsChange`'s write
+    /// shape, persisted and offered to no viewer.
+    fn finish_release(
+        &mut self,
+        local_id: u32,
+        item_id: Uuid,
+        granter: Uuid,
+        mask: i32,
+    ) -> SceneAnswer {
+        let new_mask = mask & !PERM_TAKE_CONTROLS;
+        let new_granter = if new_mask == 0 { Uuid::nil() } else { granter };
+        if new_mask != mask || new_granter != granter {
+            self.objects
+                .set_item_grant(local_id, item_id, new_granter, new_mask);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetPermissionsKey` (Q475): `LSLSystemAPI.cs` 3406-3411 — the
+    /// script's own item's `PermsGranter`, and the null item's
+    /// `UUID.Zero.ToString()`. The answer is the hyphenated key text every
+    /// key answer carries.
+    fn scene_get_permissions_key(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some(item_id) = call.item else {
+            return zero();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return zero();
+        };
+        let granter = part
+            .items
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .map(|item| item.perms_granter)
+            .unwrap_or_else(Uuid::nil);
+        SceneAnswer::Value(SceneValue::Key(granter.to_string().into_bytes()))
     }
 
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
@@ -26790,6 +27168,8 @@ mod tests {
     mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
+    mod controls_replay;
+    mod controls_state;
 
     mod creation_replay;
     mod detected_pose_replay;
@@ -44942,7 +45322,7 @@ mod tests {
             flags: 0,
         };
         let avatar = scene.presences.get_mut(&agent).expect("the presence");
-        avatar.body.apply(&update, &mut avatar.pose);
+        avatar.body.apply(&update, 0, &mut avatar.pose);
     }
 
     /// A flat heightmap of `height` metres over `side * side` cells, for the
@@ -47832,7 +48212,13 @@ mod tests {
                 // carry no agent id to report: the update's eight fields name
                 // the media and the command's three name the play.
                 | AvatarPacket::ParcelMediaUpdate(_)
-                | AvatarPacket::ParcelMediaCommandMessage(_) => None,
+                | AvatarPacket::ParcelMediaCommandMessage(_)
+                // `SendTakeControls` (Q475) falls on the controlling viewer's
+                // own `llTakeControls`, never on an arrival, and reports no
+                // agent id: the packet's one DataBlock names the controls
+                // word and the two flags, which the controls tests read
+                // straight off the feed.
+                | AvatarPacket::ScriptControlChange(_) => None,
             })
             .collect()
     }
