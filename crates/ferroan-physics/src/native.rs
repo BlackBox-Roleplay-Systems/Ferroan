@@ -51481,33 +51481,46 @@ mod tests {
     /// `ApplyVehicleBodyParams` returns at 2757 before the body's writes and
     /// before the mirror at 2764, so a vehicle registered on a part that is
     /// not physical leaves both alone, and the port's mirror reset stands
-    /// behind the same guard. The test names both pairings a non-physical
-    /// registration can meet. The reachable one is the static body: the
-    /// production descriptor carries `dynamics` exactly when the group is
-    /// physical (`stored_scene.rs` 426 and 449), and the pin's delivery
-    /// boundary makes a non-physical part a STATIC body
-    /// (`JoltScene.cs` 1145-1146) — there the type still registers (the pin's
-    /// setter checks no physicality and the controller goes active), the
-    /// guard keeps every write off the body, and the allowance read answers
-    /// `None` as the write path skips a static (2945-2947). The second
-    /// pairing is the synthetic one: a dynamic body under a non-physical
-    /// flag, which production never builds, but it is the pairing where the
-    /// guard is the only thing between the registration and the three writes,
-    /// so the test can watch all of them stay put.
+    /// behind the same guard. The finding asked for the mirror to be read
+    /// across the registration, and the drive says why that needs a story:
+    /// the drive's own guard — the pin's 2581, `_isPhysical` among its five
+    /// conditions — skips a non-physical host, so a non-physical host's
+    /// mirror can only ever be lifted while its part is still physical, and
+    /// the guarded re-registration must then leave the lifted `true` alone.
+    /// A fresh host's mirror starts `false`, and clearing it is invisible
+    /// there; the toggle is the reading that tells the two apart. The test
+    /// names three pairings. The first is the synthetic one: a dynamic body
+    /// under a non-physical flag, which production never builds (the
+    /// descriptor carries `dynamics` exactly when the group is physical,
+    /// `stored_scene.rs` 426 and 449), but it is the pairing where the guard
+    /// is the only thing between the registration and the writes, so the
+    /// body's three reads cross the first registration and stay put. The
+    /// second is the toggle: a physical car registered and driven — a still
+    /// car is idle at once and the transition lifts the mirror and the
+    /// allowance (2632-2636), as the sleep test's car leg shows — then
+    /// toggled non-physical, which recreates its body static and leaves the
+    /// host (`JoltPrim.IsPhysical` 1168-1187, `RecreateBody` 1196-1221), and
+    /// then re-registered: the guard returns before the mirror reset, and
+    /// the drive's `true` stays. The third is the reachable one: the static
+    /// body the pin's delivery boundary makes for a non-physical part
+    /// (`JoltScene.cs` 1145-1146) — there the type still registers (the
+    /// pin's setter checks no physicality and the controller goes active),
+    /// and the allowance read answers `None` as the write path skips a
+    /// static (2945-2947).
     #[test]
     fn a_registration_on_a_non_physical_prim_leaves_its_body_alone() {
         let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let beat = 1.0 / HEARTBEAT_HZ;
         let (
-            (
-                before_factor,
-                before_quality,
-                before_allowance,
-                after_factor,
-                after_quality,
-                after_allowance,
-            ),
+            (before_factor, before_quality, before_allowance),
+            (after_factor, after_quality, after_allowance),
+            driven_mirror,
+            driven_allowance,
+            toggled_mirror,
+            reregistered_mirror,
             static_allowance,
-        ) = run_scene(|scene| {
+        ) = run_scene(move |scene| {
             let prim = ScenePrim {
                 local: 9203,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -51550,6 +51563,29 @@ mod tests {
                 rotation_axis_locks: 0,
             };
             assert_eq!(scene.sync_prims(&[], &[static_prim]), 1);
+            let car_prim = ScenePrim {
+                local: 9205,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [130.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9205,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[car_prim]), 1);
             let before_factor = scene.prim_read(9203).expect("the read").gravity_factor;
             let before_quality = scene.body_motion_quality(9203).expect("the quality");
             let before_allowance = scene.body_allow_sleeping(9203).expect("the allowance");
@@ -51558,19 +51594,56 @@ mod tests {
             let after_factor = scene.prim_read(9203).expect("the read").gravity_factor;
             let after_quality = scene.body_motion_quality(9203).expect("the quality");
             let after_allowance = scene.body_allow_sleeping(9203).expect("the allowance");
+            // The car leg: the physical car registers — the apply runs and
+            // zeroes its gravity (2761) — and the drive finds it idle at
+            // once, lifting the mirror and the allowance (2632-2636). The
+            // non-physical 9203 is skipped by the drive's own guard, the
+            // pin's 2581, and its body never activated, so it does not fall.
+            assert!(scene.set_prim_vehicle_type(9205, 2));
+            scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
+            scene.set_vehicle_ticks(harness_ticks(0.0));
+            scene.activate_more();
+            scene.update(heartbeat, 6).expect("the drive");
+            let driven_mirror = scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == 9205)
+                .map(|host| host.may_sleep)
+                .expect("the host");
+            let driven_allowance = scene.body_allow_sleeping(9205).expect("the allowance");
+            // The toggle: non-physical, the body is recreated static and the
+            // host stays, and nothing on that path writes the mirror.
+            let toggled = scene
+                .set_prim_physical(9205, false, None)
+                .expect("the toggle");
+            assert!(toggled.applied, "the flag changed, so the recreate applied");
+            let toggled_mirror = scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == 9205)
+                .map(|host| host.may_sleep)
+                .expect("the host");
+            // The re-registration re-runs the apply (2762) and the mirror
+            // reset (2764); the guard returns before both, so the drive's
+            // true stays.
+            assert!(scene.set_prim_vehicle_type(9205, 2));
+            let reregistered_mirror = scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == 9205)
+                .map(|host| host.may_sleep)
+                .expect("the host");
             // The reachable pairing: the registration succeeds and the
             // allowance read refuses the static body.
             assert!(scene.set_prim_vehicle_type(9204, 2));
             let static_allowance = scene.body_allow_sleeping(9204);
             Ok((
-                (
-                    before_factor,
-                    before_quality,
-                    before_allowance,
-                    after_factor,
-                    after_quality,
-                    after_allowance,
-                ),
+                (before_factor, before_quality, before_allowance),
+                (after_factor, after_quality, after_allowance),
+                driven_mirror,
+                driven_allowance,
+                toggled_mirror,
+                reregistered_mirror,
                 static_allowance,
             ))
         });
@@ -51578,8 +51651,23 @@ mod tests {
             (before_factor, before_quality, before_allowance),
             (after_factor, after_quality, after_allowance),
             "the registration on a non-physical part left the body's reads \
-             alone: the guard (2757) returned before the writes at 2761-2763 \
-             and the mirror at 2764"
+             alone: the guard (2757) returned before the writes at 2761-2763"
+        );
+        assert!(
+            driven_mirror,
+            "the still car is idle at once, so the drive lifts the mirror \
+             (2632-2636)"
+        );
+        assert!(driven_allowance, "and the allowance with it (2632-2636)");
+        assert!(
+            toggled_mirror,
+            "the toggle recreates the body and leaves the host, and nothing \
+             on that path writes the mirror"
+        );
+        assert!(
+            reregistered_mirror,
+            "the guard (2757) returned before the mirror reset (2764): the \
+             drive's true stays — a reset ahead of the guard would clear it"
         );
         assert_eq!(
             static_allowance, None,
