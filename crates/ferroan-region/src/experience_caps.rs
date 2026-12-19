@@ -105,15 +105,17 @@
 //! DELETE (240–271, 190–211) and the two POST handlers `UpdateExperience`
 //! (1021–1133) and `GetMetadata` (950–1019) carry.
 //!
-//! Two handles the write half needs are bound through [`OnceLock`] and are not
-//! bound by the region yet — [`ExperienceCaps::bind_acquire`], which supplies
-//! `CanAcquireExperience` 342–351's gate, and
+//! Two handles the write half needs are bound through [`OnceLock`]:
+//! [`ExperienceCaps::bind_acquire`], which supplies `CanAcquireExperience`
+//! 342–351's gate, and the region binds it after its estate store loads, the
+//! way the region-info cap's gate is bound; and
 //! [`ExperienceCaps::bind_metadata_scene`], which supplies
-//! `GetMetadataPostHandler`'s two scene reads — and both fail closed to an
-//! answer the pin itself gives when the thing it reads is absent.
-//! [docs/found/Q669.md](../../../docs/found/Q669.md) names them and the region
-//! wiring that would bind them, both of which live in files this row may not
-//! touch.
+//! `GetMetadataPostHandler`'s two scene reads, and the region binds
+//! [`FrameMetadataScene`] at its startup, where the media capability binds its
+//! scene. Both fail closed to an answer the pin itself gives when the thing it
+//! reads is absent, so a region that somehow started without either handle
+//! answers the pin's refusal documents and says so at debug;
+//! [docs/found/Q669.md](../../../docs/found/Q669.md) records the wiring.
 //!
 //! The gate is `ExperienceModule.Initialise` 47–61: the `[Experience]`
 //! section must exist and its `Enabled` key read as the string `true`
@@ -196,6 +198,8 @@
 //! [`region.experience-update-body`](../../../docs/limits/region.experience-update-body.md)
 //! and [`region.experience-metadata-body`](../../../docs/limits/region.experience-metadata-body.md).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
@@ -206,6 +210,7 @@ use ferroan_diag::{
     EXPERIENCE_UPDATE_BODY, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind,
 };
 use ferroan_llsd::{Llsd, from_xml};
+use ferroan_scene::TerrainFrame;
 use ferroan_services::experience::{ExperienceInfo, ExperiencePermission};
 use ferroan_services::parse_i32;
 use uuid::Uuid;
@@ -444,15 +449,71 @@ pub enum MetadataItem {
 /// `scene_object.Inventory.GetInventoryItem(item_id)`.
 ///
 /// Ferroan's scene reads run on the frame thread, so a runtime prim and every
-/// edit the frame has applied are visible (D6, as `object_media`'s read is);
-/// this crate holds no such read yet, and the binding that supplies one is the
-/// wiring [docs/found/Q669.md](../../../docs/found/Q669.md) names. Until it is
-/// bound, [`GetMetadata`](Self::get_metadata) answers the pin's own absent-part
-/// document.
+/// edit the frame has applied are visible (D6, as `object_media`'s read is),
+/// and the answer arrives as a future for that reason. [`FrameMetadataScene`]
+/// is the binding a running region supplies — the frame-thread read behind
+/// this trait, wired at the region's startup — and the seam fails closed to
+/// the pin's own absent-part document until it is.
 pub trait MetadataScene: Send + Sync + 'static {
     /// The item's `ExperienceID`, or [`MetadataItem::Missing`] for a part or an
     /// item the scene does not hold.
-    fn item_experience(&self, object: Uuid, item: Uuid) -> MetadataItem;
+    fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>>;
+}
+
+/// The [`MetadataScene`] a running region binds: the frame-thread read
+/// [`TerrainFrame::item_experience`] behind the trait, so `GetMetadata`
+/// answers what the scene holds now (D6), as
+/// [`ObjectMedia::bind_scene`](crate::object_media::ObjectMedia::bind_scene)
+/// binds the media capability's scene. The region's startup binds it where the
+/// media capability binds its own.
+///
+/// A read the frame cannot answer — a stopped frame, a queue that closed with
+/// it — says so at debug and answers [`MetadataItem::Missing`], the same answer
+/// the unbound seam gives and the pin gives for a part or an item the scene
+/// does not hold: the absent-part document, never an id this side invented.
+pub struct FrameMetadataScene {
+    frame: Arc<TerrainFrame>,
+}
+
+impl FrameMetadataScene {
+    /// The scene read over one region's frame.
+    pub fn new(frame: Arc<TerrainFrame>) -> Self {
+        Self { frame }
+    }
+}
+
+impl MetadataScene for FrameMetadataScene {
+    fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>> {
+        let frame = Arc::clone(&self.frame);
+        Box::pin(async move {
+            match frame.item_experience(object, item) {
+                Ok(pending) => match pending.wait().await {
+                    Ok(Some(experience)) => MetadataItem::Experience(experience),
+                    Ok(None) => MetadataItem::Missing,
+                    Err(error) => {
+                        tracing::debug!(
+                            "ferroan-region: the GetMetadata scene read was not applied: {error}"
+                        );
+                        MetadataItem::Missing
+                    }
+                },
+                Err(error) => {
+                    tracing::debug!(
+                        "ferroan-region: the GetMetadata scene read was not sent: {error}"
+                    );
+                    MetadataItem::Missing
+                }
+            }
+        })
+    }
 }
 
 /// The read capabilities for one region. The connector and the groups client
@@ -486,7 +547,9 @@ impl ExperienceCaps {
         let _ = self.acquire.set(context);
     }
 
-    /// Bind the scene read `GetMetadataPostHandler` 996–1002 makes.
+    /// Bind the scene read `GetMetadataPostHandler` 996–1002 makes. The region
+    /// binds [`FrameMetadataScene`] at its startup, where the media capability
+    /// binds its own scene.
     pub fn bind_metadata_scene(&self, scene: Arc<dyn MetadataScene>) {
         let _ = self.metadata.set(scene);
     }
@@ -1080,11 +1143,11 @@ impl ExperienceCaps {
     ///
     /// The scene read runs on the frame thread in Ferroan, as every scene read
     /// here does, so a runtime prim and every edit the frame has applied are
-    /// visible (D6); this crate holds no such read yet and
-    /// [`bind_metadata_scene`](Self::bind_metadata_scene) is unbound until the
-    /// wiring [docs/found/Q669.md](../../../docs/found/Q669.md) names lands.
-    /// Until then the answer is the pin's own for a part or an item the scene
-    /// does not hold, which is the same document the two absent cases answer.
+    /// visible (D6): the region's startup binds [`FrameMetadataScene`], the
+    /// frame-thread read behind [`MetadataScene`], the way it binds
+    /// `ObjectMedia`'s scene. Until a binding is in, the answer is the pin's
+    /// own for a part or an item the scene does not hold, which is the same
+    /// document the two absent cases answer.
     async fn get_metadata(&self, exchange: &CapExchange) -> CapAnswer {
         // The pin's handler reads no service — only the scene — so the gate is
         // not the handler's own but the region's: `RegionLoaded` 98–105 returns
@@ -1121,7 +1184,7 @@ impl ExperienceCaps {
             );
             return llsd_reply(GET_METADATA, metadata_undef());
         };
-        match scene.item_experience(object_id, item_id) {
+        match scene.item_experience(object_id, item_id).await {
             MetadataItem::Missing => llsd_reply(GET_METADATA, metadata_undef()),
             MetadataItem::Experience(experience) => {
                 let mut body = String::from("<llsd><map>");
@@ -4155,9 +4218,11 @@ mod tests {
     /// The object and item ids a `GetMetadata` replay sends. The pin's run placed
     /// a part and an item whose ids are `UUID.Random()` per run and recorded the
     /// request as the `{object_id}` and `{item_id}` tokens, and the scene read is
-    /// one of the two handles Q669 leaves unbound, so what the replay compares is
-    /// the handler's answer for whatever the read answers and these two ids are
-    /// only what it is asked about.
+    /// stood in for by the row's own placement, so what the replay compares is
+    /// the handler's answer for whatever the stand-in answers and these two ids
+    /// are only what it is asked about. The production binding answers from a
+    /// real frame and is witnessed over one by
+    /// `the_bound_frame_scene_answers_what_the_scene_holds`.
     const WRITE_REPLAY_OBJECT: &str = "00000000-0000-4000-8000-00000000000a";
     const WRITE_REPLAY_ITEM: &str = "00000000-0000-4000-8000-00000000000b";
 
@@ -4311,10 +4376,12 @@ mod tests {
     /// the row's own placement: the part and the item the pin's run placed, and
     /// the experience id that item carries.
     ///
-    /// The read is one of the two handles Q669 leaves unbound — the crate holds
-    /// no frame-thread inventory read yet, and [docs/found/Q669.md] names the
-    /// wiring that would supply it — so what this replay compares is the
-    /// handler's use of the answer and not the answer itself.
+    /// The read the region binds is [`FrameMetadataScene`], over a real frame;
+    /// the fixture's placed ids are the pin's run's `UUID.Random()` ids and no
+    /// frame holds them, so what this replay compares is the handler's use of
+    /// the answer and not the answer itself. The binding itself is witnessed
+    /// over a real frame by
+    /// `the_bound_frame_scene_answers_what_the_scene_holds`.
     ///
     /// It answers the placed pair and [`MetadataItem::Missing`] for every other
     /// one, and it is built from the row's recorded `has_part` and
@@ -4337,13 +4404,133 @@ mod tests {
     }
 
     impl MetadataScene for WriteMetadataScene {
-        fn item_experience(&self, object: Uuid, item: Uuid) -> MetadataItem {
-            match self.carries {
+        fn item_experience(
+            &self,
+            object: Uuid,
+            item: Uuid,
+        ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>> {
+            let answer = match self.carries {
                 Some(experience) if object == self.object && item == self.item => {
                     MetadataItem::Experience(experience)
                 }
                 _ => MetadataItem::Missing,
-            }
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    /// The FIX's behavioural witness (Q669's review round): the production
+    /// binding — [`FrameMetadataScene`] over a real frame — driven through the
+    /// cap's real path, the way the region's startup binds it. The three
+    /// documents the pin writes (1007–1017) are compared as the capture's
+    /// literals: a placed row answers its `ExperienceID`, a placed row whose
+    /// id is the zero UUID answers the empty map, and every id the scene does
+    /// not hold answers the undef — an unknown object, an unknown item, and
+    /// the nil the two absent keys coerce to.
+    ///
+    /// The replay's stand-in cannot witness this read: the fixture's placed
+    /// ids are the pin's run's `UUID.Random()` ids and no frame holds them, so
+    /// the replay compares the handler's use of the answer and not the answer.
+    /// What this test adds is the frame-thread read itself — a binding that
+    /// answered `Missing` for every id, or asked with the wrong one of the
+    /// two, or the region's startup leaving it unbound, goes red here or at
+    /// the wiring test in the binary.
+    #[tokio::test]
+    async fn the_bound_frame_scene_answers_what_the_scene_holds() {
+        use ferroan_scene::{ObjectGroup, blank_item, blank_part};
+
+        let object = Uuid::from_u128(0x669_0001);
+        let item = Uuid::from_u128(0x669_0002);
+        let carried = Uuid::from_u128(0x666_0003);
+        let bare = Uuid::from_u128(0x669_0004);
+        let stranger = Uuid::from_u128(0x669_0005);
+
+        let mut part = blank_part();
+        part.uuid = object;
+        let mut row = blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        part.items.push(row);
+        let mut bare_row = blank_item(0);
+        bare_row.item_id = bare;
+        part.items.push(bare_row);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame"),
+        );
+
+        // The dead-URI remote connector the method rule's open half uses:
+        // `GetMetadataPostHandler` reads no service — the found record names
+        // the region's gate as the only one on this name — so no case reaches
+        // the URI and the connector's only job here is the enabled gate.
+        let config = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:1\n",
+        )
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(client.enabled(), "the gate `RegionLoaded` 98–105 arms");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        caps.bind_metadata_scene(Arc::new(FrameMetadataScene::new(Arc::clone(&frame))));
+
+        async fn ask_metadata(caps: &Arc<ExperienceCaps>, object: Uuid, item: Uuid) -> String {
+            let body = format!(
+                "<llsd><map><key>object-id</key><uuid>{object}</uuid>\
+                 <key>item-id</key><uuid>{item}</uuid></map></llsd>"
+            );
+            let answer = (caps.service())(CapExchange {
+                name: GET_METADATA.to_owned(),
+                path: format!("/caps/{GET_METADATA}"),
+                method: "POST".to_owned(),
+                query: String::new(),
+                range: None,
+                body: body.as_bytes().to_vec(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+            assert!(
+                answer.handled,
+                "GetMetadata POST: the handler answers where a non-POST misses"
+            );
+            assert_eq!(answer.status, StatusCode::OK);
+            body_of(&answer)
+        }
+
+        assert_eq!(
+            ask_metadata(&caps, object, item).await,
+            format!("<llsd><map><key>experience</key><uuid>{carried}</uuid></map></llsd>"),
+            "the placed row answers the id it carries"
+        );
+        assert_eq!(
+            ask_metadata(&caps, object, bare).await,
+            "<llsd><map></map></llsd>",
+            "a placed row whose id is the zero UUID answers the empty map, the third document"
+        );
+        for (object, item, why) in [
+            (stranger, item, "an object the scene does not hold"),
+            (object, stranger, "an item the part does not hold"),
+            (
+                Uuid::nil(),
+                Uuid::nil(),
+                "the nil pair the two absent keys coerce to",
+            ),
+        ] {
+            assert_eq!(
+                ask_metadata(&caps, object, item).await,
+                "<llsd><undef/></llsd>",
+                "{why} answers the capture's undef literal"
+            );
         }
     }
 
