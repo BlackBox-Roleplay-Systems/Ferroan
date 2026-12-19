@@ -259,6 +259,39 @@ impl std::fmt::Display for TerrainFailure {
 
 impl std::error::Error for TerrainFailure {}
 
+/// Why a parcel is for sale and no overlay was stored, where the pin's
+/// `catch (Exception e)` at 1769-1776 logs one Debug line (1775), answers null
+/// and leaves `GenerateMaptile`'s `if (overlay != null)` at 1640 storing
+/// nothing, `ParcelImageID` staying where the delete left it. The terrain's
+/// encode is reported the same way — [`GeneratedTiles::terrain_failure`] — and
+/// the two are not one failure: the terrain's `try` at 1579 also wraps the
+/// store, whose throw lands in the `catch` at 1632, while the overlay's `try`
+/// wraps the encode alone, the parcel store at 1655 sitting outside every
+/// `catch` and answering [`MapTileFailure::Asset`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverlayFailure {
+    /// `EncodeSkBitmapToJpeg(overlay, false)` at 1771 threw into the `catch`
+    /// at 1773, or the helper's own `catch` at 1798-1800 answered null, or the
+    /// encode answered empty. [`encode_jpeg`] answers `Err` for every refusal
+    /// the pin's helper catches into null, so both fold into this one variant;
+    /// the empty answer is the guard the store step already carried, folded in
+    /// rather than dropped so no case where the overlay became no asset goes
+    /// unreported.
+    Encode,
+}
+
+impl std::fmt::Display for OverlayFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OverlayFailure::Encode => {
+                formatter.write_str("the parcel overlay's JPEG encode answered nothing")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OverlayFailure {}
+
 /// Why [`generate_map_tile`] stopped. Every variant is a throw the pin lets
 /// leave `GenerateMaptile`: the two deletes sit outside every `catch`
 /// (1561-1575), the overlay bitmap's construction sits outside
@@ -314,8 +347,9 @@ pub struct GeneratedTiles {
     pub terrain: Option<StoredAsset>,
     /// The parcel asset stored, `None` when no parcel is for sale
     /// (`GenerateOverlay` answering null at 1736) or the overlay's encode
-    /// failed inside its own `catch` (1769-1777). The pin stores nothing
-    /// either way, so the two are not told apart here.
+    /// failed inside its own `catch` (1769-1776). The pin stores nothing
+    /// either way; [`overlay_failure`](Self::overlay_failure) tells the second
+    /// apart from the first.
     pub parcel: Option<StoredAsset>,
     /// `RegionSettings.TerrainImageID` after the call: the stored asset's id,
     /// or nil — the value the delete wrote at 1565, or the zero it found.
@@ -324,6 +358,11 @@ pub struct GeneratedTiles {
     pub parcel_image_id: Uuid,
     /// Why the terrain was not stored, where the pin catches and logs.
     pub terrain_failure: Option<TerrainFailure>,
+    /// Why the overlay was not stored although a parcel is for sale, where the
+    /// pin logs at its `catch` (1775) and stores nothing. `None` covers both
+    /// the stored overlay and the pin's no-sale null at 1736, which is not a
+    /// failure.
+    pub overlay_failure: Option<OverlayFailure>,
     /// `myMapImageJPEG = []` (1566): the cached tile the region's map page
     /// serves is cleared when the previous terrain asset was deleted. The
     /// wiring clears its own cache on this flag.
@@ -440,12 +479,14 @@ pub fn generate_map_tile(
     // whatever the terrain did, and its store is not caught.
     let overlay = generate_overlay(region.region_size, land_flags)?;
     let mut parcel = None;
+    let mut overlay_failure = None;
     if let Some(overlay) = overlay {
         // 1771 encodes at quality 95 inside GenerateOverlay's own catch, so an
-        // encode failure answers null there and stores nothing here.
-        let data = encode_jpeg(&overlay, OVERLAY_QUALITY)
-            .ok()
-            .filter(|data| !data.is_empty());
+        // encode failure answers null there and stores nothing here; the log
+        // line at 1775 is what `overlay_failure` carries to the wiring, instead
+        // of the failure vanishing into the no-sale null at 1736.
+        let (data, failure) = overlay_encode_outcome(encode_jpeg(&overlay, OVERLAY_QUALITY));
+        overlay_failure = failure;
         if let Some(data) = data {
             let id = Uuid::new_v4();
             let asset = StoredAsset {
@@ -480,11 +521,29 @@ pub fn generate_map_tile(
         terrain_image_id,
         parcel_image_id,
         terrain_failure,
+        overlay_failure,
         cached_image_cleared,
         // 1661-1662: `if (needRegionSave) RegionSettings.Save()`. The module
         // reports the flag; saving the row is the wiring's.
         save_settings: need_region_save,
     })
+}
+
+/// The encode's outcome as the store step takes it: the bytes to store, or the
+/// failure [`GeneratedTiles::overlay_failure`] records. The pin's
+/// `EncodeSkBitmapToJpeg` catches every throw and answers null (1798-1800), so
+/// an `Err` here is the null at 1771 the `catch` at 1773 logs and answers on;
+/// an empty `Ok` is folded in the same way, the guard the store step already
+/// carried. A valid bitmap's encode answers neither, which is why the pin's own
+/// catch is unreachable in practice and the witness for this mapping is the
+/// unit's rather than a stored asset's.
+fn overlay_encode_outcome(
+    encode: Result<Vec<u8>, TerrainFailure>,
+) -> (Option<Vec<u8>>, Option<OverlayFailure>) {
+    match encode {
+        Ok(data) if !data.is_empty() => (Some(data), None),
+        Ok(_) | Err(_) => (None, Some(OverlayFailure::Encode)),
+    }
 }
 
 /// `GenerateOverlay` 1699-1780's pre-encode bitmap, the side section 5 item 1
@@ -958,6 +1017,9 @@ mod tests {
         // 1661-1662: the row was written and must be saved.
         assert!(generated.save_settings);
         assert!(generated.terrain_failure.is_none());
+        // 1736's no-sale null is not a failure: no overlay was generated, and
+        // `overlay_failure` stays None where a failed encode records one.
+        assert!(generated.overlay_failure.is_none());
     }
 
     #[test]
@@ -1426,7 +1488,44 @@ mod tests {
         assert!(generated.terrain_failure.is_none());
         assert_eq!(generated.terrain_image_id, Uuid::nil());
         assert!(generated.parcel.is_some());
+        assert!(
+            generated.overlay_failure.is_none(),
+            "the overlay stored, so nothing failed"
+        );
         assert!(!generated.cached_image_cleared, "nothing was deleted");
         assert!(generated.save_settings, "the parcel stored");
+    }
+
+    #[test]
+    fn an_overlay_encode_failure_is_recorded_and_not_answered_as_no_sale() {
+        // 1769-1776: the encode sits inside GenerateOverlay's own catch, which
+        // logs at 1775 and answers null, so GenerateMaptile's `overlay != null`
+        // at 1640 stores nothing and ParcelImageID stays where the delete left
+        // it — the same observable as the no-sale null at 1736.
+        // `GeneratedTiles::overlay_failure` is what tells the two apart for the
+        // wiring, the way `terrain_failure` does for the terrain's catch at
+        // 1632. The pin's own catch is unreachable through a valid bitmap —
+        // `EncodeSkBitmapToJpeg` answers null for every throw it catches at
+        // 1798-1800, and this encoder answers Err for the same refusals — so
+        // the witness is the mapping the store step runs over the encode's
+        // answer, and the stored asset's absence alone proves neither side.
+        let (data, failure) = overlay_encode_outcome(Err(TerrainFailure::Encode));
+        assert!(data.is_none(), "a refused encode stores nothing");
+        assert_eq!(failure, Some(OverlayFailure::Encode));
+        // The empty answer the store step's own guard already refused.
+        let (data, failure) = overlay_encode_outcome(Ok(Vec::new()));
+        assert!(data.is_none(), "an empty encode stores nothing");
+        assert_eq!(failure, Some(OverlayFailure::Encode));
+        // The stored overlay: its bytes and no failure.
+        let (data, failure) = overlay_encode_outcome(Ok(b"jpeg".to_vec()));
+        assert_eq!(data.as_deref(), Some(&b"jpeg"[..]));
+        assert_eq!(failure, None);
+        // The real encoder's answer for a real overlay bitmap is the third
+        // case: what `generate_map_tile`'s sale path hands the mapping.
+        let bitmap = solid(16, 16, SALE_COLOUR);
+        let (data, failure) = overlay_encode_outcome(encode_jpeg(&bitmap, OVERLAY_QUALITY));
+        assert!(data.is_some(), "a valid overlay encodes");
+        assert_eq!(failure, None);
+        assert!(!data.unwrap().is_empty());
     }
 }

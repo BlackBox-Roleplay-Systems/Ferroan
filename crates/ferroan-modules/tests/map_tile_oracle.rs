@@ -1466,6 +1466,16 @@ fn every_recorded_asset_case_matches_the_pin() {
             case.name,
             generated.terrain_failure
         );
+        // No recorded case fails its overlay encode either: each one either
+        // stores the overlay or has no parcel for sale, and neither records a
+        // failure — 1769-1776's catch logs and answers null, and 1736's no-sale
+        // null is not a failure.
+        assert!(
+            generated.overlay_failure.is_none(),
+            "case {}: the overlay failed: {:?}",
+            case.name,
+            generated.overlay_failure
+        );
     }
 }
 

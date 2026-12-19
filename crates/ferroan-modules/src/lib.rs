@@ -59,8 +59,8 @@ pub use bitmap::Bitmap;
 pub use colour::{Hsv, Rgba, html_to_rgba};
 pub use map_assets::{
     AssetDelete, AssetFailure, AssetOperation, AssetStore, GeneratedTiles, MapTileFailure,
-    StoredAsset, StoredTileIds, TerrainFailure, TileRegion, encode_jpeg, generate_map_tile,
-    generate_overlay,
+    OverlayFailure, StoredAsset, StoredTileIds, TerrainFailure, TileRegion, encode_jpeg,
+    generate_map_tile, generate_overlay,
 };
 pub use map_tile::{Fetch, MapColours, Terrain, TileFailure, create_map_tile};
 pub use prim_pass::Prim;
