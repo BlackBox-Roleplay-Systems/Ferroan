@@ -68,10 +68,14 @@
 //! wiring is the later row.
 //!
 //! [`save_iar_command`] and [`save_iar`] are the other half of the module, the
-//! `save iar` write of Q684 (row P5.68). That row owns the folder walk, the
-//! item member and its XML, the control file and the `userprofiles/` member
-//! the pin leaves commented out; P5.68a (Q685) owns the filters and the
-//! `assets/` members, and `save.rs` names which option each side reads.
+//! `save iar` write of Q684 (row P5.68) and Q685 (row P5.68a). Q684 owns the
+//! folder walk, the item member and its XML, the control file and the
+//! `userprofiles/` member the pin leaves commented out; Q685 owns the six
+//! filters — `--exclude`, `--excludefolder`, `--perm`, `--creators`,
+//! `--skipbadassets` and `--noassets`'s gatherer half — and the `assets/`
+//! members the gatherer's ids name, gathered with the OAR save's
+//! [`UuidGatherer`](crate::oar::save_assets::UuidGatherer) as the row's brief
+//! directs. `save.rs` names which option each side reads.
 //!
 //! Q682 places folders and items and stores no asset body: the `assets/`
 //! members run through the order checks and the path analysis, and the
@@ -125,6 +129,7 @@ pub use source::{
 use md5::{Digest, Md5};
 use uuid::Uuid;
 
+use crate::oar::save_assets::AssetData;
 use ferroan_diag::{IAR_MEMBER_BYTES, IAR_MEMBERS, IAR_PATH_BYTES};
 
 /// `ArchiveConstants.CONTROL_FILE_PATH`.
@@ -142,6 +147,10 @@ pub(super) const FOLDER_TYPE_OUTFIT: i16 = 47;
 pub(super) const FOLDER_TYPE_MY_OUTFITS: i16 = 48;
 /// `AssetType.Link`, the item type `LoadItem` defers.
 pub(super) const ASSET_TYPE_LINK: i32 = 24;
+/// `AssetType.LinkFolder`, the other type `SaveInvItem` 207 does not chase: a
+/// link item's asset id points at its target item, not at an asset
+/// (`InventoryArchiveWriteRequest.cs` 206–207, Q685).
+pub(super) const ASSET_TYPE_LINK_FOLDER: i32 = 25;
 /// `AssetType.Object`, the one asset type `LoadAsset` rewrites before it
 /// stores (`InventoryArchiveReadRequest.cs` 531). `EXTENSION_TO_ASSET_TYPE`
 /// spells it an `sbyte`, and `AssetBase.Type` carries it, so the stored type
@@ -353,9 +362,13 @@ pub struct IarContent {
 }
 
 /// The inventory service the save reads through, as `IInventoryService` answers
-/// the write request. It is the load's service plus the two calls only the save
+/// the write request. It is the load's service plus the calls only the save
 /// makes, so the path analysis runs over either unchanged and the walk reads one
-/// folder's contents once.
+/// folder's contents once. The asset and account services are separate C#
+/// objects (`m_scene.AssetService` and `m_scene.UserAccountService`), and this
+/// trait already carried the second one for Q684's creator lookups; Q685 adds
+/// the first, because the gatherer and the `SkipBadAssets` check both read
+/// assets through the one service the pin's request holds.
 pub trait IarSaveInventory: IarInventory {
     /// `GetFolderItems`: the folder's items in storage order, the call
     /// `FindItemsByPath` makes at one path component.
@@ -364,6 +377,16 @@ pub trait IarSaveInventory: IarInventory {
     /// `OspResolver.MakeOspa` and the `--home` creator tail call. `None` is the
     /// pin's null account, and the pin's two callers answer it differently.
     fn get_account(&mut self, id: Uuid) -> Option<IarUser>;
+    /// `IAssetService.Get(id.ToString())`, which the gatherer's `GetAsset`
+    /// (`UuidGatherer.cs` 775–778), the `SkipBadAssets` check
+    /// (`InventoryArchiveWriteRequest.cs` 211) and `AssetsRequest.Execute`
+    /// (`AssetsRequest.cs` 140) all call (Q685). `None` is the pin's null
+    /// asset: a missing id, or one `UUID.TryParse` refuses
+    /// (`AssetService.cs` 90–111); Ferroan's keys are `Uuid`s, so only the
+    /// missing shape exists here. An asset the service holds with no bytes is
+    /// `Some` with an empty [`AssetData::data`], the shape
+    /// `InventoryArchiveWriteRequest.cs` 218–223 refuses beside a null.
+    fn get_asset(&mut self, id: Uuid) -> Option<AssetData>;
 }
 
 /// The account and authentication services the command's user lookup runs

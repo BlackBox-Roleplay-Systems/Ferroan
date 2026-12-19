@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
+using Microsoft.Extensions.Logging;
 using Nini.Config;
 using Nwc.XmlRpc;
 using OpenMetaverse;
@@ -20,17 +21,27 @@ using OpenSim.Framework;
 using OpenSim.Framework.Servers;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.Avatar.Dialog;
+using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
+// System.Globalization also carries a RegionInfo; the fixture means the pin's.
+using RegionInfo = OpenSim.Framework.RegionInfo;
+// The case seeds are locals of Program; the stubs below take them by name.
+using AccountSeed = Program.AccountSeed;
+using CreateSpec = Program.CreateSpec;
+using EstateRow = Program.EstateRow;
+using EstateSeed = Program.EstateSeed;
+using ParcelSeed = Program.ParcelSeed;
+using SceneSeed = Program.SceneSeed;
 
 /// <summary>
-/// The remote-admin listener and auth fixtures for P5.74 (Q688) and the five
-/// P5.75b method bodies for Q691, recorded from the pinned C# and not from any
-/// Ferroan code.
+/// The remote-admin listener, auth and create-region fixtures for P5.74 (Q688)
+/// and P5.75 (Q689), with the five P5.75b method body fixtures for Q691,
+/// recorded from the pinned C# and not from any Ferroan code.
 ///
-/// Five recordings, all from the pin's checkout: the compiled assemblies from
+/// Six recordings, all from the pin's checkout: the compiled assemblies from
 /// the root the <c>FerroanRef</c> property names, the source readings from the
 /// root the environment names, which <c>Main</c> verifies is a clean checkout
 /// at the revision the fixtures record before any reading is lifted:
@@ -61,6 +72,18 @@ using OpenSim.Tests.Common;
 /// reader the pin uses rather than against a guess. It also records the address
 /// list <c>Initialise</c> builds at 102-115 from those <c>GetString</c> values,
 /// through the pin's own <c>Util.SplitCommaArray</c>.
+///
+/// <c>create-region.json</c> runs the plugin's own
+/// <c>XmlRpcCreateRegionMethod</c> (696-939) through the same
+/// <c>InvokeXmlRpcMethod</c> path against a real <c>SceneManager</c> seeded
+/// per case, a real <c>Scene</c> and <c>LandManagementModule</c> for the
+/// created region, and stub estate and account services, so the create flow's
+/// order, messages, estate and account calls, region-file bytes, log lines and
+/// parcels come from the pin. Each case records its reply, log, stub call
+/// logs, created <c>RegionInfo</c>, the file written under the case's regions
+/// directory, the parcels of the created scene, and the shape of the generated
+/// id: a generated id is random per run, so the recording normalizes it to
+/// <c>&lt;uuid&gt;</c> and keeps its version and variant nibbles.
 ///
 /// <c>messages.json</c> (Q691) runs the plugin's own <c>InvokeXmlRpcMethod</c>
 /// over the five P5.75b bodies — <c>XmlRpcAlertUserMethod</c> 401-432,
@@ -152,6 +175,7 @@ static class Program
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
             ["ini.json"] = Json(InICases(root, revision)),
+            ["create-region.json"] = Json(CreateRegionCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
         };
         var failed = false;
@@ -1184,6 +1208,16 @@ static class Program
                          ("access_ip_addresses", ""),
                          ("bind_ip_address", ""),
                          ("enabled_methods", "all"),
+                         // The create row's four keys (Q689), each read with
+                         // the default the pinned method carries: the two
+                         // flags and the template the shipped file writes,
+                         // and the limit it leaves commented out, whose
+                         // recorded answer is therefore the code default
+                         // (RemoteAdminPlugin.cs 705–707 and 813).
+                         ("create_region_enable_voice", false),
+                         ("create_region_public", true),
+                         ("region_file_template", "{0}x{1}-{2}.ini"),
+                         ("region_limit", 0),
                      })
             {
                 values[key] = Read(section, key, def);
@@ -1202,7 +1236,13 @@ static class Program
         node["boolean_probes"] = probes;
 
         var integers = new JsonArray();
-        foreach (var text in new[] { "0", "8080", "65535", "65536", "-1", "abc", "", " 9000 ", "9000.0" })
+        // The last four are the trailing-NUL faces of the integer rule the
+        // probe rounds measured: Nini's GetInt takes "21\0" and "5 \0" and
+        // refuses "5\0 " and a leading NUL with the runtime's own text — the
+        // strip being the leading whitespaces, then the trailing NULs, then
+        // the trailing whitespaces, with no loop (Q33d round 8 recorded the
+        // same rule for the stored-cell reads).
+        foreach (var text in new[] { "0", "8080", "65535", "65536", "-1", "abc", "", " 9000 ", "9000.0", "21\0", "5 \0", "5\0 ", "\021" })
             integers.Add(IntProbe(text));
         node["int_probes"] = integers;
 
@@ -1227,6 +1267,93 @@ static class Program
                  })
             addressLists.Add(AddressListProbe(text));
         node["address_list_probes"] = addressLists;
+
+        // The `IPAddress.Parse` the create method runs at 765 over the
+        // `listen_ip` texts, and the `UUID` string constructor the cast at
+        // 727 runs over the `region_id` texts: the pin's own answers, so the
+        // port's parse is compared against the capture and not against
+        // literals transcribed from a probe round. The texts are exactly the
+        // ones the port's unit tests drive: the legacy IPv4 faces (the
+        // one-, two-, three- and four-part forms, the hex and octal bases,
+        // the final part's width, the `+` and trailing-space refusals), the
+        // IPv6 forms with the scope suffix and the IPv4-mapped spellings,
+        // and the UUID constructor's trim, its two branches, the low-byte
+        // hex rule and the refusals around them. Each records the parsed
+        // address's `ToString` or the exception's type and message, the
+        // message the method's catch writes into the reply's error field.
+        // The scope suffix names an interface no host has (`nosuchif0`):
+        // `IPAddress.Parse` resolves a named scope against the machine's
+        // interfaces, so a resolvable name records the host's own interface
+        // index rather than the pin's answer. The recording host had no
+        // `eth0` and answered `fe80::1`; the queue run reddened `ini.json`
+        // on this one field, and a container whose `eth0` sits at index 2
+        // reproduces the difference exactly, answering `fe80::1%2` (Q689,
+        // the merge-queue run of 2026-12-19). An unresolvable name drops
+        // the scope on every host — the face the port's rule ("%scope
+        // suffix accepted and dropped") reproduces; a numeric scope would
+        // keep its index in `ToString`, diverging from that rule, so none
+        // is recorded.
+        var ips = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     "127.0.0.5", "127.1", "1.2", "1.2.3", "10",
+                     "16777216", "4294967295", "077.1.1.1", "0x10.1.1.1",
+                     "0x1.2.3.4", "1.2.3.04", "1.300", "1.65536",
+                     "127.000.000.001", "0.0.0.0",
+                     "306.1.1.1", "256.1.1.1", "127.0.0.256", "1.16777216",
+                     "4294967296", "1.2.3.4.5", "1..2", "+1.2.3.4",
+                     "127.0.0.5 ", "", "not-an-ip", "1.2.3.4%x",
+                     "::1", "::", "fe80::1%nosuchif0", "::ffff:127.0.0.1",
+                     "::ffff:1.2.3.4",
+                 })
+            ips.Add(IpProbe(text));
+        node["ip_probes"] = ips;
+
+        // The `UUID` string constructor's faces, in the same capture. The
+        // canonical id, the ids past its 36 characters, the space-wrapped
+        // form, the uppercase and simple-form spellings, the low-byte hex
+        // rule's Arabic-Indic and U+0643 texts and the refusals around them
+        // — the tab- and NBSP-wrapped texts, the short run, the shifted
+        // dash groups and the non-hex tails the two branches read differently.
+        var canonical = "11111111-2222-4333-8444-555555555555";
+        var uuids = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     canonical,
+                     canonical + "5555",
+                     " " + canonical + " ",
+                     "AABBCCDD-EEFF-4333-8444-555555555555",
+                     "11111111222243338444555555555555",
+                     "11111111222243338444555555555555zz",
+                     // The code points are written as escapes, not typed:
+                     // a character that arrives corrupted records the
+                     // opposite answer, and U+06AA and U+0683 each stood
+                     // in for U+0643 once in this block's editing. The
+                     // low bytes decide: U+0663/4/5 are c/d/e, U+0643 is
+                     // C, and U+06AA/U+0683 are none of them hex.
+                     new string('\u0663', 8) + "-" + new string('\u0663', 4) + "-"
+                         + new string('\u0663', 4) + "-" + new string('\u0664', 4) + "-"
+                         + new string('\u0665', 12),
+                     new string('\u0643', 8) + "-" + new string('\u0643', 4) + "-"
+                         + new string('\u0643', 4) + "-" + new string('\u0643', 4) + "-"
+                         + new string('\u0643', 12),
+                     canonical + "zz",
+                     "1111111122224333844455555555555",
+                     "11111111-2222-4333-8444-55555555555x",
+                     "\t" + canonical + "\n",
+                     "--------",
+                     "1111111122224333844455555555555-",
+                     "1-11111112-2222-4333-8444-55555555555",
+                     "11111111-2222-4333-844455555555555555",
+                     "1111111-1222-2433-3844-4555555555555",
+                     "",
+                     new string('\u0663', 32),
+                     "11111111\u012d" + new string('1', 27),
+                     "\u00a0" + canonical,
+                 })
+            uuids.Add(UuidProbe(text));
+        node["uuid_probes"] = uuids;
+
 
         // The values the pinned deserializer boxes for <double> member texts:
         // the comma rule's faces, the fraction spellings and the saturations,
@@ -1372,6 +1499,57 @@ static class Program
         }
         node["split"] = split;
         node["entries"] = entries;
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>listen_ip</c> text through the <c>IPAddress.Parse</c> the
+    /// create method runs at 765: the parsed address's <c>ToString</c>, or
+    /// the exception's type name and message — the message the method's
+    /// catch writes into the reply's <c>error</c> field. The port's
+    /// <c>parse_pin_ip</c> and its legacy IPv4 rules are compared against
+    /// this capture and not against literals transcribed from a probe round.
+    /// </summary>
+    static JsonNode IpProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            node["ok"] = true;
+            node["value"] = IPAddress.Parse(text).ToString();
+        }
+        catch (Exception error)
+        {
+            node["ok"] = false;
+            node["error"] = error.GetType().Name;
+            node["message"] = error.Message;
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>region_id</c> text through the explicit <c>(UUID)(string)</c>
+    /// cast the method runs at 727 — OpenMetaverse's string constructor: the
+    /// constructed id's <c>ToString</c>, or the exception's type name and
+    /// message the method's catch writes into the reply. The port's
+    /// <c>parse_pin_uuid</c> is compared against this capture and not against
+    /// literals transcribed from a probe round.
+    /// </summary>
+    static JsonNode UuidProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            UUID id = (UUID)text;
+            node["ok"] = true;
+            node["value"] = id.ToString();
+        }
+        catch (Exception error)
+        {
+            node["ok"] = false;
+            node["error"] = error.GetType().Name;
+            node["message"] = error.Message;
+        }
         return node;
     }
 
@@ -2411,6 +2589,1105 @@ static class Program
                 return value;
         }
     }
+
+    // ---------------------------------------------------------------- create region
+
+    /// <summary>The password every create case carries, as the checks require.</summary>
+    const string CreatePassword = "s3cret-pass";
+
+    /// <summary>
+    /// The region id the cases that pin one carry. Its shape is a version-4
+    /// UUID with an RFC 4122 variant, so a recording that holds it and one
+    /// that holds <c>&lt;uuid&gt;</c> for the generated id describe the same
+    /// member.
+    /// </summary>
+    const string FixedRegionId = "11111111-2222-4333-8444-555555555555";
+
+    /// <summary>The scene every collision case runs against.</summary>
+    const string SeededName = "ExistingRegion";
+    const string SeededId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const string SeededOwner = "00000000-0000-4000-8000-0000000000a1";
+    const string SeededPrincipal = "00000000-0000-4000-8000-0000000000f1";
+    const string NamedPrincipal = "00000000-0000-4000-8000-0000000000f2";
+    const string SeededScope = "00000000-0000-4000-8000-0000000000c0";
+    const uint SeededLocX = 100;
+    const uint SeededLocY = 200;
+    const string SeededEndpoint = "10.0.0.1:9000";
+
+    /// <summary>The log factory the create cases install, as the reset cases do.</summary>
+    static readonly CapturingLoggerFactory s_createLogs = new();
+
+    /// <summary>
+    /// <c>create-region.json</c>: <c>XmlRpcCreateRegionMethod</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 696-939) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> against a stub <c>IOpenSimBase</c>, for P5.75
+    /// (Q689). The stub answers the four members the method reads —
+    /// <c>ConfigSource</c>, <c>SceneManager</c>, <c>EstateDataService</c> and
+    /// <c>CreateRegion</c> — and throws on every other member, so an unnoticed
+    /// dependency cannot pass silently. The <c>SceneManager</c> is the pin's
+    /// own class holding the case's seeded scenes, and <c>CreateRegion</c>
+    /// builds a pin <c>Scene</c> from the <c>RegionInfo</c> the method hands
+    /// it, adds it to the manager as <c>OpenSimBase.CreateRegion</c> does at
+    /// 540, and records it. The estate and account services are recording
+    /// stubs over seeded state; the method's own logic — the check order, the
+    /// messages, the template, the estate flow, the flags — is the pin's and
+    /// not the fixture's.
+    ///
+    /// What the stub stands in for is the region server's host half: the real
+    /// <c>OpenSimBase.CreateRegion</c> loads modules, prims and land from
+    /// storage and registers with the grid, and its console loop at 486 asks
+    /// for an estate owner the request did not provide. None of that is the
+    /// method's contract and none of it runs here; the cases seed the scene
+    /// state the method then reads (the parcels the voice loop walks, the
+    /// estate the links resolve). <c>Scene.Start</c> is overridden on the
+    /// fixture scene to record the call without starting the heartbeat thread,
+    /// because the method's contract ends at the call and a live thread would
+    /// outlive the case.
+    ///
+    /// Two values are not reproducible between runs and are normalized: the
+    /// random region id the <c>UUID.Random()</c> branch generates, which every
+    /// recording replaces with <c>&lt;uuid&gt;</c> and answers with its shape,
+    /// and the per-case regions directory, which every recording replaces with
+    /// <c>&lt;regions&gt;</c>. Stack frames carry the build's own paths; the
+    /// scratch clone and the NuGet cache are rewritten to <c>&lt;scratch&gt;</c>
+    /// and <c>&lt;nuget&gt;</c>, and a frame's file and line stay, because they
+    /// name the throw site at the pin.
+    /// </summary>
+    static JsonNode CreateRegionCases(string revision)
+    {
+        // The create cases format floats through the pin's own converters in
+        // the current culture, so the recording runs under en-US and says so
+        // in its own `culture` node. The ambient culture goes back before the
+        // method returns: an ordinal outputs order runs create-region.json
+        // before messages.json (Q691), and the messages recording captures
+        // `CurrentCulture` as the culture the version text formatted under —
+        // the ambient one, not this section's.
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_createLogs;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+            };
+            var cases = new JsonArray();
+            foreach (var spec in CreateCaseList())
+                cases.Add(RunCreateCase(spec));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    /// <summary>One seeded scene in the manager before the call.</summary>
+    public sealed class SceneSeed
+    {
+        public string Name = SeededName;
+        public string Id = SeededId;
+        public uint LocX = SeededLocX;
+        public uint LocY = SeededLocY;
+        public string Endpoint = SeededEndpoint;
+    }
+
+    /// <summary>One seeded estate row.</summary>
+    public sealed class EstateRow
+    {
+        public uint Id;
+        public string Name = "";
+        public string Owner = SeededOwner;
+    }
+
+    /// <summary>The estate store's seeded state for one case.</summary>
+    public sealed class EstateSeed
+    {
+        public Dictionary<string, int[]> ByName = new();
+        public List<EstateRow> ById = new();
+        public List<(UUID Region, EstateRow Row)> ByRegion = new();
+        public bool LinkResult = true;
+        public uint NextId = 101;
+    }
+
+    /// <summary>The account service's seeded state for one case.</summary>
+    public sealed class AccountSeed
+    {
+        public Dictionary<UUID, UUID> ById = new();
+        public Dictionary<(string, string), UUID> ByName = new();
+    }
+
+    /// <summary>One parcel seeded onto the scene <c>CreateRegion</c> builds.</summary>
+    public sealed class ParcelSeed
+    {
+        public string Owner = SeededOwner;
+        public string Name = "Parcel";
+        public uint Flags = 0x101;
+    }
+
+    /// <summary>One recorded case: the config, the world, the request.</summary>
+    public sealed class CreateSpec
+    {
+        public string Label = "";
+        public string Members = "";
+        public string[] RemoteAdmin = Array.Empty<string>();
+        public List<SceneSeed> Manager = new();
+        public EstateSeed Estates = new();
+        public AccountSeed Accounts = new();
+        public List<ParcelSeed> CreatedParcels = new();
+        /// <summary>Create the sibling directory the <c>{sibling_file}</c> token points into.</summary>
+        public bool Sibling = false;
+        /// <summary>A file the regions directory already holds when the call runs.</summary>
+        public (string Name, string Content)? ExistingFile = null;
+    }
+
+    /// <summary>The base estate seed: one named estate, linked to nothing.</summary>
+    static EstateSeed BaseEstates()
+    {
+        var seed = new EstateSeed();
+        seed.ByName["TestEstate"] = [777];
+        seed.ById.Add(new EstateRow { Id = 777, Name = "TestEstate", Owner = SeededOwner });
+        return seed;
+    }
+
+    /// <summary>The base account seed: the owner and one named resident.</summary>
+    static AccountSeed BaseAccounts()
+    {
+        var seed = new AccountSeed();
+        seed.ById[new UUID(SeededOwner)] = new UUID(SeededPrincipal);
+        seed.ByName[("Resident", "One")] = new UUID(NamedPrincipal);
+        return seed;
+    }
+
+    /// <summary>The request's base members, every check satisfied.</summary>
+    static string BaseMembers() =>
+        Str("region_name", "NewRegion")
+        + Str("listen_ip", "127.0.0.5")
+        + Str("external_address", "new.example.test")
+        + Str("estate_name", "TestEstate")
+        + I4("region_x", 1000)
+        + I4("region_y", 1000)
+        + I4("listen_port", 9002);
+
+    /// <summary>The shipped config's create keys: both flags false.</summary>
+    static readonly string[] ShippedCreateConfig =
+    [
+        "create_region_public=false",
+        "create_region_enable_voice=false",
+    ];
+
+    /// <summary>One spec per recorded case, in the order the file holds them.</summary>
+    static IEnumerable<CreateSpec> CreateCaseList()
+    {
+        CreateSpec Spec(string label, string members, string[] config = null,
+            Action<CreateSpec> world = null)
+        {
+            var spec = new CreateSpec
+            {
+                Label = label,
+                Members = members,
+                RemoteAdmin = config ?? ShippedCreateConfig,
+                Estates = BaseEstates(),
+                Accounts = BaseAccounts(),
+            };
+            world?.Invoke(spec);
+            return spec;
+        }
+
+        // The success path and its file.
+        yield return Spec("the minimal request creates the region and links the named estate",
+            BaseMembers());
+        yield return Spec("create_region_public absent reads the code default true",
+            BaseMembers(),
+            ["create_region_enable_voice=false"]);
+        yield return Spec("persist writes the region file under the default template",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true"),
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the template's five arguments format in order",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true"),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_file_template={4}-{3}-{2}-{1}-{0}.ini"],
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the name's spaces, colons and slashes map to underscores",
+            Str("region_name", "My Region:Test/Region")
+            + Str("listen_ip", "127.0.0.5")
+            + Str("external_address", "new.example.test")
+            + Str("estate_name", "TestEstate")
+            + I4("region_x", 1000) + I4("region_y", 1000) + I4("listen_port", 9002)
+            + Str("region_id", FixedRegionId) + Str("persist", "true"),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_file_template={4}.ini"],
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the random id lands in the template",
+            BaseMembers() + Str("persist", "true"));
+        yield return Spec("the region file parameter names a file in the directory",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "extra.ini"),
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the region file parameter may be absolute inside the directory",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "{regions_dir}/absolute.ini"),
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the region file parameter escaping the directory is refused",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "../evil.ini"));
+        yield return Spec("a template that does not end in .ini is refused",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true"),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_file_template={0}.txt"],
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("the region file parameter that does not end in .ini is refused",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "extra.txt"));
+        yield return Spec("persist true as a boolean member persists",
+            BaseMembers() + Str("region_id", FixedRegionId)
+            + Raw("persist", "<boolean>1</boolean>"),
+            world: spec => spec.Manager.Add(new SceneSeed { Endpoint = "127.0.0.9:9001" }));
+        yield return Spec("persist nil is volatile",
+            BaseMembers() + Str("region_id", FixedRegionId) + Raw("persist", "<nil/>"));
+        yield return Spec("persist yes throws the converter's format error",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "yes"));
+
+        // The limit.
+        yield return Spec("the limit refuses when the scene count reaches it",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=1"],
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the limit of two passes with one scene",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=2"],
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the limit of zero disables the check",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=0"],
+            world: spec =>
+            {
+                spec.Manager.Add(new SceneSeed
+                {
+                    Name = "FirstRegion",
+                    Id = "aaaaaaaa-bbb1-4ccc-8ddd-eeeeeeeeeeee",
+                    Endpoint = "127.0.0.7:9001",
+                });
+                spec.Manager.Add(new SceneSeed
+                {
+                    Name = "SecondRegion",
+                    Id = "aaaaaaaa-bbb2-4ccc-8ddd-eeeeeeeeeeee",
+                    Endpoint = "127.0.0.8:9001",
+                });
+            });
+        // The pin's predicate is `!= 0`, not "above 0": a negative limit
+        // refuses every create, the zero scene count included.
+        yield return Spec("a negative limit refuses every create",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=-1"]);
+        yield return Spec("the limit is read before the name collision",
+            BaseMembers().Replace(Str("region_name", "NewRegion"), "")
+            + Str("region_name", SeededName),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=1"],
+            world: spec => spec.Manager.Add(new SceneSeed()));
+
+        // The collisions.
+        yield return Spec("the name collision names the region in use",
+            BaseMembers().Replace(Str("region_name", "NewRegion"), "")
+            + Str("region_name", SeededName),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the region id in use names the region",
+            BaseMembers() + Str("region_id", SeededId),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the empty region id takes the random branch",
+            BaseMembers() + Str("region_id", ""));
+        yield return Spec("the location collision names the region",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+                .Replace(I4("region_y", 1000), "")
+            + I4("region_x", (int)SeededLocX) + I4("region_y", (int)SeededLocY),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the duplicate endpoint does not collide",
+            Str("region_name", "NewRegion")
+            + Str("listen_ip", "10.0.0.1")
+            + Str("external_address", "new.example.test")
+            + Str("estate_name", "TestEstate")
+            + I4("region_x", 1000) + I4("region_y", 1000) + I4("listen_port", 9000),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+
+        // The parameter checks and conversions.
+        yield return Spec("the zero listen port is refused",
+            BaseMembers().Replace(I4("listen_port", 9002), "") + I4("listen_port", 0));
+        yield return Spec("the bad listen ip throws the parser's format error",
+            BaseMembers().Replace("127.0.0.5", "not-an-ip"));
+        yield return Spec("the bad region id throws the uuid constructor error",
+            BaseMembers() + Str("region_id", "not-a-uuid"));
+        // The two hex alphabets of the constructor, which the probe rounds
+        // measured: the hyphenated form reads each character's low byte, so
+        // Arabic-Indic three, four and five — low bytes 0x63, 0x64 and 0x65 —
+        // parse as c, d and e; the simple form is ASCII alone and refuses the
+        // same characters.
+        yield return Spec("the region id the constructor reads by its low byte",
+            BaseMembers() + Str("region_id",
+                "٣٣٣٣٣٣٣٣-٣٣٣٣-٣٣٣٣-٤٤٤٤-٥٥٥٥٥٥٥٥٥٥٥٥"));
+        yield return Spec("the simple region id the constructor reads as ascii alone",
+            BaseMembers() + Str("region_id", new string('٣', 32)));
+        // The integer parser's trim set, which the probe rounds measured: the
+        // six ASCII whitespaces trim and the Unicode ones refuse, with their
+        // own text inside the error — here as a listen_port string member and
+        // as the region_limit the config read goes through Nini's GetInt with.
+        yield return Spec("the listen port the parser will not trim",
+            BaseMembers().Replace(I4("listen_port", 9002), "")
+                + Str("listen_port", " 9000 "));
+        yield return Spec("the region limit the reader will not trim",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+                "region_limit= 1"]);
+        yield return Spec("the negative region x throws the conversion overflow",
+            BaseMembers().Replace(I4("region_x", 1000), "") + I4("region_x", -1));
+        yield return Spec("the missing region name is refused",
+            BaseMembers().Replace(Str("region_name", "NewRegion"), ""));
+        yield return Spec("the empty estate name is refused",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", ""));
+        yield return Spec("the missing listen ip is refused",
+            BaseMembers().Replace(Str("listen_ip", "127.0.0.5"), ""));
+        yield return Spec("the empty external address is refused",
+            BaseMembers().Replace(Str("external_address", "new.example.test"), "")
+            + Str("external_address", ""));
+        yield return Spec("the missing region x is refused",
+            BaseMembers().Replace(I4("region_x", 1000), ""));
+        yield return Spec("the missing region y is refused",
+            BaseMembers().Replace(I4("region_y", 1000), ""));
+        yield return Spec("the missing listen port is refused",
+            BaseMembers().Replace(I4("listen_port", 9002), ""));
+        yield return Spec("the string check runs before the integer check",
+            BaseMembers().Replace(Str("region_name", "NewRegion"), "")
+                .Replace(I4("region_x", 1000), ""));
+        yield return Spec("the string parameter as an integer member is a cast fault",
+            BaseMembers().Replace(Str("region_name", "NewRegion"), "")
+            + Raw("region_name", "<i4>5</i4>"));
+        yield return Spec("the integer parameter as a string is converted",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+            + Str("region_x", "1001"));
+        // The trailing-NUL half of the integer rule, which the first port
+        // dropped: the deserializer decodes `&#0;` into the member text and
+        // .NET's integer parsers take a trailing NUL after the leading
+        // whitespace — "21\0" is 21 and "5 \0" is 5, while "5\0 " and a
+        // leading NUL throw (Q33d round 8's probe, and this round's over
+        // Convert.ToUInt32 and Nini's GetInt, whose faces the int probes in
+        // `ini.json` carry beside this one).
+        yield return Spec("the region x string the parser takes with its trailing NUL",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+            + Raw("region_x", "<string>21&#0;</string>"));
+        yield return Spec("the nil region x converts to zero",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+            + Raw("region_x", "<nil/>"));
+        yield return Spec("the decimal region x rounds half to even",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+            + Raw("region_x", "<double>4.5</double>"));
+
+        // The estate flow. The cases that resolve an owner read the manager's
+        // current or first scene for the account service, so every one of
+        // them carries the seeded scene; the requests' name, location,
+        // endpoint and id all miss it, so it collides with nothing.
+        yield return Spec("the new estate takes the owner uuid as its id",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate") + Str("estate_owner_uuid", SeededOwner),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the new estate takes the named owner's principal",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate")
+            + Str("estate_owner_first", "Resident") + Str("estate_owner_last", "One"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the unknown owner uuid is refused",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate")
+            + Str("estate_owner_uuid", "00000000-0000-4000-8000-0000000000de"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the unknown named owner is refused",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate")
+            + Str("estate_owner_first", "Nobody") + Str("estate_owner_last", "Here"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("no owner details are refused",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("only the first name is not owner details",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate") + Str("estate_owner_first", "Resident"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the owner uuid wins over the names",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate")
+            + Str("estate_owner_uuid", SeededOwner)
+            + Str("estate_owner_first", "Resident") + Str("estate_owner_last", "One"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the bad owner uuid throws the constructor error",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate")
+            + Str("estate_owner_uuid", "not-a-uuid"),
+            world: spec => spec.Manager.Add(new SceneSeed()));
+        yield return Spec("the failed link is refused after the estate is stored",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate") + Str("estate_owner_uuid", SeededOwner),
+            world: spec =>
+            {
+                spec.Manager.Add(new SceneSeed());
+                spec.Estates.LinkResult = false;
+            });
+        yield return Spec("the first of several estate ids is used",
+            BaseMembers(),
+            world: spec => spec.Estates.ByName["TestEstate"] = [777, 888]);
+        yield return Spec("the linked estate is reloaded and relinked when it differs",
+            BaseMembers() + Str("region_id", FixedRegionId),
+            world: spec =>
+            {
+                spec.Estates.ByRegion.Add((new UUID(FixedRegionId),
+                    new EstateRow { Id = 555, Name = "OldEstate", Owner = SeededOwner }));
+            });
+        yield return Spec("the estate already linked is kept without a relink",
+            BaseMembers() + Str("region_id", FixedRegionId),
+            world: spec =>
+            {
+                spec.Estates.ByRegion.Add((new UUID(FixedRegionId),
+                    new EstateRow { Id = 777, Name = "TestEstate", Owner = SeededOwner }));
+            });
+
+        // The flags.
+        yield return Spec("public true overrides the shipped false",
+            BaseMembers() + Str("public", "true"));
+        yield return Spec("the public word t reads true",
+            BaseMembers() + Str("public", "t"));
+        yield return Spec("the unknown public word reads the code default",
+            BaseMembers() + Str("public", "MAYBE"),
+            ["create_region_enable_voice=false"]);
+        yield return Spec("the public zero reads false",
+            BaseMembers() + Str("public", "0"));
+        yield return Spec("the public integer member is a cast fault",
+            BaseMembers() + Raw("public", "<i4>1</i4>"));
+        yield return Spec("the voice flag sets the parcel bits",
+            BaseMembers() + Str("enable_voice", "true"),
+            world: spec =>
+            {
+                spec.CreatedParcels.Add(new ParcelSeed { Name = "West", Flags = 0x101 });
+                spec.CreatedParcels.Add(new ParcelSeed { Name = "East", Flags = 0x202 });
+            });
+        yield return Spec("the config voice flag runs the loop without the member",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=true"],
+            world: spec => spec.CreatedParcels.Add(new ParcelSeed { Flags = 0x101 }));
+        yield return Spec("the voice loop over no parcels is silent",
+            BaseMembers() + Str("enable_voice", "true"));
+
+        // The heightmap and the order it proves.
+        yield return Spec("the heightmap file meets the moduleless created scene",
+            BaseMembers() + Str("heightmap_file", "terrain.raw"));
+        yield return Spec("the voice runs before the heightmap",
+            BaseMembers() + Str("enable_voice", "true") + Str("heightmap_file", "terrain.raw"),
+            world: spec => spec.CreatedParcels.Add(new ParcelSeed { Flags = 0x101 }));
+        yield return Spec("persist runs before the estate",
+            BaseMembers().Replace(Str("estate_name", "TestEstate"), "")
+            + Str("estate_name", "BrandNewEstate") + Str("persist", "yes"));
+
+        // The conversion and the two path cases the earlier cases do not
+        // reach. The endpoint case above is a collision that does not happen:
+        // the pin's endpoint check compares an IPEndPoint with an IPAddress
+        // and never matches, so a duplicate endpoint creates (see
+        // docs/tranquillity-bugs).
+        yield return Spec("the integer parameter as an unreadable string throws the converter's format error",
+            BaseMembers().Replace(I4("region_x", 1000), "") + Str("region_x", "abc"));
+        yield return Spec("the region file in a sibling directory passes the prefix check",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "{sibling_file}"),
+            world: spec => spec.Sibling = true);
+        yield return Spec("the region file over an existing file keeps the other sections",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "other.ini"),
+            world: spec => spec.ExistingFile = ("other.ini",
+                "[OldRegion]\r\nRegionUUID = 99999999-8888-4777-a666-555555555555\r\nLocation = 7,7\r\n; a comment\r\n"));
+        yield return Spec("the region section the file already holds is replaced in place",
+            BaseMembers() + Str("region_id", FixedRegionId) + Str("persist", "true")
+            + Str("region_file", "other.ini"),
+            world: spec => spec.ExistingFile = ("other.ini",
+                "[NewRegion]\r\nOldKey = 1\r\n[OldRegion]\r\nX = 2\r\n"));
+    }
+
+    /// <summary>
+    /// One case: build the world, run the pin's method through
+    /// <c>InvokeXmlRpcMethod</c>, and record the reply, the log, the stub's
+    /// call log, the created <c>RegionInfo</c>, the file and the parcels.
+    /// </summary>
+    static JsonObject RunCreateCase(CreateSpec spec)
+    {
+        var regionsDir = Path.Combine(Path.GetTempPath(), "q689-create-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(regionsDir);
+        // The sibling directory the `{sibling_file}` token names: its name is
+        // the regions directory's name plus a suffix, which is what the
+        // prefix check below is about.
+        var siblingDir = regionsDir + "-evil";
+        if (spec.Sibling)
+            Directory.CreateDirectory(siblingDir);
+        if (spec.ExistingFile is { } existing)
+            File.WriteAllText(Path.Combine(regionsDir, existing.Name), existing.Content);
+        try
+        {
+            var configSource = new IniConfigSource();
+            var remote = configSource.AddConfig("RemoteAdmin");
+            foreach (var key in spec.RemoteAdmin)
+            {
+                var split = key.Split('=', 2);
+                remote.Set(split[0], split[1]);
+            }
+            var startup = configSource.AddConfig("Startup");
+            startup.Set("regionload_regionsdir", regionsDir);
+
+            var manager = new SceneManager();
+            foreach (var seed in spec.Manager)
+                manager.Add(BuildSeededScene(seed));
+
+            var estates = new StubEstateService();
+            foreach (var (name, ids) in spec.Estates.ByName)
+                estates.ByName[name] = ids;
+            foreach (var row in spec.Estates.ById)
+                estates.ById[row.Id] = Materialize(row);
+            foreach (var (region, row) in spec.Estates.ByRegion)
+                estates.ByRegion[region] = Materialize(row);
+            // The name index and the region map must agree with the settings
+            // rows a real store would hold: every id they name has a row, or
+            // the fixture's seed and a database would answer GetEstates and
+            // the loads differently. No recorded case loads one of the added
+            // rows — the flow loads ids[0], the region map's row and the
+            // estate it creates — so the addition changes no answer; it makes
+            // the recorded seed buildable as a database.
+            foreach (var (name, ids) in estates.ByName)
+                foreach (var id in ids)
+                    if (!estates.ById.ContainsKey((uint)id))
+                        estates.ById[(uint)id] = Materialize(new EstateRow { Id = (uint)id, Name = name });
+            foreach (var (_, row) in spec.Estates.ByRegion)
+                if (!estates.ById.ContainsKey(row.Id))
+                    estates.ById[row.Id] = Materialize(row);
+            estates.LinkResult = spec.Estates.LinkResult;
+
+            var accounts = new StubAccountService();
+            foreach (var (id, principal) in spec.Accounts.ById)
+                accounts.ById[id] = principal;
+            foreach (var (name, principal) in spec.Accounts.ByName)
+                accounts.ByName[name] = principal;
+
+            // The estate-owner branch reads the current or first scene's
+            // account service, and the fixture scene carries none of its own,
+            // so every seeded scene gets the case's stub.
+            foreach (var scene in manager.GetScenes())
+                SetField(scene, "m_UserAccountService", accounts);
+
+            var application = new StubApplication(
+                configSource, manager, estates, spec, regionsDir, accounts);
+            var plugin = Plugin(CreatePassword, []);
+            SetField(plugin, "m_config", configSource.Configs["RemoteAdmin"]);
+            SetField(plugin, "m_configSource", configSource);
+            SetField(plugin, "m_application", application);
+
+            var body = CreateCall(spec.Members
+                .Replace("{regions_dir}", regionsDir)
+                .Replace("{sibling_file}", "../" + Path.GetFileName(regionsDir) + "-evil/inside.ini"));
+            var request = Parse(body);
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+
+            s_createLogs.Lines.Clear();
+            var ran = new[] { false };
+            var reply = InvokeCreate(plugin, request, caller, ran);
+            // Only the random branch's id is normalized: a fixed id the
+            // request named is deterministic and stays as written, so the
+            // recording compares byte for byte against a port that echoes
+            // it. The random branch logs its id before anything a case can
+            // fail on, so a case that throws before CreateRegion still leaves
+            // the id in that one line, and the log is the capture that covers
+            // every random-branch case.
+            var generatedText = (string?)null;
+            UUID? randomId = null;
+            foreach (var (_, text) in s_createLogs.Lines)
+            {
+                const string marker = "new region UUID ";
+                var at = text.IndexOf(marker, StringComparison.Ordinal);
+                if (at < 0)
+                    continue;
+                var tail = text[(at + marker.Length)..].Trim();
+                if (UUID.TryParse(tail, out var parsed) && parsed != UUID.Zero)
+                {
+                    randomId = parsed;
+                    generatedText = parsed.ToString();
+                    break;
+                }
+            }
+
+            var recorded = new JsonObject
+            {
+                ["label"] = spec.Label,
+                ["config"] = ConfigNode(spec.RemoteAdmin),
+                ["request"] = Normalize(Encoding.UTF8.GetString(body), generatedText, regionsDir),
+                ["manager_scenes"] = SceneNodes(spec.Manager),
+                ["body_ran"] = ran[0],
+            };
+            var replyText = Normalize(Encoding.UTF8.GetString(Serialize(reply)), generatedText, regionsDir);
+            recorded["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(replyText));
+            recorded["reply"] = replyText;
+            recorded["reply_members"] = NormalizeMembers(Members(reply), generatedText, regionsDir);
+            recorded["logs"] = LogNodes(generatedText, regionsDir);
+            recorded["estate_calls"] = CallNodes(estates.Calls, generatedText, regionsDir);
+            recorded["account_calls"] = CallNodes(accounts.Calls, generatedText, regionsDir);
+            recorded["created"] = CreatedNode(application, generatedText, regionsDir);
+            recorded["parcels"] = ParcelNodes(application);
+            recorded["estate_seed"] = EstateSeedNode(estates);
+            recorded["account_seed"] = AccountSeedNode(spec.Accounts);
+            // The file a merge case wrote over, as it stood before the call:
+            // the recording's final bytes do not settle the pre-state, because
+            // a replaced section leaves no trace of what it held.
+            if (spec.ExistingFile is { } existingFile)
+            {
+                recorded["existing_file"] = new JsonObject
+                {
+                    ["name"] = existingFile.Name,
+                    ["bytes_hex"] = Convert.ToHexStringLower(
+                        Encoding.UTF8.GetBytes(existingFile.Content)),
+                };
+            }
+            if (randomId is { } rid)
+                recorded["random_uuid"] = UuidShape(rid);
+            return recorded;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(regionsDir, true);
+            }
+            catch (IOException)
+            {
+                // A file a case left open would land here; the recording is
+                // already taken and the next case builds its own directory.
+            }
+            if (spec.Sibling)
+            {
+                try
+                {
+                    Directory.Delete(siblingDir, true);
+                }
+                catch (IOException)
+                {
+                    // The same reasoning as the regions directory above.
+                }
+            }
+        }
+    }
+
+    /// <summary>The [RemoteAdmin] keys the case set, as an object.</summary>
+    static JsonNode ConfigNode(string[] keys)
+    {
+        var node = new JsonObject();
+        foreach (var key in keys)
+        {
+            var split = key.Split('=', 2);
+            node[split[0]] = split[1];
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// The estate store's seeded state, in the shape a database holds it: the
+    /// settings rows by id, the name index and the region map the store answers
+    /// from. The runner keeps the three consistent (every id the name index or
+    /// the map names has a settings row), so a test that seeds a real store
+    /// from this node sees what the stub answered.
+    /// </summary>
+    static JsonNode EstateSeedNode(StubEstateService estates)
+    {
+        var byId = new JsonArray();
+        foreach (var (id, estate) in estates.ById)
+        {
+            byId.Add(new JsonObject
+            {
+                ["id"] = (long)id,
+                ["name"] = estate.EstateName ?? "",
+                ["owner"] = estate.EstateOwner.ToString(),
+            });
+        }
+        var byName = new JsonObject();
+        foreach (var (name, ids) in estates.ByName)
+            byName[name] = new JsonArray(ids.Select(id => (JsonNode)(long)id).ToArray());
+        var byRegion = new JsonArray();
+        foreach (var (region, estate) in estates.ByRegion)
+        {
+            byRegion.Add(new JsonObject
+            {
+                ["region"] = region.ToString(),
+                ["id"] = (long)estate.EstateID,
+                ["name"] = estate.EstateName ?? "",
+                ["owner"] = estate.EstateOwner.ToString(),
+            });
+        }
+        return new JsonObject
+        {
+            ["by_id"] = byId,
+            ["by_name"] = byName,
+            ["by_region"] = byRegion,
+            ["link_result"] = estates.LinkResult,
+        };
+    }
+
+    /// <summary>The account service's seeded state: principals by id and by name.</summary>
+    static JsonNode AccountSeedNode(AccountSeed seed)
+    {
+        var byId = new JsonArray();
+        foreach (var (id, principal) in seed.ById)
+        {
+            byId.Add(new JsonObject
+            {
+                ["id"] = id.ToString(),
+                ["principal"] = principal.ToString(),
+            });
+        }
+        var byName = new JsonArray();
+        foreach (var ((first, last), principal) in seed.ByName)
+        {
+            byName.Add(new JsonObject
+            {
+                ["first"] = first,
+                ["last"] = last,
+                ["principal"] = principal.ToString(),
+            });
+        }
+        return new JsonObject { ["by_id"] = byId, ["by_name"] = byName };
+    }
+
+    /// <summary>The seeded scenes, as the recording holds them.</summary>
+    static JsonArray SceneNodes(List<SceneSeed> seeds)
+    {
+        var array = new JsonArray();
+        foreach (var seed in seeds)
+        {
+            array.Add(new JsonObject
+            {
+                ["name"] = seed.Name,
+                ["id"] = seed.Id,
+                ["loc_x"] = (int)seed.LocX,
+                ["loc_y"] = (int)seed.LocY,
+                ["endpoint"] = seed.Endpoint,
+                ["scope_id"] = new UUID(SeededScope).ToString(),
+            });
+        }
+        return array;
+    }
+
+    /// <summary>The captured log lines, normalized, with their levels.</summary>
+    static JsonArray LogNodes(string? generated, string regionsDir)
+    {
+        var array = new JsonArray();
+        foreach (var (level, text) in s_createLogs.Lines)
+        {
+            array.Add(new JsonObject
+            {
+                ["level"] = level,
+                ["text"] = Normalize(text, generated, regionsDir),
+            });
+        }
+        return array;
+    }
+
+    /// <summary>The stub's recorded calls, normalized.</summary>
+    static JsonArray CallNodes(List<string> calls, string? generated, string regionsDir)
+    {
+        var array = new JsonArray();
+        foreach (var call in calls)
+            array.Add(Normalize(call, generated, regionsDir));
+        return array;
+    }
+
+    /// <summary>
+    /// What <c>CreateRegion</c> received and what it built: the call's
+    /// presence, the <c>Start</c> call, the <c>RegionInfo</c>'s fields, the
+    /// estate it carried, and the file the persist branch wrote, if any.
+    /// </summary>
+    static JsonNode CreatedNode(StubApplication application, string? generated, string regionsDir)
+    {
+        var node = new JsonObject
+        {
+            ["called"] = application.Created is not null,
+            ["start_called"] = application.CreatedScene?.Started ?? false,
+        };
+        if (application.Created is RegionInfo info)
+        {
+            var estate = info.EstateSettings;
+            node["region_info"] = new JsonObject
+            {
+                ["name"] = Normalize(info.RegionName ?? "", generated, regionsDir),
+                ["id"] = Normalize(info.RegionID.ToString(), generated, regionsDir),
+                ["origin_region_id"] = Normalize(info.originRegionID.ToString(), generated, regionsDir),
+                ["loc_x"] = (int)info.RegionLocX,
+                ["loc_y"] = (int)info.RegionLocY,
+                ["internal_address"] = info.InternalEndPoint.Address.ToString(),
+                ["internal_port"] = info.InternalEndPoint.Port,
+                ["external_host_name"] = Normalize(info.ExternalHostName ?? "", generated, regionsDir),
+                ["persistent"] = info.Persistent,
+                ["estate"] = new JsonObject
+                {
+                    ["id"] = (int)estate.EstateID,
+                    ["name"] = Normalize(estate.EstateName ?? "", generated, regionsDir),
+                    ["owner"] = Normalize(estate.EstateOwner.ToString(), generated, regionsDir),
+                    ["public_access"] = estate.PublicAccess,
+                },
+            };
+        }
+        List<string> files = Directory.Exists(application.RegionsDir)
+            ? Directory.GetFiles(application.RegionsDir, "*", SearchOption.AllDirectories)
+                  .Select(file => Path.GetRelativePath(application.RegionsDir, file).Replace('\\', '/'))
+                  .OrderBy(name => name, StringComparer.Ordinal)
+                  .ToList()
+            : [];
+        node["files_in_dir"] = new JsonArray(
+            files.Select(name => (JsonNode)Normalize(name, generated, regionsDir)).ToArray());
+        // The persist branch writes through the pin's own
+        // `RegionInfo.SaveRegionToFile`, which the stub never sees, so the
+        // file is read back from the directory the case pointed at. A case
+        // that wrote nothing has no file; a case that wrote more than one is
+        // a recording defect and throws here rather than picking one.
+        if (files.Count == 1)
+        {
+            var path = Directory.GetFiles(application.RegionsDir, "*", SearchOption.AllDirectories).Single();
+            var text = File.ReadAllText(path);
+            node["file"] = new JsonObject
+            {
+                ["name"] = Normalize(files[0], generated, regionsDir),
+                ["bytes_hex"] = Convert.ToHexStringLower(
+                    Encoding.UTF8.GetBytes(Normalize(text, generated, regionsDir))),
+            };
+        }
+        else if (files.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"the case {application.RegionsDir} wrote {files.Count} files");
+        }
+        else
+        {
+            node["file"] = null;
+        }
+        // The sibling directory only exists for the case that targets it. The
+        // prefix check the pin runs is a string comparison, so a directory
+        // whose name is the regions directory's name plus a suffix passes it
+        // and the file lands there instead; this records what landed.
+        var siblingDir = application.RegionsDir + "-evil";
+        if (Directory.Exists(siblingDir))
+        {
+            List<string> siblingFiles = Directory.GetFiles(siblingDir, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(siblingDir, file).Replace('\\', '/'))
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToList();
+            node["sibling_files"] = new JsonArray(
+                siblingFiles.Select(name => (JsonNode)Normalize(name, generated, regionsDir)).ToArray());
+            if (siblingFiles.Count == 1)
+            {
+                var path = Directory.GetFiles(siblingDir, "*", SearchOption.AllDirectories).Single();
+                var text = File.ReadAllText(path);
+                node["sibling_file"] = new JsonObject
+                {
+                    ["name"] = Normalize(siblingFiles[0], generated, regionsDir),
+                    ["bytes_hex"] = Convert.ToHexStringLower(
+                        Encoding.UTF8.GetBytes(Normalize(text, generated, regionsDir))),
+                };
+            }
+            else
+            {
+                node["sibling_file"] = null;
+            }
+        }
+        return node;
+    }
+
+    /// <summary>The created scene's parcels after the call, in local-id order.</summary>
+    static JsonArray ParcelNodes(StubApplication application)
+    {
+        var array = new JsonArray();
+        var land = application.CreatedScene?.LandChannel;
+        if (land is null)
+            return array;
+        foreach (var parcel in land.AllParcels().OrderBy(p => p.LandData.LocalID))
+        {
+            array.Add(new JsonObject
+            {
+                ["local_id"] = parcel.LandData.LocalID,
+                ["name"] = parcel.LandData.Name,
+                ["owner"] = parcel.LandData.OwnerID.ToString(),
+                ["flags"] = (long)parcel.LandData.Flags,
+            });
+        }
+        return array;
+    }
+
+    /// <summary>
+    /// The generated id's shape: the version nibble, whether the variant
+    /// nibble is an RFC 4122 one, and the length. The variant nibble itself
+    /// is not stable between runs — <c>UUID.Random</c> picks among 8, 9, a
+    /// and b — so the recording holds the property the test can assert, not
+    /// the nibble, and a generated id stays told from a fixed one without
+    /// holding the id itself.
+    /// </summary>
+    static JsonNode UuidShape(UUID value)
+    {
+        var text = value.ToString();
+        var variant = text.Substring(19, 1);
+        return new JsonObject
+        {
+            ["version"] = int.Parse(text.Substring(14, 1), NumberStyles.HexNumber),
+            ["variant_rfc4122"] = variant is "8" or "9" or "a" or "b",
+            ["length"] = text.Length,
+        };
+    }
+
+    /// <summary>The reply's members with their string values normalized.</summary>
+    static JsonNode NormalizeMembers(JsonNode node, string? generated, string regionsDir)
+    {
+        switch (node)
+        {
+            case null:
+                return null;
+            case JsonArray array:
+                var list = new JsonArray();
+                foreach (var item in array)
+                    list.Add(NormalizeMembers(item, generated, regionsDir));
+                return list;
+            case JsonObject table:
+                var obj = new JsonObject();
+                foreach (var (key, value) in table)
+                    obj[key] = NormalizeMembers(value, generated, regionsDir);
+                return obj;
+            case JsonValue value when value.TryGetValue<string>(out string? text):
+                return Normalize(text, generated, regionsDir);
+            default:
+                // A detached copy: the original is still parented and the
+                // caller assigns the result into a fresh object. JsonNode has
+                // no Clone, so a non-string value round-trips through its text.
+                return JsonNode.Parse(node.ToJsonString());
+        }
+    }
+
+    /// <summary>
+    /// The recording's one normalization: the generated region id becomes
+    /// <c>&lt;uuid&gt;</c>, the per-case regions directory becomes
+    /// <c>&lt;regions&gt;</c>, and the build's own source paths become
+    /// <c>&lt;scratch&gt;</c> and <c>&lt;nuget&gt;</c>, so the bytes are the
+    /// same on every host and every run.
+    /// </summary>
+    static string Normalize(string text, string? generated, string regionsDir)
+    {
+        if (generated is not null)
+            text = text.Replace(generated, "<uuid>");
+        if (regionsDir.Length > 0)
+        {
+            // The sibling case's directory carries the same random base name
+            // as the regions directory, so its "-evil" spelling is replaced
+            // before the directory path itself; the log's combined
+            // `<regions>/../<sibling>/...` and the request's `../<sibling>/...`
+            // both come out stable.
+            var name = Path.GetFileName(regionsDir);
+            if (name.Length > 0)
+                text = text.Replace(name + "-evil", "<sibling>");
+            text = text.Replace(regionsDir, "<regions>");
+        }
+        text = Regex.Replace(text, @"[^\s()]*\.scratch/oracle-sources", "<scratch>");
+        text = Regex.Replace(text, @"[^\s()]*\.nuget/packages", "<nuget>");
+        return text;
+    }
+
+    /// <summary>A seeded scene: the pin's <c>Scene</c> over a <c>RegionInfo</c>.</summary>
+    static Scene BuildSeededScene(SceneSeed seed)
+    {
+        var info = new RegionInfo();
+        info.RegionName = seed.Name;
+        info.RegionID = new UUID(seed.Id);
+        info.RegionLocX = seed.LocX;
+        info.RegionLocY = seed.LocY;
+        var endpoint = seed.Endpoint.Split(':');
+        info.InternalEndPoint = new IPEndPoint(IPAddress.Parse(endpoint[0]), int.Parse(endpoint[1]));
+        info.ScopeID = new UUID(SeededScope);
+        return new Scene(info);
+    }
+
+    /// <summary>An estate row materialized as the pin's <c>EstateSettings</c>.</summary>
+    static EstateSettings Materialize(EstateRow row)
+    {
+        var settings = new EstateSettings();
+        settings.EstateID = row.Id;
+        settings.EstateName = row.Name;
+        settings.EstateOwner = new UUID(row.Owner);
+        return settings;
+    }
+
+    /// <summary>
+    /// One create request: the password first, then the case's members.
+    /// </summary>
+    static byte[] CreateCall(string members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>admin_create_region</methodName><params><param><value><struct>"
+        + Str("password", CreatePassword) + members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>An <c>&lt;i4&gt;</c> member.</summary>
+    static string I4(string name, int value) =>
+        "<member><name>" + name + "</name><value><i4>" + value + "</i4></value></member>";
+
+    /// <summary>Set one non-public instance field.</summary>
+    static void SetField(object target, string name, object value)
+    {
+        var field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{name} is not a non-public instance field of {target.GetType()}");
+        field.SetValue(target, value);
+    }
+
+    /// <summary>
+    /// <c>InvokeXmlRpcMethod</c> with the plugin's own
+    /// <c>XmlRpcCreateRegionMethod</c> as the body, so the reply is what the
+    /// server answers and a throw inside the method lands in the pin's catch
+    /// (232-239) rather than in the fixture.
+    /// </summary>
+    static XmlRpcResponse InvokeCreate(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran)
+    {
+        var invoke = typeof(RemoteAdminPlugin).GetMethod(
+            "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (invoke is null)
+            throw new InvalidOperationException("InvokeXmlRpcMethod is not on RemoteAdminPlugin");
+        var create = typeof(RemoteAdminPlugin).GetMethod(
+            "XmlRpcCreateRegionMethod", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (create is null)
+            throw new InvalidOperationException("XmlRpcCreateRegionMethod is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> body = (req, resp, ep) =>
+        {
+            ran[0] = true;
+            try
+            {
+                create.Invoke(plugin, [req, resp, ep]);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is not null)
+            {
+                throw error.InnerException;
+            }
+        };
+        try
+        {
+            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, body]);
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            throw error.InnerException;
+        }
+    }
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
@@ -2459,6 +3736,371 @@ static class SourceExtensions
                 count++;
         return count;
     }
+}
+
+// ------------------------------------------------------- create-region stubs
+
+/// <summary>
+/// The log factory the create cases install through
+/// <c>LoggerProvider.LoggerFactory</c>. The plugin's static <c>m_log</c> is a
+/// <c>DeferredLogger</c>, which rebinds whenever the factory is swapped, so
+/// installing this before the cases run captures the lines the method writes
+/// and nothing before. Each entry carries the level beside the text, because
+/// the port answers a level of its own and the recording says which line the
+/// pin wrote at which level.
+/// </summary>
+sealed class CapturingLoggerFactory : ILoggerFactory
+{
+    public List<(string Level, string Text)> Lines { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
+
+    public void AddProvider(ILoggerProvider provider) { }
+
+    public void Dispose() { }
+}
+
+/// <summary>One capturing logger: every rendered line lands in the factory's list.</summary>
+sealed class CapturingLogger : ILogger
+{
+    private readonly CapturingLoggerFactory m_factory;
+
+    public CapturingLogger(CapturingLoggerFactory factory)
+    {
+        m_factory = factory;
+    }
+
+    public IDisposable BeginScope<TState>(TState state) where TState : notnull => new NoScope();
+
+    // `LogLevel` is qualified: the referenced xmlrpc.dll carries a
+    // `Nwc.XmlRpc.LogLevel` of its own, and the bare name is ambiguous between
+    // the two.
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        Microsoft.Extensions.Logging.LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception exception,
+        Func<TState, Exception, string> formatter)
+    {
+        m_factory.Lines.Add((logLevel.ToString(), formatter(state, exception)));
+    }
+
+    private sealed class NoScope : IDisposable
+    {
+        public void Dispose() { }
+    }
+}
+
+/// <summary>
+/// The <c>IOpenSimBase</c> the create cases stand on: the four members
+/// <c>XmlRpcCreateRegionMethod</c> reads answer, and every other member throws
+/// <c>NotSupportedException</c>, so an unnoticed dependency cannot pass
+/// silently. <c>CreateRegion</c> is the host half the method delegates: it
+/// records the <c>RegionInfo</c>, builds the fixture scene the case seeds,
+/// adds it to the manager as <c>OpenSimBase.CreateRegion</c> does at 540, and
+/// hands it back.
+/// </summary>
+sealed class StubApplication : IOpenSimBase
+{
+    private readonly SceneManager m_manager;
+    private readonly StubEstateService m_estates;
+    private readonly CreateSpec m_spec;
+
+    public StubApplication(
+        IConfigSource configSource,
+        SceneManager manager,
+        StubEstateService estates,
+        CreateSpec spec,
+        string regionsDir,
+        IUserAccountService accounts)
+    {
+        ConfigSource = configSource;
+        m_manager = manager;
+        m_estates = estates;
+        m_spec = spec;
+        RegionsDir = regionsDir;
+        Accounts = accounts;
+    }
+
+    public IConfigSource ConfigSource { get; }
+
+    public string RegionsDir { get; }
+
+    public IUserAccountService Accounts { get; }
+
+    public IRegistryCore ApplicationRegistry =>
+        throw new NotSupportedException("IOpenSimBase.ApplicationRegistry is not part of the create fixture");
+
+    public IEstateDataService EstateDataService => m_estates;
+
+    public SceneManager SceneManager => m_manager;
+
+    /// <summary>The <c>RegionInfo</c> the last <c>CreateRegion</c> received.</summary>
+    public RegionInfo? Created { get; private set; }
+
+    /// <summary>The scene the last <c>CreateRegion</c> built, or null.</summary>
+    public FixtureScene? CreatedScene { get; private set; }
+
+    public string GetVersionText() =>
+        throw new NotSupportedException("IOpenSimBase.GetVersionText is not part of the create fixture");
+
+    public void Shutdown() =>
+        throw new NotSupportedException("IOpenSimBase.Shutdown is not part of the create fixture");
+
+    public void CreateRegion(RegionInfo regionInfo, bool portadd_flag, out IScene scene)
+    {
+        scene = null;
+        throw new NotSupportedException(
+            "the three-argument CreateRegion is not the one XmlRpcCreateRegionMethod calls");
+    }
+
+    public void CreateRegion(RegionInfo regionInfo, out IScene scene)
+    {
+        Created = regionInfo;
+        var created = new FixtureScene(regionInfo);
+        // The land module the voice loop walks, as the stock config loads it.
+        // AddRegion sets LandChannel and needs the console stub for its two
+        // commands; nothing the method reads comes back from it.
+        MainConsole.Instance ??= new StubConsole();
+        var land = new LandManagementModule();
+        land.AddRegion(created);
+        foreach (var seed in m_spec.CreatedParcels)
+        {
+            var parcel = new LandObject(new UUID(seed.Owner), false, created);
+            parcel.LandData.Name = seed.Name;
+            parcel.LandData.Flags = seed.Flags;
+            // The created region is the default 256 m, so the land map is
+            // 64 x 64 at the four-metre unit; the bitmap must be that size or
+            // AddLandObject logs the mismatch.
+            var bitmap = new bool[created.RegionInfo.RegionSizeX / 4, created.RegionInfo.RegionSizeY / 4];
+            bitmap[0, 0] = true;
+            parcel.SetLandBitmap(bitmap);
+            land.AddLandObject(parcel);
+        }
+        CreatedScene = created;
+        m_manager.Add(created);
+        scene = created;
+    }
+
+    public void RemoveRegion(Scene scene, bool cleanup) =>
+        throw new NotSupportedException("IOpenSimBase.RemoveRegion is not part of the create fixture");
+
+    public void CloseRegion(Scene scene) =>
+        throw new NotSupportedException("IOpenSimBase.CloseRegion is not part of the create fixture");
+
+    public bool PopulateRegionEstateInfo(RegionInfo regInfo) =>
+        throw new NotSupportedException("IOpenSimBase.PopulateRegionEstateInfo is not part of the create fixture");
+}
+
+/// <summary>
+/// The fixture scene: the pin's <c>Scene</c> with <c>Start</c> overridden to
+/// record the call. The method's contract ends at the call, and the real
+/// <c>Start</c> would start the heartbeat thread and the script pass, which
+/// would outlive the case; the recording says the call happened.
+/// </summary>
+sealed class FixtureScene : Scene
+{
+    public FixtureScene(RegionInfo regionInfo)
+        : base(regionInfo)
+    {
+    }
+
+    public bool Started { get; private set; }
+
+    public override void Start()
+    {
+        Started = true;
+    }
+}
+
+/// <summary>
+/// The recording <c>IEstateDataService</c>. Every call lands in the log with
+/// its arguments and the answer it gave, and the answers come from the case's
+/// seeded state: the name index for <c>GetEstates</c>, the id rows for
+/// <c>LoadEstateSettings</c>, the region links for the same, and the
+/// <c>CreateNewEstate</c> id follows <c>SQLiteEstateData.DoCreate</c>'s rule —
+/// the table's maximum plus one, the floor at 100 making an empty table
+/// answer 101.
+/// </summary>
+sealed class StubEstateService : IEstateDataService
+{
+    public List<string> Calls { get; } = new();
+
+    public Dictionary<string, int[]> ByName { get; } = new(StringComparer.Ordinal);
+
+    public Dictionary<uint, EstateSettings> ById { get; } = new();
+
+    public Dictionary<UUID, EstateSettings> ByRegion { get; } = new();
+
+    public bool LinkResult { get; set; } = true;
+
+    public List<int> GetEstates(string search)
+    {
+        ByName.TryGetValue(search, out var ids);
+        Calls.Add($"GetEstates {search} -> [{(ids is null ? "" : string.Join(", ", ids))}]");
+        return ids is null ? new List<int>() : new List<int>(ids);
+    }
+
+    public EstateSettings CreateNewEstate(int estateID)
+    {
+        uint assigned;
+        if (estateID != 0)
+        {
+            assigned = (uint)estateID;
+        }
+        else
+        {
+            uint max = 0;
+            foreach (var id in ById.Keys)
+                max = Math.Max(max, id);
+            if (max < 100)
+                max = 100;
+            assigned = max + 1;
+        }
+        var settings = new EstateSettings();
+        settings.EstateID = assigned;
+        Calls.Add($"CreateNewEstate {estateID} -> {assigned}");
+        return settings;
+    }
+
+    public List<EstateSettings> LoadEstateSettingsAll() =>
+        throw new NotSupportedException("LoadEstateSettingsAll is not part of the create fixture");
+
+    public void StoreEstateSettings(EstateSettings es)
+    {
+        ById[es.EstateID] = es;
+        Calls.Add(
+            $"StoreEstateSettings id={es.EstateID} name={es.EstateName} owner={es.EstateOwner} public={es.PublicAccess}");
+    }
+
+    public List<int> GetEstatesByOwner(UUID ownerID) =>
+        throw new NotSupportedException("GetEstatesByOwner is not part of the create fixture");
+
+    public List<int> GetEstatesAll() =>
+        throw new NotSupportedException("GetEstatesAll is not part of the create fixture");
+
+    public bool LinkRegion(UUID regionID, int estateID)
+    {
+        Calls.Add($"LinkRegion {regionID} {estateID} -> {LinkResult}");
+        return LinkResult;
+    }
+
+    public List<UUID> GetRegions(int estateID) =>
+        throw new NotSupportedException("GetRegions is not part of the create fixture");
+
+    public bool DeleteEstate(int estateID) =>
+        throw new NotSupportedException("DeleteEstate is not part of the create fixture");
+
+    public EstateSettings LoadEstateSettings(UUID regionID, bool create)
+    {
+        ByRegion.TryGetValue(regionID, out var settings);
+        settings ??= new EstateSettings();
+        Calls.Add(
+            $"LoadEstateSettings region={regionID} create={create} -> id={settings.EstateID} name={settings.EstateName}");
+        return settings;
+    }
+
+    public EstateSettings LoadEstateSettings(int estateID)
+    {
+        ById.TryGetValue((uint)estateID, out var settings);
+        settings ??= new EstateSettings();
+        Calls.Add(
+            $"LoadEstateSettings id={estateID} -> id={settings.EstateID} name={settings.EstateName} owner={settings.EstateOwner}");
+        return settings;
+    }
+}
+
+/// <summary>
+/// The recording <c>IUserAccountService</c>: the two lookups the estate-owner
+/// branch makes answer from the case's seeded state, and everything else
+/// throws, so an unnoticed dependency cannot pass silently.
+/// </summary>
+sealed class StubAccountService : IUserAccountService
+{
+    public List<string> Calls { get; } = new();
+
+    public Dictionary<UUID, UUID> ById { get; } = new();
+
+    public Dictionary<(string, string), UUID> ByName { get; } = new();
+
+    public UserAccount GetUserAccount(UUID scopeID, UUID userID)
+    {
+        var found = ById.TryGetValue(userID, out var principal);
+        Calls.Add($"GetUserAccount id={userID} scope={scopeID} -> {(found ? "found" : "missing")}");
+        return found ? new UserAccount(principal) : null;
+    }
+
+    public UserAccount GetUserAccount(UUID scopeID, string FirstName, string LastName)
+    {
+        var found = ByName.TryGetValue((FirstName, LastName), out var principal);
+        Calls.Add(
+            $"GetUserAccount name={FirstName} {LastName} scope={scopeID} -> {(found ? "found principal " + principal : "missing")}");
+        return found ? new UserAccount(principal) : null;
+    }
+
+    public UserAccount GetUserAccount(UUID scopeID, string Email) =>
+        throw new NotSupportedException("the email lookup is not part of the create fixture");
+
+    public bool SetDisplayName(UUID agentID, string displayName) =>
+        throw new NotSupportedException("SetDisplayName is not part of the create fixture");
+
+    public List<UserAccount> GetUserAccounts(UUID scopeID, string query) =>
+        throw new NotSupportedException("GetUserAccounts is not part of the create fixture");
+
+    public List<UserAccount> GetUserAccountsWhere(UUID scopeID, string where) =>
+        throw new NotSupportedException("GetUserAccountsWhere is not part of the create fixture");
+
+    public List<UserAccount> GetUserAccounts(UUID scopeID, List<string> IDs) =>
+        throw new NotSupportedException("GetUserAccounts is not part of the create fixture");
+
+    public bool StoreUserAccount(UserAccount data) =>
+        throw new NotSupportedException("StoreUserAccount is not part of the create fixture");
+
+    public void InvalidateCache(UUID userID) =>
+        throw new NotSupportedException("InvalidateCache is not part of the create fixture");
+}
+
+/// <summary>
+/// The minimal <c>ICommands</c> the console stub carries: the land module's
+/// <c>AddRegion</c> registers its two commands through the console and nothing
+/// the fixture reads reads them back, so every member is a no-op or a default.
+/// </summary>
+sealed class StubCommands : ICommands
+{
+    public void FromXml(XmlElement root, CommandDelegate fn) => throw new NotSupportedException("the fixture never reads command XML");
+    public List<string> GetHelp(string[] cmd) => new();
+    public void AddCommand(string module, bool shared, string command, string help, string longhelp, CommandDelegate fn) { }
+    public void AddCommand(string module, bool shared, string command, string help, string longhelp, string descriptivehelp, CommandDelegate fn) { }
+    public bool HasCommand(string command) => false;
+    public string[] FindNextOption(string[] command, bool term) => new string[0];
+    public string[] Resolve(string[] command) => command;
+    public XmlElement GetXml(XmlDocument doc) => throw new NotSupportedException("the fixture never writes command XML");
+}
+
+/// <summary>The <c>ICommandConsole</c> half of the console stub.</summary>
+sealed class StubConsole : ICommandConsole
+{
+    private readonly StubCommands m_commands = new();
+
+    public event OnOutputDelegate OnOutput;
+    public ICommands Commands => m_commands;
+    public string DefaultPrompt { get; set; } = "> ";
+    public IScene ConsoleScene { get; set; }
+    public void Output(string format) { }
+    public void Output(string format, params object[] components) { }
+    public string Prompt(string p) => "";
+    public string Prompt(string p, string def) => def;
+    public string Prompt(string p, List<char> excludedCharacters) => "";
+    public string Prompt(string p, string def, List<char> excludedCharacters, bool echo = true) => def;
+    public string Prompt(string prompt, string defaultresponse, List<string> options) => defaultresponse;
+    public void Prompt() { }
+    public void RunCommand(string cmd) { }
+    public string ReadLine(string p, bool isCommand, bool e) => "";
+    public void WriteLine(string s) { }
+    public void ReadConfig(IConfigSource configSource) { }
+    public void SetCntrCHandler(OnCntrCCelegate handler) { }
 }
 /// <summary>
 /// The <c>IOpenSimBase</c> the P5.75b bodies read (Q691). Only
