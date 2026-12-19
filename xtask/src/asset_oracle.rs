@@ -830,7 +830,7 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
     // the test itself fails when `FERROAN_GROUPS_CROSS` is set and a
     // precondition is missing.
     match command.output() {
-        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, &output),
+        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, 1, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
             ExitCode::FAILURE
@@ -1312,9 +1312,9 @@ pub fn inventory_cross_mysql() -> ExitCode {
 /// database cross-reads use, through `MySqlConnector`, with the run's rows
 /// scoped to the ids it owns; its filter also runs the list bounds' refusal
 /// test, so the row and running-total refusals have an automated leg on that
-/// backend,
-/// and the profiles module's mutex serialises the pair inside the one cargo
-/// test process. No HTTP and no live harness.
+/// backend, and the verdict holds the harness to the two passed tests; the
+/// profiles module's mutex serialises the pair inside the one cargo test
+/// process. No HTTP and no live harness.
 ///
 /// The PostgreSQL leg runs the same pair in both directions over the local
 /// schema-server container's `ferroan` database, through Npgsql — the driver the
@@ -1331,11 +1331,12 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_CROSS",
             false,
         ),
-        "mysql" => run_plugin_cross(
+        "mysql" => run_plugin_cross_counted(
             &PROFILES_CROSS,
             "profiles_mysql",
             "FERROAN_PROFILES_MYSQL_CROSS",
             true,
+            2,
         ),
         "postgres" => run_plugin_cross(
             &PROFILES_CROSS,
@@ -1962,7 +1963,7 @@ pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, Stri
 }
 
 /// Why a cross-read child's output is not a verdict, or `None` when the harness
-/// reported exactly the one test as passed.
+/// reported exactly the `expected` tests as passed.
 ///
 /// `cargo test <filter>` exits 0 when the filter matches nothing, and a
 /// cross-read test skips when its environment variable is missing, so the exit
@@ -1974,14 +1975,22 @@ pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, Stri
 /// ([`reported_counts`]) rather than matched as a substring of the whole output.
 /// A substring cannot tell the harness's line from one the test echoed under
 /// `--nocapture`, and cannot see a second binary's line, so either shape left
-/// this answering SUCCESS with more than the one test run or with the one test
+/// this answering SUCCESS with more than the expected tests ran or with them
 /// not run at all.
-fn cross_read_verdict_reason(succeeded: bool, text: &str) -> Option<&'static str> {
+///
+/// `expected` is the number of passed tests the target's filter runs: the
+/// profiles MySQL leg's filter also runs the list bounds' refusal test, so it
+/// answers 2, and every other cross-read's filter runs the one test its name
+/// picks out.
+fn cross_read_verdict_reason(succeeded: bool, text: &str, expected: u64) -> Option<String> {
     if !succeeded {
-        return Some("the cross-read child failed");
+        return Some("the cross-read child failed".to_string());
     }
-    if reported_counts(text) != Some((1, 0)) {
-        return Some("the cross-read did not run; the harness did not report one passed test");
+    if reported_counts(text) != Some((expected, 0)) {
+        let unit = if expected == 1 { "test" } else { "tests" };
+        return Some(format!(
+            "the cross-read did not run; the harness did not report {expected} passed {unit}"
+        ));
     }
     None
 }
@@ -2032,12 +2041,12 @@ fn parse_counts(rest: &str) -> Option<(u64, u64)> {
 
 /// The verdict of a cross-read child: it prints the child's output and then
 /// answers from [`cross_read_verdict_reason`].
-fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
+fn cross_read_verdict(label: &str, expected: u64, output: &std::process::Output) -> ExitCode {
     let errors = String::from_utf8_lossy(&output.stderr);
     eprint!("{errors}");
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{text}");
-    match cross_read_verdict_reason(output.status.success(), &text) {
+    match cross_read_verdict_reason(output.status.success(), &text, expected) {
         None => ExitCode::SUCCESS,
         Some(reason) => {
             eprintln!("{label}: {reason} (status {})", output.status);
@@ -2046,11 +2055,26 @@ fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
     }
 }
 
+/// `test_name`'s filter runs the one test its name picks out; the counted
+/// variant below carries the expectation for the target whose filter runs more.
 fn run_plugin_cross(
     target: &PluginCross,
     test_name: &str,
     gate: &str,
     databases: bool,
+) -> ExitCode {
+    run_plugin_cross_counted(target, test_name, gate, databases, 1)
+}
+
+/// The cross-read runner with the number of passed tests the filter runs: the
+/// verdict holds the harness to exactly this count, so a filter that silently
+/// stops matching, or matches more tests than this task means, is refused.
+fn run_plugin_cross_counted(
+    target: &PluginCross,
+    test_name: &str,
+    gate: &str,
+    databases: bool,
+    expected: u64,
 ) -> ExitCode {
     let root = crate::repo_root();
     let (dll, _) = match build_plugin_oracle(target) {
@@ -2094,7 +2118,7 @@ fn run_plugin_cross(
     ]);
     println!("$ cargo test -p ferroan-services --lib {test_name}");
     match command.output() {
-        Ok(output) => cross_read_verdict(target.label, &output),
+        Ok(output) => cross_read_verdict(target.label, expected, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", target.label);
             ExitCode::FAILURE
@@ -2393,8 +2417,11 @@ mod tests {
     }
 
     /// Every cross-read task takes its verdict from `cross_read_verdict`, which
-    /// decides here. A child that exits 0 having run nothing is not a verdict,
-    /// and neither is one that failed, so both branches have a case. Dropping
+    /// decides here. The verdict holds the harness to the number of passed
+    /// tests the target's filter runs — one for every filter but the profiles
+    /// MySQL leg's, which also runs the list bounds' refusal test. A child that
+    /// exits 0 having run nothing is not a verdict, and neither is one that
+    /// failed, so both branches have a case. Dropping
     /// the exit-status branch, the count check, the one-line check, the `ok.`
     /// prefix, or widening the count to "at least one passed", fails this; a
     /// manually renamed filter is no longer the only thing that proves the
@@ -2408,9 +2435,9 @@ mod tests {
     /// a second binary's line, a passing count beside a failing one, and a
     /// count that is not a number.
     #[test]
-    fn the_cross_read_verdict_needs_the_one_test_reported_passed() {
+    fn the_cross_read_verdict_needs_the_expected_count_reported_passed() {
         const DID_NOT_RUN: &str =
-            "the cross-read did not run; the harness did not report one passed test";
+            "the cross-read did not run; the harness did not report 1 passed test";
         const RAN: &str =
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out";
         const RAN_NONE: &str =
@@ -2442,12 +2469,20 @@ mod tests {
         );
         const MALFORMED_COUNT: &str = "test result: ok. x passed; 0 failed; 0 ignored";
 
-        assert_eq!(cross_read_verdict_reason(true, RAN), None);
-        assert_eq!(cross_read_verdict_reason(true, RAN_NONE), Some(DID_NOT_RUN));
+        assert_eq!(cross_read_verdict_reason(true, RAN, 1).as_deref(), None);
         assert_eq!(
-            cross_read_verdict_reason(true, RAN_TWO),
+            cross_read_verdict_reason(true, RAN_NONE, 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO, 1).as_deref(),
             Some(DID_NOT_RUN),
             "two tests matched, so the filter is not the one this task means"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO, 2).as_deref(),
+            None,
+            "the profiles MySQL filter runs the cross-read and the bounds test"
         );
         for (label, text) in [
             ("eleven", RAN_ELEVEN),
@@ -2455,35 +2490,41 @@ mod tests {
             ("one hundred twenty-one", RAN_HUNDRED_TWENTY_ONE),
         ] {
             assert_eq!(
-                cross_read_verdict_reason(true, text),
+                cross_read_verdict_reason(true, text, 1).as_deref(),
                 Some(DID_NOT_RUN),
                 "{label} passed is not the one test this task means"
             );
         }
-        assert_eq!(cross_read_verdict_reason(true, FAILED), Some(DID_NOT_RUN));
-        assert_eq!(cross_read_verdict_reason(true, ""), Some(DID_NOT_RUN));
         assert_eq!(
-            cross_read_verdict_reason(true, ONE_PASSED_ONE_FAILED),
+            cross_read_verdict_reason(true, FAILED, 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, "", 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, ONE_PASSED_ONE_FAILED, 1).as_deref(),
             Some(DID_NOT_RUN),
             "a failing test beside the passing one is not a verdict"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, ECHOED_OVER_RAN_NONE),
+            cross_read_verdict_reason(true, ECHOED_OVER_RAN_NONE, 1).as_deref(),
             Some(DID_NOT_RUN),
             "the echoed line is not the harness's, and the run it hides answered none"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, TWO_BINARIES),
+            cross_read_verdict_reason(true, TWO_BINARIES, 1).as_deref(),
             Some(DID_NOT_RUN),
             "two result lines are two binaries, not the one test"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, MALFORMED_COUNT),
+            cross_read_verdict_reason(true, MALFORMED_COUNT, 1).as_deref(),
             Some(DID_NOT_RUN),
             "a count that is not a number is not a verdict"
         );
         assert_eq!(
-            cross_read_verdict_reason(false, RAN),
+            cross_read_verdict_reason(false, RAN, 1).as_deref(),
             Some("the cross-read child failed")
         );
     }
