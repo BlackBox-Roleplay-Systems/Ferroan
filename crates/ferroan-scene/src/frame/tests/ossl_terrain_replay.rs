@@ -105,6 +105,12 @@ const OSSL_TERRAIN_ITEM_GATE: u128 = 0x4519_0050;
 const OSSL_TERRAIN_ITEM_THREAT: u128 = 0x4519_0051;
 const OSSL_TERRAIN_ITEM_GATE_RESET: u128 = 0x4519_0052;
 
+/// The two viewers the handshake-tail test attaches: the one on the
+/// recording's stance, and the one on the Enforce scene whose gate refuses
+/// the write.
+const OSSL_TERRAIN_VIEWER: u128 = 0x4519_0060;
+const OSSL_TERRAIN_STRICT_VIEWER: u128 = 0x4519_0061;
+
 /// The planted items the name walk finds, and the keys the texture runs
 /// write: the same pinned ids the oracle set declares, so the settings the
 /// recording names are the settings these constants drive. A divergence
@@ -801,6 +807,117 @@ fn drive_terrain_call_on(
     );
     rx.recv_timeout(OSSL_TERRAIN_WAIT)
         .expect("the settings scene did not answer")
+}
+
+/// The stand-in for the region's `terrain_handshake_for`: the packet's twelve
+/// terrain fields the production builder writes from the live model — the
+/// classic set's four detail ids and the eight elevations in the pin's
+/// 975-1010 wire order — so a queued packet asserts against the
+/// `TerrainSettings` the tail handed the builder. The stand-in reads no caps
+/// and builds no non-terrain field, as a scene test holds neither the
+/// registry nor the config.
+fn handshake_packet_of(
+    _agent: Uuid,
+    settings: &TerrainSettings,
+) -> ferroan_protocol::msgs::RegionHandshake {
+    let mut packet = ferroan_protocol::msgs::RegionHandshake::default();
+    let info = &mut packet.region_info;
+    info.terrain_detail0 = settings.textures[0];
+    info.terrain_detail1 = settings.textures[1];
+    info.terrain_detail2 = settings.textures[2];
+    info.terrain_detail3 = settings.textures[3];
+    info.terrain_start_height00 = settings.start_heights[0] as f32;
+    info.terrain_start_height01 = settings.start_heights[1] as f32;
+    info.terrain_start_height10 = settings.start_heights[2] as f32;
+    info.terrain_start_height11 = settings.start_heights[3] as f32;
+    info.terrain_height_range00 = settings.height_ranges[0] as f32;
+    info.terrain_height_range01 = settings.height_ranges[1] as f32;
+    info.terrain_height_range10 = settings.height_ranges[2] as f32;
+    info.terrain_height_range11 = settings.height_ranges[3] as f32;
+    packet
+}
+
+/// One open-circuit viewer on the settings scene through the frame's own
+/// `Request::Attach`, and the feed the handshake tail fills — the sink beside
+/// the builder the handshake-tail test needs.
+fn attach_terrain_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = Arc::new(ViewerFeed::new(AvatarBoard::default()));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of("Handshake"),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    let (tx, rx) = oneshot::channel();
+    assert!(
+        answer(
+            Request::Attach {
+                agent,
+                link,
+                reply: tx
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the settings scene stopped on the viewer attach"
+    );
+    rx.blocking_recv()
+        .expect("the viewer attach did not answer");
+    feed
+}
+
+/// The packet's twelve terrain fields against the model the write left on the
+/// scene: the builder was handed the live `TerrainSettings` the tail passed,
+/// not a default, a pre-write copy or another write's model.
+fn assert_handshake_carries(
+    packet: &ferroan_protocol::msgs::RegionHandshake,
+    terrain: &TerrainSettings,
+    what: &str,
+) {
+    let info = &packet.region_info;
+    assert_eq!(info.terrain_detail0, terrain.textures[0], "{what}: detail0");
+    assert_eq!(info.terrain_detail1, terrain.textures[1], "{what}: detail1");
+    assert_eq!(info.terrain_detail2, terrain.textures[2], "{what}: detail2");
+    assert_eq!(info.terrain_detail3, terrain.textures[3], "{what}: detail3");
+    assert_eq!(
+        info.terrain_start_height00, terrain.start_heights[0] as f32,
+        "{what}: the SW start height"
+    );
+    assert_eq!(
+        info.terrain_start_height01, terrain.start_heights[1] as f32,
+        "{what}: the NW start height"
+    );
+    assert_eq!(
+        info.terrain_start_height10, terrain.start_heights[2] as f32,
+        "{what}: the SE start height"
+    );
+    assert_eq!(
+        info.terrain_start_height11, terrain.start_heights[3] as f32,
+        "{what}: the NE start height"
+    );
+    assert_eq!(
+        info.terrain_height_range00, terrain.height_ranges[0] as f32,
+        "{what}: the SW height range"
+    );
+    assert_eq!(
+        info.terrain_height_range01, terrain.height_ranges[1] as f32,
+        "{what}: the NW height range"
+    );
+    assert_eq!(
+        info.terrain_height_range10, terrain.height_ranges[2] as f32,
+        "{what}: the SE height range"
+    );
+    assert_eq!(
+        info.terrain_height_range11, terrain.height_ranges[3] as f32,
+        "{what}: the NE height range"
+    );
 }
 
 /// The production region start of one recorded run: the outcome and every
@@ -1753,5 +1870,269 @@ fn the_height_setters_refuse_an_owner_who_may_not_terraform() {
     assert!(
         owner.pending_height_mutation.is_some(),
         "the admitted setter queued no heightmap mutation"
+    );
+}
+
+/// The three estate writes' handshake tail: `sendRegionHandshakeToAll()`
+/// (`EstateManagementModule.cs` 251-253, 325-327 and 710-712, over the
+/// 205-208 `Scene.ForEachClient(SendRegionHandshake)`) is the only
+/// viewer-visible side effect the estate writes add, and no recorded line can
+/// show it — the pin's harness has no clients (docs/found/Q519.md), and the
+/// settings scenes the recording's replay drives hold no viewer and install no
+/// builder, so dropping the tail, or firing it on a refused or no-op write,
+/// would match every test in the row. This drives the three handlers over the
+/// frame's own path (`Request::ScriptScene` into `answer`) on a settings scene
+/// with one open-circuit viewer attached through `Request::Attach` and the
+/// packet builder installed, and asserts the packet reaches that viewer's feed
+/// only when the write landed, carrying the post-write model: the landed
+/// base-texture, four-slot and height writes each fan one packet, while the
+/// zero-UUID return (230-231), the body's level test (13759), the all-empty
+/// list the pin's own `hasChanges` guard keeps from the estate call
+/// (13787-13789), the corner test (13795) and the gate refusal each fan
+/// nothing. It lives in this file for the same reason the god-skip test does:
+/// the scene builders are here and the frame's test module carries one `mod`
+/// line for this row, not two.
+#[test]
+fn the_estate_writes_fan_the_handshake_out_only_when_the_write_lands() {
+    let key = |text: &str| Uuid::parse_str(text).expect("the pinned key parses");
+    // The run sections' config and the recording's stance: High lets the three
+    // High calls through and NoModule makes the owner the god the pin's harness
+    // has, so every landed write below reaches its estate method.
+    let section = TerrainSection {
+        name: "handshake".to_string(),
+        config: "OSFunctionThreatLevel=High".to_string(),
+        engine: None,
+        events: Vec::new(),
+        gate: None,
+    };
+    let mut scene = terrain_settings_scene(&section);
+    let builder: crate::terrain_handshake::HandshakeBuilder = Arc::new(handshake_packet_of);
+    scene.handshake_builder = Some(builder);
+    let feed = attach_terrain_viewer(&mut scene, Uuid::from_u128(OSSL_TERRAIN_VIEWER));
+
+    // 1. osSetTerrainTexture(0, KEY_A) lands: the classic slot 0 takes the key
+    //    and the tail (251-253) fans one packet to the open viewer.
+    let written = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURE,
+        terrain_key_args(0, KEY_A),
+    );
+    assert!(
+        matches!(written, SceneAnswer::Value(SceneValue::Void)),
+        "a god owner's osSetTerrainTexture met the gate: {written:?}"
+    );
+    let queued = handshakes(&feed);
+    assert_eq!(
+        queued.len(),
+        1,
+        "the landed base-texture write fanned the handshake to {} viewers; \
+         the pin's tail reaches every open client",
+        queued.len()
+    );
+    assert_eq!(
+        queued[0].region_info.terrain_detail0,
+        key(KEY_A),
+        "the packet does not carry the key the write landed"
+    );
+    assert_handshake_carries(
+        &queued[0],
+        &scene.terrain,
+        "the base-texture write's packet",
+    );
+
+    // 2. osSetTerrainTexture(0, KEY_ZERO): the estate method's zero return
+    //    (230-231) is before the tail — no write, no packet, no model touch.
+    let before = scene.terrain.clone();
+    let zero = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURE,
+        terrain_key_args(0, KEY_ZERO),
+    );
+    assert!(
+        matches!(zero, SceneAnswer::Value(SceneValue::Void)),
+        "the zero-UUID write did not answer the pin's silent return: {zero:?}"
+    );
+    assert!(
+        handshakes(&feed).is_empty(),
+        "the zero-UUID write fanned the handshake; the pin's 230-231 return \
+         is before the tail"
+    );
+    assert_eq!(
+        scene.terrain, before,
+        "the zero-UUID write touched the model"
+    );
+
+    // 3. osSetTerrainTexture at levels 4 and -1: the body's level test (13759)
+    //    returns before the estate method — no tail on either.
+    for level in [4, -1] {
+        let refused = drive_terrain_call(
+            &mut scene,
+            SCENE_SET_TERRAIN_TEXTURE,
+            terrain_key_args(level, KEY_A),
+        );
+        assert!(
+            matches!(refused, SceneAnswer::Value(SceneValue::Void)),
+            "level {level} did not answer the pin's silent return: {refused:?}"
+        );
+        assert!(
+            handshakes(&feed).is_empty(),
+            "the bad-level write ({level}) fanned the handshake; the pin's \
+             13759 test is before the estate method"
+        );
+        assert_eq!(
+            scene.terrain, before,
+            "the bad-level write ({level}) touched the model"
+        );
+    }
+
+    // 4. osSetTerrainTextures([KEY_F0..KEY_F3], 2) lands: both sets take the
+    //    four keys and the tail (325-327) fans one packet carrying them.
+    let both = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURES,
+        terrain_list_args(&[KEY_F0, KEY_F1, KEY_F2, KEY_F3], 2),
+    );
+    assert!(
+        matches!(both, SceneAnswer::Value(SceneValue::Void)),
+        "a god owner's osSetTerrainTextures met the gate: {both:?}"
+    );
+    let queued = handshakes(&feed);
+    assert_eq!(
+        queued.len(),
+        1,
+        "the landed four-slot write fanned the handshake to {} viewers",
+        queued.len()
+    );
+    let details = [
+        queued[0].region_info.terrain_detail0,
+        queued[0].region_info.terrain_detail1,
+        queued[0].region_info.terrain_detail2,
+        queued[0].region_info.terrain_detail3,
+    ];
+    for (index, text) in [KEY_F0, KEY_F1, KEY_F2, KEY_F3].into_iter().enumerate() {
+        assert_eq!(
+            details[index],
+            key(text),
+            "the packet's detail{index} is not the key the type-2 write landed"
+        );
+    }
+    assert_handshake_carries(&queued[0], &scene.terrain, "the four-slot write's packet");
+
+    // 5. osSetTerrainTextures(["", "", "", ""], 0): every empty entry is the
+    //    zero UUID the walk skips (13779), `hasChanges` stays false (13787),
+    //    and the pin's own test in front of the estate call (13789) keeps the
+    //    method and its tail from running at all. The estate write's type-0
+    //    switch answers true over four zeroes, so this is the one refusal only
+    //    the handler's guard prevents.
+    let before = scene.terrain.clone();
+    let empty = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURES,
+        terrain_list_args(&["", "", "", ""], 0),
+    );
+    assert!(
+        matches!(empty, SceneAnswer::Value(SceneValue::Void)),
+        "the all-empty list did not answer the pin's silence: {empty:?}"
+    );
+    assert!(
+        handshakes(&feed).is_empty(),
+        "the all-empty list fanned the handshake; the pin's 13789 keeps the \
+         estate call from running"
+    );
+    assert_eq!(
+        scene.terrain, before,
+        "the all-empty list touched the model"
+    );
+
+    // 6. osSetTerrainTextureHeight(2, 10.5, 60.25) lands: the SE corner's two
+    //    elevations take the values and the tail (710-712) fans one packet
+    //    carrying them in the wire order (996-1010).
+    let raised = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+        terrain_elevation_args(2, 10.5, 60.25),
+    );
+    assert!(
+        matches!(raised, SceneAnswer::Value(SceneValue::Void)),
+        "the height form's gate did not pass the recording's stance: {raised:?}"
+    );
+    let queued = handshakes(&feed);
+    assert_eq!(
+        queued.len(),
+        1,
+        "the landed height write fanned the handshake to {} viewers",
+        queued.len()
+    );
+    assert_eq!(
+        queued[0].region_info.terrain_start_height10, 10.5,
+        "the packet does not carry the corner's Elevation1"
+    );
+    assert_eq!(
+        queued[0].region_info.terrain_height_range10, 60.25,
+        "the packet does not carry the corner's Elevation2"
+    );
+    assert_handshake_carries(&queued[0], &scene.terrain, "the height write's packet");
+
+    // 7. osSetTerrainTextureHeight(4, 1.0, 2.0): the body's corner test (13795)
+    //    returns before the estate method, whose own `default: return` (706-707)
+    //    the write's unit test pins — no tail on either.
+    let before = scene.terrain.clone();
+    let refused = drive_terrain_call(
+        &mut scene,
+        SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+        terrain_elevation_args(4, 1.0, 2.0),
+    );
+    assert!(
+        matches!(refused, SceneAnswer::Value(SceneValue::Void)),
+        "the corner-4 write did not answer the pin's silent return: {refused:?}"
+    );
+    assert!(
+        handshakes(&feed).is_empty(),
+        "the corner-4 write fanned the handshake; the pin's 13795 test is \
+         before the estate method"
+    );
+    assert_eq!(
+        scene.terrain, before,
+        "the corner-4 write touched the model"
+    );
+
+    // 8. The gate refusal: under Enforce the owner is no god — the pin's
+    //    harness always had one — so the singular write meets the gate the god
+    //    skipped, and a refused write runs no estate method and no tail. The
+    //    stranger scene carries the same builder and viewer, so its empty feed
+    //    is the refusal's and not a missing sink.
+    let strict = TerrainSection {
+        name: "handshake-refused".to_string(),
+        config: "OSFunctionThreatLevel=VeryLow".to_string(),
+        engine: None,
+        events: Vec::new(),
+        gate: None,
+    };
+    let mut stranger = terrain_settings_scene(&strict);
+    stranger.permission_mode = PermissionMode::Enforce;
+    let builder: crate::terrain_handshake::HandshakeBuilder = Arc::new(handshake_packet_of);
+    stranger.handshake_builder = Some(builder);
+    let stranger_feed =
+        attach_terrain_viewer(&mut stranger, Uuid::from_u128(OSSL_TERRAIN_STRICT_VIEWER));
+    let texture = "OSSL Permission Error: osSetTerrainTexture permission denied.  \
+                   Allowed threat level is VeryLow but function threat level is High";
+    let before = stranger.terrain.clone();
+    let refused = drive_terrain_call(
+        &mut stranger,
+        SCENE_SET_TERRAIN_TEXTURE,
+        terrain_key_args(0, KEY_A),
+    );
+    assert!(
+        matches!(&refused, SceneAnswer::Failed(text) if text == texture),
+        "a non-god owner's osSetTerrainTexture was not refused: {refused:?}"
+    );
+    assert!(
+        handshakes(&stranger_feed).is_empty(),
+        "the gate-refused write fanned the handshake; the pin refuses before \
+         the estate method"
+    );
+    assert_eq!(
+        stranger.terrain, before,
+        "the gate-refused write touched the model"
     );
 }
