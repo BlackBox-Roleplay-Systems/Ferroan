@@ -436,6 +436,14 @@ async fn stage_listeners(
     // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    // What admin_create_region runs on (P5.75, Q689), built only where a
+    // listener will serve the method.
+    let create_context = match &remote_admin_policy {
+        BindPolicy::Shared | BindPolicy::Listen { .. } => {
+            Some(Arc::new(build_create_context(config).await))
+        }
+        BindPolicy::Off | BindPolicy::Refused(_) => None,
+    };
     // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
     // scene through `m_application.SceneManager`; a Ferroan region process
     // hosts one, so the identity and the frame behind it are attached here.
@@ -448,7 +456,9 @@ async fn stage_listeners(
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound.
         BindPolicy::Shared => Some(Arc::new(
-            RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region()),
+            RemoteAdmin::new(&config.remote_admin)?
+                .with_create_context(create_context.clone())
+                .with_region(admin_region()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -462,7 +472,11 @@ async fn stage_listeners(
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region())),
+                Arc::new(
+                    RemoteAdmin::new(&config.remote_admin)?
+                        .with_create_context(create_context.clone())
+                        .with_region(admin_region()),
+                ),
                 *address,
                 *port,
                 config.http_bind.ip(),

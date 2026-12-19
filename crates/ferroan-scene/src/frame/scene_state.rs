@@ -425,6 +425,17 @@ pub(super) struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     pub(super) instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
+    /// `llMapDestination` handlers reach the region's dialog module and the
+    /// avatar circuits through (Q367). `None` is the pin's null-module case
+    /// for the two module calls — `RequestModuleInterface<IDialogModule>`
+    /// answers null (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10) —
+    /// and the pin's absent-client case for the two direct sends, whose
+    /// presence gate still passes and whose sleeps still ride. Nothing
+    /// installs one until a row mounts the module and the viewer packets
+    /// (P4.F3.4a leaves them pending, and `docs/found/Q367.md` records the
+    /// deferral).
+    pub(super) dialog_door: Option<Arc<dyn DialogDoor>>,
     /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
     /// chat they computed to (Q364). `None` is the pin's null-delivery case:
     /// the cut line is computed and dropped, as `HostSimChat` drops a chat the

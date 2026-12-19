@@ -11,8 +11,11 @@
 //! — path, entry type, size, body and SHA-256 — and the control file's text.
 //! The member bodies are the whole point: the row's "the folder walk and a
 //! single item write the same member names Pin9 writes" clause is about those
-//! names and those bytes, and the ten IAR sources are byte-identical at Pin9 and
-//! Pin10, so a Pin10 recording answers a Pin9 clause (docs/found/Q684.md).
+//! names and those bytes, and the fixture's seventeen sources — sixteen C# files
+//! and `Library/NDesk.Options.dll` — are byte-identical at Pin9 and Pin10 except
+//! `Util.cs`, whose three permission bits the filter reads are not (the four
+//! other files Q685 added are identical), so a Pin10 recording answers a Pin9
+//! clause (docs/found/Q684.md, docs/found/Q685.md).
 //!
 //! The round trip the fixture records is not compared here. It is the pin loading
 //! the pin's own archive, which is the load side's evidence (Q682's replay), and
@@ -20,22 +23,23 @@
 //! is [`super::save_crosscheck`], which runs the port's writer, the pin's
 //! `load iar` and this comparison in that order.
 //!
-//! Two families of recorded line are not the port's to reproduce, and both are
-//! named rather than skipped over silently:
+//! One family of recorded line is not the port's to reproduce, and it is named
+//! rather than skipped over silently: the `NullReferenceException` the pin lets
+//! out of its handler twice — when the user has no root folder, and when a bare
+//! `--perm-` hands the delegate null. Ferroan reports both as structured errors,
+//! [`IarSaveError::NullRootFolder`] and [`IarSaveError::NullPermissionFilter`],
+//! which is what a structured error has to be, and `run_case` picks the one a
+//! recorded case has to answer by its name, so a port that answered either
+//! failure with the other fails. The case's empty file and absent event still
+//! compare, and so do the log lines the pin recorded before its exception — the
+//! port's [`super::IarSaveFailure`] carries them out with the error, as the
+//! pin's console kept them, and `run_case` compares them through the same log
+//! comparison every other case gets, so a command that logged nothing cannot
+//! match the recording.
 //!
-//! * the asset gatherer's three lines, which P5.68a (Q685) owns as the row's
-//!   "Filters and assets are P5.68a" says. [`is_asset_line`] matches them and
-//!   [`asset_line_count`] requires the count the case's members imply, so the
-//!   allowance cannot widen by accident and a case that silently drops an
-//!   unrelated line fails;
-//! * the `NullReferenceException` the pin lets out of its handler when the user
-//!   has no root folder. Ferroan reports the same failure as
-//!   [`IarSaveError::NullRootFolder`], which is what a structured error has to
-//!   be; the case's empty file and absent event still compare, and so do the log
-//!   lines the pin recorded before its exception — the port's [`super::IarSaveFailure`]
-//!   carries them out with the error, as the pin's console kept them, and
-//!   `run_case` compares them through the same log comparison every other case
-//!   gets, so a command that logged nothing cannot match the recording.
+//! Every other recorded line is the port's to reproduce, Q685's included: the
+//! gatherer's per-item warnings and the two summaries, and the fetch's rewrite,
+//! unrecognized-type, every-hundred and closing lines, all compare exactly.
 
 use std::collections::HashSet;
 
@@ -45,6 +49,7 @@ use uuid::Uuid;
 use super::save_console::{SaveIarParse, parse_save_iar};
 use super::testrig::{MemoryInventory, TestAccounts};
 use super::{IarFolder, IarItem, IarSaveError, IarUser, Notice, save_iar_command};
+use crate::oar::save_assets::AssetData;
 
 /// The revision the fixture recorded.
 const REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -82,32 +87,54 @@ fn the_iar_save_matches_the_pin10_fixture() {
         run_grammar(line, name);
     }
     // Both halves have to cover the cases the row names, or the recording could
-    // be regenerated around a hole and still pass. Four case names are guarded and
-    // each is the only case carrying something the row would otherwise lose:
+    // be regenerated around a hole and still pass. The guarded case names are
+    // each the only case carrying something the row would otherwise lose:
     // `default-tree` is the plain walk and the default file name, `home-version` is
     // the `--home` control-file version and the `CreatorData` tail, `special-chars`
     // is the pin's content escape set — the one case whose member bodies carry `<`,
     // `>`, both quotes, a CR/LF pair and two non-ASCII characters — and
     // `noassets-skipbadassets` is the only case whose line carries `--noassets` and
     // `--skipbadassets` together, so it is the only case that tells the combined
-    // `SaveAssets` derivation below apart from `!no_assets`: drop it and keying the
-    // asset-line allowance to `no_assets` alone passes every test in this file.
-    assert!(
-        seen.contains("default-tree"),
-        "the fixture lost its default case"
-    );
-    assert!(
-        seen.contains("home-version"),
-        "the fixture lost the --home version case"
-    );
-    assert!(
-        seen.contains("special-chars"),
-        "the fixture lost the escape-set case"
-    );
-    assert!(
-        seen.contains("noassets-skipbadassets"),
-        "the fixture lost the both-flags case that makes the asset allowance killable"
-    );
+    // `SaveAssets` derivation apart from `!no_assets`. Q685 adds one per filter and
+    // one per asset-family line: `exclude-two` is the only case excluding by both
+    // a name and an id, `excludefolder-two` the only one excluding two folders and
+    // the only one whose "Skipped" figure stays 0 with folders out,
+    // `excludefolder-target` the only one excluding the start folder itself,
+    // `perm-letters` and `perm-lower` the only two that tell `FilterContent`'s
+    // uppercasing apart from the raw value, `perm-dash` the only bare-`--perm-`
+    // case and so the only one that answers [`IarSaveError::NullPermissionFilter`],
+    // `bad-assets` the only `--skipbadassets` case with assets to gather,
+    // `creators-data` the only `--creators` case, and the one that carries the
+    // 280–281 branch ahead of the `--home` tail it displaces, `missing-asset` the
+    // only case whose closing line reads the gather's failed count as
+    // `previousErrorsCount`, `asset-types` the only case with an `Unknown` gather
+    // and a type the extension table does not name, `cross-filters` the only case
+    // carrying two filters at once, and `embedded-asset` the only case the
+    // gatherer's embedded-UUID scan reaches, so the only one whose warning line
+    // is the possible half rather than the error half.
+    for guarded in [
+        "default-tree",
+        "home-version",
+        "special-chars",
+        "noassets-skipbadassets",
+        "exclude-two",
+        "excludefolder-two",
+        "excludefolder-target",
+        "perm-letters",
+        "perm-lower",
+        "perm-dash",
+        "bad-assets",
+        "creators-data",
+        "missing-asset",
+        "asset-types",
+        "cross-filters",
+        "embedded-asset",
+    ] {
+        assert!(
+            seen.contains(guarded),
+            "the fixture lost the {guarded} case"
+        );
+    }
     assert!(
         grammar_seen.contains("short-bundle-value"),
         "the fixture lost the bundled value case"
@@ -130,21 +157,6 @@ fn run_case(case: &Value, name: &str) {
     let command = argv(case, &context);
     let (mut inventory, mut accounts) = seed(case, name);
     let written = parse_save_iar(&command.iter().map(String::as_str).collect::<Vec<_>>());
-    // The allowance below counts the gatherer's lines, and the pin writes those
-    // only inside `if (SaveAssets)` at `InventoryArchiveWriteRequest` 466. That
-    // flag is not `!no_assets`: `Execute` 352–359 clears it on `noassets` and
-    // sets it back on `skipbadassets`, over the constructor's `true` at 134, so a
-    // line carrying both leaves it true and the gatherer runs. `save_iar` derives
-    // the same combined value at save.rs:359 for `assets_included` and the "Not
-    // saving" branch; keying the allowance to `no_assets` alone would let the port
-    // and its recording disagree about when the gatherer runs, which is exactly
-    // the combination no fixture case used to carry.
-    let save_assets = match &written {
-        SaveIarParse::Ready(command) => {
-            command.options.skip_bad_assets || !command.options.no_assets
-        }
-        _ => false,
-    };
     let mut tar = Vec::new();
     let result = save_iar_command(
         &command.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -153,25 +165,39 @@ fn run_case(case: &Value, name: &str) {
         &mut accounts,
     );
     let members = member_rows(case);
-    // The pin's `NullReferenceException` leaves the handler when the user has no
-    // root folder: no event, no member, and the file the request's constructor
-    // opened stays empty because its gzip stream never saw a byte.
+    // The pin's `NullReferenceException` leaves the handler twice — when the
+    // user has no root folder, and when a bare `--perm-` hands the delegate
+    // null: no event, no member, and the file the request's constructor opened
+    // stays empty because its gzip stream never saw a byte.
     if let Some(thrown) = case["thrown"].as_str() {
         assert!(
             thrown.contains("NullReferenceException"),
             "{context}: the fixture records an exception this port cannot answer: {thrown}"
         );
         let Err(failure) = result else {
-            panic!("{context}: the pin died on a null root folder and the port answered Ok")
+            panic!("{context}: the pin died on {thrown} and the port answered Ok")
+        };
+        // The recording cannot tell the two null dereferences apart — both text
+        // `NullReferenceException` — so the case's name picks which structured
+        // error it has to answer, and a name this port does not know fails here
+        // rather than answering either.
+        let answered = match name {
+            "no-root-folder" => matches!(failure.error, IarSaveError::NullRootFolder),
+            "perm-dash" => matches!(failure.error, IarSaveError::NullPermissionFilter),
+            other => {
+                panic!(
+                    "{context}: the fixture lists a thrown case named {other} that this port cannot answer"
+                )
+            }
         };
         assert!(
-            matches!(failure.error, IarSaveError::NullRootFolder),
-            "{context}: the pin died on a null root folder and the port answered {failure:?}"
+            answered,
+            "{context}: the pin died on {thrown} and the port answered {failure:?}"
         );
         // The lines the pin logged before its exception: the fixture records
         // them beside the thrown exception, and the port has to carry them out
         // with the error, or a command that logged nothing would still match.
-        compare_logs(case, &failure.notices, save_assets, &members, &context);
+        compare_logs(case, &failure.notices, &context);
         assert_eq!(
             case["event"],
             Value::Null,
@@ -188,7 +214,7 @@ fn run_case(case: &Value, name: &str) {
         Ok(report) => report,
         Err(error) => panic!("{context}: the save failed with {error}"),
     };
-    compare_logs(case, &report.notices, save_assets, &members, &context);
+    compare_logs(case, &report.notices, &context);
     compare_event(case, &report, &context);
     compare_file_name(case, &written, &report, &context);
     compare_members(case, &report, &context);
@@ -380,9 +406,11 @@ fn drop_key(remaining: &mut Vec<&str>, key: &str) {
 /// varies between `-v`, `--verbose` and `-cv`, and the port carries presence
 /// alone — and `ContainsKey(key) && (bool)options[key]` for the two `v != null`
 /// delegates, so a form that hands one of them null stores `false` with the key
-/// still in. Both reduce to a conjunction the port's bool carries. `home`,
-/// `checkPermissions`, `exclude` and `excludefolders` store what the line said and
-/// compare exactly, in the order the pin appended them.
+/// still in. Both reduce to a conjunction the port's bool carries. `home` and
+/// `checkPermissions` carry the key's presence and the value's text apart, as
+/// the pin's 471, 591, 282, 362 and 366 do, and `exclude` and `excludefolders`
+/// store what the line said and compare exactly, in the order the pin appended
+/// them.
 fn compare_options(
     recorded: Option<&Value>,
     options: &super::save_console::IarSaveOptions,
@@ -415,19 +443,22 @@ fn compare_options(
             panic!("{context}: home is recorded as {other:?} and the port holds {want:?}")
         }
     }
-    // `checkPermissions`: the value the line gave, or nothing at all.
+    // `checkPermissions`: the pin asks two questions of it — the key's presence
+    // at 362 and the value's at 366 — so the comparison has the same three
+    // answers `home` has above: no key, the key with a null value (a bare
+    // `--perm-`, which 366 throws on), and the key with a string.
     drop_key(&mut remaining, "checkPermissions");
-    match (
-        options.check_permissions.as_deref(),
-        object.get("checkPermissions"),
-    ) {
+    match (&options.check_permissions, object.get("checkPermissions")) {
         (None, None) => {}
-        (Some(want), Some(Value::String(text))) => {
+        (Some(None), Some(Value::Null)) => {}
+        (Some(Some(want)), Some(Value::String(text))) => {
             assert_eq!(text, want, "{context}: checkPermissions differs")
         }
-        (None, other) => panic!("{context}: checkPermissions is recorded as {other:?}"),
-        (Some(_), None) => panic!("{context}: checkPermissions was not recorded"),
-        (Some(_), Some(other)) => panic!("{context}: checkPermissions is recorded as {other:?}"),
+        (want, other) => {
+            panic!(
+                "{context}: checkPermissions is recorded as {other:?} and the port holds {want:?}"
+            )
+        }
     }
     // `exclude` and `excludefolders`: one entry per option, in order.
     for (key, want) in [
@@ -596,29 +627,59 @@ pub(super) fn seed(case: &Value, name: &str) -> (MemoryInventory, TestAccounts) 
             creator_data: text_field(&item["creator_data"], &context).to_owned(),
         });
     }
+    // `assets`: the asset store Q685's seed adds, the rows the pin's oracle
+    // stored through `IAssetService.Store`. A recording from before Q685 carries
+    // no section and seeds none; the oracle emits it for every case from here on.
+    let assets = case["seed"]["assets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for asset in assets {
+        let at = format!("{context}: asset");
+        inventory.seed_asset(
+            uuid_field(&asset["id"], &at),
+            AssetData {
+                type_code: i8::try_from(number_field(&asset["type"], &at))
+                    .unwrap_or_else(|error| panic!("{at}: type {error}")),
+                data: hex_field(&asset["data"], &at),
+            },
+        );
+    }
     (inventory, TestAccounts::new(users, passwords))
 }
 
-fn compare_logs(
-    case: &Value,
-    notices: &[Notice],
-    save_assets: bool,
-    members: &[Value],
-    context: &str,
-) {
+/// The asset's bytes as the fixture records them: lowercase hex, of even length.
+/// A member body is compared as UTF-8 text with a SHA-256 beside it, and the
+/// hex is what keeps the two readings of a binary body — the recorded text and
+/// the recorded digest — answers of the same bytes the port writes.
+fn hex_field(value: &Value, context: &str) -> Vec<u8> {
+    let text = text_field(value, context);
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        panic!("{context}: {text} is odd-length hex");
+    }
+    for pair in bytes.chunks(2) {
+        let digit = |byte: u8| -> Option<u8> {
+            match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                _ => None,
+            }
+        };
+        let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
+            panic!("{context}: {text} is not lowercase hex");
+        };
+        out.push(high << 4 | low);
+    }
+    out
+}
+
+fn compare_logs(case: &Value, notices: &[Notice], context: &str) {
     let recorded: Vec<Value> = case["logs"]
         .as_array()
         .unwrap_or_else(|| panic!("{context}: logs is not an array"))
         .to_vec();
-    // The allowance: the asset gatherer's lines, which the port does not write.
-    let (asset, recorded): (Vec<Value>, Vec<Value>) = recorded
-        .into_iter()
-        .partition(|row| is_asset_line(row["message"].as_str().unwrap_or_default()));
-    assert_eq!(
-        asset.len(),
-        asset_line_count(save_assets, members),
-        "{context}: the asset gatherer's lines are not the ones the members imply"
-    );
     let got: Vec<Value> = notices
         .iter()
         .map(|notice| json!({"level": notice.level.as_str(), "message": notice.message}))
@@ -647,47 +708,6 @@ fn compare_logs(
             "{context}: log {index} differs"
         );
     }
-}
-
-/// The three lines the pin's asset gatherer writes and P5.68a (Q685) owns.
-///
-/// `SaveInvItem` 233–253 logs the per-item line for every item whose asset the
-/// gatherer could not fetch, and `Execute` 468–477 logs the two summaries over
-/// the whole walk. Reproducing them needs the `AssetType` names the per-item line
-/// prints, the gatherer's 167-entry `ToSkip` table (`UuidGatherer.cs` 53–222) and an
-/// asset service to fail against; this row has none of the three, and the row
-/// itself puts assets in P5.68a. The fixture records all three for every case
-/// that saves an item with assets on.
-fn is_asset_line(message: &str) -> bool {
-    (message.starts_with("[INVENTORY ARCHIVER Warning]: item ")
-        && message.contains("references to  missing or damaged assets"))
-        || message.starts_with("[INVENTORY ARCHIVER]: The items to save reference ")
-        || message.ends_with(" of these have problems or are not assets and will be ignored")
-}
-
-/// How many of those lines the case's members imply: one per item saved when
-/// the pin's `SaveAssets` is true and something was written, the "possible
-/// assets" summary always when something was written, and the "of these"
-/// summary only when at least one item was saved.
-///
-/// The first argument is that combined flag and not `no_assets` alone: `Execute`
-/// 466 gates the whole block on `SaveAssets`, which 352–359 leaves true when a
-/// line carries both `--noassets` and `--skipbadassets`, so the gatherer runs and
-/// writes its lines there too.
-fn asset_line_count(save_assets: bool, members: &[Value]) -> usize {
-    if !save_assets || members.is_empty() {
-        return 0;
-    }
-    let items = members
-        .iter()
-        .filter(|member| is_item_member(member))
-        .count();
-    1 + items + usize::from(items > 0)
-}
-
-fn is_item_member(member: &Value) -> bool {
-    let path = member["path"].as_str().unwrap_or_default();
-    member["kind"].as_str() != Some("TYPE_DIRECTORY") && path != "archive.xml"
 }
 
 fn compare_event(case: &Value, report: &super::IarSaveReport, context: &str) {
@@ -776,7 +796,9 @@ fn compare_members(case: &Value, report: &super::IarSaveReport, context: &str) {
         let kind = recorded["kind"].as_str().unwrap_or_default();
         let expected = match written.kind {
             super::MemberKind::Directory => "TYPE_DIRECTORY",
-            super::MemberKind::Control | super::MemberKind::Item => "TYPE_NORMAL_FILE",
+            super::MemberKind::Control | super::MemberKind::Item | super::MemberKind::Asset => {
+                "TYPE_NORMAL_FILE"
+            }
         };
         assert_eq!(kind, expected, "{at}: the entry type differs");
         assert_eq!(

@@ -96,10 +96,10 @@ use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
-    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
-    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_GET_ALPHA,
+    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
+    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
@@ -122,8 +122,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
+    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
     SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
     SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
@@ -143,8 +144,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
     SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
-    SCENE_WHISPER,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
+    SCENE_WATER, SCENE_WHISPER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -170,6 +171,12 @@ use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
+// The dialog door's own error shares the instant-message door's name, and
+// the handlers above match their own, so this one is aliased the same way.
+use crate::dialog::{
+    DialogDoor, DialogRequest, DoorError as DialogDoorError, TeleportRequest, TextBoxRequest,
+    UrlRequest, cap_text_box_message, render_button_labels, split_owner_name, strict_text,
+};
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::gltf;
@@ -1843,6 +1850,11 @@ pub(crate) enum Request {
     DerezScript {
         id: u64,
         reply: oneshot::Sender<bool>,
+    },
+    /// Install the dialog door (Q367), or remove it with `None`.
+    DialogDoor {
+        door: Option<Arc<dyn DialogDoor>>,
+        reply: oneshot::Sender<()>,
     },
     /// The resolved `[Dwell]` section, installed before logins (Q654):
     /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
@@ -3636,6 +3648,22 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InstantMessageDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
+    /// `llMapDestination` scene-call handlers reach the region's dialog module
+    /// and the avatar circuits through (Q367). `None` removes it, and the
+    /// scene then runs the pin's null-module case on the two module calls and
+    /// the pin's absent-client case on the two direct sends — the shipped
+    /// region's behavior until P4.F3.4a (Q368) mounts the module and the
+    /// three viewer packets.
+    pub fn set_dialog_door(
+        &self,
+        door: Option<Arc<dyn DialogDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DialogDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -7360,6 +7388,10 @@ fn answer(
                     }
                 }
             }
+        }
+        Request::DialogDoor { door, reply } => {
+            scene.dialog_door = door;
+            let _ = reply.send(());
         }
         Request::DwellModule { enabled, reply } => {
             scene.dwell_module = enabled;
@@ -16974,6 +17006,12 @@ impl Scene {
             SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
             SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
+            SCENE_DIALOG => self.scene_dialog(call),
+            SCENE_TEXT_BOX => self.scene_text_box(call),
+            SCENE_LOAD_URL => self.scene_load_url(call),
+            SCENE_MAP_DESTINATION => self.scene_map_destination(call),
+            SCENE_MAP_BEACON => self.scene_map_beacon(call),
+            SCENE_MAP_BEACON_REGION => self.scene_map_beacon_region(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
@@ -20055,6 +20093,328 @@ impl Scene {
                 SceneAnswer::Failed("llInstantMessage was refused by a module bound".into())
             }
         }
+    }
+
+    // ── The Q367 dialog family ────────────────────────────────────────────
+
+    /// The `LSLError` shout's text: the pin's wrapper (277) puts the message
+    /// in `LSL Runtime Error: `, `ShoutError` prefixes `Script error: ` and
+    /// cuts the line to the chat's 1024 bytes (658-662) — the cut
+    /// `script_error_shout` carries — and the `ChatSleep` 15 ms the shout
+    /// takes is the throttle P4.23 owns, so a refusal's `sleep_ms` stays zero
+    /// the way Q432d's shout-alone answers carry it.
+    fn lsl_runtime_shout(message: &str) -> String {
+        script_error_shout(&format!("LSL Runtime Error: {message}"))
+    }
+
+    /// `llDialog` (1724-1776): the parse, button-count and label refusals
+    /// shout and return with no sleep (1730-1743), the absent or child avatar
+    /// returns with neither shout nor sleep (1746-1747), and the send path
+    /// takes the 1 s (1775). The pin's `NeedsService` defers this call when
+    /// the owner's account is not cached (P4.21's seam); Ferroan holds no
+    /// account service and no cache, the deferral's condition never meets it
+    /// here, and the body runs inline — docs/found/Q367.md records the
+    /// divergence.
+    fn scene_dialog(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let refused = |message: &str| SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 0,
+            shout: Some(Self::lsl_runtime_shout(message)),
+        };
+        // The null host (1726) returns before every check, and the host's
+        // fields the send reads come off the part.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let (Some(avatar_text), Some(message), Some(buttons), Some(channel)) = (
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.lists.first(),
+            call.args.ints.first(),
+        ) else {
+            return SceneAnswer::Failed(
+                "llDialog arrived without its key, text, buttons and channel".into(),
+            );
+        };
+        // 1730: the parse refusal, the text llTextBox's copy names llDialog.
+        let Some(avatar) = try_parse_uuid(&String::from_utf8_lossy(avatar_text)) else {
+            return refused("First parameter to llDialog needs to be a key");
+        };
+        // 1731-1744: the twelve bound, the label walk and the empty list's
+        // one OK — the walk's own rules, unit-tested in dialog.rs.
+        let labels = match render_button_labels(buttons) {
+            Ok(labels) => labels,
+            Err(refusal) => return refused(refusal.message()),
+        };
+        // 1746-1747: the avatar's presence gate.
+        let Some(target) = self.presences.get(&avatar) else {
+            return gone;
+        };
+        if target.body.is_child() {
+            return gone;
+        }
+        // 1749-1762: the owner's name — the presence's own split when the
+        // owner is here, and the account service's when the owner is not,
+        // which Ferroan holds none of, so the pin's null answer reads as two
+        // empty names.
+        let owner_id = part.owner_id;
+        let (owner_first, owner_last) = match self.presences.get(&owner_id) {
+            Some(owner) => split_owner_name(&self.presence_name(owner_id, owner)),
+            None => (String::new(), String::new()),
+        };
+        // 1764-1773: the send, the texture the body's `UUID.Zero` writes
+        // (1771). The pin reaches the avatar's client directly and its null
+        // answers no send with the sleep still due; the door absent is that
+        // case until Q368's packets give it a sender, and the door's refusal
+        // is Ferroan's own bound (Q369's shape).
+        if let Some(door) = self.dialog_door.as_ref() {
+            let request = DialogRequest {
+                avatar,
+                object_name: part.name.clone(),
+                object_id: part.uuid,
+                owner_id,
+                owner_first,
+                owner_last,
+                message: strict_text(message),
+                texture: Uuid::nil(),
+                channel: *channel,
+                buttons: labels,
+            };
+            if let Err(DialogDoorError::Bound) = door.send_dialog(&request) {
+                return SceneAnswer::Failed("llDialog was refused by a module bound".into());
+            }
+        }
+        // 1775: the send path's 1 s.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        }
+    }
+
+    /// `llTextBox` (1777-1788): the module gate first — no door returns with
+    /// no sleep and no shout, before the key is read (1778-1780), so a bad
+    /// key with no module shouts nothing — then the parse refusal, the zero
+    /// key's sleep-without-send (1783-1784), the message's cut (1785) and the
+    /// send's 1 s (1787).
+    fn scene_text_box(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        // The null module (1778-1780): the door absent is the module absent
+        // until Q368 installs one.
+        let Some(door) = self.dialog_door.as_ref() else {
+            return gone;
+        };
+        let (Some(avatar_text), Some(message), Some(channel)) = (
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.ints.first(),
+        ) else {
+            return SceneAnswer::Failed(
+                "llTextBox arrived without its key, message and channel".into(),
+            );
+        };
+        // 1782: the parse refusal, Halcyon's text naming llDialog (1781's
+        // comment), kept.
+        let Some(avatar) = try_parse_uuid(&String::from_utf8_lossy(avatar_text)) else {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(Self::lsl_runtime_shout(
+                    "First parameter to llDialog needs to be a key",
+                )),
+            };
+        };
+        // 1784: the zero key sends nothing and still takes the 1 s.
+        if avatar.is_nil() {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            };
+        }
+        // 1785: the cut, with its own bound's readout; the pin cuts silently.
+        let message = cap_text_box_message(&strict_text(message)).into_owned();
+        // The host's three fields the send reads (1786); the null host is the
+        // race the instant-message handler answers the same way — gone, the
+        // pin's null `m_host` throwing before its sleep.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let request = TextBoxRequest {
+            avatar,
+            message,
+            channel: *channel,
+            object_name: part.name.clone(),
+            object_id: part.uuid,
+            owner_id: part.owner_id,
+        };
+        match door.send_text_box_to_user(&request) {
+            Ok(()) => SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            },
+            Err(DialogDoorError::Bound) => {
+                // The pin's module bounds nothing, so the refusal is
+                // Ferroan's own bound reporting through the frame's
+                // established shape: the script stops.
+                SceneAnswer::Failed("llTextBox was refused by a module bound".into())
+            }
+        }
+    }
+
+    /// `llLoadURL` (17539-17547): the module and the key parse gate the send
+    /// and nothing else — the 100 ms runs on every path, the trampoline's
+    /// own, including the missing module and the bad key (the plan's line
+    /// 154).
+    fn scene_load_url(&self, call: &SceneCall) -> SceneAnswer {
+        let (Some(avatar_text), Some(message), Some(url)) = (
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.texts.get(2),
+        ) else {
+            return SceneAnswer::Failed(
+                "llLoadURL arrived without its key, message and url".into(),
+            );
+        };
+        // 17541-17543: both gates wrap the send alone; the host's fields the
+        // send reads come off the part, and the null host is the race that
+        // skips the send the same way.
+        if let (Some(door), Some(avatar)) = (
+            self.dialog_door.as_ref(),
+            try_parse_uuid(&String::from_utf8_lossy(avatar_text)),
+        ) && let Some(local_id) = self.scene_owner_local(&call.owner)
+            && let Some(part) = self.objects.script_part(local_id)
+        {
+            let request = UrlRequest {
+                avatar,
+                object_name: part.name.clone(),
+                object_id: part.uuid,
+                owner_id: part.owner_id,
+                group_owned: false,
+                message: strict_text(message),
+                url: strict_text(url),
+            };
+            if let Err(DialogDoorError::Bound) = door.send_url_to_user(&request) {
+                return SceneAnswer::Failed("llLoadURL was refused by a module bound".into());
+            }
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llMapDestination` (17500-17537): the detect record's key, or the
+    /// attachment's owner when there is no detect (17505-17515 — the pin's
+    /// fallback is `m_host.OwnerID`, the object's owner, and no wearer lookup
+    /// it never makes), names the target; the send is options 0 and drops
+    /// `look_at` (17522-17526's comment); and the 1 s runs on every path
+    /// (17537), the trampoline's own.
+    fn scene_map_destination(&self, call: &SceneCall) -> SceneAnswer {
+        let (Some(sim_name), Some(position)) = (call.args.texts.first(), call.args.vectors.first())
+        else {
+            return SceneAnswer::Failed(
+                "llMapDestination arrived without its simname and position".into(),
+            );
+        };
+        // 17505-17515: the detect index 0's parsed key — the parse failure
+        // keeps the zero target the way the pin's `TryParse` leaves it — or
+        // the attachment fallback.
+        let (detect, _) = self.running_detect(call);
+        let mut target = Uuid::nil();
+        if !detect.is_empty() {
+            target = try_parse_uuid(detect.key(0)).unwrap_or(Uuid::nil());
+        } else if let Some(local_id) = self.scene_owner_local(&call.owner)
+            && let Some(facts) = self.objects.describe(local_id)
+            && facts.attachment
+            && let Some(part) = self.objects.script_part(local_id)
+        {
+            target = part.owner_id;
+        }
+        // 17517-17533: the target's presence and the send. The pin's
+        // `ControllingClient.SendScriptTeleportRequest` inside its
+        // `NullReferenceException` guard reads as the door absent: no
+        // circuit, no send, the sleep still due.
+        if !target.is_nil()
+            && self.presences.contains_key(&target)
+            && let (Some(door), Some(local_id)) = (
+                self.dialog_door.as_ref(),
+                self.scene_owner_local(&call.owner),
+            )
+            && let Some(part) = self.objects.script_part(local_id)
+        {
+            let request = TeleportRequest {
+                avatar: target,
+                object_name: part.name.clone(),
+                sim_name: strict_text(sim_name),
+                position: *position,
+                options: 0,
+            };
+            if let Err(DialogDoorError::Bound) = door.send_script_teleport_request(&request) {
+                return SceneAnswer::Failed(
+                    "llMapDestination was refused by a module bound".into(),
+                );
+            }
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The agent form of `llMapBeacon` (21478-21495): the parse, the presence
+    /// gate and a log line — no packet and no sleep (the plan's question 2:
+    /// the comment above the log talks about an IM; the body does not send
+    /// one). Ferroan's log spelling is its own; the pin's `m_log` line and
+    /// its OpenMetaverse position rendering are recorded in
+    /// docs/found/Q367.md.
+    fn scene_map_beacon(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        // 21483: the null host returns first — the pin's
+        // `m_host == null || World == null`.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(agent_text), Some(text)) = (call.args.texts.first(), call.args.texts.get(1))
+        else {
+            return SceneAnswer::Failed("llMapBeacon arrived without its agent and text".into());
+        };
+        // 21485: the bad key returns silently.
+        let Some(agent) = try_parse_uuid(&String::from_utf8_lossy(agent_text)) else {
+            return gone;
+        };
+        // 21487-21488: the absent or child agent returns.
+        let Some(avatar) = self.presences.get(&agent) else {
+            return gone;
+        };
+        if avatar.body.is_child() {
+            return gone;
+        }
+        // 21492-21494: the log line — the part's absolute position, the
+        // vector the OpenMetaverse `<x, y, z>` frame spells, and the text's
+        // `?? ""`, which the engine's text never needs.
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        log::debug!(
+            "ferroan-scene: llMapBeacon: beacon for {agent} at <{}, {}, {}> text='{}'",
+            pose.world_position[0],
+            pose.world_position[1],
+            pose.world_position[2],
+            strict_text(text)
+        );
+        gone
+    }
+
+    /// The list form of `llMapBeacon` (10548-10550): the 1 s and nothing
+    /// else — the pin's own comment says the silence is on purpose ("No
+    /// message that draws a beacon is sent to a viewer here, so the call does
+    /// what the definition says it does where it has no effect: nothing,
+    /// after its sleep"). The sleep rides the trampoline.
+    fn scene_map_beacon_region(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     /// The open event the pin's body posts (15502-15503): type 1, the
@@ -28180,6 +28540,7 @@ mod tests {
 
     mod creation_replay;
     mod detected_pose_replay;
+    mod dialog_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod gltf_replay;
@@ -28197,6 +28558,7 @@ mod tests {
     mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;
+    mod map_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod object_animation_replay;
@@ -28343,6 +28705,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
@@ -50667,6 +51030,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,

@@ -127,7 +127,9 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_text;
 mod functions;
+mod halcyon;
 mod json;
 mod lane;
 mod link_message;
@@ -199,6 +201,7 @@ pub use executor::{
     EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
     RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{

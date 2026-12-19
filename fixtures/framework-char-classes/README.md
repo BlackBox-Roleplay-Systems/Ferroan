@@ -1,0 +1,5 @@
+# Framework character classes
+
+`runs.txt` holds the .NET Framework 4.8.1 `Char.IsLetterOrDigit` and `Char.IsDigit` runs over the BMP, derived from the pin's `Tests/InWorldz.Phlox.Tests/Golden/framework-char-classes.txt` at `OpenSim-Tranquillity` `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10). The pin's file is 65,536 characters, one class digit per UTF-16 code unit (`0` neither, `1` letter, `2` digit, `3` both); each `lod` or `dig` line here is one inclusive run of that class as two hex code points, in order.
+
+`crates/ferroan-scripting/src/framework_text.rs` ports the two tables `HalcyonStringCodec` validates with, and `the_char_class_tables_match_the_recorded_runs` compares both tables against every code unit in the default suite, so a wrong run boundary goes red there and not only in the spot set. .NET 10's own tables differ from Framework 4.8.1 on 259 BMP characters; the codec validates with the Framework ones, which is what this fixture records. The runs match the pin's bitmap exactly.
