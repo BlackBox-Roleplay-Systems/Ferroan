@@ -1933,6 +1933,18 @@ pub(crate) enum Request {
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
     },
+    /// One estate flag write (Q716): `HandleEstateChangeInfo`
+    /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
+    /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
+    /// path — the nine settings, the environment clear both guard, and on the
+    /// UDP path alone the `estateupdateinfo` to the requester. `detail` is
+    /// `None` for the cap, which sends no packet. The reply carries what ran;
+    /// the body is `frame::scene_estate_flag_write`, and the nine settings
+    /// themselves are read back through [`TerrainFrame::region_info_state`].
+    EstateFlagWrite {
+        input: crate::estate_flag_write::EstateFlagInput,
+        reply: oneshot::Sender<crate::estate_flag_write::EstateFlagWriteOutcome>,
+    },
     /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
     /// (Q715): the estate floater's `estateupdateinfo` packet and the four
     /// `setaccess` lists to **one** client — the one that opened the floater,
@@ -1954,18 +1966,6 @@ pub(crate) enum Request {
     EstateHomeTargets {
         prey: Option<Uuid>,
         reply: oneshot::Sender<Vec<Uuid>>,
-    },
-    /// One estate flag write (Q716): `HandleEstateChangeInfo`
-    /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
-    /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
-    /// path — the nine settings, the environment clear both guard, and on the
-    /// UDP path alone the `estateupdateinfo` to the requester. `detail` is
-    /// `None` for the cap, which sends no packet. The reply carries what ran;
-    /// the body is `frame::scene_estate_flag_write`, and the nine settings
-    /// themselves are read back through [`TerrainFrame::region_info_state`].
-    EstateFlagWrite {
-        input: crate::estate_flag_write::EstateFlagInput,
-        reply: oneshot::Sender<crate::estate_flag_write::EstateFlagWriteOutcome>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -7599,6 +7599,9 @@ fn answer(
                 estate: scene.region_info.estate.clone(),
             });
         }
+        Request::EstateFlagWrite { input, reply } => {
+            let _ = reply.send(scene.estate_flag_write(input));
+        }
         Request::EstateFloater {
             agent,
             invoice,
@@ -7608,9 +7611,6 @@ fn answer(
         }
         Request::EstateHomeTargets { prey, reply } => {
             let _ = reply.send(scene.estate_home_targets(prey));
-        }
-        Request::EstateFlagWrite { input, reply } => {
-            let _ = reply.send(scene.estate_flag_write(input));
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
