@@ -72,9 +72,22 @@
 //! `adjust-range` — run on a raw [`Scene`] built the way `health_damage.rs`'s
 //! `damaged_scene` builds one, with the prim seated by `add_attachment` and
 //! [`Scene::ll_damage`] / [`Scene::ll_set_health`] driven directly. Those two
-//! are the frame half of the lane bodies the script thread's factory reaches
-//! through `Request::LlDamage` and `Request::LlSetHealth`, so what runs is the
-//! production body and not a copy of it.
+//! are the frame half of the lane bodies and not the lane path: they are what
+//! the bodies reach, called from the test rather than from a script.
+//!
+//! So a third rig sits beside the two, and it is the only one that crosses the
+//! lane. Three tests put caller sources on the frame rig through
+//! `start_region_script` — the recording's own `healer-50` and `damager`, and
+//! this replay's own refused-key text — raise the touch, and let `llSetHealth`
+//! and `llDamage` leave LSL and reach the scene over `Request::LlSetHealth` and
+//! `Request::LlDamage`. That rig reaches the registration and installs nothing
+//! of its own: [`dh_frame`] opens a real [`TerrainFrame`] whose worker spawns
+//! `run::run`, and `run.rs` installs
+//! `scene_damage_health::damage_lane_factory` on the script thread it creates
+//! there (`run.rs` 231-237); the thread then registers `llDamage` and
+//! `llSetHealth` per session at region start (`thread.rs` 6403-6409). A test
+//! that registered a factory of its own would prove the bodies and not the
+//! wiring, and none here does.
 //!
 //! The door's wait is the pin's. `ApplyDamage` posts `on_damage` and then blocks
 //! in the bound `PhloxEngine.cs` 1888 runs — `posted > 0 && canWait &&
@@ -88,25 +101,64 @@
 //!
 //! # What this replay does NOT compare, and why
 //!
-//! * **`sends` and `send`** (four sections). Those are the `HealthMessage` the
-//!   pin's `ControllingClient.SendHealth` writes (`ScenePresence.cs` 5848), and
-//!   in Ferroan they are the `AvatarPacket::Health` on a viewer's feed. A raw
-//!   [`Scene`] holds no viewer — `Scene::send` looks the agent up in
-//!   `scene.viewers` and drops the packet when there is none — and wearing a
-//!   prim is what forces the raw scene, so the two cannot be had together here.
-//!   The numbers are not lost: every section that records a `send` also records
-//!   the same value as its `health` line, which this replay does compare, and
-//!   the viewer's own notification is Q572's, proven in `health_damage.rs`'s
+//! * **`sends` and `send`, for the calls the raw rig drives.** Those are the
+//!   `HealthMessage` the pin's `ControllingClient.SendHealth` writes
+//!   (`ScenePresence.cs` 5848), and in Ferroan they are the
+//!   `AvatarPacket::Health` on a viewer's feed. A raw [`Scene`] holds no viewer —
+//!   `Scene::send` looks the agent up in `scene.viewers` and drops the packet
+//!   when there is none — and wearing a prim is what forces the raw scene, so
+//!   the two cannot be had together there. The lane rig can, because a frame
+//!   holds a viewer, and it compares the two sends its own calls produce:
+//!   `set-health`'s `send 50` and `adjust-range`'s `send 90`, each as the bits
+//!   the script named. Still not compared are `set-health`'s second call
+//!   (`send 75`), which needs a second caller prim seated and touched in step,
+//!   and `damage-enabled`'s `send 96`, an adjusted amount the lane tests do not
+//!   produce. Those numbers are not lost either: each also records the same
+//!   value as its `health` line, which this replay does compare, and the
+//!   viewer's own notification is Q572's, proven in `health_damage.rs`'s
 //!   `the_door_lands_through_the_frame_and_sends_the_health_message`.
-//! * **`runstate`** (four sections). The pin reads `RunStateOf(item)` off the
-//!   caller's script — the prim whose `touch_start` raised the call. This replay
-//!   drives the two scene bodies directly, so there is no caller session to read
-//!   a state off. The completion the run state witnesses is witnessed instead by
-//!   the door's reply: both lane bodies block on `answered.recv()` and the frame
+//! * **`runstate`, for the sections the raw rig drives.** The pin reads
+//!   `RunStateOf(item)` off the caller's script — the prim whose `touch_start`
+//!   raised the call. The raw rig drives the two scene bodies directly, so there
+//!   is no caller session to read a state off. The lane rig has one and reads
+//!   it: `set-health`'s `Waiting` beside `health 50`, and the same state for the
+//!   refused key and for the damager, where those sections record none. Not
+//!   compared are `damage-enabled`'s, `damage-disabled`'s, and `set-health`'s
+//!   second. The completion the run state witnesses is witnessed instead by the
+//!   door's reply: both lane bodies block on `answered.recv()` and the frame
 //!   answers once the door has run, so a call this replay makes has returned by
 //!   the time it reads the health. Where a session *is* held — the worn handler,
 //!   and the shouter on the frame rig — its run state is compared against
 //!   `RunState::Waiting`, the pin's own spelling.
+//! * **`int_arg`'s narrowing.** `llDamage`'s third argument crosses as an `i32`
+//!   narrowed the way a C# `(int)` cast narrows it, and nothing in the landing
+//!   path reads the damage type, so a mis-narrowed one lands the same health and
+//!   the lane tests cannot see it. What they do see is the arguments' order: a
+//!   body reading the wrong index faults the session, and a wrong float moves
+//!   the announcement.
+//! * **The presence's health after the landing, as an exact value.** The pin's
+//!   heal tick (`ScenePresence.cs` 1344-1358, held at `health.rs` 408-429) adds
+//!   `heal_rate * frame_time` — 0.5 × 0.0909, so 0.04545 — on every frame after
+//!   the health leaves the default, and the frame loop runs on its own thread
+//!   while a test waits for the door's announcement. Reading the presence then
+//!   answers 50.04545 where the pin recorded 50. That measurement is what moved
+//!   the exact witness off the scene-call read and onto the `AvatarPacket::Health`
+//!   the door writes at the landing, before any tick; the scene-call read is kept
+//!   for direction only. The pin's harness reads at its settle with no frames in
+//!   between, which is why its line is the round number.
+//! * **The refused key's source, and the request it did not make.**
+//!   `DamageHealth.cs` records one refused key and it rides `llGetHealth`, a
+//!   scene call and not a lane one, so the lane's refusal runs on
+//!   `DH_LANE_REFUSED_SRC`, this replay's own text, and no recording line
+//!   witnesses it; the pin's half of the property is `LSLSystemAPI.cs`
+//!   20159-20160's `UUID.TryParse` return. And the frame exposes no request
+//!   counter while the body returns before the send, so "no request was made" is
+//!   witnessed by the health not moving and nothing being announced over a
+//!   window longer than the door's bound wait. One limit follows, stated rather
+//!   than hidden: an implementation that accepted a refused key and resolved it
+//!   to some OTHER uuid would also land nothing here, so the mutation for this
+//!   property maps the refusal onto the presence the script named — the only
+//!   acceptance this rig can see.
 //! * **`child-damage`** (`set-damage`). Ferroan stores no per-part damage:
 //!   `StoredScene::set_part_damage` resolves the local id to its ROOT and writes
 //!   there alone, so the pin's `child.m_damage == -1.0` is the absence of a
@@ -117,11 +169,12 @@
 //!   `m_rootPart.Damage`, so the line is the same fact as `root-damage`; the
 //!   replay asserts the two recorded lines agree and compares the root read
 //!   once, rather than comparing one read against itself twice.
-//! * **The caller's own completion.** `DamageHealth.cs` records no say after
-//!   `llDamage` because a say there would race the `final_damage` post for the
-//!   scheduler's next pass, and witnesses the caller's completion by its run
-//!   state instead. This replay has no caller session at all, so neither
-//!   witness is available; the `runstate` bullet above is what stands in for it.
+//! * **The caller's own completion, on the raw rig.** `DamageHealth.cs` records
+//!   no say after `llDamage` because a say there would race the `final_damage`
+//!   post for the scheduler's next pass, and witnesses the caller's completion
+//!   by its run state instead. The raw rig has no caller session, so neither
+//!   witness is available there and the `runstate` bullet above is what stands
+//!   in for it. The lane rig has one and reads it.
 //! * **The scene's collision damage.** The pin reads the same `Damage` value
 //!   through `PrimDamage` (`LSLSystemAPI.cs` 6716) for the collision path, and
 //!   Ferroan's collision batch takes its contacts from a caller callback, so no
@@ -180,6 +233,22 @@ const DH_READER_ITEM: u128 = 0x474_0000_0000_0000_0104;
 const DH_HUD_ITEM: u128 = 0x474_0000_0000_0000_0105;
 const DH_HEALER_ITEM: u128 = 0x474_0000_0000_0000_0106;
 const DH_HEALER2_ITEM: u128 = 0x474_0000_0000_0000_0107;
+const DH_DAMAGER_ITEM: u128 = 0x474_0000_0000_0000_0108;
+
+/// The refused-key source the lane test runs, and it is this replay's own and
+/// not the recording's. `DamageHealth.cs` records one refused key and it rides
+/// `llGetHealth`, which is a scene call and not a lane one, so the lane's
+/// refusal has no recorded line to replay and no fixture to read. The text is
+/// the set's own refused key — `"not-a-key"`, the one `damage-health-reader.lsl`
+/// carries — and the call is the one the set's `healer-50` makes, with the key
+/// swapped for it.
+const DH_LANE_REFUSED_SRC: &str = r#"default
+{
+    touch_start(integer number)
+    {
+        llSetHealth("not-a-key", 50.0);
+    }
+}"#;
 
 /// The set's ten sources, named by role as `DamageHealth.cs`'s `Inputs` name
 /// them, read beside the recording.
@@ -968,6 +1037,68 @@ fn dh_runstate(thread: &ScriptThread, item: u128, what: &str) -> String {
 /// The target uuid the set's own LSL text names.
 fn dh_target() -> Uuid {
     Uuid::parse_str(DH_TARGET_TEXT).expect("the recording's target key parses")
+}
+
+/// The presence's health, read back through the frame's own scene-call door.
+///
+/// This is deliberately NOT the path the call under test took. A lane's
+/// `llSetHealth` reached the scene over `Request::LlSetHealth`; what is read
+/// here crosses the frame's request channel as `SCENE_GET_HEALTH` and is answered
+/// by [`Scene::scene_get_health`], so the witness and the thing witnessed are
+/// two paths and a wire that carried a wrong value cannot answer for itself.
+///
+/// The read needs no worn prim and no gate: `llGetHealth` carries neither, and
+/// the presence it reads is a root agent, so the answer is the health and not
+/// the `-1` the child branch gives.
+fn dh_health_through(frame: &TerrainFrame, part: u128, item: u128, what: &str) -> f32 {
+    dh_health_answer(
+        &dh_call(frame, dh_health_call(part, item, DH_TARGET_TEXT)),
+        what,
+    )
+}
+
+/// Wait for the door's own announcement to reach the viewer's feed, and hand
+/// back every health packet it holds.
+///
+/// The announcement is the exact witness of a landing and a read of the presence
+/// is not, for a reason that is the pin's own: the heal tick
+/// (`ScenePresence.cs` 1344-1358, held at `health.rs` 408-429) adds
+/// `heal_rate * frame_time` — 0.5 × 0.0909, so 0.04545 — on every frame after the
+/// health leaves the default, and the frame loop runs on its own thread while
+/// this test waits. The door writes its announcement at the landing, before any
+/// tick, so the packet holds the value the script's literal named and a later
+/// read of the presence does not.
+///
+/// No frame is raised here. The loop is the frame's own, and `wait_frames` would
+/// only add ticks to the health a later read sees.
+fn dh_await_sent(feed: &ViewerFeed, what: &str) -> Vec<f32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let held = dh_health_packets(feed);
+        if !held.is_empty() {
+            return held;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "the {what} call never announced a health to the viewer after ten seconds of \
+                 the frame's own loop"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A fixed window in which nothing is expected to happen, as the recording's own
+/// `damage-disabled` case takes one: longer than the frame's period and than the
+/// door's bound wait, so a request that had been made would have landed inside
+/// it. A window that proves nothing happened is the only honest form of that
+/// claim, and its length is the claim's whole witness.
+fn dh_window(frame: &TerrainFrame, millis: u64) {
+    let deadline = Instant::now() + Duration::from_millis(millis);
+    while Instant::now() < deadline {
+        wait_frames(frame, 1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 // ── The nine sections ────────────────────────────────────────────────────────
@@ -1770,5 +1901,360 @@ fn the_adjust_range_section_lets_the_amount_land_unadjusted() {
         dh_runstate(&script, DH_HUD_ITEM, "adjust-range"),
         RunState::Waiting.name(),
         "the handler did not come back to Waiting after the two refusals"
+    );
+}
+
+// ── The lane path, beside the nine sections ──────────────────────────────────
+
+/// The `set-health` section's first call, across the lane.
+///
+/// `healer-50`'s `touch_start` raises `llSetHealth`, and the call leaves LSL and
+/// crosses the lane the frame's OWN start registered: `run.rs` installs
+/// `scene_damage_health::damage_lane_factory` on the script thread it creates at
+/// startup, and the thread registers `llDamage` and `llSetHealth` per session at
+/// region start (`thread.rs` 6403-6409). This rig reaches that registration and
+/// installs no factory of its own — [`dh_frame`] opens a real [`TerrainFrame`],
+/// whose worker spawns `run::run`, and [`dh_thread`] reads the thread back off
+/// it — so what runs is the wiring and not a copy of it.
+///
+/// Three things are compared, and the exact one is the door's own announcement.
+/// The call lands a damage of 50.0 and the door writes `SendHealth`, which is the
+/// viewer feed's `AvatarPacket::Health`: one packet for one call, compared **as
+/// the bits the script named** — `50.0f32` is `0x4248_0000`, and a wire that
+/// swapped a NaN pattern in, carried a signed zero or carried some other value
+/// would each read as a different word. That packet is also the recording's
+/// `send 50`. The caller's completion is the pin's own `Waiting`, which the
+/// section records beside `health 50` and which the raw-scene rig cannot read at
+/// all because it holds no caller session.
+///
+/// The presence's health read back through the frame's scene-call door is
+/// compared for direction only, and the reason is the pin's own: the heal tick
+/// adds `heal_rate * frame_time` — 0.5 × 0.0909, so 0.04545 — on every frame
+/// after the health leaves the default, and the frame loop runs on its own thread
+/// while this test waits for the announcement. The door writes its announcement
+/// at the landing, before any tick, so the packet holds the value the script
+/// named and a later read of the presence does not. [`dh_await_sent`] records
+/// that, and the measurement that forced it is in the module doc.
+///
+/// What is NOT claimed: `50.0` is an integral literal, so a wire that narrowed a
+/// float to an integer carries the same `50.0` and this rig cannot tell the two
+/// apart. The bit compare rules out a wrong value, a NaN pattern and a signed
+/// zero; it does not rule out a narrowing of a value that has no fraction, and
+/// the recording names no fractional health on this path, so there is nothing
+/// here to rule it with.
+#[test]
+fn the_lane_carries_the_healers_call_and_lands_the_recorded_health() {
+    let recording = dh_recording();
+    let section = recording.section("set-health");
+    assert_eq!(section.allow_damage, Some(true), "the section's gate");
+    assert_eq!(
+        section.scripts,
+        vec![dh_script_hash("healer-50"), dh_script_hash("healer-75")],
+        "the set-health section is not the recording of the two healer sources"
+    );
+    assert_eq!(
+        section.health.len(),
+        2,
+        "the section's two health witnesses"
+    );
+
+    let frame = dh_frame(vec![dh_group(vec![dh_part(
+        DH_HEALER_PART,
+        Some(DH_HEALER_ITEM),
+    )])]);
+    let feed = dh_rooted(&frame, dh_target(), false);
+    frame
+        .set_invulnerable(dh_target(), false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .allow_damage(Some(true))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let (log, sink) = dh_sink("the lane llSetHealth");
+    let thread = dh_start(
+        &frame,
+        DH_HEALER_PART,
+        DH_HEALER_ITEM,
+        dh_lsl("healer-50"),
+        "the lane llSetHealth",
+        sink,
+    );
+
+    // The touch raises the call. Nothing wears a prim here, so the door posts
+    // nothing, waits for nothing, and the amount lands as it stands.
+    dh_touch(&thread, DH_HEALER_ITEM, DH_BASE_MS, "the lane llSetHealth");
+    let sent = dh_await_sent(&feed, "the lane llSetHealth");
+
+    // The caller's completion, as the pin spells it and as the section records
+    // it beside `health 50`: the deferred call returned.
+    assert_eq!(
+        dh_runstate(&thread, DH_HEALER_ITEM, "the lane llSetHealth"),
+        RunState::Waiting.name(),
+        "the caller's run state after the lane's llSetHealth is not the pin's Waiting"
+    );
+
+    // One call, one announcement: the section records `sends 2` for its two
+    // calls, so one call is one send, and the heal tick's own send rule — a
+    // change of more than 1.0 — adds nothing to a 0.04545 tick.
+    assert_eq!(
+        section.send_count,
+        Some(2),
+        "the section's send count is not the two calls it makes"
+    );
+    assert_eq!(section.sends.len(), 2, "the section's two send witnesses");
+    assert_eq!(
+        sent.len(),
+        1,
+        "the lane's llSetHealth announced {} healths and the pin's one call sends one",
+        sent.len()
+    );
+
+    // The health the door landed, as the bits the script named. The packet is
+    // the section's `send 50` line and not merely equal to its `health 50`.
+    assert_eq!(
+        sent[0].to_bits(),
+        section.sends[0].to_bits(),
+        "the lane's llSetHealth did not land the recorded health as the bits the script named: \
+         Ferroan {:?} (0x{:08x}), the pin recorded {:?} (0x{:08x})",
+        sent[0],
+        sent[0].to_bits(),
+        section.sends[0],
+        section.sends[0].to_bits()
+    );
+    assert_eq!(
+        section.sends[0], 50.0,
+        "the recorded send after the first call is not 50, so the compare above proves nothing"
+    );
+    assert_eq!(
+        sent[0].to_bits(),
+        50.0f32.to_bits(),
+        "the health the door announced is not the 50.0 the script's own literal names"
+    );
+
+    // And the frame's own door answers a health that left the default and moved
+    // toward the recorded one rather than past it. This read is not the landing
+    // value and is not compared as one; the heal tick has run on the frames
+    // between the landing and here, which is what [`dh_await_sent`] is for.
+    let read = dh_health_through(
+        &frame,
+        DH_HEALER_PART,
+        DH_HEALER_ITEM,
+        "the lane llSetHealth",
+    );
+    assert!(
+        read >= section.health[0] && read < HEALTH_DEFAULT,
+        "the lane's llSetHealth did not leave the presence between the recorded {} and the \
+         default: read {:?}",
+        section.health[0],
+        read
+    );
+    assert!(
+        dh_takes(&log, 0).is_empty(),
+        "the healer said something, and the set's two healer sources say nothing"
+    );
+}
+
+/// The lane's refusal, which the recording holds no line for.
+///
+/// `DamageHealth.cs` records one refused key and it rides `llGetHealth`, a scene
+/// call and not a lane one, so the source is [`DH_LANE_REFUSED_SRC`], this
+/// replay's own, and it is disclosed as such rather than passed off as a
+/// recording. The pin's `llSetHealth` returns at `LSLSystemAPI.cs` 20159-20160
+/// when `UUID.TryParse` refuses the key, before it touches the world; `key_arg`'s
+/// `Ok(None)` is the same refusal on this side, and the body answers the void
+/// outcome without sending anything to the frame.
+///
+/// The witness is that the health did not move and nothing was announced, over a
+/// window longer than the door's bound wait. It is not a request counter — the
+/// frame exposes none, and the body returns before the send — and that has one
+/// limit worth stating plainly: an implementation that accepted a refused key and
+/// resolved it to some OTHER uuid would also land nothing here. The mutation
+/// battery for this property therefore maps the refusal onto the presence the
+/// script named, which is the only acceptance this rig can see.
+#[test]
+fn the_lane_answers_a_refused_key_without_moving_the_health() {
+    let recording = dh_recording();
+    let section = recording.section("set-health");
+    // The gate and the amount are the section's own: the call is the healer's
+    // with its key swapped for one the parser refuses.
+    assert_eq!(section.allow_damage, Some(true), "the section's gate");
+    assert_eq!(
+        section.health[0], 50.0,
+        "the section's first health witness is not the amount the refused call names"
+    );
+
+    let frame = dh_frame(vec![dh_group(vec![dh_part(
+        DH_HEALER_PART,
+        Some(DH_HEALER_ITEM),
+    )])]);
+    let feed = dh_rooted(&frame, dh_target(), false);
+    frame
+        .set_invulnerable(dh_target(), false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .allow_damage(Some(true))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let (log, sink) = dh_sink("the lane refusal");
+    let thread = dh_start(
+        &frame,
+        DH_HEALER_PART,
+        DH_HEALER_ITEM,
+        DH_LANE_REFUSED_SRC,
+        "the lane refusal",
+        sink,
+    );
+    dh_touch(&thread, DH_HEALER_ITEM, DH_BASE_MS, "the lane refusal");
+    dh_window(&frame, 1_000);
+
+    let landed = dh_health_through(&frame, DH_HEALER_PART, DH_HEALER_ITEM, "the lane refusal");
+    assert_eq!(
+        landed.to_bits(),
+        HEALTH_DEFAULT.to_bits(),
+        "a key the parser refused moved the health: Ferroan {:?} (0x{:08x}), \
+         the default is {:?} (0x{:08x})",
+        landed,
+        landed.to_bits(),
+        HEALTH_DEFAULT,
+        HEALTH_DEFAULT.to_bits()
+    );
+    assert!(
+        dh_health_packets(&feed).is_empty(),
+        "a key the parser refused announced a health to the viewer"
+    );
+    assert_eq!(
+        dh_runstate(&thread, DH_HEALER_ITEM, "the lane refusal"),
+        RunState::Waiting.name(),
+        "the refused call did not answer: the caller's session is not back at Waiting"
+    );
+    assert!(
+        dh_takes(&log, 0).is_empty(),
+        "the refusal shouted, and the pin's returns without saying anything"
+    );
+}
+
+/// The `llDamage` twin across the lane.
+///
+/// `damage-health-damager.lsl` is `touch_start` → `llDamage(target, 10.0, 0)`,
+/// and the rig seats it with no worn prim, so the door posts nothing and the
+/// 10.0 lands unadjusted at 90.0. That is the number the `adjust-range` section
+/// records, from a handler that refused to adjust; the two rigs reach it
+/// differently and both are kept, because that one wears a refusing handler and
+/// drives [`Scene::ll_damage`] directly while this one wears nothing and crosses
+/// the lane, so `ll_damage_body`, `Request::LlDamage` and the frame's handler
+/// run here for the first time.
+///
+/// `int_arg`'s narrowing is NOT witnessed by this test and the module doc says
+/// so: nothing in the landing path reads the damage type, so a mis-narrowed one
+/// lands the same health. What the three arguments in order do buy is that a body
+/// reading the wrong index faults, and that a wrong float moves the health.
+#[test]
+fn the_lane_carries_the_damagers_call_and_lands_the_unadjusted_amount() {
+    let recording = dh_recording();
+    let section = recording.section("adjust-range");
+    assert_eq!(section.allow_damage, Some(true), "the section's gate");
+    assert_eq!(section.health.len(), 1, "the section's one health witness");
+    assert_eq!(
+        section.send_count,
+        Some(1),
+        "the section's send count is not the one call this rig makes"
+    );
+    assert_eq!(section.sends.len(), 1, "the section's one send witness");
+
+    let frame = dh_frame(vec![dh_group(vec![dh_part(
+        DH_DAMAGER_PART,
+        Some(DH_DAMAGER_ITEM),
+    )])]);
+    let feed = dh_rooted(&frame, dh_target(), false);
+    frame
+        .set_invulnerable(dh_target(), false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .allow_damage(Some(true))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let (log, sink) = dh_sink("the lane llDamage");
+    let thread = dh_start(
+        &frame,
+        DH_DAMAGER_PART,
+        DH_DAMAGER_ITEM,
+        dh_lsl("damager"),
+        "the lane llDamage",
+        sink,
+    );
+    dh_touch(&thread, DH_DAMAGER_ITEM, DH_BASE_MS, "the lane llDamage");
+    let sent = dh_await_sent(&feed, "the lane llDamage");
+
+    // The amount the door landed, as the bits the script named. The packet is
+    // the section's `send 90` line and not merely equal to its `health 90`: the
+    // door writes `SendHealth` at the landing, before any heal tick, so this is
+    // the value the 10.0 produced and not a later reading of it.
+    assert_eq!(
+        sent.len(),
+        1,
+        "the lane's llDamage announced {} healths and the section's one call sends one",
+        sent.len()
+    );
+    assert_eq!(
+        sent[0].to_bits(),
+        section.sends[0].to_bits(),
+        "the lane's llDamage did not land the unadjusted amount the section recorded: \
+         Ferroan {:?} (0x{:08x}), the pin recorded {:?} (0x{:08x})",
+        sent[0],
+        sent[0].to_bits(),
+        section.sends[0],
+        section.sends[0].to_bits()
+    );
+    assert_eq!(
+        section.sends[0], 90.0,
+        "the recorded send is not 100 minus the unadjusted 10.0"
+    );
+    assert_eq!(
+        sent[0].to_bits(),
+        90.0f32.to_bits(),
+        "the health the door announced is not the 90.0 the 10.0 leaves"
+    );
+
+    // The caller's completion. The `adjust-range` section records no run state
+    // for the damager — it is not a script that section rez's — so this is the
+    // property and not a recorded line.
+    assert_eq!(
+        dh_runstate(&thread, DH_DAMAGER_ITEM, "the lane llDamage"),
+        RunState::Waiting.name(),
+        "the caller's session did not come back to Waiting after the lane's llDamage"
+    );
+
+    // The presence's health, for direction only: the heal tick has run on the
+    // frames between the landing and here, which is what [`dh_await_sent`] is
+    // for. The section's `health 90` is the same number as its `send 90`, and
+    // this read is between the two and past the first.
+    let read = dh_health_through(
+        &frame,
+        DH_DAMAGER_PART,
+        DH_DAMAGER_ITEM,
+        "the lane llDamage",
+    );
+    assert!(
+        read >= section.health[0] && read < HEALTH_DEFAULT,
+        "the lane's llDamage did not leave the presence between the recorded {} and the \
+         default: read {:?}",
+        section.health[0],
+        read
+    );
+    assert!(
+        dh_takes(&log, 0).is_empty(),
+        "the damager said something, and the set's damager source says nothing"
     );
 }
