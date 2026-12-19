@@ -447,6 +447,12 @@ void populate_memory(IEnvironment &, lua_State *);
 // with the rest of the start bindings.
 void register_start_perms(lua_State *L, const char *table);
 
+// Defined below the Q250 grant's trampolines: the two reconciled region-start
+// slots Q475's merge registers after `register_scene` — the frame's binding
+// answers a session with the host, the session's own record one without
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+void register_start_reconciled_controls(lua_State *L);
+
 // Defined with the F1.9 hash family. The same three run sites the say and
 // integer-conversion bindings install at (Q336): the default-script run, the
 // region start and the quanta sessions.
@@ -2186,7 +2192,11 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 // executor.rs field for field, the statuses match the `SCENE_*` constants
 // there, and the charging, the codec and the bounds are `crate::scene`'s.
 // The status codes and the element kinds stay hand-written: they are the
-// call contract, and no binding adds one.
+// call contract, and no binding adds one. The contract's one exception is
+// `ferroan_scene_has_host` below — the host-presence export Q475's
+// reconciliation reads — which
+// docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
+// records as the addition the maintainer approved on 19 December 2026.
 // ---------------------------------------------------------------------------
 
 // `FerroanSceneElement` itself is defined above the pure section: the pure
@@ -2319,6 +2329,13 @@ int32_t ferroan_scene_charge(uint64_t entries, uint64_t text, uint64_t depth);
 /// Reports a key past `FERROAN_SCENE_KEY_BYTES` (docs/LIMITS.md,
 /// `script.scene-key-bytes`) before the reader raises.
 void ferroan_scene_key_refuse(uint64_t observed);
+/// Whether the calling thread's session has the host: 1 when the region
+/// frame installed its scene context on this thread, 0 when it did not — the
+/// presence `ferroan_scene_call` refuses without. The region start's two
+/// reconciled slots read it before answering, the frame for a session with
+/// the host and the session's own record for one without
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+int32_t ferroan_scene_has_host();
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -11612,6 +11629,12 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_url(L, "llcompat");
     register_pure(L, "ll");
     register_scene(L, "ll");
+    // The Q475 reconciliation: the two region-start slots Q250's grant above
+    // and the production binding just registered both answer, and the wrapper
+    // registered after `register_scene` holds them — the frame answers a
+    // session with the host, the session's own record one without
+    // (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+    register_start_reconciled_controls(L);
     register_iw(L);
     register_scene(L, "iw");
     register_start_timer(L, "ll");
@@ -13864,6 +13887,56 @@ void register_start_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetPermissionsKey");
         lua_pushcfunction(L, ll_start_take_controls, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
+// The two reconciled region-start slots (Q475's merge round, the decision
+// docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
+// records): `ll.TakeControls` and `ll.GetPermissionsKey` are the two names
+// Q250's grant above and this row's production binding both answer, and the
+// region start installs both into the one `ll` slot. The wrapper registered
+// after `register_scene` holds the slot and splits on the host's presence:
+// a session the region frame drives answers from the frame — the binding's
+// scene call, the grant check, the pin's refusal shout and the registration
+// the frame holds — and a session without one, a restored script until
+// P4.27c wires its routing, answers from the session's own record through
+// the trampolines above. The pin's own order is the one this keeps: the
+// item's grant, then the scene half (`LSLSystemAPI.cs` 3420-3442 reads the
+// mask first and proceeds into the registration after it, 3406-3411 reads
+// the granter). The split reads the host's presence and not the
+// environment, and the wrappers are registered in `populate_start` and
+// nowhere else: the record cast above is sound only there, where the region
+// start installs the `StartRecord` the trampolines read, while a say or
+// print session's host context is the `SayRecord` or `PrintRecord` a cast
+// would reinterpret.
+
+int ll_start_take_controls_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_take_controls(L);
+    }
+    return ll_start_take_controls(L);
+}
+
+int ll_start_get_permissions_key_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_get_permissions_key(L);
+    }
+    return ll_start_get_permissions_key(L);
+}
+
+// The reconciled slots' registration, in the shape `register_start_perms`
+// runs: the `ll` table, the two names, the last registration holding the
+// slot. `populate_start` calls it after `register_scene(L, "ll")`, and the
+// order is the reconciliation: the wrappers take the production bindings'
+// slots, and the bindings stay reachable through them.
+void register_start_reconciled_controls(lua_State *L) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_take_controls_reconciled, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+        lua_pushcfunction(L, ll_start_get_permissions_key_reconciled, "GetPermissionsKey");
+        lua_rawsetfield(L, -2, "GetPermissionsKey");
     }
     lua_pop(L, 1);
 }
@@ -19501,8 +19574,11 @@ const char kTakeControlsDenial[] =
 // With the bit set the call proceeds and writes the Control record
 // {controls, accept, pass_on} the recording reads (3439-3440). The pin's
 // granter-presence, child-agent, controls-registration and parcel checks are
-// the region's.
-int ll_take_controls(lua_State *L) {
+// the region's. The session's trampoline carries the `_perm` suffix the
+// session's say carries (`ll_say_perm`): Q475's production binding takes the
+// unsuffixed name in this file's generated include, and the two would be one
+// redefinition without it.
+int ll_take_controls_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -19543,7 +19619,7 @@ void register_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetPermissions");
         lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
         lua_rawsetfield(L, -2, "RequestPermissions");
-        lua_pushcfunction(L, ll_take_controls, "TakeControls");
+        lua_pushcfunction(L, ll_take_controls_perm, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");
     }
     lua_pop(L, 1);
