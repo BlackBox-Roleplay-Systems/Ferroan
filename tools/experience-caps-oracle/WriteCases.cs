@@ -72,7 +72,7 @@ namespace Ferroan.ExperienceCapsOracle;
 /// a key the map does not hold, called directly on the assemblies the pin links.
 /// `HandlePutExperiencePreferences` 255 compares `AsString()` with `"Allow"`,
 /// `UpdateExperiencePostHandler` 1047-1054 reads three keys through `AsUUID()`,
-/// four through `AsString()` and two through `AsInteger()`, 1060 and 1127 run
+/// four through `AsString()` and two through `AsInteger()`, 1060 and 1129 run
 /// `HttpUtility` over the extended metadata, and `GetMetadataPostHandler` 986
 /// and 992 read two through `AsUUID()`. Ferroan's `osd_as_string`,
 /// `osd_as_uuid`, `html_decode` and the reply's encoder mirror these lines.
@@ -88,14 +88,55 @@ static class WriteCoercions
         var rows = new JsonArray();
         foreach ((string accessor, string label, OSD value) in Cases())
         {
+            // The input the answer was measured on, as the LLSD XML a request
+            // body would carry it in, and whether reparsing that XML answers the
+            // accessor the same as the value did. The Rust replay reads the XML
+            // and compares its own reading with `answer`; a row whose XML does
+            // not carry the value is named and skipped there rather than
+            // compared and wrong. LLSD XML has no type of its own for a URI, a
+            // date or a binary, so those rows are the ones expected to land on
+            // the other side of `carries`, and which of them do is measured here
+            // and not assumed.
+            string xml;
+            try
+            {
+                xml = OSDParser.SerializeLLSDXmlString(value);
+            }
+            catch (Exception error)
+            {
+                xml = "EX:" + error.GetType().Name;
+            }
             rows.Add(new JsonObject
             {
                 ["accessor"] = accessor,
                 ["label"] = label,
                 ["answer"] = Measure(accessor, value),
+                ["xml"] = xml,
+                ["carries"] = Carries(accessor, value, xml),
             });
         }
         return rows;
+    }
+
+    /// Whether reparsing `xml` answers `accessor` the same as `value` did, which
+    /// is the only sense in which the XML carries the row: the replay compares
+    /// an accessor's answer and nothing else, so a value the XML changes for
+    /// that accessor is a value the XML does not carry.
+    static bool Carries(string accessor, OSD value, string xml)
+    {
+        if (xml.StartsWith("EX:"))
+        {
+            return false;
+        }
+        try
+        {
+            OSD back = OSDParser.DeserializeLLSDXml(Encoding.UTF8.GetBytes(xml));
+            return Measure(accessor, value) == Measure(accessor, back);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     static (string Accessor, string Label, OSD Value)[] Cases()
@@ -192,7 +233,7 @@ static class WriteCoercions
         cases.Add(("type", "String:Allow", OSD.FromString("Allow")));
         cases.Add(("type", "Integer:42", OSD.FromInteger(42)));
 
-        // The HTML entity round trip 1060 and 1127 make. The pin calls
+        // The HTML entity round trip 1060 and 1129 make. The pin calls
         // `HttpUtility.HtmlDecode` on the body's `extended_metadata` and
         // `HttpUtility.HtmlEncode` on the document it writes back, so the rows
         // each way are what Ferroan's `html_decode` and the reply's encoder
@@ -808,7 +849,7 @@ static class WriteRows
 
         rows.Add(Row("the extended metadata is the document the reply encodes", "UpdateExperience",
             "1060-1065 decodes the body's `extended_metadata` and parses it, so the "
-            + "document the server's own reply wrote at 1127 — HTML-encoded so it "
+            + "document the server's own reply wrote at 1129 — HTML-encoded so it "
             + "can sit inside an element — comes back read for its `logo` and "
             + "`marketplace`. Here the body carries it once-encoded, which is what "
             + "the XML parser leaves as raw LLSD and the decode passes through.",
@@ -994,7 +1035,7 @@ static class WriteRows
             ]));
 
         rows.Add(Row("get metadata a JSON body is the 500", "GetMetadata",
-            "976 reads through `OSDParser.DeserializeLLSDXml`, the XML reader and "
+            "978 reads through `OSDParser.DeserializeLLSDXml`, the XML reader and "
             + "not the sniffing `Deserialize` the update handler uses, so a JSON "
             + "body throws here where it parses there — the two handlers' body reads "
             + "differ and this row is the difference.",
@@ -1147,14 +1188,14 @@ static class WriteRows
     }
 
     /// <summary>
-    /// The extended-metadata document the pin's own reply writes (1127) and the
+    /// The extended-metadata document the pin's own reply writes (1129) and the
     /// handler decodes (1060).
     /// </summary>
     private static string Extended(UUID logo, string marketplace) =>
         $"<llsd><map><key>logo</key><uuid>{logo}</uuid>"
         + $"<key>marketplace</key><string>{marketplace}</string></map></llsd>";
 
-    /// <summary>The HTML encoding 1127 writes and 1060 undoes.</summary>
+    /// <summary>The HTML encoding 1129 writes and 1060 undoes.</summary>
     private static string Encode(string document) => HttpUtility.HtmlEncode(document);
 
     /// <summary>One stored experience row, as the service holds it.</summary>

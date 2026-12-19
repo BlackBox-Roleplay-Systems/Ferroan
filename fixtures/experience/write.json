@@ -5,497 +5,695 @@
     {
       "accessor": "AsString",
       "label": "String:Allow",
-      "answer": "Allow"
+      "answer": "Allow",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EAllow\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:Allow",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EAllow\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:Block",
-      "answer": "Block"
+      "answer": "Block",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EBlock\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:Block",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EBlock\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:last",
-      "answer": "last"
+      "answer": "last",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Elast\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:last",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Elast\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:empty",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:spaced-Allow",
-      "answer": "  Allow  "
+      "answer": "  Allow  ",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E  Allow  \u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:spaced-Allow",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E  Allow  \u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:dashed-uuid",
-      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:dashed-uuid",
-      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:compact-uuid",
-      "answer": "66666666666646668666666666666666"
+      "answer": "66666666666646668666666666666666",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E66666666666646668666666666666666\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:compact-uuid",
-      "answer": "uuid 66666666-6666-4666-8666-666666666666"
+      "answer": "uuid 66666666-6666-4666-8666-666666666666",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E66666666666646668666666666666666\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:uuid-with-tail",
-      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320tail"
+      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320tail",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320tail\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:uuid-with-tail",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320tail\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:not-a-uuid",
-      "answer": "not-a-uuid"
+      "answer": "not-a-uuid",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:not-a-uuid",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:42",
-      "answer": "42"
+      "answer": "42",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E42\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:42",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E42\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:2.5",
-      "answer": "2.5"
+      "answer": "2.5",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E2.5\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:2.5",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E2.5\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "String:nel",
-      "answer": "a\u003Cnel\u003Eb"
+      "answer": "a\u003Cnel\u003Eb",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea\nb\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:nel",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea\nb\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Integer:42",
-      "answer": "42"
+      "answer": "42",
+      "xml": "\u003Cllsd\u003E\u003Cinteger\u003E42\u003C/integer\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Integer:42",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cinteger\u003E42\u003C/integer\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Integer:-7",
-      "answer": "-7"
+      "answer": "-7",
+      "xml": "\u003Cllsd\u003E\u003Cinteger\u003E-7\u003C/integer\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Integer:-7",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cinteger\u003E-7\u003C/integer\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Long:max",
-      "answer": "9223372036854775807"
+      "answer": "9223372036854775807",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003Ef/////////8=\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": false
     },
     {
       "accessor": "AsUUID",
       "label": "Long:max",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003Ef/////////8=\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Real:2.5",
-      "answer": "2.5"
+      "answer": "2.5",
+      "xml": "\u003Cllsd\u003E\u003Creal\u003E2.5\u003C/real\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Real:2.5",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Creal\u003E2.5\u003C/real\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Real:NaN",
-      "answer": "NaN"
+      "answer": "NaN",
+      "xml": "\u003Cllsd\u003E\u003Creal\u003ENaN\u003C/real\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Real:NaN",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Creal\u003ENaN\u003C/real\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Boolean:true",
-      "answer": "1"
+      "answer": "1",
+      "xml": "\u003Cllsd\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Boolean:true",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Boolean:false",
-      "answer": "0"
+      "answer": "0",
+      "xml": "\u003Cllsd\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Boolean:false",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "UUID:non-nil",
-      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cuuid\u003Ea3794f65-d89a-493e-935f-a84d4cb62320\u003C/uuid\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "UUID:non-nil",
-      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cuuid\u003Ea3794f65-d89a-493e-935f-a84d4cb62320\u003C/uuid\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "UUID:nil",
-      "answer": "00000000-0000-0000-0000-000000000000"
+      "answer": "00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "UUID:nil",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Date",
-      "answer": "2020-01-01T05:00:00Z"
+      "answer": "2020-01-01T05:00:00Z",
+      "xml": "\u003Cllsd\u003E\u003Cdate\u003E2020-01-01T05:00:00Z\u003C/date\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Date",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cdate\u003E2020-01-01T05:00:00Z\u003C/date\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Binary:four",
-      "answer": "AQIDBA=="
+      "answer": "AQIDBA==",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003EAQIDBA==\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Binary:four",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003EAQIDBA==\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Binary:empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003E\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Binary:empty",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cbinary\u003E\u003C/binary\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "URI",
-      "answer": "http://x/"
+      "answer": "http://x/",
+      "xml": "\u003Cllsd\u003E\u003Curi\u003Ehttp://x/\u003C/uri\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "URI",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Curi\u003Ehttp://x/\u003C/uri\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Undef",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Undef",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Map:empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Map:empty",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Map:one",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ea\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Map:one",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Ea\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Array:empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Carray\u003E\u003C/array\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Array:empty",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Carray\u003E\u003C/array\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:leading-space",
-      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E a3794f65-d89a-493e-935f-a84d4cb62320\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:trailing-space",
-      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320 \u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:upper",
-      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320"
+      "answer": "uuid a3794f65-d89a-493e-935f-a84d4cb62320",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EA3794F65-D89A-493E-935F-A84D4CB62320\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:dashed-35",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb6232\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:dashed-37",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320-\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:compact-bad-hex",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E6666666666664666866666666666666g\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:compact-31",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E6666666666664666866666666666666\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:braced",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E{a3794f65-d89a-493e-935f-a84d4cb62320}\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "String:trailing-nel",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea3794f65-d89a-493e-935f-a84d4cb62320\n\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsString",
       "label": "Map:missing-key",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsUUID",
       "label": "Map:missing-key",
-      "answer": "uuid 00000000-0000-0000-0000-000000000000"
+      "answer": "uuid 00000000-0000-0000-0000-000000000000",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsInteger",
       "label": "Undef",
-      "answer": "0"
+      "answer": "0",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "AsInteger",
       "label": "Map:missing-key",
-      "answer": "0"
+      "answer": "0",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "type",
       "label": "Map:missing-key",
-      "answer": "OpenMetaverse.StructuredData.OSD"
+      "answer": "OpenMetaverse.StructuredData.OSD",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "type",
       "label": "Undef",
-      "answer": "OpenMetaverse.StructuredData.OSD"
+      "answer": "OpenMetaverse.StructuredData.OSD",
+      "xml": "\u003Cllsd\u003E\u003Cundef /\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "type",
       "label": "String:Allow",
-      "answer": "OpenMetaverse.StructuredData.OSDString"
+      "answer": "OpenMetaverse.StructuredData.OSDString",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003EAllow\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "type",
       "label": "Integer:42",
-      "answer": "OpenMetaverse.StructuredData.OSDInteger"
+      "answer": "OpenMetaverse.StructuredData.OSDInteger",
+      "xml": "\u003Cllsd\u003E\u003Cinteger\u003E42\u003C/integer\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "plain",
-      "answer": "\u003Cllsd\u003E\u003Cmap/\u003E\u003C/llsd\u003E"
+      "answer": "\u003Cllsd\u003E\u003Cmap/\u003E\u003C/llsd\u003E",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026lt;llsd\u0026gt;\u0026lt;map/\u0026gt;\u0026lt;/llsd\u0026gt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "plain",
-      "answer": "\u0026lt;llsd\u0026gt;\u0026lt;map/\u0026gt;\u0026lt;/llsd\u0026gt;"
+      "answer": "\u0026lt;llsd\u0026gt;\u0026lt;map/\u0026gt;\u0026lt;/llsd\u0026gt;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026lt;llsd\u0026gt;\u0026lt;map/\u0026gt;\u0026lt;/llsd\u0026gt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "lt-gt",
-      "answer": "\u003Cllsd\u003E\u003Cmap/\u003E\u003C/llsd\u003E"
+      "answer": "\u003Cllsd\u003E\u003Cmap/\u003E\u003C/llsd\u003E",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;lt;llsd\u0026amp;gt;\u0026amp;lt;map/\u0026amp;gt;\u0026amp;lt;/llsd\u0026amp;gt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "lt-gt",
-      "answer": "\u0026amp;lt;llsd\u0026amp;gt;\u0026amp;lt;map/\u0026amp;gt;\u0026amp;lt;/llsd\u0026amp;gt;"
+      "answer": "\u0026amp;lt;llsd\u0026amp;gt;\u0026amp;lt;map/\u0026amp;gt;\u0026amp;lt;/llsd\u0026amp;gt;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;lt;llsd\u0026amp;gt;\u0026amp;lt;map/\u0026amp;gt;\u0026amp;lt;/llsd\u0026amp;gt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "amp",
-      "answer": "a \u0026 b"
+      "answer": "a \u0026 b",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea \u0026amp;amp; b\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "amp",
-      "answer": "a \u0026amp;amp; b"
+      "answer": "a \u0026amp;amp; b",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea \u0026amp;amp; b\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "amp-lt",
-      "answer": "\u0026lt;"
+      "answer": "\u0026lt;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;amp;lt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "amp-lt",
-      "answer": "\u0026amp;amp;lt;"
+      "answer": "\u0026amp;amp;lt;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;amp;lt;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "quot",
-      "answer": "\u0022x\u0022"
+      "answer": "\u0022x\u0022",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;quot;x\u0026amp;quot;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "quot",
-      "answer": "\u0026amp;quot;x\u0026amp;quot;"
+      "answer": "\u0026amp;quot;x\u0026amp;quot;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;quot;x\u0026amp;quot;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "apos-numeric",
-      "answer": "\u0027x\u0027"
+      "answer": "\u0027x\u0027",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#39;x\u0026amp;#39;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "apos-numeric",
-      "answer": "\u0026amp;#39;x\u0026amp;#39;"
+      "answer": "\u0026amp;#39;x\u0026amp;#39;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#39;x\u0026amp;#39;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "lt-numeric",
-      "answer": "\u003Cllsd\u003E"
+      "answer": "\u003Cllsd\u003E",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#60;llsd\u0026amp;#62;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "lt-numeric",
-      "answer": "\u0026amp;#60;llsd\u0026amp;#62;"
+      "answer": "\u0026amp;#60;llsd\u0026amp;#62;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#60;llsd\u0026amp;#62;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "lt-hex-numeric",
-      "answer": "\u003Cllsd\u003E"
+      "answer": "\u003Cllsd\u003E",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#x3C;llsd\u0026amp;#x3E;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "lt-hex-numeric",
-      "answer": "\u0026amp;#x3C;llsd\u0026amp;#x3E;"
+      "answer": "\u0026amp;#x3C;llsd\u0026amp;#x3E;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;#x3C;llsd\u0026amp;#x3E;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "unknown",
-      "answer": "\u0026nosuch;"
+      "answer": "\u0026nosuch;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;nosuch;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "unknown",
-      "answer": "\u0026amp;nosuch;"
+      "answer": "\u0026amp;nosuch;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;nosuch;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "nbsp",
-      "answer": "\u00A0"
+      "answer": "\u00A0",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;nbsp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "nbsp",
-      "answer": "\u0026amp;nbsp;"
+      "answer": "\u0026amp;nbsp;",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u0026amp;nbsp;\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "bare-amp",
-      "answer": "a \u0026 b"
+      "answer": "a \u0026 b",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea \u0026amp; b\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "bare-amp",
-      "answer": "a \u0026amp; b"
+      "answer": "a \u0026amp; b",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003Ea \u0026amp; b\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlDecode",
       "label": "empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     },
     {
       "accessor": "HtmlEncode",
       "label": "empty",
-      "answer": ""
+      "answer": "",
+      "xml": "\u003Cllsd\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/llsd\u003E",
+      "carries": true
     }
   ],
   "cases": [
@@ -3240,7 +3438,7 @@
     },
     {
       "label": "the extended metadata is the document the reply encodes",
-      "note": "1060-1065 decodes the body\u0027s \u0060extended_metadata\u0060 and parses it, so the document the server\u0027s own reply wrote at 1127 \u2014 HTML-encoded so it can sit inside an element \u2014 comes back read for its \u0060logo\u0060 and \u0060marketplace\u0060. Here the body carries it once-encoded, which is what the XML parser leaves as raw LLSD and the decode passes through.",
+      "note": "1060-1065 decodes the body\u0027s \u0060extended_metadata\u0060 and parses it, so the document the server\u0027s own reply wrote at 1129 \u2014 HTML-encoded so it can sit inside an element \u2014 comes back read for its \u0060logo\u0060 and \u0060marketplace\u0060. Here the body carries it once-encoded, which is what the XML parser leaves as raw LLSD and the decode passes through.",
       "cap": "UpdateExperience",
       "agent": "11111111-1111-4111-8111-111111111111",
       "policy": "Anyone",
@@ -3987,7 +4185,7 @@
     },
     {
       "label": "get metadata a JSON body is the 500",
-      "note": "976 reads through \u0060OSDParser.DeserializeLLSDXml\u0060, the XML reader and not the sniffing \u0060Deserialize\u0060 the update handler uses, so a JSON body throws here where it parses there \u2014 the two handlers\u0027 body reads differ and this row is the difference.",
+      "note": "978 reads through \u0060OSDParser.DeserializeLLSDXml\u0060, the XML reader and not the sniffing \u0060Deserialize\u0060 the update handler uses, so a JSON body throws here where it parses there \u2014 the two handlers\u0027 body reads differ and this row is the difference.",
       "cap": "GetMetadata",
       "agent": "11111111-1111-4111-8111-111111111111",
       "policy": "Anyone",

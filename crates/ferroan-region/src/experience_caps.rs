@@ -187,7 +187,10 @@
 //! throw is the layer's own — replayed by
 //! `every_recorded_write_row_answers_the_pinned_values`, which compares the
 //! status, the content type, the whole body, its digest and the set of forms
-//! the client posted against the forms the pin's own connector posted. The
+//! the client posted against the forms the pin's own connector posted, and
+//! `the_recorded_coercion_rows_answer_what_rust_mirrors_answer`, which reads the
+//! 99 coercion rows back and compares each against Rust's own mirror of the
+//! accessor it measured. The
 //! three request bodies the write half reads are charged before their parse:
 //! [`region.experience-preferences-body`](../../../docs/limits/region.experience-preferences-body.md),
 //! [`region.experience-update-body`](../../../docs/limits/region.experience-update-body.md)
@@ -408,10 +411,13 @@ impl AcquireContext {
     }
 
     /// `CanAcquireExperience` 342–351. The switch is C#'s, which compares the
-    /// policy string ordinally and case-sensitively: `Anyone` always answers,
-    /// `AdminsOnly` asks `IsAdministrator` (617–631) and every other value —
-    /// the default `EstateManagersAndRegionOwners` included — asks
-    /// `CanIssueEstateCommand(agent, false)` (`Scene.Permissions.cs` 867–879).
+    /// policy string ordinally and case-sensitively: `Anyone` always answers
+    /// (346), `AdminsOnly` asks `m_scene.Permissions.IsAdministrator` (347,
+    /// `Scene.Permissions.cs` 911–923, which answers true with no handler
+    /// subscribed) and every other value — the default
+    /// `EstateManagersAndRegionOwners` included — asks
+    /// `CanIssueEstateCommand(agent, false)` (348–349,
+    /// `Scene.Permissions.cs` 867–879).
     fn permits(&self, agent: Uuid) -> bool {
         match self.policy.as_str() {
             "Anyone" => true,
@@ -1632,11 +1638,24 @@ fn html_decode(text: &str) -> String {
             out.push_str(&text[start..index]);
             continue;
         }
-        // The `&` at `index`: read the entity up to the next `;`, bounded so a
-        // long run of `&` cannot walk the text.
-        let end = match text[index + 1..].find(';') {
-            Some(offset) if offset <= 32 => index + 1 + offset + 1,
-            _ => {
+        // The `&` at `index`: read the entity up to the next `;`. The search
+        // window is 33 bytes past the `&` — one past the longest entity this
+        // decode takes — and the scan is over those bytes and no further, so a
+        // run of `&` with no `;` in it costs one window per `&` and not one walk
+        // of the whole remainder. The bound is the scan's and not only the
+        // guard's: a body at `region.experience-update-body`'s 1 MiB whose
+        // `extended_metadata` is a few hundred thousand `&` would otherwise make
+        // this quadratic in the body before any service call, and one agent can
+        // send that body as often as it likes. Every `;` the window can hold is
+        // at an offset of 32 or less, so the longest-entity rule needs no
+        // comparison of its own here.
+        let window = bytes.len().min(index + 1 + 33);
+        let end = match bytes[index + 1..window]
+            .iter()
+            .position(|byte| *byte == b';')
+        {
+            Some(offset) => index + 1 + offset + 1,
+            None => {
                 out.push('&');
                 index += 1;
                 continue;
@@ -1660,9 +1679,18 @@ fn html_decode(text: &str) -> String {
 }
 
 /// The entities [`html_decode`] decodes: the five `HttpUtility.HtmlEncode`
-/// writes, `&apos;`, and the two numeric forms. A numeric form outside the
-/// scalar-value range, or not a number at all, is not decoded — the pin leaves
-/// what it cannot decode as it stands, and so does this.
+/// writes, `&apos;`, `&nbsp;` and the two numeric forms. A numeric form outside
+/// the scalar-value range, or not a number at all, is not decoded — the pin
+/// leaves what it cannot decode as it stands, and so does this.
+///
+/// The table is the one the capture measures and no more. .NET's
+/// `HttpUtility.HtmlDecode` reads the whole HTML entity set, which is some two
+/// thousand names, and this crate does not port it: [docs/found/Q669.md] records
+/// the boundary and the one name the capture added beyond the encoder's own five.
+/// A request carrying a name outside this table is decoded differently from the
+/// pin — the name stays as text here where the pin answers its character — and
+/// the row that would show it is the capture's `HtmlDecode nbsp` until `nbsp`
+/// joined the table, and nothing else is measured.
 fn decode_entity(entity: &str) -> Option<String> {
     let decoded = match entity {
         "amp" => "&".to_owned(),
@@ -1670,6 +1698,9 @@ fn decode_entity(entity: &str) -> Option<String> {
         "gt" => ">".to_owned(),
         "quot" => "\"".to_owned(),
         "apos" => "'".to_owned(),
+        // `HttpUtility.HtmlDecode` answers U+00A0 for it, which the capture's
+        // `HtmlDecode nbsp` row measures and which the encoder never writes.
+        "nbsp" => "\u{a0}".to_owned(),
         "#39" => "'".to_owned(),
         _ => {
             let (radix, digits) = entity
@@ -4039,6 +4070,127 @@ mod tests {
         )
     }
 
+    /// A gate over the estate owner `owner`, with the two `[Permissions]` keys
+    /// the god path reads. `region_owner_is_god` makes the estate owner a god;
+    /// `serverside_object_permissions = false` puts the gate in bypass, where
+    /// [`StaffGate::can_issue_estate_command`] answers true for every non-nil
+    /// agent while [`StaffGate::is_administrator`] answers false for every one
+    /// but a god. That pair is what tells the two arms of
+    /// `CanAcquireExperience`'s switch apart: under enforcement both answer yes
+    /// for the estate owner and no for a stranger, so no agent separates them
+    /// there.
+    fn acquire_gate(owner: Uuid, region_owner_is_god: bool, bypass: bool) -> StaffGate {
+        let base = "http://127.0.0.1:9000";
+        let mut text = format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI={base}\n\
+             [PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n\
+             [Permissions]\nregion_owner_is_god={region_owner_is_god}\n"
+        );
+        if bypass {
+            text.push_str("serverside_object_permissions=false\n");
+        }
+        let server = Config::parse(&text).unwrap();
+        let regions = Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        StaffGate::from_config(
+            &crate::config::RegionConfig::from_configs(&server, &regions).unwrap(),
+        )
+    }
+
+    /// The acquire context over one policy string and one gate. An empty policy
+    /// is the key absent, which `Initialise` 61 answers with its own default.
+    fn acquire_with(policy: &str, gate: StaffGate) -> AcquireContext {
+        let text = if policy.is_empty() {
+            "[Experience]\n".to_owned()
+        } else {
+            format!("[Experience]\nExperienceCreators={policy}\n")
+        };
+        AcquireContext::new(&Config::parse(&text).unwrap(), gate)
+    }
+
+    /// `CanAcquireExperience` 342–351's switch, asked directly. This is the
+    /// only place its three arms are told apart: the replay's estate-owner gate
+    /// answers no agent's god path, so the one row that reaches
+    /// `"AdminsOnly" => self.gate.is_administrator(agent)` answering true sits
+    /// on `WRITE_NOT_REPLAYED`, and without this test that arm ships
+    /// unexercised while the capture records it.
+    ///
+    /// The arms part on the gate's answer and not on the agent, which is why
+    /// the test carries two gates. Under enforcement with the estate owner a
+    /// god, the `AdminsOnly` arm and the default arm both answer yes for the
+    /// owner and no for a stranger and for the nil agent, so no agent there
+    /// separates them; `Anyone` is told apart by the nil agent alone. Under
+    /// bypass the default arm answers yes for every non-nil agent while the
+    /// `AdminsOnly` arm answers no for every one but a god, so the two part on
+    /// an agent that is neither.
+    #[test]
+    fn the_acquire_policy_switch_answers_the_three_policies() {
+        let owner = Uuid::from_u128(0x669);
+        let stranger = Uuid::from_u128(0x668);
+
+        // Enforcement, the estate owner a god.
+        let enforcing = acquire_gate(owner, true, false);
+        assert!(
+            enforcing.is_administrator(owner),
+            "the gate stopped answering the owner's god path, so the arm below \
+                 is not the one under test"
+        );
+        assert!(!enforcing.is_administrator(stranger));
+        assert!(enforcing.can_issue_estate_command(owner));
+        assert!(!enforcing.can_issue_estate_command(stranger));
+        for policy in [
+            "",
+            "EstateManagersAndRegionOwners",
+            "AdminsOnly",
+            // A policy string the switch does not name takes the default arm,
+            // which is what `Initialise` 61's own default produces.
+            "nonsense",
+        ] {
+            let context = acquire_with(policy, enforcing.clone());
+            assert!(context.permits(owner), "{policy:?}: the owner is permitted");
+            assert!(
+                !context.permits(stranger),
+                "{policy:?}: a stranger is not permitted"
+            );
+            assert!(
+                !context.permits(Uuid::nil()),
+                "{policy:?}: the nil agent is not permitted"
+            );
+        }
+        assert!(
+            acquire_with("Anyone", enforcing).permits(Uuid::nil()),
+            "Anyone answers yes for the nil agent, which no other arm does"
+        );
+
+        // Bypass: the two arms part on an agent that is neither owner nor god.
+        let bypassing = acquire_gate(stranger, false, true);
+        assert!(
+            bypassing.can_issue_estate_command(stranger),
+            "bypass answers the estate command for every non-nil agent"
+        );
+        assert!(
+            !bypassing.is_administrator(stranger),
+            "bypass is not a god path, so the AdminsOnly arm below is not the \
+                 one under test"
+        );
+        assert!(
+            !acquire_with("AdminsOnly", bypassing.clone()).permits(stranger),
+            "AdminsOnly asks IsAdministrator, which bypass does not answer"
+        );
+        assert!(
+            acquire_with("", bypassing).permits(stranger),
+            "the default arm asks CanIssueEstateCommand, which bypass answers"
+        );
+    }
+
     /// The scene read `GetMetadataPostHandler` 996-1002 makes, stood in for by
     /// the row's own recorded answer.
     ///
@@ -4391,6 +4543,146 @@ mod tests {
                 "{skipped}: a row named as not replayed is not in the capture"
             );
         }
+    }
+
+    /// How the oracle renders a recorded answer for the file: `WriteCases.cs`
+    /// 265–269's `Shown`, in its own order, which matters because the backslash
+    /// pass runs first and a literal `\n` in an answer is therefore `\\n` and
+    /// not `<nel>`. The rendering is of the record and not of the behaviour —
+    /// JSON carries a newline in a string without help — and it is mirrored here
+    /// so the comparison below is against the bytes the file holds. One row of
+    /// the 99 reaches it today (`AsString String:nel`), and a row that gains a
+    /// control character without this mirror moving goes red rather than
+    /// comparing two different spellings of one answer.
+    fn shown(text: &str) -> String {
+        text.replace('\\', "\\\\")
+            .replace('\n', "<nel>")
+            .replace('\r', "<car>")
+            .replace('\t', "<vtab>")
+    }
+
+    /// The coercion rows the capture records but the row replay does not serve,
+    /// each with why. A row is named here when the comparison below cannot be
+    /// made against it, and the test asserts that the set it named and the set
+    /// this carries are the same — so a row that leaves both fails, and a row
+    /// named here that the capture drops fails.
+    const WRITE_COERCIONS_NOT_COMPARED: &[(&str, &str)] = &[
+        // A .NET type name, which a Rust `Llsd` variant has no counterpart for.
+        // What these four pin — that the indexer's answer for a key the map does
+        // not hold and `new OSD()` are one and the same base undef — is in the
+        // record as the same XML and the same `AsString` and `AsUUID` answers,
+        // and those two rows are compared.
+        ("type", "Map:missing-key"),
+        ("type", "Undef"),
+        ("type", "String:Allow"),
+        ("type", "Integer:42"),
+        // The one row whose recorded XML does not carry the value:
+        // `OSD.FromLong(long.MaxValue)` serialises as a binary, so the reparsed
+        // value's `AsString` is the base64 and not the decimal. Its `AsUUID` row
+        // carries and is compared, both answering the nil.
+        ("AsString", "Long:max"),
+    ];
+
+    /// The capture's 99 coercion rows read back and compared, one accessor at a
+    /// time. The oracle records each row's input as the LLSD XML a request body
+    /// would carry it in and whether reparsing that XML answers the same
+    /// accessor the same as the value did, so what this compares is Rust's own
+    /// mirror of each accessor against the pin's own reading of it:
+    /// [`osd_as_string`] is [`Llsd::to_osd_string`], [`osd_as_uuid`] is the
+    /// parse the two id reads at 1047–1048 go through, [`osd_i32`] is Q616's
+    /// `AsInteger` mirror and [`html_decode`] with [`html_encode`] are the two
+    /// passes 1060 and 1129 make.
+    ///
+    /// Without this test the table is published and not asserted: the nine
+    /// string forms that tell `AsUUID`'s looser rule apart from the static
+    /// `UUID.Parse` the URL reads go through, the NaN, date, binary and uri
+    /// readings, and the twelve entity forms each way would rest on the oracle's
+    /// own run and on nothing this crate checks.
+    #[test]
+    fn the_recorded_coercion_rows_answer_what_rust_mirrors_answer() {
+        let fixture = write_fixture();
+        let cases = fixture["coercions"].as_array().expect("the coercions");
+        let mut compared = Vec::new();
+        let mut named = Vec::new();
+
+        for row in cases {
+            let accessor = row["accessor"].as_str().expect("an accessor");
+            let label = row["label"].as_str().expect("a label");
+            if WRITE_COERCIONS_NOT_COMPARED
+                .iter()
+                .any(|(name, case)| *name == accessor && *case == label)
+            {
+                named.push((accessor.to_owned(), label.to_owned()));
+                continue;
+            }
+            let answer = row["answer"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{accessor} {label}: a recorded row with no answer"));
+            assert!(
+                row["carries"].as_bool().expect("a carries flag"),
+                "{accessor} {label}: the row is compared but its recorded XML \
+                     does not carry the value, so add it to \
+                     WRITE_COERCIONS_NOT_COMPARED with why"
+            );
+            let xml = row["xml"].as_str().expect("a recorded input");
+            let parsed = from_xml(xml.as_bytes()).unwrap_or_else(|error| {
+                panic!("{accessor} {label}: the recorded input {xml} does not parse: {error}")
+            });
+            let got = match accessor {
+                "AsString" => shown(&osd_as_string(&parsed)),
+                "AsUUID" => format!("uuid {}", osd_as_uuid(&parsed)),
+                "AsInteger" => osd_i32(&parsed)
+                    .unwrap_or_else(|error| {
+                        panic!("{accessor} {label}: Rust refused the value: {error:?}")
+                    })
+                    .to_string(),
+                "HtmlDecode" | "HtmlEncode" => {
+                    let Llsd::String(text) = &parsed else {
+                        panic!("{accessor} {label}: an HTML row whose input is not a string")
+                    };
+                    if accessor == "HtmlDecode" {
+                        shown(&html_decode(text))
+                    } else {
+                        shown(&html_encode(text))
+                    }
+                }
+                other => panic!("{other} {label}: an accessor this crate does not mirror"),
+            };
+            assert_eq!(got, answer, "{accessor} {label}");
+            compared.push((accessor.to_owned(), label.to_owned()));
+        }
+
+        let mut expected: Vec<(&str, &str)> = WRITE_COERCIONS_NOT_COMPARED
+            .iter()
+            .copied()
+            .filter(|(name, case)| {
+                cases.iter().any(|row| {
+                    row["accessor"].as_str() == Some(name) && row["label"].as_str() == Some(case)
+                })
+            })
+            .collect();
+        // Sorted, because the capture's order is the oracle's case order and the
+        // const's is the order this row reads: the two agree on the set and not
+        // on the sequence.
+        named.sort();
+        expected.sort();
+        assert_eq!(
+            named,
+            expected
+                .iter()
+                .map(|(name, case)| ((*name).to_owned(), (*case).to_owned()))
+                .collect::<Vec<_>>(),
+            "a row this test named is not in the capture"
+        );
+        assert_eq!(
+            compared.len() + named.len(),
+            cases.len(),
+            "a recorded coercion row is neither compared nor named"
+        );
+        assert!(
+            !compared.is_empty() && !named.is_empty(),
+            "both sides of the comparison are empty, so nothing was measured"
+        );
     }
 
     /// The rows this replay does not serve, and why each one is not.
