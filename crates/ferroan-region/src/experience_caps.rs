@@ -498,10 +498,25 @@ impl ExperienceCaps {
     /// `purchase` key in the answer (306–312, 330–331), so the viewer's Acquire
     /// button stays disabled. [docs/found/Q669.md](../../../docs/found/Q669.md)
     /// records the difference and the binding that closes it.
+    ///
+    /// The unbound case says so at debug rather than answering silently, because
+    /// the name is granted while the handle is not and a region that granted it
+    /// has no other way to show why an acquire created nothing. The pin's own
+    /// order puts the question before every method (280), so a GET to the name
+    /// logs it too, as [`get_metadata`](Self::get_metadata)'s unbound scene read
+    /// does; debug is off by default and one line per request costs nothing a
+    /// running region would not already pay for the read caps' refusals.
     fn can_acquire(&self, agent: Uuid) -> bool {
-        self.acquire
-            .get()
-            .is_some_and(|context| context.permits(agent))
+        match self.acquire.get() {
+            Some(context) => context.permits(agent),
+            None => {
+                tracing::debug!(
+                    "ferroan-region: the acquire gate is not bound, so {agent} is answered the \
+                     policy's refusal: no create on the POST and no purchase key"
+                );
+                false
+            }
+        }
     }
 
     /// The capability handler for the region's caps chain.
