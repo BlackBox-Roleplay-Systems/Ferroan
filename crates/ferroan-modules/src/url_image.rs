@@ -248,7 +248,9 @@ pub struct Proxy {
 /// load. Ferroan carries the string unvalidated: there is no `WebProxy` for a
 /// Ferroan caller to hand it to, and the throw's only observable is the failed
 /// load, which a Ferroan region does not have because nothing here reads the
-/// keys. docs/found/Q605.md records all three divergences.
+/// keys. [D-Q605](../../../docs/decisions/D-Q605-the-url-image-proxy-reading-diverges.md)
+/// records all three divergences and why none of them is observable today, and
+/// docs/found/Q605.md carries the reading that found them.
 pub fn proxy(http_proxy: Option<&str>, http_proxy_exceptions: Option<&str>) -> Option<Proxy> {
     let url = http_proxy?.trim();
     if url.is_empty() {

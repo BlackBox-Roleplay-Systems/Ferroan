@@ -41,14 +41,36 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 use super::{
-    FETCHED_BYTES, Failure, JPEG_QUALITY, Outcome, encode_jpeg, fetch, from_body, ladder,
-    premultiplied_bgra, resize,
+    FETCHED_BYTES, Failure, JPEG_QUALITY, Outcome, URL_BYTES, encode_jpeg, fetch, from_body,
+    ladder, premultiplied_bgra, resize,
 };
 use crate::draw::{decode, recordings::pinned_revision};
 
-/// The limit id the body bound reports, spelled out so this test and the
+/// The limit id the body bound reports, spelled out so these tests and the
 /// catalog cannot drift apart unnoticed.
 const BODY_LIMIT: &str = "modules.url-image-fetched-bytes";
+
+/// The limit id the URL bound reports, the same one `draw::image` reports for
+/// the same 8 KiB.
+const URL_LIMIT: &str = "modules.image-url-bytes";
+
+/// The serial guard for the two probes of [`BODY_LIMIT`], which are this
+/// module's own: one body of exactly the bound, which must not report, and one
+/// byte past it, which must. `ferroan_diag`'s counter is process-global and
+/// carries no route, so each probe's `before + 1` and `before + 0` are exact
+/// only while the two do not overlap — the pattern
+/// `crate::serialise_url_byte_probes` documents for the URL id, taken here
+/// inside one module because both probes are here.
+static BODY_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serialise_body_probes() -> std::sync::MutexGuard<'static, ()> {
+    // Recover one a panic in the test that held it left poisoned, so a failing
+    // assertion cannot wedge the other.
+    match BODY_SERIAL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
 
 /// One decoder, the JPEG the pin's own asset and this side's encode both go
 /// through.
@@ -748,6 +770,7 @@ fn the_body_bound_is_the_pins_absence_and_reports_its_own_id() {
     // `modules.url-image-fetched-bytes`. The pin caps nothing here: 209 hands
     // the response's stream to the decoder and Skia decodes incrementally, so
     // there is no pin answer to match and the bound is Ferroan's.
+    let _serial = serialise_body_probes();
     let before = limit_hits(BODY_LIMIT);
     let body = vec![0u8; FETCHED_BYTES + 1];
     let outcome = fetch(
@@ -774,6 +797,120 @@ fn the_body_bound_is_the_pins_absence_and_reports_its_own_id() {
         limit_hits(BODY_LIMIT) - before,
         1,
         "the bound did not report itself"
+    );
+}
+
+#[test]
+fn a_body_of_exactly_the_bound_is_not_the_bound() {
+    // The off-by-one the `Take(FETCHED_BYTES + 1)` comment rests on. The extra
+    // byte is the whole of the witness: a body of exactly the bound must reach
+    // the decoder and must not report, and a body one byte past it must. The
+    // test above carries the second half; without this one, a bound of
+    // `FETCHED_BYTES - 1` or a `Take` one byte short would still pass it.
+    //
+    // Sixteen MiB of zeros is not one of the six formats the pin's Skia decodes,
+    // so the arm past the bound check is 215's and not a decode refusal.
+    let _serial = serialise_body_probes();
+    let before = limit_hits(BODY_LIMIT);
+    let body = vec![0u8; FETCHED_BYTES];
+    let outcome = fetch(
+        "http://example.test/a.png",
+        &mut filter(),
+        0,
+        &dns(),
+        |_| Ok(std::io::Cursor::new(body.clone())),
+    );
+    let Outcome::Returned(fetched) = outcome else {
+        panic!("a body at the bound is returned, not refused");
+    };
+    assert_ne!(
+        fetched.failure,
+        Some(Failure::BodyTooLong {
+            configured: FETCHED_BYTES,
+            observed: FETCHED_BYTES,
+        }),
+        "a body of exactly the bound was refused as past it"
+    );
+    assert_eq!(
+        fetched.failure,
+        Some(Failure::NotAnImage),
+        "the body reached the decoder, which answered 215's null"
+    );
+    assert_eq!(
+        limit_hits(BODY_LIMIT) - before,
+        0,
+        "a body at the bound reported the bound"
+    );
+}
+
+#[test]
+fn an_over_long_url_is_refused_before_the_filter_and_reports_its_own_id() {
+    // `modules.image-url-bytes`, the id `draw::image` reports for the same
+    // 8 KiB at `crates/ferroan-modules/src/draw/image.rs` 175-187. The pin
+    // builds a `Uri` over any length at 171, so the bound is Ferroan's and so
+    // is its answer: `Outcome::Refused`, because it runs before the filter and
+    // has no `ReturnData` counterpart in the pin.
+    //
+    // Without this test the bound and the `refuse` call beside it can both be
+    // deleted and every test here stays green, which is the gap the body bound's
+    // own test does not cover.
+    // The two probes of this id share a serial guard, because neither
+    // `ferroan_diag` observable carries a route; see
+    // `crate::serialise_url_byte_probes`.
+    let _serial = crate::serialise_url_byte_probes();
+    // The bound is over the whole URL string, so the length the test means is
+    // the prefix's plus the filler's: `draw/image.rs` 726–744 builds the same
+    // two URLs the same way and asserts their lengths.
+    let prefix = "http://example.test/";
+    let url = format!("{prefix}{}", "a".repeat(URL_BYTES + 1 - prefix.len()));
+    assert_eq!(
+        url.len(),
+        URL_BYTES + 1,
+        "the URL is one byte past the bound"
+    );
+    let before = limit_hits(URL_LIMIT);
+    let mut opened = 0usize;
+    let outcome = fetch(&url, &mut filter(), 0, &dns(), |_| {
+        opened += 1;
+        Ok(std::io::Cursor::new(Vec::new()))
+    });
+    assert_eq!(
+        outcome,
+        Outcome::Refused,
+        "a URL past the bound is refused, not returned"
+    );
+    assert_eq!(
+        opened, 0,
+        "the transport was reached for a URL past the bound"
+    );
+    assert_eq!(
+        limit_hits(URL_LIMIT) - before,
+        1,
+        "the bound did not report itself"
+    );
+    // A URL of exactly the bound is not refused by it, so the filter decides
+    // and the transport is reached. `>` rather than `>=` at the bound is the
+    // whole of what this half shows, and without it a bound of `URL_BYTES - 1`
+    // would still pass the first half.
+    let short = format!("{prefix}{}", "a".repeat(URL_BYTES - prefix.len()));
+    assert_eq!(short.len(), URL_BYTES, "the URL is exactly at the bound");
+    let mut reached = 0usize;
+    let outcome = fetch(&short, &mut filter(), 0, &dns(), |_| {
+        reached += 1;
+        Ok(std::io::Cursor::new(Vec::new()))
+    });
+    assert_eq!(
+        limit_hits(URL_LIMIT) - before,
+        1,
+        "a URL at the bound reported the bound"
+    );
+    assert_eq!(
+        reached, 1,
+        "a URL at the bound was refused by the bound rather than passed to the filter"
+    );
+    assert!(
+        matches!(outcome, Outcome::Returned(_)),
+        "an empty body that passed the filter is 215's arm and not a refusal"
     );
 }
 
