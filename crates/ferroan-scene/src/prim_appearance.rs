@@ -1473,13 +1473,17 @@ mod tests {
         assert_eq!(rgba_at(&entry, 0), [1.0, 0.0, 0.0, 0.5]);
     }
 
-    // ── The texture-id and offset/rotation writes of the G12.6 row (Q500) ──
+    // ── The texture-id, repeat and offset/rotation writes of the G12.6 row (Q500) ──
     //
     // SetTexture's ALL_SIDES loop tests `FaceTextures[i] != null` and leaves a
     // face the wire lacked absent; OffsetTexture's and RotateTexture's run
     // `CreateFace(i)` and create every face below the count. ScaleTexture runs
-    // the same create loop and the recording's faces section writes it at
-    // ALL_SIDES, so it is not repeated here. The exact shorts an offset or
+    // the same create loop, but the recording cannot witness it: a face its
+    // loop leaves absent reads the default face's repeat through `GetFace`'s
+    // inheritance and the same arm writes the default, so its
+    // `scale-allsides-read3` answers (9, 9) either way — the repeat arm's
+    // `has_face` witness is `set_face_repeat_all_sides_create_every_face`
+    // below. The exact shorts an offset or
     // rotation lands on are the recording's subject — offset0 and rot0 round-trip
     // them — so these assert the loop reaches the faces and the write lands, not
     // the short.
@@ -1571,6 +1575,29 @@ mod tests {
         let rot0 = texture_rot_of(&entry, 6, 0);
         assert_ne!(rot0, 0.0, "the rotation write did not land");
         assert_eq!(texture_rot_of(&entry, 6, 4), rot0);
+    }
+
+    #[test]
+    fn set_face_repeat_all_sides_create_every_face() {
+        // ScaleTexture (7442-7471) at Pin10 runs the same `CreateFace(i)`
+        // loop as OffsetTexture's and RotateTexture's above, so a face the
+        // wire left out is created and takes the written repeat — and the
+        // `faces` recording cannot witness it: an absent face reads the
+        // default face's repeat through `GetFace`'s inheritance, and the
+        // same arm writes the default, so `scale-allsides-read3` answers
+        // (9, 9) whether the loop created face 3 or left it absent. A loop
+        // that filtered, as SetTexture's does, fails the `has_face` asserts.
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 1.0));
+        set_face_repeat(&mut entry, 6, ALL_SIDES, 9.0, 9.0);
+        for index in 0..6 {
+            assert!(entry.has_face(index), "face {index} was not created");
+        }
+        // The write landed at (9, 9), the recording's own values — a fresh
+        // face's default repeat is 1.0 — and the face the wire lacked (3)
+        // answers it the same as a face it had (0).
+        let rep0 = texture_scale_of(&entry, 6, 0);
+        assert_eq!(rep0, [9.0, 9.0, 0.0], "the repeat write did not land");
+        assert_eq!(texture_scale_of(&entry, 6, 3), rep0);
     }
 
     #[test]
