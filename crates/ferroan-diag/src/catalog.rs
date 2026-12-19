@@ -56,6 +56,12 @@ pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
 /// A world-map block request dropped for an agent inside its 30 second spam
 /// block (`WorldMapModule.cs` 901 and 979).
 pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
+/// Queued map name searches for the region (`MapSearchModule.cs` 96-163). The
+/// pin has no queue: the handler runs on the client's own thread and its grid
+/// call blocks that thread. Ferroan's grid call runs on the region's name
+/// worker, and this bound is what keeps a slow grid from growing its queue
+/// without end.
+pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -118,6 +124,11 @@ pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
 pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 /// One `inventory/` member of an IAR load.
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// One `_object.xml` asset member of an IAR load, the member whose body the
+/// load parses, rewrites and stores.
+pub const IAR_OBJECT_BYTES: &str = "iar.object-bytes";
+/// Elements in one trailing fragment of an IAR object asset's XML.
+pub const IAR_XML_DEPTH: &str = "iar.xml-depth";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 /// The bytes one `http` or `https` fetch of an IAR load path retains.
@@ -180,6 +191,7 @@ pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
+pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -262,6 +274,25 @@ pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
 /// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
 /// unlimited gate as the other two.
 pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Active persistent-bots rows one region read may carry (Q633). The pin reads
+/// every active row of the region with no `LIMIT` (`BotPersistenceManager.cs`
+/// 922-931 for the load, 806 for the orphan sweep, 1296-1301 for the list), and
+/// the only thing keeping that read bounded is the write-side invariant: a row
+/// is inserted only while the region's active count is below `MaxPerRegion`
+/// (606-613, `region.bot-persistent-per-region`). A store file holding more
+/// active rows than the cap — a cap lowered between restarts, or one seeded from
+/// elsewhere — breaks that invariant, and the three reads
+/// (`load_persistent_bots`, `RunCleanup`'s orphan sweep, `ListActiveBots`) would
+/// each size a `Vec`, a per-row loop and the respawn queue from the unbounded
+/// count. Each read is therefore bounded at the configured `MaxPerRegion` (one
+/// row past it is fetched to tell "at the cap" from "over it"), reporting this
+/// id and keeping the cap's worth when the file holds more. A legitimate region
+/// — active rows at or below the cap — is never truncated and never reports, so
+/// the bound changes nothing the pin's own write path allows; it only bounds the
+/// read of a file that already violates the invariant the write maintains.
+/// Charged under the route of the read that hit it (`bot.load-persistent`,
+/// `bot.cleanup`, `bot.admin`).
+pub const BOT_PERSISTENT_ACTIVE_ROWS: &str = "region.bot-persistent-active-rows";
 /// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
 /// `SetPersistent` packs the presence's appearance and writes the result
 /// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
@@ -275,8 +306,30 @@ pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
 /// their length. 255 is the class the pin writes these strings in, and the same
 /// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
 /// Charged before either name is bound into the insert, under the route
-/// `bot.set-persistent`.
+/// `bot.set-persistent`. Q633 charges the same bound again on the two reads
+/// that fetch the columns back — `load_persistent_bots` and `ListActiveBots`
+/// (`RunCleanup`'s orphan sweep reads no name) — each SELECT fetching the cell
+/// through `substr(CAST(cell AS BLOB), 1, 256)` so an over-length name in a file
+/// seeded elsewhere never reaches a Rust `String`.
 pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
+/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633).
+/// The pin reads no cap on any of them: the six uuid cells are `UUID.Parse` of
+/// `reader.GetString` (`BotPersistenceManager.cs` 940-945 for the load,
+/// 1310-1311 and 1316 for the list), the three timestamps are `DateTime.Parse`
+/// (965-968), and `tags`/`custom_data` are `GetString` behind an `IsDBNull` test
+/// (953-954) — and the table declares none of them a length SQLite enforces
+/// (188-215). 64 KiB is far past the widest cell the pin's own writers produce
+/// (36 characters for a `UUID.ToString()`, the round-trip timestamp's 28, NULL
+/// for `custom_data` on every insert at 357, and a JSON array of tag strings for
+/// `tags` at 313-316) and is the same number `extra.bytes` puts on a stored
+/// per-object payload. Each of the three reads fetches every such cell through
+/// `substr(CAST(cell AS BLOB), 1, 65537)`, so a wide cell in a file seeded
+/// elsewhere is never materialised, and charges it per cell under the route of
+/// the read that fetched it (`bot.load-persistent`, `bot.cleanup`,
+/// `bot.admin`). A refused uuid or timestamp cell refuses its row, a refused
+/// `tags`/`custom_data` cell degrades to the pin's own NULL, and a refused
+/// `expires_at` refuses its row rather than reading as no expiry.
+pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at
@@ -295,6 +348,25 @@ pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-by
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
+pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
+/// The agent entries `ExperienceModule.m_ExperiencePermissions` (25) holds,
+/// filled at connect by `OnNewClient` (113-116) and read by the permission
+/// cache's consumers (Q644). The pin caps nothing and never removes an agent
+/// entry; Ferroan keeps the soonest-connected agent out when a new one arrives
+/// past the cap, and the evicted agent's next read answers as an agent the
+/// cache never saw — the empty lists and `None` the pin answers for one.
+pub const EXPERIENCE_PERMISSION_CACHE: &str = "region.experience-permission-cache";
+/// The rows one agent entry of `ExperienceModule.m_ExperiencePermissions` (25)
+/// holds. The pin's per-agent dictionary caps nothing: an `OnNewClient` fill
+/// (113-116) stores every pair the service reply carries and
+/// `SetExperiencePermissions` (367-387) adds one row per successful service
+/// write. Ferroan keeps 4096 rows per entry — a fill past the bound keeps the
+/// reply's first rows and a write past it stores nothing, the service write's
+/// answer untouched — each reporting the drop on the route of the write that
+/// hit it (Q644). `experience.list-rows` bounds the in-process service's
+/// store reads and covers neither the remote connector's replies nor these
+/// writes.
+pub const EXPERIENCE_PERMISSION_ROWS: &str = "region.experience-permission-rows";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -536,6 +608,13 @@ pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 /// grid client asks for a world-sized one.
 pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
+/// Rows the client reads from a grid name search reply. C#'s handler builds a
+/// block for every row the grid service answers, and the cap the handler asks
+/// for (20) is not a filter; Ferroan bounds the rows it reads at 256, above the
+/// recorded 25-row over-cap case, so a grid service that answers more than the
+/// cap does not make the region do unbounded work per viewer search.
+pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";
@@ -565,6 +644,15 @@ pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
+pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";
+pub const SLUA_EXPANDED_BYTES: &str = "slua.expanded-bytes";
+pub const SLUA_ARCHIVE_ENTRIES: &str = "slua.archive-entries";
+pub const SLUA_GLOBAL_HEADER_BYTES: &str = "slua.global-header-bytes";
+pub const SLUA_OUTPUT_BYTES: &str = "slua.output-bytes";
+pub const SLUA_LIST_ENTRIES: &str = "slua.list-entries";
+pub const SLUA_SOURCE_FILE_BYTES: &str = "slua.source-file-bytes";
+pub const SLUA_TREE_ENTRIES: &str = "slua.tree-entries";
+pub const SLUA_TREE_BYTES: &str = "slua.tree-bytes";
 pub const BOT_LOGIN_BODY: &str = "bot.login-body";
 pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
 pub const BOT_SEED_BODY: &str = "bot.seed-body";
@@ -596,6 +684,18 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// Bytes one text string of an outbound `ParcelMediaUpdate` may carry before
+/// the cut reports it (Q661): 255 for the `MediaURL`, `MediaType` and
+/// `MediaDesc`, the three fields `LLClientView.SendParcelMediaUpdate`
+/// (13081-13097) fills through `Util.StringToBytes256`. The pin truncates at
+/// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
+/// it here, as `estate.floater-text` and `region.info-text` do.
+pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
+/// The rule the divide's metre walk runs under (Q649): the packet's four
+/// bounds inside the region, so the walk visits at most the region's square
+/// metres. The refusal reports the four bounds measured and the count that
+/// broke the rule.
+pub const PARCEL_DIVIDE_WALK: &str = "parcel.divide-walk";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -728,6 +828,11 @@ pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
+/// The frame's cast-refusal log throttle state (`script.cast-refused-logs`,
+/// Q471): one entry per script session whose `llCastRay` was refused, the
+/// pin's `CountRefusedCastRay` counters. The map clears at this bound rather
+/// than grow with retired sessions, and every clear is reported here.
+pub const SCRIPT_CAST_REFUSED_LOGS: &str = "script.cast-refused-logs";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_CONFORMANCE_NAME: &str = "script.conformance-name";
 pub const SCRIPT_CONFORMANCE_RUN_MILLISECONDS: &str = "script.conformance-run-milliseconds";
@@ -739,6 +844,14 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The characters `llRegionSay`'s message may carry (Q365): the pin's
+/// `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10), which
+/// `CapCharacters` (1585-1591) cuts the text to before it speaks
+/// `ChatTypeEnum.Region`. That cut counts UTF-16 code units and not bytes, so
+/// it is a different bound from `script.chat-bytes` and a text of supplementary
+/// characters reaches a different length under each. Ferroan reports the
+/// truncate; the pin cuts silently.
+pub const SCRIPT_REGION_SAY_CHARACTERS: &str = "script.region-say-characters";
 /// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
 /// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
 /// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
@@ -1032,6 +1145,29 @@ pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 /// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
 
+/// Bytes one launch reply may hold — the region's `QueryAccess` answer
+/// (`SimulationServiceConnector.cs` 300–443 at Pin10) or its `CreateAgent`
+/// answer (109–174). The pin parses both at any size; Ferroan bounds the body
+/// read at 64 KiB and reports the refusal under this id, so a dead or hostile
+/// `ServerURI` cannot make the login buffer an unbounded reply. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_REPLY_BYTES: &str = "login.launch-reply-bytes";
+
+/// The relaunch attempts one login may make in total — the primary `CreateAgent`
+/// launch plus up to seven fallback relaunches (`LLLoginService.cs` 990–1012 at
+/// Pin10). The pin walks the grid database's fallback list uncapped and each
+/// attempt can block the full 30 s timeout, so Ferroan stops the loop at eight
+/// attempts and reports the stop under this id; the login then answers through
+/// the launch-failure path as the pin's exhausted loop does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
+
+/// Bytes the `[LoginService]` section snapshot may hold in total — every key
+/// and value the section carries (`LLLoginService.cs` 1115's per-login
+/// `GetKeys()` read at Pin10, taken once at startup and walked by the
+/// launch's `SRV_` merge). The pin walks the section's keys at any size;
+/// Ferroan bounds what it retains, measuring as it collects so the overflow
+/// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
@@ -1047,3 +1183,63 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
+/// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
+/// tool typed and puts the whole of it in the `RequestXfer` it asks with
+/// (`EstateTerrainXferHandler.cs` 62, 81 at Pin10), with no bound; the name
+/// is not charged against the upload's byte ceiling, it only decides how
+/// wide the ask's `Filename` field is — the field `Utils.StringToBytes`
+/// fills is at most the name's byte length plus one, and its one length
+/// byte cannot carry past 255.
+pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
+
+/// The largest file-size ceiling one Xfer upload may be begun with
+/// (`xfer-upload.max-bytes`, Q736). The pin bounds the file by the maximum
+/// its caller passes (`EstateTerrainXferHandler.cs` 51, 117, 122-123) and
+/// that caller's own figure comes from region settings, so a mis-read one
+/// would ask for an unbounded buffer with no ceiling over it. Ferroan puts
+/// a ceiling over the caller's figure; the bytes an upload assembles are
+/// then charged against it as the packets arrive (122-123).
+pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// The largest codestream `cargo xtask sculpt-j2k` reads
+/// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000
+/// codestreams from two places outside the process: the pinned checkout's
+/// stock `TexturesAssetSet`, and the codestreams its own oracle step wrote
+/// into a scratch directory. Neither length is trusted before the bytes are
+/// read, so a file's size is checked against this ceiling first and a file
+/// over it fails the run. The pin's largest stock texture is 45,583 bytes and
+/// the three preset codestreams run to 4,117, so the ceiling sits far above
+/// anything the command measures: it refuses a file that grew, and is not a
+/// target. No C# counterpart — the pin's `Meshmerizer` hands a sculpt
+/// codestream's bytes to CoreJ2K with no length bound of its own — though the
+/// oracle project this command runs carries the same 64 MiB figure for its
+/// own input.
+pub const SCULPT_J2K_CODESTREAM_BYTES: &str = "sculpt-j2k.codestream-bytes";
+
+/// The largest number of stock textures `cargo xtask sculpt-j2k` decodes in
+/// one run (`sculpt-j2k.stock-files`, Q140). The pin ships 51 under
+/// `TexturesAssetSet`. The command refuses a directory that grew past the
+/// ceiling rather than decoding a prefix of it, so a pin that adds textures
+/// fails the run instead of silently narrowing the record it commits. No C#
+/// counterpart: the pin decodes whatever the asset set holds.
+pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
+
+/// The largest canvas one codestream may declare, in samples
+/// (`sculpt-j2k.canvas-samples`, Q140). `cargo xtask sculpt-j2k` builds
+/// `pnj2k`'s limits from the same probe that reports the declared geometry, so
+/// that limit refuses nothing on its own and the declared size bounds no
+/// allocation at all: a stream declaring a large canvas inside the 64 MiB
+/// compressed ceiling would drive the decoder to allocate far more than the
+/// ceiling suggests. This ceiling is checked against the probe before the parse
+/// allocates, and the decoded plane is the canvas by three or four components,
+/// so 16,777,216 samples bounds the allocation at 64 MiB. The row's largest
+/// stream is 512x512 and a sculpt map is 64x64. The pin has no counterpart,
+/// handing the bytes to CoreJ2K with no ceiling on what they declare, and the
+/// oracle now carries the same ceiling at the same point on its side: it reads
+/// the SIZ geometry out of the codestream header and refuses before
+/// `J2kImage.FromBytes` can allocate, because a ceiling applied to a bitmap the
+/// decoder has already produced bounds the tool's own planes and not the
+/// allocation that bitmap came from.
+pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";

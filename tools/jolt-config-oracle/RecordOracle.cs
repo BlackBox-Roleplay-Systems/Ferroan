@@ -133,6 +133,11 @@
 // its motor and angular motor held for the hold and released, the angular
 // motor's integrated ramp and decay, and the pin's own summary figures
 // (CarTurnOracle.cs).
+// It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
+// the flat 20 m map and the vertical ray the recording's default case casts -
+// answered by the pin's own five-argument RaycastWorld, the three terrain-hit
+// bit groups the script-oracle stand-in scripts taken from the pin's capture
+// (CastRayTerrainOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -345,11 +350,18 @@ static partial class RecordOracle
         // live backend, the new descriptor, the new mass and the query at the
         // new radius with the old shape gone.
         manifest.Append("avatar-size").Append('\n');
+        // Q150 (P3.14d): the avatar position set — the pin's
+        // SetCharacterTransform and ReGroundCharacter against a live backend,
+        // the velocity carry and clear through steps, the stand-up set-out
+        // inside the harness's own cube, the rotation lane, the five refusals
+        // and the actor's three position laws.
+        manifest.Append("avatar-position").Append('\n');
         manifest.Append("boat").Append('\n');
         manifest.Append("script-force").Append('\n');
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
         // integrated channel, shared with P3.22a (Q165).
         manifest.Append("carturn").Append('\n');
+        manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -592,6 +604,10 @@ static partial class RecordOracle
         string avatarSize = AvatarSizeText();
         RejectMachinePaths(avatarSize, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-size.txt"), avatarSize);
+        // Q150 (P3.14d): the avatar position set.
+        string avatarPosition = AvatarPositionText();
+        RejectMachinePaths(avatarPosition, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-position.txt"), avatarPosition);
         // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
         string boat = BoatText();
         RejectMachinePaths(boat, reference);
@@ -603,6 +619,9 @@ static partial class RecordOracle
         string carturn = CarTurnText();
         RejectMachinePaths(carturn, reference);
         File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        string castRayTerrain = CastRayTerrainText();
+        RejectMachinePaths(castRayTerrain, reference);
+        File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
     }
 
 

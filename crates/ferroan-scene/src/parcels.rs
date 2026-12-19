@@ -43,6 +43,7 @@
 pub mod access;
 pub mod buy;
 pub mod cap_body;
+pub mod divide;
 pub mod edit;
 pub mod info;
 pub mod oar;
@@ -383,6 +384,17 @@ impl ParcelMap {
         }
         ban.managers = managers;
         ban.tax_free = tax_free;
+    }
+
+    /// `EstateSettings.AddEstateManager` / `RemoveEstateManager` (Q617): the
+    /// estate manager delta replaces the list this mirror reads. The region
+    /// decides the list — the cap, the duplicate and the zero rules are the
+    /// gate's, in `StaffGate::estate_access_delta` — and this carries it to
+    /// the parcel edits' `IsEstateManagerOrOwner` read. The row stays shared
+    /// through [`Self::replaced`], as [`Self::set_estate`] requires.
+    pub fn set_managers(&self, managers: Vec<Uuid>) {
+        let mut ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        ban.managers = managers;
     }
 
     /// `IsAdministrator`. The region passes the permissions god rule.

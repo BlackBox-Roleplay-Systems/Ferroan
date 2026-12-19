@@ -1023,6 +1023,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelDwellRequest { .. }
+            | SceneCall::ParcelDivide { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ParcelAccessRequest { .. }
@@ -1053,6 +1054,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
+            | SceneCall::EstateAccessDelta(_)
+            | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
@@ -1600,6 +1603,122 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
     );
 }
 
+/// Q617: the `setaccess` reply leaves with the circuit's own session, the
+/// same stamp the `RegionInfo` packet above carries. `SendEstateList` writes
+/// `AgentData.SessionID = SessionId` (`LLClientView.cs` 6519) and the frame
+/// holds no session, so the circuit's `EstateAccessList` arm puts the seated
+/// one back; delete the arm and every viewer receives a nil session. The
+/// body rides the template's rules as written: 260 is Zerocoded, and the
+/// `OutPacket` on the task category (6562–6563) is reliable.
+#[tokio::test]
+async fn the_estate_access_list_packet_carries_the_circuits_own_session() {
+    use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x51));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let recipient = Uuid::from_u128(0x51);
+    let message = EstateOwnerMessage {
+        agent_data: estate_owner_message::AgentData {
+            agent_id: recipient,
+            // What the frame leaves: the scene holds no session.
+            session_id: Uuid::nil(),
+            transaction_id: Uuid::from_u128(9),
+        },
+        method_data: estate_owner_message::MethodData {
+            method: b"setaccess\0".to_vec(),
+            invoice: Uuid::from_u128(77),
+        },
+        param_list: [
+            &b"120\0"[..],
+            &b"8\0"[..],
+            &b"0\0"[..],
+            &b"0\0"[..],
+            &b"0\0"[..],
+            &b"2\0"[..],
+            &Uuid::from_u128(2).as_bytes()[..],
+            &Uuid::from_u128(10).as_bytes()[..],
+        ]
+        .into_iter()
+        .map(|parameter| estate_owner_message::ParamList {
+            parameter: parameter.to_vec(),
+        })
+        .collect(),
+        omitted_trailing_blocks: 0,
+    };
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::EstateAccessList(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == EstateOwnerMessage::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one setaccess on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(260));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "OutPacket on the task category is reliable"
+    );
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 260 Zerocoded and encode_payload codes from it"
+    );
+    let decoded = EstateOwnerMessage::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, recipient,
+        "the requester's own id"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    assert_eq!(decoded.method_data.method, b"setaccess\0");
+    assert_eq!(decoded.method_data.invoice, Uuid::from_u128(77));
+    assert_eq!(decoded.param_list.len(), 8);
+    assert_eq!(decoded.param_list[0].parameter.as_slice(), b"120\0");
+    assert_eq!(decoded.param_list[5].parameter.as_slice(), b"2\0");
+    assert_eq!(
+        decoded.param_list[6].parameter.as_slice(),
+        Uuid::from_u128(2).as_bytes()
+    );
+    assert_eq!(
+        decoded.param_list[7].parameter.as_slice(),
+        Uuid::from_u128(10).as_bytes()
+    );
+}
+
 /// The two blue boxes the buy recording caught: the money module's refusals
 /// through `SendBlueBoxMessage` (3406–3412) and `SendInstantMessage` (1167–1256). The
 /// hand-built header carries the reliable flag only — "not doing spec
@@ -1909,6 +2028,47 @@ impl crate::MapBlockSource for CellsInRectangle {
     }
 }
 
+/// The grid service's answer to a name search: the rows it answers with, and
+/// a record of the search it was asked. `MapSearchModule` asks
+/// `GetRegionsByName(m_stupidScope, mapName, 20)` (MapSearchModule.cs 122),
+/// and the recording's rows are the pin's own `GridRegion` constructor's
+/// answer to the `get_regions_by_name` envelope.
+#[derive(Default)]
+struct NamedRows {
+    rows: std::sync::Mutex<Vec<crate::MapBlockRow>>,
+    last: std::sync::Mutex<Option<(Uuid, String, usize)>>,
+}
+
+impl NamedRows {
+    fn with(rows: Vec<crate::MapBlockRow>) -> Arc<Self> {
+        Arc::new(Self {
+            rows: std::sync::Mutex::new(rows),
+            last: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+impl crate::MapNameSource for NamedRows {
+    fn names(
+        &self,
+        scope: Uuid,
+        name: &str,
+        max: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((scope, name.to_owned(), max));
+        let rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
 /// A real `MapBlockRequest` off the wire becomes real `MapBlockReply`
 /// datagrams. The circuit queues the request and sends nothing for it; the
 /// region's worker answers on its own pass and the replies join `pending_land`
@@ -1921,7 +2081,9 @@ async fn a_map_block_request_is_answered_by_the_region_worker() {
     let source = Arc::new(CellsInRectangle::default());
     let world = WorldMap::start(
         Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
         Uuid::from_u128(3),
+        "Region".to_owned(),
     );
     state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
 
@@ -2009,6 +2171,301 @@ async fn a_map_block_request_is_answered_by_the_region_worker() {
     assert!(
         decoded[0].size.is_empty(),
         "every size is within 256, so no Size block"
+    );
+}
+
+/// The search recording, parsed. `fixtures/world-map/search.json` is the
+/// pin's `MapSearchModule` handler over a grid double, with its datagrams
+/// captured off a real client as `blocks.json`'s are.
+fn search_fixture() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/world-map/search.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn search_case(recorded: &serde_json::Value, id: &str) -> serde_json::Value {
+    recorded["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("the recording carries no {id} case"))
+        .clone()
+}
+
+/// One recorded grid row, in the shape the worker takes it.
+fn recorded_row(value: &serde_json::Value) -> crate::MapBlockRow {
+    crate::MapBlockRow {
+        region_name: value["region_name"].as_str().expect("a name").to_owned(),
+        loc_x: value["loc_x"].as_i64().expect("loc_x") as i32,
+        loc_y: value["loc_y"].as_i64().expect("loc_y") as i32,
+        size_x: value["size_x"].as_i64().expect("size_x") as i32,
+        size_y: value["size_y"].as_i64().expect("size_y") as i32,
+        access: value["access"].as_u64().expect("access") as u8,
+        terrain_image: Uuid::parse_str(value["terrain_image"].as_str().expect("terrain"))
+            .expect("a terrain id"),
+        parcel_image: Uuid::parse_str(value["parcel_image"].as_str().expect("parcel"))
+            .expect("a parcel id"),
+    }
+}
+
+/// The recorded datagrams of one category, past the wire header: the payload
+/// the circuit's queue must hold for the recording's datagram to be the one
+/// this path sends.
+fn recorded_payloads(
+    case: &serde_json::Value,
+    recorded: &serde_json::Value,
+    category: &str,
+) -> Vec<Vec<u8>> {
+    let wanted = recorded[category].as_u64().expect("a category");
+    case["datagrams"]
+        .as_array()
+        .expect("datagrams")
+        .iter()
+        .filter(|datagram| datagram["category"].as_u64().expect("category") == wanted)
+        .map(|datagram| {
+            let text = datagram["hex"].as_str().expect("hex");
+            let full: Vec<u8> = (0..text.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+                .collect();
+            full[ferroan_protocol::packet::HEADER_SIZE..].to_vec()
+        })
+        .collect()
+}
+
+/// A real `MapNameRequest` off the wire becomes the pin's own answer, byte for
+/// byte: the search recording's `dot-flags2` case — the name carries the `.`
+/// the original-name test looks for (MapSearchModule.cs 118), the flags are
+/// the 2 that switch the override on, and one region came back — so the one
+/// match's block carries the searched text rather than the region's name,
+/// beside the closing block that carries it too. The reply joins
+/// `pending_land`, and its payload is the recording's Land-category datagram
+/// past the header: the whole path from the packet's bytes to the wire's, the
+/// circuit's own framing excepted.
+#[tokio::test]
+async fn a_map_name_request_is_answered_by_the_region_worker() {
+    use ferroan_protocol::msgs::{MapBlockReply, MapNameRequest};
+
+    let recorded = search_fixture();
+    let case = search_case(&recorded, "dot-flags2");
+    let rows: Vec<crate::MapBlockRow> = case["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(recorded_row)
+        .collect();
+    assert_eq!(rows.len(), 1, "the case answers one region");
+
+    let expect =
+        identity(Uuid::parse_str(recorded["agent"].as_str().expect("an agent")).expect("an agent"));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let world = WorldMap::start(
+        Arc::new(CellsInRectangle::default()) as Arc<dyn crate::MapBlockSource>,
+        NamedRows::with(rows) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    // The field the viewer writes: the terminator goes, and the search is the
+    // case's name (LLClientView.cs 10704).
+    let mut request = MapNameRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 2;
+    request.name_data.name = b"Ho.me\0".to_vec();
+    let bytes = wire(&request, 1, &[]);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    // The request itself sends nothing — the handler answers on the worker's
+    // own pass — and the reply joins the Land queue.
+    assert!(io.sent.lock().unwrap().is_empty());
+    let mut queued: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        queued = state
+            .pending_land
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        if !queued.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        queued.len(),
+        1,
+        "one reply for the match and the closing block"
+    );
+
+    let pinned = recorded_payloads(&case, &recorded, "land_category");
+    assert_eq!(pinned.len(), 1, "the case sent one Land datagram");
+    assert_eq!(
+        queued, pinned,
+        "the reply is the recording's Land datagram past its header"
+    );
+
+    // What the byte compare does not give a reading: the flags ride unmasked,
+    // both blocks carry the searched text — the override put it on the match
+    // (MapSearchModule.cs 140-141) and the closing block was built from it
+    // (146-147) — and the two blocks' access, cell and image are the row's
+    // and the NonExistent closing block's.
+    let mut head = Vec::new();
+    MapBlockReply::ID.encode(&mut head);
+    let decoded = MapBlockReply::decode(&queued[0][head.len()..]).unwrap();
+    assert_eq!(decoded.agent_data.agent_id, expect.agent_id);
+    assert_eq!(
+        decoded.agent_data.flags, 2,
+        "the reply carries the flags the viewer sent, unmasked"
+    );
+    assert_eq!(decoded.data.len(), 2, "the match and the closing block");
+    let names: Vec<String> = decoded
+        .data
+        .iter()
+        .map(|block| {
+            // The field carries its terminator (LLClientView.cs 2167-2170).
+            assert!(
+                block.name.last() == Some(&0),
+                "the name field ends with a NUL"
+            );
+            String::from_utf8_lossy(&block.name[..block.name.len() - 1]).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Ho.me", "Ho.me"],
+        "the override put the searched text on the match, and the closing block carries it"
+    );
+    assert_eq!(
+        decoded.data[0].access, 13,
+        "the match carries the row's access"
+    );
+    assert_eq!(
+        decoded.data[1].access, 255,
+        "the closing block is NonExistent"
+    );
+    assert_eq!(
+        (decoded.data[0].x, decoded.data[0].y),
+        (16, 32),
+        "the match's cell, as the row's position divides"
+    );
+    assert_eq!(
+        (decoded.data[1].x, decoded.data[1].y),
+        (0, 0),
+        "the closing block's zero cell"
+    );
+}
+
+/// The two alerts the handler sends beside its blocks, off the wire and onto
+/// `pending_task`: a `flags == 2` search with no match answers the modal agent
+/// alert (MapSearchModule.cs 159), and a short name answers
+/// `SendAlertMessage` (112). Each queued payload is the recorded case's
+/// Task-category datagram past the header, and each Land payload the case's
+/// closing-block reply — the alert paths end to end, through the same drain
+/// that carries the blocks.
+#[tokio::test]
+async fn the_search_alerts_ride_the_task_queue_as_the_pin_wrote_them() {
+    use ferroan_protocol::msgs::{AgentAlertMessage, AlertMessage, MapNameRequest};
+
+    let recorded = search_fixture();
+    let empty = search_case(&recorded, "empty-flags2");
+    let short = search_case(&recorded, "short-a");
+
+    let expect =
+        identity(Uuid::parse_str(recorded["agent"].as_str().expect("an agent")).expect("an agent"));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    // The grid answers nothing: the empty search's zero matches. The short
+    // name never reaches it (MapSearchModule.cs 104-113).
+    let world = WorldMap::start(
+        Arc::new(CellsInRectangle::default()) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    let io = FakeIo::default();
+    // The empty search first, the short name second: the queue is FIFO and
+    // the worker answers one search at a time, in order.
+    let mut first = MapNameRequest::default();
+    first.agent_data.agent_id = expect.agent_id;
+    first.agent_data.session_id = expect.session_id;
+    first.agent_data.flags = 2;
+    first.name_data.name = b"abc\0".to_vec();
+    handle_packet(&mut state, &io, &expect, &wire(&first, 1, &[])).await;
+    let mut second = MapNameRequest::default();
+    second.agent_data.agent_id = expect.agent_id;
+    second.agent_data.session_id = expect.session_id;
+    second.agent_data.flags = 0;
+    second.name_data.name = b"a\0".to_vec();
+    // The second reliable packet carries the next sequence: a replayed one is
+    // dropped as a duplicate before dispatch.
+    handle_packet(&mut state, &io, &expect, &wire(&second, 2, &[])).await;
+
+    assert!(io.sent.lock().unwrap().is_empty());
+    let mut land: Vec<Vec<u8>> = Vec::new();
+    let mut task: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        land = state
+            .pending_land
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        task = state
+            .pending_task
+            .iter()
+            .map(|payload| payload.bytes.clone())
+            .collect();
+        if land.len() == 2 && task.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(land.len(), 2, "one closing-block reply per search");
+    assert_eq!(task.len(), 2, "one alert per search");
+
+    let empty_land = recorded_payloads(&empty, &recorded, "land_category");
+    let empty_task = recorded_payloads(&empty, &recorded, "task_category");
+    let short_land = recorded_payloads(&short, &recorded, "land_category");
+    let short_task = recorded_payloads(&short, &recorded, "task_category");
+    assert_eq!(
+        vec![land[0].clone(), land[1].clone()],
+        [empty_land[0].clone(), short_land[0].clone()],
+        "each reply is its case's Land datagram past the header"
+    );
+    assert_eq!(
+        vec![task[0].clone(), task[1].clone()],
+        [empty_task[0].clone(), short_task[0].clone()],
+        "each alert is its case's Task datagram past the header"
+    );
+
+    // What the byte compare does not give a reading: the agent alert is the
+    // viewer's own, modal, with the pin's text; the short-name alert is the
+    // plain viewer alert with its text.
+    let mut alert_head = Vec::new();
+    AgentAlertMessage::ID.encode(&mut alert_head);
+    let agent_alert = AgentAlertMessage::decode(&task[0][alert_head.len()..]).unwrap();
+    assert_eq!(agent_alert.agent_data.agent_id, expect.agent_id);
+    assert!(
+        agent_alert.alert_data.modal,
+        "the empty search's alert is modal"
+    );
+    assert_eq!(
+        ferroan_protocol::field_str(&agent_alert.alert_data.message),
+        "No regions found with that name."
+    );
+    let mut plain_head = Vec::new();
+    AlertMessage::ID.encode(&mut plain_head);
+    let plain = AlertMessage::decode(&task[1][plain_head.len()..]).unwrap();
+    assert_eq!(
+        ferroan_protocol::field_str(&plain.alert_data.message),
+        "Use a search string with at least 3 characters"
     );
 }
 
@@ -5672,6 +6129,112 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
 }
 
+/// Q649: the UDP `ParcelDivide` forwards its four bounds the way
+/// `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them —
+/// `(int)MathF.Round(...)`, midpoint to even and saturating — and its arm
+/// reads no AgentData id of its own, so the generic `NeedValidateIDs` check
+/// is the only gate on the packet. The packet is `Unencoded` in the template,
+/// so the body is read as it arrived.
+#[tokio::test]
+async fn the_parcel_divide_forwards_its_four_bounds() {
+    let expect = identity(Uuid::from_u128(2));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let divide = |west: f32, south: f32, east: f32, north: f32, sequence: u32| {
+        let mut packet = ferroan_protocol::msgs::ParcelDivide::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.parcel_data.west = west;
+        packet.parcel_data.south = south;
+        packet.parcel_data.east = east;
+        packet.parcel_data.north = north;
+        wire(&packet, sequence, &[])
+    };
+
+    // Midpoint to even: 255.5 rounds to 256 and 256.5 back to 256, which the
+    // probe of the pin's runtime recorded for both `MathF.Round` and
+    // `Math.Round` over a double.
+    let bytes = divide(0.0, 0.0, 255.5, 256.5, 1);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelDivide {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, 0, 256, 256));
+            }
+            other => panic!("expected a divide post, got {other:?}"),
+        }
+    }
+
+    // The saturating cast: a NaN bound answers 0 and an infinity an `i32`
+    // limit, as .NET 10 does. The scene refuses a bound past the region edge.
+    let bytes = divide(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 2);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelDivide {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, i32::MAX, i32::MIN, 0));
+            }
+            other => panic!("expected a divide post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check, which is the packet's
+    // only id gate: `HandleParcelDivide` reads no AgentData of its own.
+    let mut foreign = ferroan_protocol::msgs::ParcelDivide::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(97);
+    foreign.parcel_data.east = 64.0;
+    foreign.parcel_data.north = 64.0;
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the divide mismatch posted nothing");
+}
+
 /// Q701b: `ParcelInfoRequest` posts the requested parcel id — the one field
 /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836). The arm
 /// re-reads no id; the general check is the packet's only gate, and a
@@ -6080,6 +6643,400 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
         // class's own defaults the pin's send path leaves alone.
         assert!(bytes[0] & 0xC0 == 0xC0, "{id}: reliable and zero-coded");
         assert_eq!(bytes[1..5], [0, 0, 0, 0], "{id}: sequence 0");
+    }
+}
+
+/// Q661: both parcel media packets are the pinned sender's, byte for byte.
+///
+/// `fixtures/parcel-media/observations.json` records what
+/// `LLClientView.SendParcelMediaUpdate` (`LLClientView.cs` 13081-13097) and
+/// `SendParcelMediaCommand` (13071-13079) put on the wire at Pin10
+/// `7dbaf74dd6`, captured from the pin's own `LLClientView` over a real
+/// `LLUDPClient` and decoded back through its own `Packet.BuildPacket` before
+/// it was recorded, so the fixture cannot drift from the sender.
+/// `tools/parcel-media-oracle` writes it.
+///
+/// Every case is compared twice: the whole datagram against the capture, and
+/// each field against the pin's own decode of it. The field half is what names
+/// the row's eight and three — a builder that swapped the width and the height,
+/// dropped the description, wrote the loop as a bit or cut the text at the
+/// wrong bound would still have to differ in one of them. The command half
+/// also ties every `ferroan_scene::parcel_media::command` constant to the
+/// pin's own recorded enum name and value: the recording carries the pin's
+/// `commandName` beside `command`, so this is the one place the constants'
+/// name→value mapping meets the pin rather than the literals written beside
+/// them in the scene's own test.
+#[test]
+fn the_parcel_media_packets_match_the_pinned_sender() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-media/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    // The text fields go through `Util.StringToBytes256`, which is the
+    // package's own `Utils.StringToBytes(str, 255)`; the recording names the
+    // assembly version it ran, and a different one would answer differently.
+    assert_eq!(
+        fixture["openmetaverse"].as_str().expect("the assembly"),
+        "1.2.0.0",
+        "the recording ran the package the pin references"
+    );
+
+    let cases = fixture["cases"].as_array().expect("the cases");
+    assert_eq!(cases.len(), 25, "the recorded cases");
+    let mut updates = 0_usize;
+    let mut commands = 0_usize;
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let kind = case["kind"].as_str().expect("the kind");
+        let sequence = case["sequence"].as_u64().expect("the sequence") as u32;
+        let want = case["datagram"].as_str().expect("the datagram");
+        // Both packets are `Unencoded` in the template (8978 and 8991) and the
+        // pin's packet classes set `Header.Reliable`, so the capture is
+        // reliable and plain — which is what `encode_payload` gives.
+        assert!(
+            case["reliable"].as_bool().expect("the reliable flag"),
+            "{id}: the pin sent it reliable"
+        );
+        assert!(
+            !case["zerocoded"].as_bool().expect("the zerocoded flag"),
+            "{id}: the pin did not zero-code it"
+        );
+        assert_eq!(
+            &want[0..2],
+            "40",
+            "{id}: the capture's flag byte is RELIABLE"
+        );
+
+        let bytes = match kind {
+            "update" => {
+                updates += 1;
+                let input = &case["input"];
+                let args = ferroan_scene::parcel_media::ParcelMediaUpdateArgs {
+                    media_url: hex_text(input["url"].as_str().expect("the url")),
+                    media_id: Uuid::parse_str(input["texture"].as_str().expect("the texture"))
+                        .unwrap_or_else(|error| panic!("{id}: the texture parses: {error}")),
+                    media_auto_scale: input["autoScale"].as_u64().expect("the autoscale") as u8,
+                    media_type: hex_text(input["type"].as_str().expect("the type")),
+                    media_desc: hex_text(input["desc"].as_str().expect("the desc")),
+                    media_width: input["width"].as_i64().expect("the width") as i32,
+                    media_height: input["height"].as_i64().expect("the height") as i32,
+                    media_loop: input["loop"].as_u64().expect("the loop") != 0,
+                };
+                let packet = ferroan_scene::parcel_media::parcel_media_update(&args);
+                let recorded = &case["decoded"];
+                assert_eq!(
+                    packet.data_block.media_url,
+                    hex_bytes(recorded["mediaURL"].as_str().expect("the recorded url")),
+                    "{id}: the MediaURL the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block.media_id,
+                    Uuid::parse_str(recorded["mediaID"].as_str().expect("the recorded id"))
+                        .unwrap_or_else(|error| panic!("{id}: the recorded id parses: {error}")),
+                    "{id}: the MediaID the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block.media_auto_scale,
+                    recorded["mediaAutoScale"]
+                        .as_u64()
+                        .expect("the recorded scale") as u8,
+                    "{id}: the MediaAutoScale the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_type,
+                    hex_bytes(recorded["mediaType"].as_str().expect("the recorded type")),
+                    "{id}: the MediaType the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_desc,
+                    hex_bytes(recorded["mediaDesc"].as_str().expect("the recorded desc")),
+                    "{id}: the MediaDesc the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_width,
+                    recorded["mediaWidth"].as_i64().expect("the recorded width") as i32,
+                    "{id}: the MediaWidth the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_height,
+                    recorded["mediaHeight"]
+                        .as_i64()
+                        .expect("the recorded height") as i32,
+                    "{id}: the MediaHeight the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_loop,
+                    recorded["mediaLoop"].as_u64().expect("the recorded loop") as u8,
+                    "{id}: the MediaLoop the pin's decoder read"
+                );
+                wire(&packet, sequence, &[])
+            }
+            "command" => {
+                commands += 1;
+                let input = &case["input"];
+                let packet = ferroan_scene::parcel_media::parcel_media_command(
+                    input["flags"].as_u64().expect("the flags") as u32,
+                    input["command"].as_u64().expect("the command") as u32,
+                    input["time"].as_f64().expect("the time") as f32,
+                );
+                let recorded = &case["decoded"];
+                // The recording carries the pin's own enum member name beside
+                // its value — `Program.cs` 419-420 write `command` as the
+                // compiled `ParcelMediaCommandEnum` cast to `int` and
+                // `commandName` as `spec.Command.ToString()` — so the
+                // constant is tied to the pin's value here, and a
+                // mis-transcribed constant (`SIZE` carrying `TYPE`'s 10)
+                // reddens the named cases below instead of waiting for Q491
+                // to send the wrong command.
+                let name = input["commandName"].as_str().expect("the command name");
+                let constant = match name {
+                    "Stop" => ferroan_scene::parcel_media::command::STOP,
+                    "Pause" => ferroan_scene::parcel_media::command::PAUSE,
+                    "Play" => ferroan_scene::parcel_media::command::PLAY,
+                    "Loop" => ferroan_scene::parcel_media::command::LOOP,
+                    "Texture" => ferroan_scene::parcel_media::command::TEXTURE,
+                    "Url" => ferroan_scene::parcel_media::command::URL,
+                    "Time" => ferroan_scene::parcel_media::command::TIME,
+                    "Agent" => ferroan_scene::parcel_media::command::AGENT,
+                    "Unload" => ferroan_scene::parcel_media::command::UNLOAD,
+                    "AutoAlign" => ferroan_scene::parcel_media::command::AUTO_ALIGN,
+                    "Type" => ferroan_scene::parcel_media::command::TYPE,
+                    "Size" => ferroan_scene::parcel_media::command::SIZE,
+                    "Desc" => ferroan_scene::parcel_media::command::DESC,
+                    other => panic!("unknown command name: {other}"),
+                };
+                assert_eq!(
+                    constant,
+                    input["command"].as_u64().expect("the command") as u32,
+                    "{id}: command::{name} is not the value the recording carries"
+                );
+                assert_eq!(
+                    constant,
+                    recorded["command"].as_u64().expect("the recorded command") as u32,
+                    "{id}: the pin's decoder read {name} back as the constant's value"
+                );
+                assert_eq!(
+                    packet.command_block.flags,
+                    recorded["flags"].as_u64().expect("the recorded flags") as u32,
+                    "{id}: the Flags the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.command_block.command,
+                    recorded["command"].as_u64().expect("the recorded command") as u32,
+                    "{id}: the Command the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.command_block.time,
+                    recorded["time"].as_f64().expect("the recorded time") as f32,
+                    "{id}: the Time the pin's decoder read"
+                );
+                wire(&packet, sequence, &[])
+            }
+            other => panic!("unknown kind: {other}"),
+        };
+        // The fixture records upper-case hex, the way the pin's
+        // `Convert.ToHexString` writes it.
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(hex, want, "{id}: the datagram is the pinned sender's");
+        // The header the pin's own decoder read back: RELIABLE, the recorded
+        // sequence and no extra header — `packet::HEADER_SIZE`'s six bytes —
+        // then the message id.
+        assert_eq!(&hex[0..2], "40", "{id}: the flag byte");
+        assert_eq!(
+            &hex[2..10],
+            format!("{sequence:08x}").to_uppercase(),
+            "{id}: the sequence"
+        );
+        assert_eq!(&hex[10..12], "00", "{id}: no extra header");
+        let number = if kind == "update" { "01A4" } else { "01A3" };
+        assert_eq!(
+            &hex[12..20],
+            format!("FFFF{number}"),
+            "{id}: the message id, 420 or 419"
+        );
+    }
+    assert_eq!(
+        (updates, commands),
+        (9, 16),
+        "the nine update and sixteen command cases"
+    );
+}
+
+/// The recorded input text: upper-case hex of its UTF-8 bytes, as the oracle
+/// writes it. A NUL survives the round trip, which is what the `nul-in-text`
+/// case needs.
+fn hex_text(hex: &str) -> String {
+    String::from_utf8(hex_bytes(hex))
+        .unwrap_or_else(|error| panic!("the recorded text is UTF-8: {error}"))
+}
+
+/// Q661's two circuit arms carry the packets the way the pin's `OutPacket` on
+/// the `Task` category writes them: the feed's `AvatarPacket::ParcelMediaUpdate`
+/// and `AvatarPacket::ParcelMediaCommandMessage` are taken by
+/// `take_avatar_packets` — the `else` branch of the throttle split, the land
+/// route belonging to `ParcelDwellReply` alone — and `drain_task` →
+/// `send_payload` frames each datagram as the pinned sender recorded it in
+/// `fixtures/parcel-media`: flag `0x40`, no extra header, the message id 420 or
+/// 419 and the payload the pin's own decoder read. Only the sequence is
+/// replaced: the recording frames every case with the harness client's
+/// sequence 1, while the circuit stamps its own monotonic counter, as the
+/// pin's `CurrentSequence` stamps each datagram it writes.
+///
+/// This is the circuit-side counterpart of
+/// `the_parcel_media_packets_match_the_pinned_sender`, which frames the raw
+/// message through the test helper's own `wire` — reliable and plain hardcoded
+/// — so it proves neither the arms' `encode_payload` choice nor the outbox's
+/// routing. Mutating either arm reddens this: zero coding or dropping the
+/// reliable flag moves the flag byte or the body off the capture, and routing
+/// either packet to the land bucket empties `pending_task` before a datagram
+/// leaves. (Neither message carries an `AgentData` or a session field as
+/// `RegionInfo` and `EstateOwnerMessage` do, so there is no session here for a
+/// mutation to stamp; a field added later and stamped would move the payload
+/// off the capture like any other change.)
+#[tokio::test]
+async fn the_parcel_media_packets_leave_on_the_task_outbox_as_the_pinned_sender_frames_them() {
+    let expect = identity(Uuid::from_u128(1));
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-media/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    let cases = fixture["cases"].as_array().expect("the cases");
+    assert_eq!(cases.len(), 25, "the recorded cases");
+
+    // Every recorded packet, built from its recorded input the way the frame
+    // builds it, pushed into the feed in the recording's order.
+    let source = Arc::new(BlockFeed::default());
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let input = &case["input"];
+        let packet = match case["kind"].as_str().expect("the kind") {
+            "update" => {
+                let args = ferroan_scene::parcel_media::ParcelMediaUpdateArgs {
+                    media_url: hex_text(input["url"].as_str().expect("the url")),
+                    media_id: Uuid::parse_str(input["texture"].as_str().expect("the texture"))
+                        .unwrap_or_else(|error| panic!("{id}: the texture parses: {error}")),
+                    media_auto_scale: input["autoScale"].as_u64().expect("the autoscale") as u8,
+                    media_type: hex_text(input["type"].as_str().expect("the type")),
+                    media_desc: hex_text(input["desc"].as_str().expect("the desc")),
+                    media_width: input["width"].as_i64().expect("the width") as i32,
+                    media_height: input["height"].as_i64().expect("the height") as i32,
+                    media_loop: input["loop"].as_u64().expect("the loop") != 0,
+                };
+                crate::AvatarPacket::ParcelMediaUpdate(Box::new(
+                    ferroan_scene::parcel_media::parcel_media_update(&args),
+                ))
+            }
+            "command" => crate::AvatarPacket::ParcelMediaCommandMessage(Box::new(
+                ferroan_scene::parcel_media::parcel_media_command(
+                    input["flags"].as_u64().expect("the flags") as u32,
+                    input["command"].as_u64().expect("the command") as u32,
+                    input["time"].as_f64().expect("the time") as f32,
+                ),
+            )),
+            other => panic!("unknown kind: {other}"),
+        };
+        source.packets.lock().unwrap().push(packet);
+    }
+
+    let shared: Arc<dyn crate::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    // The take `maintain` runs, called here to observe the split before any
+    // bucket drains: both packets queue on the task outbox, the category the
+    // pin writes them to (`LLClientView.cs` 13078 and 13096), and neither
+    // takes the land route `ParcelDwellReply` alone has.
+    state.take_avatar_packets().unwrap();
+    assert_eq!(
+        state.pending_task.len(),
+        25,
+        "both arms queue on the task outbox"
+    );
+    assert!(
+        state.pending_land.is_empty(),
+        "no parcel media packet routes to the land bucket"
+    );
+
+    // The task bucket drips them out; 25 datagrams over the 185-byte burst
+    // take a dozen or so ticks of the helper's 200 ms steps.
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let parcel: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes).is_ok_and(|packet| {
+                packet.id == ferroan_protocol::msgs::ParcelMediaUpdate::ID
+                    || packet.id == ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            })
+        })
+        .collect();
+    assert_eq!(
+        parcel.len(),
+        25,
+        "one datagram per pushed packet, and no other sender wrote either id"
+    );
+    let mut last_sequence: u32 = 0;
+    for (case, bytes) in cases.iter().zip(parcel.into_iter()) {
+        let id = case["id"].as_str().expect("the case name");
+        let packet = parse_packet(bytes).expect("the datagram parses");
+        assert!(
+            packet.reliable(),
+            "{id}: the circuit sent it reliable, as the pin's packet class sets"
+        );
+        assert_eq!(
+            packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+            0,
+            "{id}: plain, as the template's `Unencoded` marking says"
+        );
+        assert_eq!(
+            packet.id,
+            if case["kind"].as_str().expect("the kind") == "update" {
+                ferroan_protocol::msgs::ParcelMediaUpdate::ID
+            } else {
+                ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            },
+            "{id}: the message id the arm encoded"
+        );
+        assert!(
+            packet.sequence > last_sequence,
+            "{id}: the circuit's own sequence, in send order"
+        );
+        last_sequence = packet.sequence;
+        // The whole datagram is the pinned sender's, with the circuit's own
+        // sequence in the recording's place: the oracle framed every case with
+        // the harness client's sequence 1.
+        let mut want = hex_bytes(case["datagram"].as_str().expect("the datagram"));
+        want[1..5].copy_from_slice(&bytes[1..5]);
+        assert_eq!(
+            bytes.as_slice(),
+            want.as_slice(),
+            "{id}: the datagram is the pinned sender's"
+        );
     }
 }
 
@@ -7157,6 +8114,165 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
 }
 
+/// The 260 `terrain`/`bake` packet (Q739) posts the parameterless bake call:
+/// the case (`LLClientView.cs` 11235-11262) reads the method name and the
+/// first parameter block only, and the handler carries no parameter of the
+/// packet onward (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553). The
+/// gate at 11236 is the region's, so this posts for any client whose
+/// AgentData matches. The method's other parameter words — `download
+/// filename` (Q737) and `upload filename` (Q738) — post nothing here until
+/// they land, and neither does a doubled NUL in the name or the parameter, a
+/// packet with no block, or another method name carrying the same word.
+#[tokio::test]
+async fn estate_owner_message_terrain_bake_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the call.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // One trailing NUL drops with the name (Utils.BytesToString); the
+    // parameter's own NULs follow the same rule, and two of them leave a
+    // word the pin's comparison does not match.
+    message.method_data.method = b"terrain\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.method_data.method = b"terrain".to_vec();
+    message.param_list[0].parameter = b"bake\0\0".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The method's other parameter words post nothing here.
+    message.param_list[0].parameter = b"download filename".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list[0].parameter = b"upload filename".to_vec();
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // No parameter block: the case reads the first at 11240 and finds none.
+    message.param_list.clear();
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name carrying the same word posts nothing: `bake` is
+    // the `terrain` case's parameter, not a command of its own.
+    message.method_data.method = b"setregionterrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    let bytes = wire(&message, 11, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        2,
+        "only the matching and the NUL-dropped-name packets post"
+    );
+    assert!(matches!(seen[0], SceneCall::BakeTerrain));
+    assert!(matches!(seen[1], SceneCall::BakeTerrain));
+}
+
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
 /// The case in `HandleEstateOwnerMessage` (`LLClientView.cs` 11137-11146)
 /// gates on `CanIssueEstateCommand` at 11138 — the region's login-scene
@@ -7909,6 +9025,119 @@ async fn estate_info_request_posts_the_invoice() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 2, "a getinfo with no blocks still posts");
     assert!(matches!(seen[1], SceneCall::EstateInfoRequest { .. }));
+}
+
+/// The 260 `estateaccessdelta` packet posts the three values the case reads
+/// (`LLClientView.cs` 11148–11152): the invoice rides along, parameter 1 is
+/// `Convert.ToInt16` and parameter 2 the `UUID(string)` constructor — the
+/// spellings the fixture's `uuid260` rows carry. A packet whose AgentData
+/// does not name this circuit is dropped before the handler (the pin's
+/// `NeedValidateIDs` check), another method name posts nothing, and fewer
+/// than three blocks post nothing: the case indexes `ParamList[1]` and
+/// `ParamList[2]` and the pin throws on the short list.
+#[tokio::test]
+async fn estate_owner_message_estate_access_delta_posts_converted_values() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    message.method_data.invoice = Uuid::from_u128(7);
+    for parameter in ["ignored", "256", "00000000-0000-0000-0000-00000000002b"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"setregioninfo".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than three blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The third block goes back and the packet posts the converted values.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-00000000002b".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1);
+    let SceneCall::EstateAccessDelta(delta) = &seen[0] else {
+        panic!("not an EstateAccessDelta post");
+    };
+    assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
+    assert_eq!(delta.access_type, 256, "`Convert.ToInt16` of parameter 1");
+    assert_eq!(
+        delta.user,
+        Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
+        "the `UUID(string)` constructor of parameter 2"
+    );
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose

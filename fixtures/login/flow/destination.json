@@ -1,0 +1,406 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "destination",
+  "cases": [
+    {
+      "id": "home-with-home",
+      "rule": "the record's home region is set and the grid answers it: the home position, look and ViaHome",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "home",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-4000-8000-0000000000c1", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "home", "position": "127.5, 129.25, 31", "look_at": "0.5, 0.25, 0", "flags": 160},
+      "calls": [
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000c1)"
+      ]
+    },
+    {
+      "id": "home-without-defaults",
+      "rule": "no home region and default regions: the first default, where safe, ViaRegionID",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "home",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)"
+      ]
+    },
+    {
+      "id": "home-without-alternative",
+      "rule": "no home region, no defaults and a fallback region: the fallback, where safe",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "home",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [{"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)"
+      ]
+    },
+    {
+      "id": "last-with-region",
+      "rule": "the record's last region is set and the grid answers it: the last position and look, no flag beyond ViaLogin",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "last", "position": "128.5, 130.25, 30", "look_at": "0, 1, 0", "flags": 128},
+      "calls": [
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)"
+      ]
+    },
+    {
+      "id": "last-clamp-edges",
+      "rule": "the last position past the region's sizes: clamped to 0.5 and size-0.5 on both axes",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "600, -5, 30", "last_look_at": "0.5, 0.25, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "", "size_x": 512, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "", "size_x": 512, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "last", "position": "511.5, 0.5, 30", "look_at": "0.5, 0.25, 0", "flags": 128},
+      "calls": [
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)"
+      ]
+    },
+    {
+      "id": "last-without-defaults",
+      "rule": "the record's last region is nil: no fetch, the first default, where safe",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-0000-0000-000000000000", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)"
+      ]
+    },
+    {
+      "id": "last-region-unfetchable",
+      "rule": "the last region is set but the grid answers no row: the fetch runs, the defaults answer",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)"
+      ]
+    },
+    {
+      "id": "last-without-alternative",
+      "rule": "no last region, no defaults and a fallback region: the fallback, where safe",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-0000-0000-000000000000", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [{"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)"
+      ]
+    },
+    {
+      "id": "last-without-nothing",
+      "rule": "no last region, no defaults and no alternative: null with where still last",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowLoginFallbackToAnyRegion = false\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-0000-0000-000000000000", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [], "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": null, "gatekeeper": null, "where": "last", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 128},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)"
+      ]
+    },
+    {
+      "id": "uri-by-name",
+      "rule": "the uri form names a region the grid knows: that region, where url, the parsed position",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "uri:Recorded Region&128.5&130.25&30",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [{"region_id": "00000000-0000-4000-8000-0000000000c5", "region_name": "Recorded Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c5", "region_name": "Recorded Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "url", "position": "128.5, 130.25, 30", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetRegionByName(00000000-0000-4000-8000-0000000000bb, \"Recorded Region\")"
+      ]
+    },
+    {
+      "id": "uri-unknown-defaults",
+      "rule": "the uri names a region the grid does not know and defaults answer: the first default, where safe",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "uri:Unknown Region&128.5&130.25&30",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128.5, 130.25, 30", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetRegionByName(00000000-0000-4000-8000-0000000000bb, \"Unknown Region\")",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)"
+      ]
+    },
+    {
+      "id": "uri-unknown-alternative",
+      "rule": "the uri names an unknown region, no defaults and a fallback: the fallback, where safe",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "uri:Unknown Region&128.5&130.25&30",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [{"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128.5, 130.25, 30", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetRegionByName(00000000-0000-4000-8000-0000000000bb, \"Unknown Region\")",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)"
+      ]
+    },
+    {
+      "id": "uri-at-sign",
+      "rule": "the uri names a region with an @: no longer supported, null with the parsed position",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "uri:Region@host&128&130&30",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": null, "gatekeeper": null, "where": "url", "position": "128, 130, 30", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+
+      ]
+    },
+    {
+      "id": "fallback-online-order",
+      "rule": "no defaults, an empty fallback list and the flag on: the online regions answer, after the fallback read",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowLoginFallbackToAnyRegion = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "home",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [], "online": [{"region_id": "00000000-0000-4000-8000-0000000000c4", "region_name": "Online Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}]},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": {"region_id": "00000000-0000-4000-8000-0000000000c4", "region_name": "Online Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}, "gatekeeper": null, "where": "safe", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 4224},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)",
+        "IGridService.GetOnlineRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000, 10)"
+      ]
+    },
+    {
+      "id": "fallback-online-flag-off",
+      "rule": "no defaults, an empty fallback list and the flag off: null with where still home and no online read",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowLoginFallbackToAnyRegion = false\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "start": "home",
+        "scope_id": "00000000-0000-4000-8000-0000000000bb",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [], "fallback": [], "online": [{"region_id": "00000000-0000-4000-8000-0000000000c4", "region_name": "Online Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}]},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "decision": {"destination": null, "gatekeeper": null, "where": "home", "position": "128, 128, 0", "look_at": "0, 1, 0", "flags": 128},
+      "calls": [
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)"
+      ]
+    }
+  ]
+}

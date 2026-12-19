@@ -75,8 +75,8 @@ use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
-    AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS,
-    kill_packets, terse_packets,
+    AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS, agent_alert,
+    alert_message, kill_packets, terse_packets,
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
@@ -90,7 +90,10 @@ use crate::throttle::{
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
 };
-use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
+use crate::world_map::{
+    CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, SHORT_NAME_ALERT,
+    WorldMap,
+};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_DATAGRAM,
@@ -102,11 +105,11 @@ use ferroan_protocol::msgs::{
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
     DisableSimulator, EconomyDataRequest, EstateCovenantRequest, EstateOwnerMessage,
     ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MapBlockRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy,
-    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDwellRequest,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate,
+    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
+    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
     ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
@@ -494,6 +497,15 @@ pub enum SceneCall {
     /// nothing. The general id check already covered the agent and the
     /// session, and the pin's handler makes no second check.
     ParcelDwellRequest { local_id: i32 },
+    /// `ParcelDivide` (Q649). The selection's four bounds as whole metres, the
+    /// way `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them.
+    /// One post, no answer: the pin sends nothing back on a refusal.
+    ParcelDivide {
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
     /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
     /// general id check already covered the agent and the session, and the
@@ -685,6 +697,24 @@ pub enum SceneCall {
     /// changes no setting and resends no handshake, and the region's arm is
     /// that empty handler.
     CommitEstateTerrainTexture,
+    /// `EstateOwnerMessage` with the method `estateaccessdelta`, the invoice,
+    /// access type and target user converted at the circuit (LLClientView.cs
+    /// 11148–11152, Q617). One post, no answer. The region runs the gates,
+    /// the owner drop and the manager list, and answers the requesting client
+    /// with the alert or the `setaccess` reply the pin sends; a refused post
+    /// waits on nothing.
+    EstateAccessDelta(crate::estate_owner_message::EstateAccessDeltaMessage),
+    /// `EstateOwnerMessage` with the method `terrain` whose first parameter
+    /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
+    /// terrain tool asks for the bake. The case carries no field beyond the
+    /// name and the one parameter — `InterfaceBakeTerrain(null)` drops what
+    /// it is not given (TerrainModule.cs 1553) — and the gate is the
+    /// region's, the packet's `CanIssueEstateCommand(agentId, false)` at
+    /// 11236 ahead of the handler's owner gate (1551). One post, no answer:
+    /// the pin's delegate returns nothing to the viewer. The case's other
+    /// two parameters are Q737's and Q738's and post nothing until they
+    /// land.
+    BakeTerrain,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -1637,6 +1667,19 @@ impl State {
                 // the packet class sets. The packet carries no `AgentData`, so
                 // there is no session to stamp.
                 AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendEstateList` (Q617) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6562–6563), which is the task outbox and
+                // reliable, and the template marks 260 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6519), the circuit's
+                // own session, which the frame does not hold; the frame built
+                // the packet for the viewer whose circuit is open.
+                AvatarPacket::EstateAccessList(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
                 // `SendRegionHandshake` (Q621) writes the same packet the
                 // login send does, from `RegionHandshakeHeader`
                 // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
@@ -1666,6 +1709,21 @@ impl State {
                     }
                     encode_payload(&stamped)?
                 }
+                // `SendParcelMediaUpdate` (Q661) writes the packet with
+                // `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 13096), and the template marks 420
+                // `Unencoded` (`message_template.msg` 8991). The pin's own
+                // packet class sets `Header.Reliable` and leaves `Zerocoded`
+                // clear, so `encode_payload`'s two rules give the wire's bytes
+                // as they do for `EstateCovenantReply` above; the captured
+                // datagram in `fixtures/parcel-media` carries the `0x40`
+                // reliable flag and no zero coding. Neither packet carries an
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::ParcelMediaUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendParcelMediaCommand` (Q661) is the same shape: the `Task`
+                // category (13078), 419 marked `Unencoded` (8978), the packet
+                // class reliable and not zero-coded.
+                AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -2419,6 +2477,19 @@ impl State {
         map_blocks.request(data);
     }
 
+    /// `HandleMapNameRequest` (`LLClientView.cs` 10700-10707) into
+    /// `OnMapNameRequestHandler` (`MapSearchModule.cs` 96-163). The queue and
+    /// the grid call belong to the region's world map, so nothing is sent
+    /// here: the name worker answers on its own pass. The name field's raw
+    /// bytes ride the request; the region-name substitution for an empty
+    /// field is the world map's, which holds the region's name.
+    fn request_map_name(&mut self, request: &MapNameRequest) {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return;
+        };
+        map_blocks.request_name(&request.name_data.name, request.agent_data.flags);
+    }
+
     /// `LLClientView.HandleUUIDNameRequest`: ignored while the avatar is on
     /// its way to another region, otherwise one lookup per block.
     fn request_names(&mut self, packet: &IncomingPacket) -> Result<(), CircuitError> {
@@ -2830,6 +2901,25 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelDivide::ID {
+            // HandleParcelDivide (LLClientView.cs 10883-10890) casts each bound
+            // with `(int)MathF.Round(...)`, midpoint to even and saturating,
+            // and reads no AgentData id of its own: `NeedValidateIDs` already
+            // dropped a packet whose agent or session mismatched the circuit.
+            // The packet is `Unencoded` in the template, so `decode` reads its
+            // body as it arrived.
+            if let Ok(request) = packet.decode::<ParcelDivide>() {
+                let data = &request.parcel_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDivide {
+                        west: divide_bound(data.west),
+                        south: divide_bound(data.south),
+                        east: divide_bound(data.east),
+                        north: divide_bound(data.north),
+                    },
+                );
+            }
         } else if packet.id == ParcelBuy::ID {
             // HandleParcelBuyRequest (LLClientView.cs 8958-8966) reads the
             // Data and ParcelData blocks and passes the circuit's own agent
@@ -3026,6 +3116,10 @@ impl State {
         } else if packet.id == MapBlockRequest::ID {
             if let Ok(request) = packet.decode::<MapBlockRequest>() {
                 self.request_map_blocks(&request);
+            }
+        } else if packet.id == MapNameRequest::ID {
+            if let Ok(request) = packet.decode::<MapNameRequest>() {
+                self.request_map_name(&request);
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
@@ -3526,17 +3620,20 @@ impl State {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
             // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
-            // (11290–11316, Q740) reads nothing beyond the name. The decoding
-            // runs here, as the pin runs it inside the client stack; the gates
-            // run on the region side, where the staff state lives, and a gate
-            // failure is silent — no alert, no write — exactly as a post the
-            // region refuses. The packet's ids already matched this circuit:
-            // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
-            // check (LLUDPServer.cs 1327–1331) runs it before the handler. A
-            // method the pin does not act on, fewer than nine parameter
-            // blocks, or a conversion that throws posts nothing: the pin's
-            // job queue logs the exception and continues (JobEngine.cs
+            // into the `SetEstateFlagsRequest` arguments; for
+            // `estateaccessdelta` (11148–11152, Q617) it gates on the same
+            // call and converts the access type and the target user, and for
+            // `refreshmapvisibility` (11290–11316, Q740) it reads nothing
+            // beyond the name. The decoding runs here, as the pin runs it
+            // inside the client stack; the gates run on the region side,
+            // where the staff state lives, and a gate failure is silent — no
+            // alert, no write — exactly as a post the region refuses. The
+            // packet's ids already matched this circuit: `valid_packet_ids`
+            // ran first, as the pin's `NeedValidateIDs` check
+            // (LLUDPServer.cs 1327–1331) runs it before the handler. A
+            // method the pin does not act on, fewer parameter blocks than
+            // the case reads, or a conversion that throws posts nothing: the
+            // pin's job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
             // Ferroan reproduces the answer and not the log: the crate
@@ -3546,8 +3643,9 @@ impl State {
             // viewer either way.
             // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
             // blocks; `texturecommit` (11092–11094, Q623) posts
-            // the parameterless commit call below, and the access cases are
-            // later rows. `setregiondebug` (11202–11214, Q741) is the same
+            // the parameterless commit call below, and the access cases and the
+            // estate delta's other bits (allow, groups, bans) are later rows.
+            // `setregiondebug` (11202–11214, Q741) is the same
             // shape with three parameter blocks and the same gate, and posts
             // nothing on fewer than three.
             //
@@ -3594,6 +3692,20 @@ impl State {
                 // mirrors: no setting changes and no handshake is resent.
                 if crate::estate_owner_message::commit_estate_terrain_texture(&message) {
                     self.post_scene(expect.agent_id, SceneCall::CommitEstateTerrainTexture);
+                }
+                if let Some(delta) = crate::estate_owner_message::estate_access_delta(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
+                }
+                // Q739: `terrain`/`bake` (11235-11262) reads the method name
+                // and the first parameter block only, and the gate at 11236
+                // is the region's, as the other gated cases' are. The pin's
+                // handler carries no parameter of the packet onward
+                // (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553), so
+                // the post carries nothing. `download filename` and
+                // `upload filename` under the same case are Q737's and
+                // Q738's and post nothing here until they land.
+                if crate::estate_owner_message::bake_terrain(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -4447,7 +4559,12 @@ impl State {
 
     /// The world-map replies the region's worker finished. `SendMapBlock` only
     /// queues on the Land category (`LLClientView.cs` 2209 and 2238), so each
-    /// reply joins `pending_land` behind the arrival's own land packets.
+    /// reply joins `pending_land` behind the arrival's own land packets. A
+    /// name search's alert follows the blocks the way the handler sent it
+    /// (MapSearchModule.cs 111-112 and 151, 156-160): `SendAlertMessage` and
+    /// `SendAgentAlertMessage` both write on the Task category
+    /// (`LLClientView.cs` 3186-3192 and 3232-3243), so each joins
+    /// `pending_task`.
     async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
         let Some(map_blocks) = self.map_blocks.as_mut() else {
             return Ok(());
@@ -4455,6 +4572,18 @@ impl State {
         for replies in map_blocks.drain() {
             for message in replies.messages {
                 self.pending_land.push_back(encode_payload(&message)?);
+            }
+            for alert in replies.alerts {
+                // The same builders the other alert senders use, so the text
+                // field's byte rule — the recording at
+                // `fixtures/alert-bytes/str2bytes.txt` — is written once.
+                let payload = match alert {
+                    MapSearchAlert::ShortName => encode_payload(&alert_message(SHORT_NAME_ALERT))?,
+                    MapSearchAlert::NoMatches => {
+                        encode_payload(&agent_alert(replies.agent, NO_MATCHES_ALERT, true))?
+                    }
+                };
+                self.pending_task.push_back(payload);
             }
         }
         Ok(())
@@ -4788,6 +4917,17 @@ fn parcel_update_args(
 
 fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool {
     agent_id == expect.agent_id && session_id == expect.session_id
+}
+
+/// One bound of a `ParcelDivide` or `ParcelJoin` selection, as
+/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) rounds it:
+/// `(int)MathF.Round(value)`. `MathF.Round` is midpoint to even and the cast
+/// saturates, so a NaN bound answers 0 and an infinity an `i32` limit — the
+/// same two facts `ferroan-scene`'s `round_half_to_even` records for
+/// `ParcelPropertiesRequest`. A bound past the region edge is refused at the
+/// scene, where `GetLandObject` throws in the pin.
+fn divide_bound(value: f32) -> i32 {
+    value.round_ties_even() as i32
 }
 fn valid_packet_ids(packet: &IncomingPacket, expect: &CircuitExpect) -> bool {
     // NeedValidateIDs is every template message whose AgentData block carries
@@ -5468,14 +5608,21 @@ impl CircuitServer {
         }
     }
 
-    /// Answer `MapBlockRequest` on every later serve, from `source`. Call it on
-    /// the tokio runtime: it starts the region's map-block worker, which is the
-    /// one thread `MapBlocksProcess` runs on. A world map already installed is
-    /// left as it was; the map this call starts is then discarded, and its
-    /// worker ends with the discard, so a repeated call leaves no worker
-    /// running.
-    pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
-        self.install_world_map(WorldMap::start(source, scope));
+    /// Answer `MapBlockRequest` and `MapNameRequest` on every later serve, from
+    /// `source` and `names`. Call it on the tokio runtime: it starts the
+    /// region's map-block worker, which is the one thread `MapBlocksProcess`
+    /// runs on, and the name worker `MapSearchModule`'s handler waits on here.
+    /// A world map already installed is left as it was; the map this call
+    /// starts is then discarded, and its workers end with the discard, so a
+    /// repeated call leaves no worker running.
+    pub fn enable_world_map(
+        &self,
+        source: Arc<dyn crate::world_map::MapBlockSource>,
+        names: Arc<dyn crate::world_map::MapNameSource>,
+        scope: Uuid,
+        region_name: String,
+    ) {
+        self.install_world_map(WorldMap::start(source, names, scope, region_name));
     }
 
     /// Seat server-initiated teleports on every later serve (Q482c): `hub` is
@@ -6872,6 +7019,7 @@ mod tests {
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ParcelDwellRequest { .. }
+                | SceneCall::ParcelDivide { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }
@@ -6902,6 +7050,8 @@ mod tests {
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
+                | SceneCall::EstateAccessDelta(_)
+                | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),

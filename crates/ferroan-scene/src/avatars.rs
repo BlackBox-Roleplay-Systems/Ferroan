@@ -210,6 +210,14 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
     /// marks it `Unencoded`, so the circuit carries it reliable and plain.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendEstateList` (Q617): one chunk of the estate access list reply —
+    /// the `setaccess` method of the estate owner message — built by
+    /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
+    /// on the `Task` category (`LLClientView.cs` 6562–6563), so the circuit
+    /// carries it reliable and, as the template marks 260, zero-coded. The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this
+    /// side stamps the circuit's own session, which is what `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends, built by the region's installed
     /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and
@@ -322,6 +330,23 @@ pub enum AvatarPacket {
     /// `estateupdateinfo` packet leaves both ids nil (6698-6701), so the
     /// circuit stamps a session into neither.
     EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `LLClientView.SendParcelMediaUpdate` (Q661, 13081-13097): one viewer's
+    /// `ParcelMediaUpdate` (420), built by
+    /// [`crate::parcel_media::parcel_media_update`] from the eight fields the
+    /// parcel's media change carries. `LandManagementModule`'s cap path does
+    /// not send this; the script rows do (P4.G10.5, Q491). C# writes it with
+    /// `OutPacket` on the `Task` category (13096), and the template marks 420
+    /// `Unencoded` (`message_template.msg` 8991), so the circuit carries it
+    /// reliable and plain as the pin's own packet class does — the recording
+    /// in `fixtures/parcel-media` shows the `0x40` reliable flag and no zero
+    /// coding.
+    ParcelMediaUpdate(Box<ferroan_protocol::msgs::ParcelMediaUpdate>),
+    /// `LLClientView.SendParcelMediaCommand` (Q661, 13071-13079): one viewer's
+    /// `ParcelMediaCommandMessage` (419), the flags, the command and the time
+    /// a play, pause, stop or seek carries. Built by
+    /// [`crate::parcel_media::parcel_media_command`]. The same `Task` category
+    /// (13078) and the same `Unencoded` marking (8978) as the update above.
+    ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
