@@ -5099,8 +5099,9 @@ mod tests {
     /// against the .NET 10 shared framework's `System.Web.HttpUtility` — the
     /// assembly the oracle resolves `HttpUtility` from at runtime, it is not
     /// bundled in its output — a `&` + a run of fillers + `&amp;` answers the
-    /// run as text and the nested entity decoded at every filler from 1 to 40,
-    /// and the probe reproduced all twelve recorded `HtmlDecode` rows before
+    /// run as text and the nested entity decoded at every filler the probe
+    /// measured, from 1 to 40, and the probe reproduced all twelve recorded
+    /// `HtmlDecode` rows before
     /// any unmeasured shape was asked ([docs/found/Q669.md](../../../docs/found/Q669.md)
     /// names the command and carries the shapes). The fillers below are the
     /// ones the wider window reddens: their `;` falls beyond the 33-byte
