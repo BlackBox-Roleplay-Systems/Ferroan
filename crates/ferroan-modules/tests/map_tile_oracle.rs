@@ -1183,18 +1183,49 @@ fn decode_jpeg(bytes: &[u8], case: &str, side: &str) -> image::RgbaImage {
 /// chroma is sampled in.
 const RECT_MEAN_TOLERANCE: f64 = 20.0;
 
+/// How far one edge of the sale rect's bounding box may sit from the pin's. The
+/// two sides are different JPEG encoders and the cut at luma 50 is a threshold:
+/// a ringing pixel crossing it moves one box edge at most one pixel — the
+/// measured margins are 44 and 47, the pin's decode ringing to 5.94 outside the
+/// rect and this side's to 3.00 — while the smallest displacement the pin's own
+/// formula produces moves an edge four pixels or more, `landTileSize` being
+/// `Constants.LandUnit` (4 metres, `Constants.cs` 56), and a dropped flip at
+/// 1760 moves it 244. One pixel is the tolerance between those two scales; the
+/// expectation stays the pin's decode, not a literal (`docs/found/Q674.md`).
+const RECT_PLACE_TOLERANCE: u32 = 1;
+
+/// The bounding box of a bright-pixel list, `(min_x, min_y, max_x, max_y)`. The
+/// caller has asserted the list is not empty.
+fn bright_bbox(rect: &[(u32, u32, [u8; 3])]) -> (u32, u32, u32, u32) {
+    rect.iter().fold(
+        (u32::MAX, u32::MAX, 0, 0),
+        |(min_x, min_y, max_x, max_y), (x, y, _)| {
+            (min_x.min(*x), min_y.min(*y), max_x.max(*x), max_y.max(*y))
+        },
+    )
+}
+
 /// The bright pixels of a decoded image — JPEG luma over 50 — as their position
 /// and their colour, in row-major order. The parcel overlay is black except for
-/// the sale rect, whose premultiplied yellow reads luma ~155 and whose ringing
-/// stays under 50, so these are the rect's own pixels and nothing else.
+/// the sale rect, whose premultiplied yellow reads luma ~155. The cut sits in a
+/// measured gap on both sides: outside the rect the pin's own decode rings to
+/// luma 5.94 at most and this side's to 3.00, while the dimmest rect pixel is
+/// 152.86 at the pin's and 152.15 here, so these are the rect's own pixels and
+/// nothing else on either side (`docs/found/Q674.md` carries the measurement).
 ///
-/// The rect is 16 pixels of 65536, so neither the mean absolute error over the
-/// whole overlay nor a centroid can carry the row's two discoveries: a rect
-/// painted at the pin's flipped place (`WorldMapModule.cs` 1760) answers the
-/// same whole-image MAE to hundredths, and an encode that dropped the
-/// premultiply differs at exactly these sixteen pixels while moving it by about
-/// 0.007 (`docs/found/Q674.md`). Reading position and colour off the pin's own
-/// decode separates both.
+/// The rect is 16 pixels of 65536, so the row's metrics cannot carry its two
+/// discoveries: a rect painted at the pin's flipped place (`WorldMapModule.cs`
+/// 1760) answers the same whole-image MAE to hundredths, and an encode that
+/// dropped the premultiply differs at exactly these sixteen pixels while moving
+/// it by about 0.007. A local MAE cannot either — between the two sides' decodes
+/// it measures 16.27 over the rect and 9.15 over the rect plus a one-pixel
+/// margin on the correct implementation, because the two sides are different
+/// JPEG encoders and a four-metre rect is smaller than the 8x8 block its chroma
+/// is sampled in — so position and colour are read off the pin's own decode as
+/// a bounding box within `RECT_PLACE_TOLERANCE` and per-channel means within
+/// `RECT_MEAN_TOLERANCE`. An exactly equal set of thresholded pixels is not the
+/// witness: one ringing pixel crossing the cut would fail that with no behaviour
+/// change.
 fn bright_pixels(bytes: &[u8], width: usize) -> Vec<(u32, u32, [u8; 3])> {
     let mut out = Vec::new();
     let (pixels, _) = bytes.as_chunks::<4>();
@@ -1499,18 +1530,34 @@ fn compare_stored_asset(
                     "case {}: the pin's overlay carries no sale rect",
                     case.name
                 );
-                let pin_points: Vec<(u32, u32)> =
-                    pin_rect.iter().map(|(x, y, _)| (*x, *y)).collect();
-                let ours_points: Vec<(u32, u32)> =
-                    ours_rect.iter().map(|(x, y, _)| (*x, *y)).collect();
-                assert_eq!(
-                    pin_points,
-                    ours_points,
-                    "case {}: the overlay's sale rect is not where the pin's is — {} bright pixels here, {} at the pin",
+                assert!(
+                    !ours_rect.is_empty(),
+                    "case {}: the overlay carries no sale rect here, the pin's carries {} bright pixels",
                     case.name,
-                    ours_points.len(),
-                    pin_points.len()
+                    pin_rect.len()
                 );
+                // The place, as bounding boxes within a pixel of the pin's: the
+                // two sides are different JPEG encoders, so an exactly equal set
+                // of thresholded pixels would fail on one ringing pixel crossing
+                // the cut with no behaviour change, while every displacement the
+                // pin's formula constants can produce is four pixels or more.
+                let pin_box = bright_bbox(&pin_rect);
+                let ours_box = bright_bbox(&ours_rect);
+                for (edge, got, want) in [
+                    ("left", ours_box.0, pin_box.0),
+                    ("top", ours_box.1, pin_box.1),
+                    ("right", ours_box.2, pin_box.2),
+                    ("bottom", ours_box.3, pin_box.3),
+                ] {
+                    let delta = got.abs_diff(want);
+                    assert!(
+                        delta <= RECT_PLACE_TOLERANCE,
+                        "case {}: the overlay's sale rect {edge} edge is at {got}, the pin's at {want}, {delta} past the {RECT_PLACE_TOLERANCE}-pixel tolerance — {} bright pixels here, {} at the pin",
+                        case.name,
+                        ours_rect.len(),
+                        pin_rect.len()
+                    );
+                }
                 // The mean over the rect, not the worst pixel: the pin's own
                 // decode bleeds at the rect's edge pixels, so a per-pixel bound
                 // would have to admit 72 and would then admit the straight
