@@ -212,6 +212,22 @@ pub fn estate_floater(
     packets
 }
 
+/// `SendDetailedEstateData` (`EstateManagementModule.cs` 501-516) alone: the
+/// one `estateupdateinfo` packet and none of the four `setaccess` lists.
+///
+/// The two call sites differ and the difference is Q716's. `getinfo` reaches
+/// `ClientSendDetailedEstateData` (495-499), which sends the detail packet
+/// **and** [`estate_floater`]'s four lists; `HandleEstateChangeInfo` (2277)
+/// calls `SendDetailedEstateData` directly, so the estate flag write's reply
+/// is the detail packet and no list at all — TASKS.md P5.13f, "The detailed
+/// packet stays on the UDP path". The build is the same one either way, so
+/// this carries the flags word the write has just moved
+/// ([`RegionInfoModel::estate_flags`], 511) and a write's reply reads the new
+/// estate back off the wire.
+pub fn estate_detail_packet(model: &RegionInfoModel, invoice: Uuid) -> msgs::EstateOwnerMessage {
+    estate_update_info(model, invoice)
+}
+
 /// `SendDetailedEstateData` (`LLClientView.cs` 6691-6725) with the arguments
 /// `EstateManagementModule.SendDetailedEstateData` (501-516) passes: the
 /// estate name, owner, id and parent id, the flags word

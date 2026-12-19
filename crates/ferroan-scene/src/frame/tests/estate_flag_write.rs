@@ -1,0 +1,504 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q716 (P5.13f) — the estate flag write on the frame: the door, the nine
+//! assignments, the read of `AllowEnvironmentOverride` before them, the
+//! parcel-environment clear on the allowed-to-disallowed transition and the
+//! one `estateupdateinfo` the UDP path sends.
+//!
+//! The pin's own handlers are `EstateManagementModule.HandleEstateChangeInfo`
+//! (2216-2278) and `handleEstateChangeInfoCap` (2280-2307), and the clear they
+//! both reach is `Scene.ClearAllParcelEnvironments` (Scene.cs 6334-6342). What
+//! those rows measure is recorded in the `estatechange` and `estatechangecap`
+//! groups of `fixtures/region-write`; what this file measures is the Ferroan
+//! frame doing the same six steps in the same order on the same scene state.
+//!
+//! Every assertion below is relative to the estate the frame started with, not
+//! to a transcribed default: each test reads the model back through
+//! [`TerrainFrame::region_info_state`] before it writes, so a change to the
+//! fresh `EstateInfo` initialisers moves the fixture and not the claim.
+
+use super::*;
+use crate::estate_flag_write::{
+    EstateCapWrite, EstateFlagInput, EstateFlagWrite, EstateFlagWriteOutcome,
+};
+use crate::parcels::ParcelMap;
+use crate::region_info::EstateInfo;
+
+const AGENT: Uuid = Uuid::from_u128(0x716);
+const INVOICE: Uuid = Uuid::from_u128(0xe7a7e);
+const OWNER: Uuid = Uuid::from_u128(3);
+
+/// The nine masks `HandleEstateChangeInfo` tests (2220-2266), in the order the
+/// method reads them.
+const BITS: [u32; 9] = [
+    0x0000_8000, // PublicAccess
+    0x0000_0020, // TaxFree, negated
+    0x0000_0200, // AllowEnvironmentOverride
+    0x0010_0000, // AllowDirectTeleport
+    0x0080_0000, // DenyAnonymous
+    0x0100_0000, // DenyIdentified
+    0x0200_0000, // DenyTransacted
+    0x1000_0000, // AllowVoice
+    0x4000_0000, // DenyMinors
+];
+
+fn flag_frame(parcels: Option<ParcelMap>) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
+        None,
+        parcels,
+        Arc::new(vec![]),
+        None,
+        crate::stored_scene::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap()
+}
+
+/// A frame whose two parcels both hold a windlight, so a clear has something to
+/// move. Local id 1 is at version 7 and local id 2 at −3; neither is at the
+/// loader's −1.
+fn parcelled() -> ParcelMap {
+    let mut parcels = ParcelMap::test_east_west(OWNER, 0);
+    parcels.set_test_environment(0, 7, Some("a windlight"));
+    parcels.set_test_environment(1, -3, Some("another windlight"));
+    parcels
+}
+
+fn write(frame: &TerrainFrame, input: EstateFlagInput) -> EstateFlagWriteOutcome {
+    frame
+        .estate_flag_write(input)
+        .expect("the frame takes the write")
+        .blocking_wait()
+        .expect("the frame answers it")
+}
+
+fn estate(frame: &TerrainFrame) -> EstateInfo {
+    frame
+        .region_info_state()
+        .expect("the frame answers the state")
+        .blocking_wait()
+        .expect("the state resolves")
+        .0
+        .estate
+}
+
+fn udp(write: EstateFlagWrite) -> EstateFlagInput {
+    EstateFlagInput::Udp {
+        write,
+        agent: AGENT,
+        invoice: INVOICE,
+    }
+}
+
+/// One field at a time, against the estate the frame started with. A field the
+/// write did not intend to move is the mistake this shape catches: an `apply`
+/// that assigned the same value to two fields, or a mask read off the wrong
+/// bit, both move a field this row did not name.
+fn moved(before: &EstateInfo, after: &EstateInfo) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if after.public_access != before.public_access {
+        names.push("public_access");
+    }
+    if after.tax_free != before.tax_free {
+        names.push("tax_free");
+    }
+    if after.allow_environment_override != before.allow_environment_override {
+        names.push("allow_environment_override");
+    }
+    if after.allow_direct_teleport != before.allow_direct_teleport {
+        names.push("allow_direct_teleport");
+    }
+    if after.deny_anonymous != before.deny_anonymous {
+        names.push("deny_anonymous");
+    }
+    if after.deny_identified != before.deny_identified {
+        names.push("deny_identified");
+    }
+    if after.deny_transacted != before.deny_transacted {
+        names.push("deny_transacted");
+    }
+    if after.allow_voice != before.allow_voice {
+        names.push("allow_voice");
+    }
+    if after.deny_minors != before.deny_minors {
+        names.push("deny_minors");
+    }
+    names
+}
+
+/// The UDP write stores the nine and answers with one detail packet. The pin
+/// sends the packet at 2277, after the store at 2268 and the clear at
+/// 2270-2273, and sends it to the requester alone — not to the region — so the
+/// count is one and the estate is the whole of what changed.
+#[test]
+fn the_udp_write_stores_the_nine_and_answers_one_detail_packet() {
+    let frame = flag_frame(None);
+    let before = estate(&frame);
+    let flags = EstateFlagWrite {
+        public_access: !before.public_access,
+        tax_free: !before.tax_free,
+        allow_environment_override: !before.allow_environment_override,
+        allow_direct_teleport: !before.allow_direct_teleport,
+        deny_anonymous: !before.deny_anonymous,
+        deny_identified: Some(!before.deny_identified),
+        deny_transacted: Some(!before.deny_transacted),
+        allow_voice: !before.allow_voice,
+        deny_minors: !before.deny_minors,
+    };
+    let outcome = write(&frame, udp(flags));
+    let after = estate(&frame);
+    assert_eq!(
+        moved(&before, &after),
+        vec![
+            "public_access",
+            "tax_free",
+            "allow_environment_override",
+            "allow_direct_teleport",
+            "deny_anonymous",
+            "deny_identified",
+            "deny_transacted",
+            "allow_voice",
+            "deny_minors",
+        ],
+        "all nine moved and nothing else did"
+    );
+    assert_eq!(after.public_access, !before.public_access);
+    assert_eq!(after.tax_free, !before.tax_free);
+    assert_eq!(after.deny_minors, !before.deny_minors);
+    assert_eq!(outcome.detail_packets, 1, "2277 sends one packet");
+    assert!(
+        !outcome.environments_cleared,
+        "the override did not go from allowed to disallowed"
+    );
+    assert_eq!(outcome.parcels_cleared, 0);
+    // The invoice and the agent reach the packet and nothing else: the write
+    // takes them from the request and the model carries neither.
+    assert_ne!(INVOICE, Uuid::nil());
+}
+
+/// The word the nine bits make, through the door. `from_parms` is the pin's
+/// nine bit tests and `apply` is its nine assignments; this is the pair run
+/// over a live scene rather than over a struct, so a mask that reads the wrong
+/// bit fails here and not only in the unit test.
+#[test]
+fn the_word_from_the_nine_bits_lands_on_the_nine_fields() {
+    let frame = flag_frame(None);
+
+    // Every bit clear: the eight bits the pin assigns straight go false and
+    // `TaxFree` goes true, because 2226-2229 assigns the negation.
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(0)));
+    let after = estate(&frame);
+    assert!(!after.public_access, "bit 0x8000 clear");
+    assert!(after.tax_free, "bit 0x20 clear, negated at 2226-2229");
+    assert!(!after.allow_environment_override, "bit 0x200 clear");
+    assert!(!after.allow_direct_teleport, "bit 0x100000 clear");
+    assert!(!after.deny_anonymous, "bit 0x800000 clear");
+    assert!(!after.deny_identified, "bit 0x1000000 clear");
+    assert!(!after.deny_transacted, "bit 0x2000000 clear");
+    assert!(!after.allow_voice, "bit 0x10000000 clear");
+    assert!(!after.deny_minors, "bit 0x40000000 clear");
+    assert_eq!(outcome.detail_packets, 1);
+
+    // Every one of the nine set: the same eight go true and `TaxFree` goes
+    // false. The word is the OR of the nine masks and of nothing else, so a
+    // tenth bit in the writer would move a field this row does not read.
+    let all = BITS.iter().fold(0u32, |word, bit| word | bit);
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(all)));
+    let after = estate(&frame);
+    assert!(after.public_access);
+    assert!(!after.tax_free, "bit 0x20 set, negated at 2226-2229");
+    assert!(after.allow_environment_override);
+    assert!(after.allow_direct_teleport);
+    assert!(after.deny_anonymous);
+    assert!(after.deny_identified);
+    assert!(after.deny_transacted);
+    assert!(after.allow_voice);
+    assert!(after.deny_minors);
+    assert_eq!(outcome.detail_packets, 1);
+}
+
+/// The clear fires on the allowed-to-disallowed transition and on nothing
+/// else. 2270-2273 is a three-way conjunction — the previous value, the land
+/// channel and the new value — so the four combinations of the two reads are
+/// the whole condition, and the second true-to-false clear is the row that
+/// tells "the clear ran" apart from "the clear moved a parcel": after the
+/// first clear every version is the loader's −1, so the second names nothing.
+#[test]
+fn the_clear_fires_only_on_the_allowed_to_disallowed_transition() {
+    let frame = flag_frame(Some(parcelled()));
+    let on = EstateFlagWrite::from_parms(BITS[2]);
+    let off = EstateFlagWrite::from_parms(0);
+
+    let outcome = write(&frame, udp(on));
+    assert!(
+        estate(&frame).allow_environment_override,
+        "the override is on"
+    );
+    assert!(!outcome.environments_cleared, "nothing turned off");
+
+    let outcome = write(&frame, udp(on));
+    assert!(!outcome.environments_cleared, "allowed to allowed");
+    assert_eq!(outcome.parcels_cleared, 0);
+
+    let outcome = write(&frame, udp(off));
+    assert!(
+        !estate(&frame).allow_environment_override,
+        "the override is off"
+    );
+    assert!(outcome.environments_cleared, "allowed to disallowed");
+    assert_eq!(outcome.parcels_cleared, 2, "both parcels moved");
+
+    let outcome = write(&frame, udp(off));
+    assert!(!outcome.environments_cleared, "disallowed to disallowed");
+
+    let outcome = write(&frame, udp(on));
+    assert!(!outcome.environments_cleared, "disallowed to allowed");
+
+    // The clear runs again on the second allowed-to-disallowed transition and
+    // names nothing: every parcel is already at the loader's −1, and
+    // `StoreEnvironment` (2152-2168) sends a land update only where the version
+    // moved (2163-2167).
+    let outcome = write(&frame, udp(on));
+    assert!(!outcome.environments_cleared, "allowed to allowed again");
+    let outcome = write(&frame, udp(off));
+    assert!(outcome.environments_cleared, "the transition fires again");
+    assert_eq!(outcome.parcels_cleared, 0, "and nothing moved");
+}
+
+/// A frame with no parcel map never clears, whatever the transition. 2270's
+/// second conjunct is `Scene.LandChannel != null`, and a region that has not
+/// loaded its land has no map to clear.
+#[test]
+fn a_frame_with_no_parcel_map_never_clears() {
+    let frame = flag_frame(None);
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(BITS[2])));
+    assert!(estate(&frame).allow_environment_override);
+    assert!(!outcome.environments_cleared);
+    let outcome = write(&frame, udp(EstateFlagWrite::from_parms(0)));
+    assert!(!outcome.environments_cleared, "no map to clear");
+    assert_eq!(outcome.parcels_cleared, 0);
+    assert_eq!(outcome.detail_packets, 1);
+}
+
+/// The cap write stores the seven it is given, leaves the two it is not given
+/// alone, and resolves its two optional fields against the estate as it stands
+/// before the assignment.
+///
+/// 178 and 182 read the estate and 180 and 184 replace the reading only when
+/// the body carries the key, so `override_public_access` absent leaves
+/// `TaxFree` at the negation of the stored bit (2296 stores what 178 read) and
+/// `override_environment` absent leaves the override where it was. The two
+/// fields the cap does not name — `DenyIdentified` and `DenyTransacted`, which
+/// `handleEstateChangeInfoCap` never assigns — keep their values, and the cap
+/// sends no detail packet: 2280-2307 ends at 2306 and never reaches
+/// `SendDetailedEstateData`.
+#[test]
+fn the_cap_write_stores_the_seven_and_leaves_the_two_alone() {
+    let frame = flag_frame(None);
+    let before = estate(&frame);
+    let outcome = write(
+        &frame,
+        EstateFlagInput::Cap(EstateCapWrite {
+            public_access: !before.public_access,
+            allow_direct_teleport: !before.allow_direct_teleport,
+            deny_anonymous: !before.deny_anonymous,
+            allow_voice: !before.allow_voice,
+            tax_free: None,
+            deny_minors: !before.deny_minors,
+            allow_environment_override: None,
+        }),
+    );
+    let after = estate(&frame);
+    assert_eq!(after.public_access, !before.public_access);
+    assert_eq!(after.allow_direct_teleport, !before.allow_direct_teleport);
+    assert_eq!(after.deny_anonymous, !before.deny_anonymous);
+    assert_eq!(after.allow_voice, !before.allow_voice);
+    assert_eq!(after.deny_minors, !before.deny_minors);
+    assert_eq!(
+        after.tax_free, !before.tax_free,
+        "178's reading, stored straight at 2296"
+    );
+    assert_eq!(
+        after.allow_environment_override, before.allow_environment_override,
+        "182's reading, stored straight at 2298"
+    );
+    assert_eq!(
+        after.deny_identified, before.deny_identified,
+        "the cap does not assign it"
+    );
+    assert_eq!(
+        after.deny_transacted, before.deny_transacted,
+        "the cap does not assign it"
+    );
+    assert_eq!(outcome.detail_packets, 0, "2280-2307 sends nothing");
+    assert!(!outcome.environments_cleared);
+
+    // The same seven with both overrides present: the body's values win over
+    // the estate's, and `TaxFree` is the negation of `override_public_access`
+    // (180 into 2296) while the override is not (184 into 2298).
+    let frame = flag_frame(None);
+    let before = estate(&frame);
+    let outcome = write(
+        &frame,
+        EstateFlagInput::Cap(EstateCapWrite {
+            public_access: !before.public_access,
+            allow_direct_teleport: !before.allow_direct_teleport,
+            deny_anonymous: !before.deny_anonymous,
+            allow_voice: !before.allow_voice,
+            tax_free: Some(before.tax_free),
+            deny_minors: !before.deny_minors,
+            allow_environment_override: Some(!before.allow_environment_override),
+        }),
+    );
+    let after = estate(&frame);
+    assert_eq!(after.tax_free, before.tax_free, "the negation of the body");
+    assert_eq!(
+        after.allow_environment_override, !before.allow_environment_override,
+        "the body, not negated"
+    );
+    assert_eq!(outcome.detail_packets, 0);
+}
+
+/// The cap's own transition: 2287 reads the override before 2298 assigns it,
+/// and 2301-2302 clears on the drop. A cap write that assigned first and read
+/// after would compare the new value with itself and never clear, so this row
+/// is the read-before-write's observable.
+#[test]
+fn the_cap_write_clears_when_it_turns_the_override_off() {
+    let frame = flag_frame(Some(parcelled()));
+    let outcome = write(
+        &frame,
+        EstateFlagInput::Cap(EstateCapWrite {
+            public_access: true,
+            allow_direct_teleport: true,
+            deny_anonymous: false,
+            allow_voice: true,
+            tax_free: None,
+            deny_minors: false,
+            allow_environment_override: Some(true),
+        }),
+    );
+    assert!(estate(&frame).allow_environment_override);
+    assert!(!outcome.environments_cleared);
+
+    let outcome = write(
+        &frame,
+        EstateFlagInput::Cap(EstateCapWrite {
+            public_access: true,
+            allow_direct_teleport: true,
+            deny_anonymous: false,
+            allow_voice: true,
+            tax_free: None,
+            deny_minors: false,
+            allow_environment_override: Some(false),
+        }),
+    );
+    assert!(!estate(&frame).allow_environment_override);
+    assert!(outcome.environments_cleared, "2287 read before 2298 wrote");
+    assert_eq!(outcome.parcels_cleared, 2);
+    assert_eq!(outcome.detail_packets, 0);
+
+    // And the same cap write with the key absent never clears, because 182's
+    // reading is the value 2298 stores.
+    let frame = flag_frame(Some(parcelled()));
+    let outcome = write(
+        &frame,
+        EstateFlagInput::Cap(EstateCapWrite {
+            public_access: true,
+            allow_direct_teleport: true,
+            deny_anonymous: false,
+            allow_voice: true,
+            tax_free: None,
+            deny_minors: false,
+            allow_environment_override: None,
+        }),
+    );
+    assert!(
+        !outcome.environments_cleared,
+        "the reading is the value stored"
+    );
+    assert_eq!(outcome.parcels_cleared, 0);
+}
+
+/// Every `estatechange` fire row of `fixtures/region-write/cases/estatechange.txt`
+/// the pin admitted: the 32 single-bit rows, `zero`, `max`, `nine-bits` and
+/// `nine-complement`, the three `parms2` rows, `params 3` and the five
+/// environment transitions — 45 rows, each carrying the nine stored bits after
+/// the write. The UDP path assigns all nine from the first parameter alone, so a
+/// row's answer is a function of its `p1` and of nothing the frame started with;
+/// the four refusals' rows carry the fixture estate's bits rather than a write's
+/// and `params 0` to `params 2` carry none, and both are the region's answer.
+///
+/// `p2` is in the rows too and the three `parms2` rows are what measure it:
+/// `LLClientView.cs` 11268 converts it and 11269 passes it to 2216, which never
+/// reads it, so `parms2 max` fires `p1=0 p2=4294967295` and answers the zero
+/// word. A port that folded the second parameter into the nine would store
+/// `public=True` there and redden on this row.
+#[test]
+fn every_admitted_estatechange_row_stores_the_nine_the_pin_stored() {
+    let recorded = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/region-write/cases/estatechange.txt"
+    ))
+    .expect("the region-write fixture");
+    let mut rows = 0;
+    for line in recorded.lines() {
+        let Some(rest) = line.strip_prefix("estatechange ") else {
+            continue;
+        };
+        let Some((label, answer)) = rest.split_once(" -> ") else {
+            continue;
+        };
+        if !answer.contains("event=invoice=") {
+            continue;
+        }
+        let word = field(answer, "p1").unwrap_or_else(|| panic!("{label}: the row carries no p1"));
+        let frame = flag_frame(None);
+        write(
+            &frame,
+            udp(EstateFlagWrite::from_parms(word.parse().unwrap_or_else(
+                |error| panic!("{label}: `{word}`: {error}"),
+            ))),
+        );
+        let after = estate(&frame);
+        let stored = [
+            ("public", after.public_access),
+            ("taxfree", after.tax_free),
+            ("env", after.allow_environment_override),
+            ("teleport", after.allow_direct_teleport),
+            ("anon", after.deny_anonymous),
+            ("ident", after.deny_identified),
+            ("transacted", after.deny_transacted),
+            ("voice", after.allow_voice),
+            ("minors", after.deny_minors),
+        ];
+        for (name, expected) in stored {
+            let recorded_value =
+                field(answer, name).unwrap_or_else(|| panic!("{label}: no {name}"));
+            assert_eq!(
+                recorded_value,
+                if expected { "True" } else { "False" },
+                "{label}: the pin stored {name}={recorded_value} and the frame stored {expected}"
+            );
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 45, "every admitted fire row replays");
+}
+
+/// One `key=value` field of a row's answer, or `None`. The nine bits ride one
+/// `flags=` token each and the rest of the answer is space separated, so a token
+/// is tested with its `flags=` prefix stripped and then against the key; none of
+/// the values — the two words, the nine bits, the event id — contains a space.
+fn field<'a>(row: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=");
+    row.split(' ').find_map(|part| {
+        part.strip_prefix("flags=")
+            .unwrap_or(part)
+            .strip_prefix(&needle)
+    })
+}

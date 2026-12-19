@@ -26,7 +26,11 @@
 // Ported to Rust for Ferroan from:
 //   Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs
 //   Source/OpenSim.Framework/{LandData,ViewerDaycycle,ViewerEnvironment,ViewerSky,ViewerWater}.cs
-//   Source/OpenSim.Region.CoreModules/World/Land/{LandObject,LandManagementModule}.cs
+//   Source/OpenSim.Region.CoreModules/World/Land/{LandChannel,LandObject,LandManagementModule}.cs
+//     (LandChannel.ClearAllEnvironments 216-221 and LandObject.StoreEnvironment
+//       2152-2168 are Q716's parcel-environment clear, with the store's own
+//       environment column at SQLiteSimulationData.cs 1528 and its load at
+//       2077-2096)
 //   Source/OpenSim.Data.MySQL/MySQLSimulationData.cs (LoadLandObjects, BuildLandData)
 //   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs (LoadLandObjects, BuildLandData)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
@@ -75,6 +79,16 @@ use uuid::Uuid;
 const MAX_PARCELS: i64 = 65_536;
 const MAX_ACCESS: i64 = 65_536;
 const MAX_BYTES: i64 = 64 * 1024 * 1024;
+
+/// `LandData.EnvironmentVersion` with no environment: `LandObject.StoreEnvironment`
+/// (`LandObject.cs` 2156-2157) sets it to `-1` for a null `ViewerEnvironment`,
+/// the store load writes the same `-1` for a null or empty `environment` cell
+/// (`SQLiteSimulationData.cs` 2077-2089, the column at 1528) and this crate's own
+/// load writes it at 1433-1434 and 1628-1629. It is also the value a fresh
+/// parcel starts at
+/// (`LandData.cs` 741, 753-754), so a parcel that never held an environment is
+/// the one [`ParcelMap::clear_environments`] does not count.
+const NO_ENVIRONMENT_VERSION: i32 = -1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParcelError {
@@ -519,6 +533,43 @@ impl ParcelMap {
         })
     }
 
+    /// `LandChannel.ClearAllEnvironments` (`LandChannel.cs` 216-221): every
+    /// parcel's stored environment set to null, which
+    /// `LandObject.StoreEnvironment` (2152-2168) does by assigning
+    /// `LandData.Environment = null` and `LandData.EnvironmentVersion = -1`.
+    ///
+    /// The answer is the cleared map and the local ids whose version **moved**,
+    /// because 2163-2167 runs `UpdateLandObject` and
+    /// `SendLandUpdateToAvatarsOverMe` only when
+    /// `lastVersion != LandData.EnvironmentVersion`. A parcel that held no
+    /// environment already carries `-1` — the store load writes `-1` with a null
+    /// cell (`SQLiteSimulationData.cs` 2077-2081) — so it is stored like every
+    /// other and counted in neither list. The cell grid, the width, the text
+    /// bound and the shared estate row
+    /// carry over as [`Self::replaced`] carries them: an environment is a stored
+    /// field, and nothing here moves a parcel.
+    pub fn clear_environments(&self) -> (ParcelMap, Vec<i32>) {
+        let mut parcels = self.parcels.clone();
+        let mut moved = Vec::new();
+        for parcel in &mut parcels {
+            if parcel.environment_version != NO_ENVIRONMENT_VERSION {
+                moved.push(parcel.local_id);
+            }
+            parcel.environment = None;
+            parcel.environment_version = NO_ENVIRONMENT_VERSION;
+        }
+        (
+            Self {
+                width: self.width,
+                cells: Arc::clone(&self.cells),
+                parcels,
+                ban: Arc::clone(&self.ban),
+                text_limit: self.text_limit,
+            },
+            moved,
+        )
+    }
+
     /// `IsBannedFromLand`'s exemptions (`LandObject.cs` 873–885): `TaxFree`,
     /// `IsAdministrator`, `IsEstateManagerOrOwner`, then the parcel owner.
     pub(crate) fn exempts(&self, agent: Uuid, parcel_owner: Uuid) -> bool {
@@ -785,6 +836,22 @@ impl ParcelMap {
         if let Some(parcel) = self.parcels.first_mut() {
             parcel.any_av_sounds = any;
             parcel.group_av_sounds = group;
+        }
+    }
+
+    /// The environment half of [`Self::clear_environments`]'s fixture: a stored
+    /// windlight and its version. The store load writes both
+    /// (`LandData.Environment` and `LandData.EnvironmentVersion`,
+    /// `SQLiteSimulationData.cs` 2094-2096, the null and empty branches above
+    /// it writing `-1` with a null cell at 2077-2089) and nothing on a
+    /// running region writes them but [`Self::clear_environments`], so a frame
+    /// test that wants a parcel with an environment needs this seam and no
+    /// other. `index` is a position in the vector, the way
+    /// [`Self::test_east_west`] builds it.
+    pub(crate) fn set_test_environment(&mut self, index: usize, version: i32, text: Option<&str>) {
+        if let Some(parcel) = self.parcels.get_mut(index) {
+            parcel.environment = text.map(str::to_owned);
+            parcel.environment_version = version;
         }
     }
 
@@ -2114,5 +2181,88 @@ mod tests {
             })
         });
         assert!(overflows);
+    }
+
+    /// [`ParcelMap::clear_environments`] stores every parcel and names only the
+    /// ones whose version moved. The two halves are separate because the pin
+    /// separates them: `LandChannel.ClearAllEnvironments` (216-221) calls
+    /// `StoreEnvironment(null)` on every parcel in `AllParcels()`, and
+    /// `LandObject.StoreEnvironment` (2152-2168) assigns the null and the `-1`
+    /// and then runs `UpdateLandObject` and
+    /// `SendLandUpdateToAvatarsOverMe` at 2163-2167 only where
+    /// `lastVersion != LandData.EnvironmentVersion`. A parcel the loader gave no
+    /// environment already holds `-1` with a null cell
+    /// (`SQLiteSimulationData.cs` 2077-2081), so the clear stores it like every
+    /// other and sends it nothing — and a port that named
+    /// every parcel it stored would fan out a land update to avatars over a
+    /// parcel that never had a windlight.
+    #[test]
+    fn clear_environments_stores_every_parcel_and_names_only_the_moved() {
+        let owner = Uuid::from_u128(3);
+        let mut map = ParcelMap::test_east_west(owner, 0);
+        // Local id 1 holds an environment; local id 2 keeps the loader's null
+        // and `-1`. The order is reversed at the end, so a positional read of
+        // the moved list cannot pass on either arrangement.
+        map.parcels[0].environment = Some("a windlight".to_owned());
+        map.parcels[0].environment_version = 7;
+        assert_eq!(map.parcels[1].environment, None);
+        assert_eq!(map.parcels[1].environment_version, -1);
+
+        let (cleared, moved) = map.clear_environments();
+        assert_eq!(moved, vec![1], "only the parcel whose version moved");
+        for parcel in &cleared.parcels {
+            assert_eq!(
+                parcel.environment, None,
+                "parcel {} stored",
+                parcel.local_id
+            );
+            assert_eq!(parcel.environment_version, -1, "parcel {}", parcel.local_id);
+        }
+        assert_eq!(cleared.parcels.len(), map.parcels.len());
+        // The map the caller started from is untouched: the frame swaps in the
+        // answer, so a clear that wrote through would leave the old parcels'
+        // environments in the map the rest of the frame reads.
+        assert_eq!(map.parcels[0].environment.as_deref(), Some("a windlight"));
+        assert_eq!(map.parcels[0].environment_version, 7);
+        // What carries over is what `replaced` carries over: the grid, the
+        // width, the text bound and the shared estate row. An environment is a
+        // stored field and nothing here moves a parcel.
+        assert_eq!(cleared.width, map.width);
+        assert_eq!(cleared.text_limit, map.text_limit);
+        assert!(Arc::ptr_eq(&cleared.cells, &map.cells));
+        assert!(Arc::ptr_eq(&cleared.ban, &map.ban));
+        assert_eq!(cleared.cells.len(), map.cells.len());
+
+        // Both parcels hold environments: both are named, in local-id order
+        // because that is the order the loader built the vector in.
+        let mut both = ParcelMap::test_east_west(owner, 0);
+        both.parcels[0].environment = Some("a windlight".to_owned());
+        both.parcels[0].environment_version = 7;
+        both.parcels[1].environment = Some("another windlight".to_owned());
+        both.parcels[1].environment_version = -3;
+        let (_, moved) = both.clear_environments();
+        assert_eq!(moved, vec![1, 2]);
+
+        // Neither holds one: nothing is named and both are still stored, which
+        // is the case the loader's `-1` makes reachable on every region that
+        // has never had a windlight set.
+        let none = ParcelMap::test_east_west(owner, 0);
+        let (cleared, moved) = none.clear_environments();
+        assert!(moved.is_empty());
+        assert!(cleared.parcels.iter().all(|p| p.environment.is_none()));
+
+        // The reversed vector names the same two local ids in the reversed
+        // order: the list is walked in the vector's order, which is the order
+        // the loader built it in and the order the frame's land updates go out
+        // in. A list sorted by local id would send them the other way round on
+        // a region whose vector is not in local-id order.
+        let mut reversed = ParcelMap::test_east_west(owner, 0);
+        reversed.parcels[0].environment = Some("a windlight".to_owned());
+        reversed.parcels[0].environment_version = 7;
+        reversed.parcels[1].environment = Some("another windlight".to_owned());
+        reversed.parcels[1].environment_version = -3;
+        reversed.parcels.reverse();
+        let (_, moved) = reversed.clear_environments();
+        assert_eq!(moved, vec![2, 1], "the moved list follows the vector");
     }
 }
