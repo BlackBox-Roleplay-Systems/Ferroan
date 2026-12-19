@@ -1832,10 +1832,14 @@ static class Cases
         }
 
         // 31. cross-filters: one item filter and one folder filter on one line —
-        // the item excluded by name inside a folder that is excluded by id. The
-        // item's skip counts and the folder's does not, so the completion line
-        // reads "Skipped 1 items" while two subtrees went out, and `-v` records
-        // the one skip line the item filter logs.
+        // the `--exclude`d item sitting outside the `--excludefolder`d folder,
+        // so both fire in the one run: `Sword` is in `Loot`, and the id names
+        // `My Outfits`, Loot's sibling. The item's skip counts and the folder's
+        // does not — the completion line reads "Skipped 1 items" and `-v`
+        // records the one skip line the item filter logs, while the folder
+        // filter logs its own skip line and counts nothing: `My Outfits` and
+        // the `Outfit` inside it go out uncounted, the walk never descending
+        // into the folder to offer its items to the item filter.
         {
             int c = n++;
             cases.Add(TreeCase(c, "cross-filters",
