@@ -492,6 +492,37 @@ pub async fn open_stored_estate_on(
     result
 }
 
+/// The pool the remote-admin create row keeps open (P5.75, Q689): the one
+/// `None` case the read paths treat as "no store" — a SQLite file that is not
+/// on disk — and the opened pool otherwise. A connection string that
+/// `sqlite_filename` refuses is [`EstateError::Refused`] here as on the read
+/// path, and a store that will not open, or is not at the pinned
+/// `EstateStore` migration, is `Err` with the driver's message; the caller
+/// decides what that means for the listener (docs/found/Q689.md records the
+/// decision). The caller holds the pool for the life of the process instead of
+/// closing it after one read, because `CreateNewEstate`, `StoreEstateSettings`
+/// and `LinkRegion` each run per create call.
+pub async fn open_create_pool(
+    connection: &str,
+    kind: ObjectStoreKind,
+) -> Result<Option<Pool>, EstateError> {
+    if kind == ObjectStoreKind::Sqlite {
+        let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+    }
+    let backend = match kind {
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+    };
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
+    Ok(Some(pool))
+}
+
 async fn read_remote_estate(
     pool: &Pool,
     kind: ObjectStoreKind,
@@ -785,6 +816,56 @@ mod tests {
         assert!(matches!(error, EstateError::Database(_)));
         assert!(text.starts_with("estate store database error: "));
         assert!(text.len() > "estate store database error: ".len());
+    }
+
+    /// The create row's pool opener (`open_create_pool`, the wiring's call):
+    /// the faces the create flow's store question rests on — a SQLite file
+    /// that is not on disk answers `None`, a connection string the filename
+    /// reader refuses answers `Refused`, a store that will not open or is not
+    /// at the `EstateStore` migration answers `Err` with the driver's message
+    /// inside, and a store at the migration hands its pool back.
+    #[tokio::test]
+    async fn the_create_opener_answers_the_faces_the_wiring_reads() {
+        // None: the file is not on disk.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-none");
+        let connection = format!(
+            "Data Source={};Version=3",
+            dir.path().join("absent.db").display()
+        );
+        let opened = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(opened.is_none());
+
+        // Refused: the filename reader does not take the string.
+        let error = open_create_pool("Server=127.0.0.1;Database=nope", ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Refused));
+
+        // Err: the file exists but holds no store at the migration.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-unmigrated");
+        let path = dir.path().join("empty.db");
+        std::fs::write(&path, []).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let error = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Database(_)));
+        let text = error.to_string();
+        assert!(text.starts_with("estate store database error: "));
+        assert!(text.len() > "estate store database error: ".len());
+
+        // The opened face: a store at the migration hands the pool back.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-open");
+        let path = dir.path().join("estate.db");
+        empty_store(&path).await;
+        let connection = format!("Data Source={};Version=3", path.display());
+        let pool = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("a store at the migration opens");
+        pool.close().await;
     }
 
     #[tokio::test]
