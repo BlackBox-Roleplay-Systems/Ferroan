@@ -656,6 +656,251 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
         &[(target, ServerTeleport::Home)]
     );
 }
+
+/// The four send groups' order on one feed (Q618): the request arm carries a
+/// ban delta's ban alerts, the owner-only gate's alert, the flush's
+/// allow-and-ban replies and the manager list, and the pin's order is every
+/// inline alert first — the ban branch's (1071, 1078, 1152, 1195) and the
+/// owner-only gate's (1208), both raised while the request is still being
+/// processed — and the flush's two sends after it, the allow-and-ban lists
+/// (877–884) then the manager list (886–889), the flush running only in the
+/// `req == null` arm the worker reaches when its queue drains (861–866, the
+/// loop's exit at 905).
+///
+/// The recording cannot witness that. `fixtures/estate-delta`'s `bans` rows
+/// carry `alerts=[…]` and `lists=[…]` as two separate sequences, so a frame
+/// that reordered the arm's four blocks would still match every row, and the
+/// scene tests above drive `estate_ban_delta` itself rather than the arm.
+/// These four deltas are the shapes the pin produces with more than one group
+/// populated: the two the fixture records — `bans enforce
+/// manager-ban-and-manager-add` (177), the owner-only refusal beside a
+/// committed ban, and `bans bypass manager-ban-and-manager-add` (196), the
+/// administrator refusal beside a manager list — and the two a duplicate
+/// target reaches at bits 64|256, beside a manager reply and beside the
+/// owner-only refusal, which no recorded row carries. Each case reads the
+/// whole feed as one sequence and the lists' ids with it, so an adjacent swap
+/// of the arm's blocks turns it red.
+///
+/// The gate never hands the arm an `alert` beside a `managers` reply: the
+/// owner-only refusal (1206–1210) `continue`s before the manager add runs,
+/// and the cap's alert (1219) commits nothing, so the two are `None` each
+/// time the other is `Some`. No reachable delta therefore distinguishes the
+/// manager group's place relative to the owner-only alert's, and no case here
+/// claims to.
+#[test]
+fn the_ban_delta_answers_every_group_in_the_pins_order() {
+    let frame = TerrainFrame::start_region(
+        None,
+        Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+    )
+    .unwrap();
+    let requester = Uuid::from_u128(7);
+    let (_, feed, _) = attach(&frame, requester);
+
+    /// The owner-only gate's alert (1208), the text the region's gate carries
+    /// and the fixture records on `bans enforce
+    /// manager-ban-and-manager-add`.
+    const PERMISSIONS: &str = "Method EstateAccess Failed, you don't have permissions";
+
+    // The model one case seeds: the estate the fixture's ban rows seed — the
+    // owner, the one manager — and the ban list the case's duplicate or its
+    // absence reads. Re-installed between cases, because case A's add commits
+    // a row the next case's duplicate would then read.
+    let reset = |bans: &[Uuid]| {
+        frame
+            .set_region_info_model(crate::region_info::RegionInfoModel {
+                estate: EstateInfo {
+                    estate_id: 120,
+                    owner: OWNER,
+                    managers: vec![MANAGER],
+                    bans: seeded_bans(bans),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+    };
+
+    // One delta through the request door, and the requesting viewer's feed
+    // read back as one sequence: every alert and every `setaccess` list in
+    // the order the frame sent them, the list carrying its codex code, with
+    // the ids its blocks carry collected beside it. The frame's own periodic
+    // sends share the feed, so only the two variants this delta answers are
+    // read.
+    let run = |send: crate::estate::EstateDeltaSend| -> (Vec<String>, Vec<Vec<Vec<u8>>>) {
+        frame
+            .estate_access_delta(requester, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let lists: Vec<&ferroan_protocol::msgs::EstateOwnerMessage> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateAccessList(packet) => Some(&**packet),
+                _ => None,
+            })
+            .collect();
+        let order: Vec<String> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(format!("alert:{}", text)),
+                AvatarPacket::EstateAccessList(packet) => {
+                    let (_, code, _, _) = reply_parts(packet);
+                    Some(format!("list:{}", code))
+                }
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<Vec<Vec<u8>>> = lists.iter().map(|packet| reply_parts(packet).3).collect();
+        (order, ids)
+    };
+
+    // A. The owner-only refusal beside a committed ban — the pin's
+    //    `bans enforce manager-ban-and-manager-add` (bits 320, the manager
+    //    actor, `seed_bans=none`): the ban commits and queues the flush's two
+    //    lists, the gate then refuses the manager add, and no code-8 entry
+    //    rides. The alert precedes both lists.
+    reset(&[]);
+    let (order, ids) = run(crate::estate::EstateDeltaSend {
+        alert: Some(PERMISSIONS.to_owned()),
+        managers: None,
+        bans: Some(EstateBansDelta {
+            invoice: INVOICE,
+            target: ADDED,
+            add: true,
+            remove: false,
+            target_is_admin: false,
+            need_reply: true,
+        }),
+    });
+    assert_eq!(
+        order,
+        vec![
+            format!("alert:{}", PERMISSIONS),
+            "list:1".to_owned(),
+            "list:4".to_owned(),
+        ],
+        "the owner-only alert precedes the flush's two lists"
+    );
+    assert_eq!(
+        ids,
+        vec![vec![], vec![ADDED.as_bytes().to_vec()]],
+        "the allow list then the ban list the add committed"
+    );
+
+    // B. The administrator refusal beside a manager reply — the pin's
+    //    `bans bypass manager-ban-and-manager-add` (bits 320, the manager
+    //    actor, the target read answering true in the handler-less worlds):
+    //    the ban add is refused and queues nothing (1155–1156 sits inside the
+    //    not-admin, not-full `else`), the manager add commits, and the
+    //    code-8 entry is the only list the feed carries.
+    reset(&[]);
+    let (order, ids) = run(crate::estate::EstateDeltaSend {
+        alert: None,
+        managers: Some(crate::estate::EstateManagersReply {
+            invoice: INVOICE,
+            managers: vec![MANAGER, ADDED],
+        }),
+        bans: Some(EstateBansDelta {
+            invoice: INVOICE,
+            target: ADDED,
+            add: true,
+            remove: false,
+            target_is_admin: true,
+            need_reply: true,
+        }),
+    });
+    assert_eq!(
+        order,
+        vec![format!("alert:{}", BAN_ADMIN_ALERT), "list:8".to_owned()],
+        "the ban branch's refusal alert precedes the manager list"
+    );
+    assert_eq!(
+        ids,
+        vec![vec![MANAGER.as_bytes().to_vec(), ADDED.as_bytes().to_vec()]],
+        "the one list is the manager reply, and the refused add queues none"
+    );
+
+    // C. The duplicate beside a manager reply — bits 64|256 with the owner
+    //    actor and a target already on the list: the duplicate alerts (1152)
+    //    and still queues the reply (1155–1156 sits outside the duplicate
+    //    test), the gate passes for the owner, and the manager add's code-8
+    //    entry follows both. No recorded row carries this shape; the pin's
+    //    own branch structure raises the three sends in this order.
+    reset(&[STRANGER]);
+    let (order, ids) = run(crate::estate::EstateDeltaSend {
+        alert: None,
+        managers: Some(crate::estate::EstateManagersReply {
+            invoice: INVOICE,
+            managers: vec![MANAGER, STRANGER],
+        }),
+        bans: Some(EstateBansDelta {
+            invoice: INVOICE,
+            target: STRANGER,
+            add: true,
+            remove: false,
+            target_is_admin: false,
+            need_reply: true,
+        }),
+    });
+    assert_eq!(
+        order,
+        vec![
+            format!("alert:{}", BAN_ALREADY_ALERT),
+            "list:1".to_owned(),
+            "list:4".to_owned(),
+            "list:8".to_owned(),
+        ],
+        "the ban alert, then the flush's two lists, then the manager list"
+    );
+    assert_eq!(
+        ids,
+        vec![
+            vec![],
+            vec![STRANGER.as_bytes().to_vec()],
+            vec![MANAGER.as_bytes().to_vec(), STRANGER.as_bytes().to_vec()],
+        ],
+        "the duplicate adds no row, so the ban list is the seeded one"
+    );
+
+    // D. The duplicate beside the owner-only refusal — bits 64|256 with the
+    //    manager actor and a target already on the list: the ban branch
+    //    alerts the duplicate and queues its two lists, then the gate refuses
+    //    the manager add (1208) and never reaches the manager commit. The two
+    //    inline alerts go in the pin's order, ban branch first.
+    reset(&[STRANGER]);
+    let (order, ids) = run(crate::estate::EstateDeltaSend {
+        alert: Some(PERMISSIONS.to_owned()),
+        managers: None,
+        bans: Some(EstateBansDelta {
+            invoice: INVOICE,
+            target: STRANGER,
+            add: true,
+            remove: false,
+            target_is_admin: false,
+            need_reply: true,
+        }),
+    });
+    assert_eq!(
+        order,
+        vec![
+            format!("alert:{}", BAN_ALREADY_ALERT),
+            format!("alert:{}", PERMISSIONS),
+            "list:1".to_owned(),
+            "list:4".to_owned(),
+        ],
+        "the ban branch's alert precedes the owner-only alert, both precede the lists"
+    );
+    assert_eq!(
+        ids,
+        vec![vec![], vec![STRANGER.as_bytes().to_vec()]],
+        "the refused manager add answers no code-8 entry"
+    );
+}
+
 /// The pin's recorded ban rows replay through the frame half (Q618): every
 /// `bans` row of [fixtures/estate-delta](../../../../../fixtures/estate-delta/README.md)
 /// re-seeds the live model the way the row's seed fields name, runs the
