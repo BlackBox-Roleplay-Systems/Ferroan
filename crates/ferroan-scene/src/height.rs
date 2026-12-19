@@ -488,12 +488,14 @@ impl Heightmap {
 
     /// `TerrainChannel.MaxHeight()` (TerrainChannel.cs 174-186): the highest
     /// cell plus one. The scan starts at `float.MinValue` and replaces only
-    /// on a strict `>`, so NaN and both infinities never win the maximum and
-    /// an all-NaN or empty map keeps the starting value. The `(int)` cast
-    /// saturates on the runtime the pin's recordings were made on —
+    /// on a strict `>`, so NaN and negative infinity never win the maximum
+    /// and an all-NaN or empty map keeps the starting value, while positive
+    /// infinity wins it. The `(int)` cast saturates on the runtime the pin's
+    /// recordings were made on —
     /// [`float_to_i32`] — and the `+ 1` is an unchecked int add, so it wraps:
     /// a flat 3e9 channel answers `int.MaxValue + 1`, which is
-    /// `int.MinValue`, as the fixture records. `SaveToStream`'s gate
+    /// `int.MinValue`, as the fixture records, and a flat positive-infinity
+    /// channel saturates the same way. `SaveToStream`'s gate
     /// (TerrainModule.cs 568) compares every loader's `SupportedHeight`
     /// against this, strictly.
     pub fn max_height(&self) -> i32 {
