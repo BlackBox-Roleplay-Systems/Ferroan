@@ -1915,6 +1915,18 @@ pub(crate) enum Request {
         send: crate::estate::EstateDeltaSend,
         reply: oneshot::Sender<()>,
     },
+    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
+    /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
+    /// message, false))` (`DialogModule.cs` 189-195 at Pin10
+    /// `7dbaf74dd6`) — the estate message text as a non-modal alert to every
+    /// root client. The two from-fields are never read (finding recorded in
+    /// [docs/found/Q663.md](../../../docs/found/Q663.md)), so the text alone
+    /// crosses. The reply counts the roots offered, as
+    /// [`Request::SendRegionInfo`] counts.
+    EstateAlert {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
     /// compares against, and the estate settings' three printed fields.
@@ -1930,6 +1942,18 @@ pub(crate) enum Request {
         agent: Uuid,
         invoice: Uuid,
         reply: oneshot::Sender<usize>,
+    },
+    /// The estate handler's teleport targets (Q663): the agents a matched
+    /// `/estate` `teleport_home_one_user` or `teleport_home_all_users` may
+    /// start a home teleport for. `Some(agent)` is the handler's presence leg
+    /// (`EstateRequestHandler.cs` 193-194: `GetScenePresence` gated on
+    /// `p != null && !p.IsChildAgent`), answered with that one agent when the
+    /// gate passes and empty when it does not; `None` is the all-users walk
+    /// (159-165: `ForEachScenePresence` behind the same gate), answered with
+    /// every root. The reply is the target list, in walk order.
+    EstateHomeTargets {
+        prey: Option<Uuid>,
+        reply: oneshot::Sender<Vec<Uuid>>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -2592,6 +2616,22 @@ pub(crate) enum Request {
         builder: crate::terrain_handshake::HandshakeBuilder,
         reply: oneshot::Sender<()>,
     },
+    /// `EstateModule.SetLocalCovenant` (Q663): the filter at
+    /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
+    /// estateID` continues) and the one assignment at 199
+    /// (`RegionSettings.Covenant = covenant`), in the source's order, on the
+    /// frame thread. The estate id arrives already cast — the handler's
+    /// `(uint)EstateID` at `EstateRequestHandler.cs` 260 — and the reply
+    /// says whether this region's estate matched and the write ran. There is
+    /// no `Save()`, no `CovenantChangedDateTime` stamp, no trigger and no
+    /// fan-out: the pin's update is memory-only (190-204), and the
+    /// `m_knownCovenants` record beside it (200-201) is connector bookkeeping
+    /// that belongs to the row the connector is (P5.17c).
+    SetLocalCovenant {
+        estate_id: u32,
+        covenant: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
     /// (Q628): the attachments door, the replaced look, the door's rez and
     /// `SendAppearance`. The answer is whether the appearance changed.
@@ -2698,6 +2738,17 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// `Scene.ReloadEstateData`'s one assignment (Q663):
+    /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
+    /// `7dbaf74dd6`), the estate half of the live model replaced in place.
+    /// The `RegionSettings` half keeps whatever a later write moved, as the
+    /// pin's separate objects do; the caller reads the store between the
+    /// estate filter and this request, and the pin's filter and assignment
+    /// carry the same window.
+    SwapEstate {
+        estate: crate::region_info::EstateInfo,
+        reply: oneshot::Sender<()>,
+    },
     /// Tests only: write one cell of the frame's own heightmap through the
     /// frame thread, the way a terrain edit will when P5.18k (Q624) lands —
     /// no production path taints the running map yet, and the terrain check
@@ -4070,6 +4121,63 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The estate handler's teleport targets (Q663), the request-shaped form
+    /// of [`Scene::estate_home_targets`]: `Some(prey)` is the
+    /// `teleport_home_one_user` presence leg, `None` the all-users root walk.
+    /// A stopped frame refuses the question.
+    pub fn estate_home_targets(
+        &self,
+        prey: Option<Uuid>,
+    ) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateHomeTargets { prey, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.ReloadEstateData`'s one assignment (Q663): the estate half of
+    /// the live model replaced in place, [`Scene::estate_home_targets`]
+    /// beside it. The caller reads the store first; the `RegionSettings` half
+    /// keeps its live values, as the pin's separate objects do. A stopped
+    /// frame refuses the swap.
+    pub fn swap_estate(
+        &self,
+        estate: crate::region_info::EstateInfo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SwapEstate { estate, reply })?;
+        Ok(answer)
+    }
+
+    /// `EstateModule.SetLocalCovenant` (Q663): the filter and the one
+    /// memory-only covenant assignment, in the pin's order, on the frame
+    /// thread. The estate id is the handler's `(uint)EstateID` cast value
+    /// (`EstateRequestHandler.cs` 260); the answer says whether this region's
+    /// estate matched and the write ran. A stopped frame refuses the question.
+    pub fn set_local_covenant(
+        &self,
+        estate_id: u32,
+        covenant: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetLocalCovenant {
+            estate_id,
+            covenant,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663): the estate
+    /// message text as a non-modal alert to every root client, the
+    /// `ForEachRootClient` walk `DialogModule.cs` 189-195 reaches. The answer
+    /// counts the roots offered, as [`Self::send_region_info_to_all`] counts;
+    /// it is not a delivery count. A stopped frame refuses the fan-out.
+    pub fn estate_alert(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAlert { message, reply })?;
+        Ok(answer)
+    }
+
     /// One viewer write to the live model (Q616). The C# writes mutate
     /// `Scene.RegionInfo.RegionSettings` in place
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
@@ -4310,16 +4418,18 @@ impl TerrainFrame {
     /// because that is where the model lives and where the `RegionInfo`
     /// packet's flags word is built.
     ///
-    /// **No production code reads this pair, and nothing logs it.** The
-    /// estate debug request's own path does not need it:
-    /// [`Self::write_region_debug`] already answers with the four values after
-    /// both halves ran, so the region's `set_region_debug`
+    /// The estate handler's transport is a production reader (Q663): the
+    /// `/estate` route reads the live model to filter the five methods on
+    /// `RegionInfo.EstateSettings.EstateID`, the read the pin makes per scene
+    /// inside its handler loops (`EstateRequestHandler.cs` 157, 191, 231, 276
+    /// at Pin10 `7dbaf74dd6`). Nothing logs the pair, as the pin's handler
+    /// logs nothing; the estate debug request's own path does not need this
+    /// read either — [`Self::write_region_debug`] already answers with the four
+    /// values after both halves ran, so the region's `set_region_debug`
     /// (`crates/ferroan-region/src/main.rs`) holds them and takes no second
-    /// round trip. The only readers are the two crates' tests — this crate's
-    /// estate-debug tests and the region's two (260) packet tests — which read
-    /// the model back to show the three flags landing on it and
-    /// `Scene.ScriptsEnabled` moving with them. The pin's handler logs nothing
-    /// either, and this row adds no log of its own.
+    /// round trip. This crate's estate-debug tests and the region's two (260)
+    /// packet tests read the model back to show the three flags landing on it
+    /// and `Scene.ScriptsEnabled` moving with them.
     pub fn region_info_state(
         &self,
     ) -> Result<Pending<(crate::region_info::RegionInfoModel, bool)>, TerrainError> {
@@ -7484,6 +7594,9 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::EstateAlert { message, reply } => {
+            let _ = reply.send(scene.estate_alert(&message));
+        }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
             // four setters' filter (96-99, 135-138, 173-176, 197-200) reads
@@ -7501,6 +7614,9 @@ fn answer(
             reply,
         } => {
             let _ = reply.send(scene.send_estate_floater(agent, invoice));
+        }
+        Request::EstateHomeTargets { prey, reply } => {
+            let _ = reply.send(scene.estate_home_targets(prey));
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -8233,6 +8349,21 @@ fn answer(
             scene.handshake_builder = Some(builder);
             let _ = reply.send(());
         }
+        Request::SetLocalCovenant {
+            estate_id,
+            covenant,
+            reply,
+        } => {
+            // `EstateModule.SetLocalCovenant` (`EstateModule.cs` 190-204,
+            // Q663): the filter at 196, then the one assignment at 199. No
+            // Save, no stamp, no trigger, no fan-out — memory-only, as the
+            // pin's is.
+            let wrote = scene.region_info.estate.estate_id == estate_id;
+            if wrote {
+                scene.region_info.settings.covenant = covenant;
+            }
+            let _ = reply.send(wrote);
+        }
         Request::SetNpcAppearance {
             agent,
             appearance,
@@ -8407,6 +8538,12 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        Request::SwapEstate { estate, reply } => {
+            // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
+            // estate half alone; the settings half keeps its live values.
+            scene.region_info.estate = estate;
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::TaintTerrain { reply, .. } => {
             // The frame loop answers this with the map it owns, before this
@@ -12921,6 +13058,60 @@ impl Scene {
             walked = walked.saturating_add(1);
         }
         walked
+    }
+
+    /// The estate handler's teleport targets (Q663), behind the pin's one
+    /// gate. `Some(prey)` is `EstateRequestHandler.TeleportHomeOneUser`'s leg
+    /// (`EstateRequestHandler.cs` 193-194 at Pin10 `7dbaf74dd6`:
+    /// `s.GetScenePresence(PreyID)` gated on `p != null && !p.IsChildAgent`),
+    /// answered with the one agent when the gate passes and empty when it does
+    /// not. `None` is `TeleportHomeAllUsers`' walk (159-165:
+    /// `ForEachScenePresence` behind the same gate): every root, in the
+    /// frame's viewer order, the shape [`Self::root_recipients`] already gives
+    /// the root-only fan-outs.
+    ///
+    /// The pin's `IsDeleted` leg is Ferroan's map membership, as it is in
+    /// [`Self::server_teleport`]: a departure removes the presence (Q615), so
+    /// a presence the pin would answer `IsDeleted` for is not in the map. An
+    /// NPC is a presence with no viewer circuit (Q628's seat), so the
+    /// viewer-based walk leaves it out; the pin's walk would reach it and
+    /// `SendTeleportStart` on its null controlling client throws inside
+    /// `SceneGraph.ForEachScenePresence`'s per-presence `try`
+    /// (`SceneGraph.cs` 960-975), which logs and skips — no packet on either
+    /// side.
+    fn estate_home_targets(&self, prey: Option<Uuid>) -> Vec<Uuid> {
+        let gate = |agent: &Uuid| {
+            self.presences
+                .get(agent)
+                .is_some_and(|avatar| !avatar.body.is_child())
+        };
+        match prey {
+            Some(agent) if gate(&agent) => vec![agent],
+            Some(_) => Vec::new(),
+            // `root_recipients` already walks the viewers behind `is_root`,
+            // the same presence-and-not-a-child test the gate above applies.
+            None => self.root_recipients(),
+        }
+    }
+
+    /// `IDialogModule.SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189-195 at Pin10 `7dbaf74dd6`, Q663): the estate
+    /// message text as `SendAgentAlertMessage(message, false)` — the
+    /// non-modal alert — to every root client, the walk
+    /// `ForEachRootClient` reaches. The builder stamps the receiving viewer's
+    /// own agent id and prepends the `/`, as it does for every alert
+    /// ([`AvatarPacket::AgentAlert`]), and the two from-fields never cross:
+    /// the pin's method drops them (189-195).
+    ///
+    /// The answer counts the roots offered, as [`Self::send_region_info_to_all`]
+    /// counts; it is not a delivery count, and the pin counts nothing.
+    fn estate_alert(&self, message: &str) -> usize {
+        let mut sent = 0_usize;
+        for agent in self.root_recipients() {
+            self.send(&agent, AvatarPacket::AgentAlert(message.to_owned()));
+            sent = sent.saturating_add(1);
+        }
+        sent
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -24248,10 +24439,27 @@ impl Scene {
         // request's 236-239 check used — the pin's `GetSceneObjectPart`
         // answers any part in the graph, rezzed this session included.
         let Some(local_id) = self.objects.local_of_uuid(updater.prim) else {
-            // 477-484: the null-part arm dereferences `part.ParentGroup`
-            // and throws — unreachable from the vector path, which resolved
-            // the part before it registered. Ferroan answers the zero the
-            // arm returns beside the chat it cannot write.
+            // 477-484: the null-part arm tests `part == null` and then reads
+            // `part.ParentGroup` in the error chat, so it throws — TB228. The
+            // vector path cannot reach it, having resolved the part before the
+            // updater registered; the URL path can, and Q605 is the row that
+            // makes it so. `LoadImageURLModule` registers its fetch after the
+            // updater (204) and calls `ReturnData` on every arm including the
+            // failures (298-301), so a prim deleted while the image is in
+            // flight arrives here with its part gone.
+            //
+            // Ferroan sends nothing — no chat, because the position the chat
+            // would name is read from the same group the pin cannot — and logs
+            // the operator diagnostic the 27 November 2026 decision names, then
+            // answers the zero the arm returns beside the chat it cannot write.
+            ferroan_diag::log_boundary(
+                crate::dynamic_texture::ROUTE,
+                &format!(
+                    "dynamic texture data for updater {} and prim {} arrived after the part was gone; \
+                     the pin throws reading ParentGroup (TB228), nothing is sent",
+                    updater.updater_id, updater.prim
+                ),
+            );
             return (Uuid::nil(), None);
         };
         let Some((part, root)) = self.objects.parts_of(local_id) else {
@@ -46572,6 +46780,272 @@ mod tests {
             floater_text(&packets[4].param_list, 4),
             "2",
             "the count of the two"
+        );
+    }
+
+    /// Q663: the estate handler's two target forms against the pin's one
+    /// presence gate. `Some(prey)` is `TeleportHomeOneUser`'s leg
+    /// (`EstateRequestHandler.cs` 193-194): the one agent when a presence
+    /// holds it and it is not a child, empty when nothing holds it — the
+    /// gate is the presence's, and an attached viewer that has not arrived
+    /// has no presence. `None` is `TeleportHomeAllUsers`' walk (159-165):
+    /// every root in viewer order, which leaves the attached stranger and
+    /// the child out. The child leg (`!p.IsChildAgent`) is the same
+    /// `body.is_child()` the root fan-outs read: a `post_login` presence
+    /// that has not arrived holds `!actor`, which is `is_child()`, so the
+    /// gate refuses it with the presence in hand.
+    #[test]
+    fn the_estate_home_targets_answer_the_pins_presence_gate() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let root = Uuid::from_u128(6631);
+        let stranger = Uuid::from_u128(6632);
+        let seated_later = Uuid::from_u128(6633);
+
+        // Nobody is seated: the prey leg finds no presence, and the walk
+        // finds no root.
+        assert!(
+            frame
+                .estate_home_targets(Some(root))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            frame
+                .estate_home_targets(None)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+
+        attach(&frame, root);
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // An attached viewer with no arrival: the prey leg still finds no
+        // presence for it.
+        attach(&frame, stranger);
+
+        let targets = frame
+            .estate_home_targets(Some(root))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(targets, vec![root], "the seated root is the one target");
+        assert!(
+            frame
+                .estate_home_targets(Some(stranger))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "a viewer with no presence is not a target"
+        );
+        assert!(
+            frame
+                .estate_home_targets(Some(Uuid::from_u128(6634)))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "an unknown id is not a target"
+        );
+
+        // A presence that is a child by the gate's own reading: seated by
+        // `post_login` and never arrived, so `body.is_child()` holds through
+        // `!actor` exactly as a `set_child(true)` child does. The pin's gate
+        // (`p != null && !p.IsChildAgent`, 193-194) refuses it with the
+        // presence in hand, which is the leg the two rows above cannot
+        // reach: dropping `!is_child()` from the gate reddens this assert.
+        let child = Uuid::from_u128(6635);
+        frame
+            .post_login(child, pose_at([150.0, 128.0, 25.0]), Uuid::nil())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            frame
+                .estate_home_targets(Some(child))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "a child presence is refused with the presence in hand"
+        );
+
+        attach(&frame, seated_later);
+        frame
+            .arrive(seated_later, pose_at([140.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .estate_home_targets(None)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            vec![root, seated_later],
+            "the roots in viewer order, the attached stranger and the child left out"
+        );
+    }
+
+    /// Q663: `estate_message`'s delivery — `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189-195) as the frame's root walk: the message
+    /// text as a non-modal `AgentAlert` to every root client, the two
+    /// from-fields nowhere in the packet. The answer counts the roots
+    /// offered, as `send_region_info_to_all` counts.
+    #[test]
+    fn the_estate_alert_is_the_message_to_every_root_client() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let first = Uuid::from_u128(6641);
+        let second = Uuid::from_u128(6642);
+        let (_, first_feed, _) = attach(&frame, first);
+        let (_, second_feed, _) = attach(&frame, second);
+        frame
+            .arrive(first, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .arrive(second, pose_at([140.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let sent = frame
+            .estate_alert("the estate meeting starts".to_owned())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(sent, 2, "the two roots offered");
+
+        for feed in [&first_feed, &second_feed] {
+            let alerts: Vec<String> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(message) => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(alerts, vec!["the estate meeting starts".to_owned()]);
+        }
+    }
+
+    /// Q663: `update_estate`'s one assignment — `RegionInfo.EstateSettings =
+    /// es` (`Scene.cs` 6327): the estate half replaced in place, the settings
+    /// half and the config words keeping their live values, and the new model
+    /// readable through the same read the `RegionInfo` fan-out uses.
+    #[test]
+    fn the_estate_swap_replaces_the_estate_half_alone() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let covenant = Uuid::from_u128(0xc0);
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q663 Swap".to_owned(),
+            settings: crate::region_info::RegionInfoSettings {
+                covenant,
+                agent_limit: 77,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                estate_name: "Before".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        frame
+            .swap_estate(crate::region_info::EstateInfo {
+                estate_id: 121,
+                estate_name: "After".to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.estate.estate_id, 121);
+        assert_eq!(live.estate.estate_name, "After");
+        assert_eq!(
+            live.settings.covenant, covenant,
+            "the settings half keeps its live value"
+        );
+        assert_eq!(live.settings.agent_limit, 77);
+        assert_eq!(live.sim_name, "Q663 Swap");
+    }
+
+    /// Q663: `update_covenant`'s write — `EstateModule.SetLocalCovenant`
+    /// (`EstateModule.cs` 190-204): the estate id filter at 196, `uint`
+    /// against `uint`, then the one memory-only assignment at 199. A request
+    /// whose cast value does not match the live estate leaves the covenant
+    /// alone; a matching one writes it, with no save, no stamp and no
+    /// fan-out.
+    #[test]
+    fn the_local_covenant_write_gates_on_the_live_estate_id() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let first = Uuid::from_u128(0xc1);
+        let second = Uuid::from_u128(0xc2);
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                covenant: Uuid::nil(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let wrote = frame
+            .set_local_covenant(121, first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!wrote, "a stranger's estate id writes nothing");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.settings.covenant, Uuid::nil());
+
+        let wrote = frame
+            .set_local_covenant(120, first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(wrote, "the live estate's own id writes");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.settings.covenant, first);
+
+        // The cast leg: the handler passes `(uint)EstateID`, so a negative
+        // request wraps to a large `uint` — and the pin's `uint == uint`
+        // filter matches a wrapped id against a live estate that high. Here
+        // the live estate is 120, so the wrapped `-1` writes nothing.
+        let wrote = frame
+            .set_local_covenant(u32::MAX, second)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!wrote, "the live estate 120 does not match the wrapped id");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(
+            live.settings.covenant, first,
+            "the refusal left the covenant"
         );
     }
 

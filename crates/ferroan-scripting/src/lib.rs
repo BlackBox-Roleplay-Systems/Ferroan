@@ -179,7 +179,7 @@ pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_
 pub use detect::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
     DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
-    TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
+    RestoredDetectRecord, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
@@ -209,7 +209,7 @@ pub use events::{
     ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
     POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
     POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,

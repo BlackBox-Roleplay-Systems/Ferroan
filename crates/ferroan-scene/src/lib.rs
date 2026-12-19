@@ -172,6 +172,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 mod terrain_brush;
+pub mod terrain_formats;
 pub mod terrain_handshake;
 pub mod terrain_image;
 pub mod terrain_terragen;
