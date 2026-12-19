@@ -715,4 +715,40 @@ mod tests {
             "113's IsNullOrEmpty arm"
         );
     }
+
+    /// The step-left clause the committed set cannot exercise: none of the 22
+    /// recorded inputs lands an exact integer on an axis, so a floor-only
+    /// implementation would match every committed digest
+    /// (`docs/found/Q605.md`). The clause is reachable in production — a
+    /// 2048-wide axis falls through every rung to 1024 and all 1024 of its
+    /// destination pixels map to exact odd integers — and the rule it
+    /// implements is the compiled pin's Skia measurement at
+    /// `fixtures/jolt-file/sculpt`, the pin evidence `resize`'s document
+    /// carries. This test is not a new measurement: it pins the code to that
+    /// rule where the recording cannot, so deleting the clause reddens it.
+    /// Both shapes have power-of-two scales, where the division form and the
+    /// code's reciprocal form are bit-identical and the expected indices are
+    /// derivable without the recording.
+    #[test]
+    fn the_step_left_clause_fires_on_an_exact_integer_and_floors_otherwise() {
+        // 2048->1024: forward is exactly 0.5, so every mapped coordinate is
+        // the exact odd integer 2*dst+1, the shared edge between two source
+        // pixels, which steps left to 2*dst.
+        for dst in 0..1024 {
+            assert_eq!(
+                nearest_index(dst, 2048, 1024),
+                Some(2 * dst),
+                "2048->1024 column {dst}: an exact mapped coordinate must step left"
+            );
+        }
+        // 16->32: forward is exactly 2 and the mapped coordinate dst/2 + 0.25
+        // is never an integer, so the else branch floors it.
+        for dst in 0..32 {
+            assert_eq!(
+                nearest_index(dst, 16, 32),
+                Some(dst / 2),
+                "16->32 column {dst}: a non-integer coordinate must floor"
+            );
+        }
+    }
 }
