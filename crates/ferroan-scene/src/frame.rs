@@ -92,8 +92,9 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CAST_RAY, SCENE_CHECK_ODE,
-    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
+    SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
+    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
     SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_GET_ALPHA,
@@ -110,16 +111,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
     SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
-    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
-    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
-    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
-    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
-    SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TERRAIN_HEIGHT, SCENE_GET_TIME,
-    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND,
+    SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
+    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
+    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
+    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
+    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS,
+    SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT,
+    SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME,
+    SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT,
+    SCENE_GET_SCALE, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TERRAIN_HEIGHT,
+    SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND,
     SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE,
     SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
     SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
@@ -138,16 +140,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
+    SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
     SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TERRAIN_HEIGHT, SCENE_SET_TERRAIN_TEXTURE,
-    SCENE_SET_TERRAIN_TEXTURE_HEIGHT, SCENE_SET_TERRAIN_TEXTURES, SCENE_SET_TEXT,
-    SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA,
-    SCENE_TERRAIN_FLUSH, SCENE_TERRAIN_GET_HEIGHT, SCENE_TERRAIN_SET_HEIGHT, SCENE_TEXT_BOX,
-    SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TERRAIN_HEIGHT, SCENE_SET_TERRAIN_TEXTURE, SCENE_SET_TERRAIN_TEXTURE_HEIGHT,
+    SCENE_SET_TERRAIN_TEXTURES, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_TERRAIN_FLUSH, SCENE_TERRAIN_GET_HEIGHT,
+    SCENE_TERRAIN_SET_HEIGHT, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -909,6 +912,14 @@ const AUDIBLE_FULLY: u8 = 1;
 /// `llStartAnimation` and `llStopAnimation` gate on (`LSLSystemAPI.cs`
 /// 4756 and 4772).
 const PERM_TRIGGER_ANIMATION: i32 = 16;
+/// `SlConst.PERMISSION_CHANGE_LINKS` (`SlConst.cs` 212 at Pin10, `0x80` as
+/// `LSL_Constants.cs` 83): the bit Q507's three link calls gate on
+/// (`LSLSystemAPI.cs` 6806, 6888 and 6970), read off the script's own item's
+/// grant. The pin gates it behind the `[YEngine] AutomaticLinkPermission`
+/// config (6795), whose default is false (`PhloxEngine.cs` 299) so the gate
+/// runs as written; Ferroan carries no such config and the gate always runs —
+/// docs/found/Q507.md records the divergence.
+const PERM_CHANGE_LINKS: i32 = 128;
 /// `SlConst.PERMISSION_OVERRIDE_ANIMATIONS` (`SlConst.cs` 215 at Pin10): the
 /// bit the three override calls gate on (`LSLSystemAPI.cs` 4790, 4816 and
 /// 4857). The pin's second leg — the experience permission
@@ -2419,6 +2430,14 @@ pub(crate) enum Request {
         values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
         reply: oneshot::Sender<()>,
     },
+    /// One `XmlRpcResetLand` request (P5.76b, Q696), parsed by the
+    /// remote-admin listener: the three writes the request asked for, applied
+    /// to every parcel of the region. The answer is the map the region holds
+    /// afterwards, or nothing when the region has no parcel map.
+    ResetLand {
+        reset: crate::parcels::ResetLand,
+        reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
+    },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
     /// `CurrentNavTarget` with the step clock restarted (1288–1295) or the next
@@ -3359,6 +3378,29 @@ impl TerrainFrame {
     /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
+    }
+
+    /// One `XmlRpcResetLand` request (P5.76b, Q696): the frame thread writes
+    /// the request's fields onto every parcel of the region's live map and
+    /// answers with the map it then holds — the store the pin's method leaves
+    /// behind (`RemoteAdminPlugin.cs` 2291-2305 into `UpdateLandObject`,
+    /// LandManagementModule.cs 252-275). No viewer packet goes out and the
+    /// door writes no storage: the pin's `UpdateLandObject` keeps the land rows
+    /// in memory, and a production region's event subscriptions persist them —
+    /// a difference this door does not carry, recorded in docs/found/Q696.md.
+    ///
+    /// The answer is what a test reads the store through; the production body
+    /// drops it and answers the request as soon as the frame has taken it,
+    /// which is the one ordering the pin — synchronous on its own thread —
+    /// does not have (docs/found/Q696.md records it). A region that holds no
+    /// parcel map answers nothing; the production region always holds one.
+    pub fn reset_land(
+        &self,
+        reset: crate::parcels::ResetLand,
+    ) -> Result<Pending<Option<Arc<crate::parcels::ParcelMap>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ResetLand { reset, reply })?;
+        Ok(answer)
     }
 
     /// Install the sink `SendLandUpdateToClient` writes through. The region
@@ -8126,6 +8168,9 @@ fn answer(
         Request::ReportedStats { values, reply } => {
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
             let _ = reply.send(());
+        }
+        Request::ResetLand { reset, reply } => {
+            let _ = reply.send(scene.apply_reset_land(reset));
         }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
@@ -13879,6 +13924,34 @@ impl Scene {
         }
     }
 
+    /// `XmlRpcResetLand`'s scene loop (`RemoteAdminPlugin.cs` 2291-2305,
+    /// Q696): every parcel of the region takes the request's writes and the
+    /// map the frame holds becomes the written one. The pin's `UpdateLandObject`
+    /// (LandManagementModule.cs 252-275) replaces each land object's `LandData`
+    /// with a copy and fires `TriggerLandObjectUpdated`, which delegates to
+    /// `TriggerLandObjectAdded` (EventManager.cs 2057-2060): a production
+    /// region's subscriptions there re-store the land row (Scene.cs 953),
+    /// re-check the parcel's scripts and taint the prim count, and the
+    /// fixture's light world holds none of them — docs/found/Q696.md records
+    /// the difference. No viewer packet goes out here either, and the viewer
+    /// hears of the write at its next parcel read.
+    ///
+    /// A request that asked for no write answers the map it found: the pin
+    /// still swaps every `LandData` for an identical copy there, which no
+    /// caller of this map can read apart from the write it already has.
+    fn apply_reset_land(
+        &mut self,
+        reset: crate::parcels::ResetLand,
+    ) -> Option<Arc<crate::parcels::ParcelMap>> {
+        let map = self.parcels.clone()?;
+        if reset.is_empty() {
+            return Some(map);
+        }
+        let next = Arc::new(map.reset_land(&reset));
+        self.parcels = Some(Arc::clone(&next));
+        Some(next)
+    }
+
     /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
     /// channel's parcel for the requested local id, then its `LandData`'s
     /// `FakeID` and `Dwell`. The module's own gate comes first: `OnNewClient`
@@ -16458,7 +16531,15 @@ impl Scene {
             SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
             SCENE_OWNER_SAY => self.scene_owner_say(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
+            SCENE_CREATE_LINK => self.scene_create_link(call),
+            SCENE_BREAK_LINK => self.scene_break_link(call),
+            SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
+            SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
+            SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS => self.scene_set_link_primitive_params(call),
+            SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST => self.scene_set_link_primitive_params_fast(call),
+            SCENE_GET_LINK_PRIMITIVE_PARAMS => self.scene_get_link_primitive_params(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
             SCENE_SET_CLICK_ACTION => self.scene_set_click_action(call),
@@ -17483,6 +17564,30 @@ impl Scene {
     /// the first to post one, and a later write adds its flag beside this.
     const CHANGED_SCALE: i32 = 8;
 
+    /// The pin's `Changed.LINK` flag (`SceneObjectPart.cs` 47-65's enum, the
+    /// value at 55): Q507's three link calls fire it inside their bodies and
+    /// inside every `DelinkFromGroup` they run with `sendEvents`
+    /// (`SceneObjectGroup.cs` 4644).
+    const CHANGED_LINK: i32 = 32;
+
+    /// The pin's `Changed.POSITION` flag (`SceneObjectPart.cs` 47-65's enum,
+    /// the value at 64): Q507's merge rides it — the `OffsetPosition` property
+    /// setter fires it on every absorbed part (`SceneObjectPart.cs` 969), the
+    /// absorbed root at `SceneObjectGroup.cs` 4392 and each non-root through
+    /// `LinkNonRootPart` at 4842 — so a link's posts carry it per absorbed part
+    /// before the body's own LINK event. A delink fires none.
+    const CHANGED_POSITION: i32 = 32_768;
+
+    /// The frame's mask value for one of the link plans' fire kinds
+    /// ([`link::LslFire`]), which carries the pin's name for the event and not
+    /// its number.
+    const fn lsl_fire_mask(fire: link::LslFire) -> i32 {
+        match fire {
+            link::LslFire::Link => Self::CHANGED_LINK,
+            link::LslFire::Position => Self::CHANGED_POSITION,
+        }
+    }
+
     /// Posts one part's `changed` mask to every LSL script of the part
     /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
     /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
@@ -17888,6 +17993,384 @@ impl Scene {
             }
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── Q507's link and unlink calls ────────────────────────────────────────
+    //
+    // The pin's bodies are `llCreateLink` (`LSLSystemAPI.cs` 6797-6837),
+    // `CreateLinkCore` (6847-6878), `llBreakLink` (6880-6896),
+    // `BreakLinkCore` (6899-6955), `llBreakAllLinks` (6957-6982) and
+    // `BreakAllLinksCore` (6985-6999) at Pin10 `7dbaf74dd6`. All three reach
+    // `LinkToGroup` and `DelinkFromGroup` directly rather than through the
+    // viewer path's gates, so the plans in [`crate::link`] they run —
+    // `plan_create_link`, `plan_lsl_break_part`, `plan_lsl_break_root` and
+    // `plan_lsl_break_all` — carry none of the viewer path's extras, and the
+    // `Changed.LINK` events the pin fires inside those bodies ride
+    // [`Self::post_part_changed`] over Q432d's channel, in the pin's own post
+    // order. The `[YEngine] AutomaticLinkPermission` config the pin reads
+    // beside the mask gate (6795) has no Ferroan counterpart, and its default
+    // (false, `PhloxEngine.cs` 299) runs the gate as written;
+    // docs/found/Q507.md records the divergence.
+
+    /// The pin's `World.Permissions.CanEditObject` (`Scene.Permissions.cs`
+    /// 462-474): every registered `OnEditObjectByIDs` handler answers the
+    /// edit, so the harness scene — which registers no permissions module —
+    /// answers true everywhere, and production's module reads the by-id
+    /// modify mask. Ferroan reads the mode the scene holds:
+    /// [`PermissionMode::NoModule`] answers true as the module-less harness
+    /// does, and the wired [`ActionPermissions`] runs the other modes, for
+    /// the script's owner on the addressed part's group — the agent both of
+    /// the pin's call sites pass is the group's owner.
+    fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: self.permission_mode,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::EditById, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `llCreateLink`'s failure shout (`LSLSystemAPI.cs` 6836): the core's
+    /// failure text under `"llCreateLink: "` through the plain `ShoutError`
+    /// (658-663), which does not pause.
+    fn shout_create_link_failure(failure: &str) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&format!("llCreateLink: {failure}"))),
+        }
+    }
+
+    /// One LSL unlink operation's commit (Q507): the plan's groups in order —
+    /// each delinked part's new group starting without the broken group's
+    /// inventory metadata and the remainder with it, as the C# group objects
+    /// are left — then the rezzed-tick carry the pin's `DelinkFromGroup` runs
+    /// (`linkPart.Rezzed = RootPart.Rezzed`, `SceneObjectGroup.cs` 4632; a
+    /// stored group's root carries no session stamp, so its delink keeps
+    /// falling back to the region start like a restored group's, Q707),
+    /// captured off the old root before the commits retire the entries. The
+    /// remainder is the old root's own group and keeps its own stamp. Then
+    /// the plan's LINK events in the pin's post order, then the schedules'
+    /// offers. An empty plan — the pin's silent returns — commits and answers
+    /// nothing, as the null host does.
+    fn run_lsl_delink(&self, old_root: u32, plan: link::LslDelinkPlan) -> SceneAnswer {
+        if plan.groups.is_empty() {
+            return SceneAnswer::Value(SceneValue::Void);
+        }
+        let carried = self.objects.rezzed_ticks(old_root);
+        for group in &plan.groups {
+            let meta = if group.carries_meta {
+                self.objects.group_meta(group.parts[0].local_id)
+            } else {
+                (Uuid::nil(), None)
+            };
+            self.commit_parts(&group.parts, &group.schedules, meta);
+        }
+        if let Some(ticks) = carried {
+            for group in &plan.groups {
+                if group.carries_meta {
+                    continue;
+                }
+                for part in &group.parts {
+                    self.objects.carry_rezzed(part.local_id, ticks);
+                }
+            }
+        }
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        for group in &plan.groups {
+            self.offer_scheduled(&group.parts, &group.schedules);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llCreateLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6797-6837 over `CreateLinkCore`'s 6847-6878. The null host, an
+    /// attached group and a null item answer the pin's silent returns; the
+    /// mask gate shouts Halcyon's text and sleeps the second the call's own
+    /// `ScriptSleep(1000)` sets — which replaces the chat throttle's pause
+    /// the shout rides; the granter gate shouts YEngine's text with no sleep;
+    /// the region's edit permission on both objects refuses silently. The
+    /// core resolves the target, checks the two roots' modify bits and the
+    /// shared owner, links the groups through [`link::plan_create_link`],
+    /// fires the LINK event on the surviving group's parts, schedules the
+    /// group-level full update and sleeps the second — whatever the merge
+    /// did, the capacity refusal included, as the plan carries it.
+    fn scene_create_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        // `m_host.ParentGroup.IsAttachment` (6799-6800).
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        // `GetInventorySelf()`'s null item (6802-6804): a rezzed drive's
+        // call names no item, and the pin's null item runs nothing.
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        // The mask gate (6806-6812).
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "Script trying to link but PERMISSION_CHANGE_LINKS permission not set!",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        // The granter gate (6815-6819): YEngine's text, and the plain
+        // `ShoutError` behind it does not pause.
+        let owner = parts[0].owner_id;
+        if granter != owner {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llCreateLink: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        // The region's edit permission on the script's own object (6825-
+        // 6826): a refusal fails silently, no error and no sleep.
+        if !self.lsl_can_edit(owner, local_id) {
+            return gone;
+        }
+        let Some(target_text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its target is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llCreateLink arrived without its target".into());
+        };
+        let Some(&parent) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llCreateLink arrived without its parent".into());
+        };
+        let target_text = String::from_utf8_lossy(target_text);
+        // The target's edit permission (6827-6833), when the target parses
+        // and is not the zero key: a target that is here and not attached
+        // needs the permission for the script's owner too, and a refusal
+        // fails silently. A target that is not here or is attached is left
+        // to the core's error.
+        let target = try_parse_uuid(&target_text).filter(|target| *target != Uuid::nil());
+        if let Some(target) = target
+            && let Some(target_local) = self.objects.local_id_of_uuid(target)
+            && !self.objects.is_attachment(target_local)
+            && !self.lsl_can_edit(owner, target_local)
+        {
+            return gone;
+        }
+        // `CreateLinkCore` (6847-6878): the target's own resolution.
+        const NO_TARGET: &str =
+            "the target is not a prim in this region, or is attached to an avatar";
+        const NOT_BOTH_MODIFIABLE: &str =
+            "this object and the target must both be modifiable and have the same owner";
+        let Some(target) = target else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_local) = self.objects.local_id_of_uuid(target) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_root) = self.objects.root_local(target_local) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        if self.objects.is_attachment(target_local) {
+            return Self::shout_create_link_failure(NO_TARGET);
+        }
+        let Some(target_parts) = self.live_group_parts(target_root) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        // The owner and modify gates (6856-6860): the modify bit reads off
+        // each root's `OwnerMask`, as the pin reads it.
+        if owner != target_parts[0].owner_id
+            || parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+            || target_parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+        {
+            return Self::shout_create_link_failure(NOT_BOTH_MODIFIABLE);
+        }
+        // The same linkset links nothing (6865): no event, no schedule and
+        // no sleep — the call answers as the null host does.
+        if root == target_root {
+            return gone;
+        }
+        // `parent != 0` picks the surviving group (6862-6863): the script's
+        // own for any nonzero number, the target's for zero.
+        let (mine, theirs, surviving_root) = if parent != 0 {
+            (parts, target_parts, root)
+        } else {
+            (target_parts, parts, target_root)
+        };
+        let plan = link::plan_create_link(
+            mine,
+            theirs,
+            self.objects.linkset_capacity(),
+            !self.viewers.is_empty(),
+        );
+        // The surviving C# group object keeps its inventory metadata; the
+        // commit runs, the LINK event rides the surviving group's parts in
+        // the pin's post order, and the group-level full update's offers
+        // follow.
+        let meta = self.objects.group_meta(surviving_root);
+        self.commit_parts(&plan.group.parts, &plan.group.schedules, meta);
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        self.offer_scheduled(&plan.group.parts, &plan.group.schedules);
+        // `ScriptSleep(1000)` (6876): the call's own second.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        }
+    }
+
+    /// `llBreakLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6880-6896 over `BreakLinkCore`'s 6899-6955. The null host, an
+    /// attached group, a null item and the mask gate answer as
+    /// [`Self::scene_create_link`]'s do — the mask gate's text is this call's
+    /// own, and the second it sleeps is the call's `ScriptSleep(1000)`. The
+    /// core has no granter gate and no edit check: `LINK_ROOT` delinks every
+    /// child and re-links the rest under the first of them, and any other
+    /// number delinks the one part it names — `LINK_THIS` the script's own
+    /// prim, a positive number the group's own link-number resolution, the
+    /// three set shapes, the invalid numbers and the root nothing.
+    fn scene_break_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((_granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "llBreakLink: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(&linknum) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llBreakLink arrived without its link number".into());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        let clients = !self.viewers.is_empty();
+        if linknum == LINK_ROOT {
+            // `BreakLinkCore`'s root path (6904-6928): the children delink in
+            // link order, the broken group fires on the root that remains,
+            // and more than one child re-links under the first.
+            let plan = link::plan_lsl_break_root(parts, self.objects.linkset_capacity(), clients);
+            return self.run_lsl_delink(root, plan);
+        }
+        // The link constants and the invalid numbers (6931-6948): LINK_THIS
+        // is the script's own prim; the three set shapes name no single prim;
+        // anything below LINK_THIS is invalid.
+        let child = if linknum < LINK_THIS
+            || matches!(linknum, LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN)
+        {
+            None
+        } else if linknum == LINK_THIS {
+            Some(local_id)
+        } else {
+            // `parentGroup.GetLinkNumPart(linknum)` (6946), the resolution
+            // [`Self::get_link_parts`]'s numeric branch carries.
+            self.get_link_parts(local_id, linknum)
+                .into_iter()
+                .next()
+                .map(|part| part.local_id)
+        };
+        let Some(child) = child else {
+            return gone;
+        };
+        // The root cannot break this way (6950-6951).
+        if child == root {
+            return gone;
+        }
+        let plan = link::plan_lsl_break_part(parts, child, clients);
+        self.run_lsl_delink(root, plan)
+    }
+
+    /// `llBreakAllLinks` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6957-6982 over `BreakAllLinksCore`'s 6985-6999. The null host, an
+    /// attached group and a null item answer as the two calls above do; the
+    /// mask gate's shout carries only the chat throttle's pause —
+    /// `ScriptShoutError`'s `ChatSleep`, the 15 ms Q375's miss shouts run
+    /// under — because `BreakAllLinksCore` runs no `ScriptSleep` of its own;
+    /// the granter gate shouts YEngine's text with no sleep. A group of two
+    /// or more delinks every child through [`link::plan_lsl_break_all`]; a
+    /// solo runs nothing.
+    fn scene_break_all_links(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        if granter != parts[0].owner_id {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        let plan = link::plan_lsl_break_all(parts, !self.viewers.is_empty());
+        self.run_lsl_delink(root, plan)
     }
 
     /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
@@ -20618,6 +21101,618 @@ impl Scene {
                 SceneAnswer::Value(SceneValue::Vector([-slope[1], slope[0], 0.0]))
             }
             other => other,
+        }
+    }
+
+    // ── The prim-params walk of the G12.7a row (Q501) ───────────────────────────
+    //
+    // The pin's five bodies are `LSLSystemAPI.cs` 7009-7040 at Pin10
+    // `7dbaf74dd6`: `llSetPrimitiveParams` runs the setter walk over
+    // `[m_host]` and closes with `ScriptSleep(200)`; `llGetPrimitiveParams`
+    // runs the getter walk over `[m_host]` with the empty sitter list; the
+    // two link setters run the setter walk over `GetLinkParts(linknumber)`
+    // and `GetLinkSitters(linknumber)`, the fast form without the sleep; and
+    // `llGetLinkPrimitiveParams` runs the getter walk over the same two. The
+    // walks, the count tables and the conversions are the port in
+    // [`crate::prim_params`]; the per-rule reads and writes are here, over
+    // the stored scene's own paths — the change path Q497's pose handlers
+    // and Q432c's scale handler write through, the script-field path
+    // Q506's text handler writes through, and `set_text` for the two labels.
+    //
+    // Two of the pin's pieces have no counterpart here and
+    // docs/found/Q501.md records both: the seated-avatar branches
+    // (`GetLinkSitters` 7090, `SetSitterPrimRule` 8532-8564,
+    // `GetSitterPrimParams` 8643 onward) walk an empty list — Ferroan
+    // carries no sit order, no sitter link numbers and no script-writable
+    // sitter pose — and the pin's `ScriptSleep(200)` the two non-fast setter
+    // forms close with is the anti-abuse pause Q497's pose writes also close
+    // with and which changes no recorded value, so the bridge answers the
+    // walk without it, as it answers Q497's writes without theirs.
+    //
+    // The rules these handlers act on are the row's eight — PRIM_POSITION,
+    // PRIM_SIZE, PRIM_ROTATION, PRIM_TEXT, PRIM_NAME, PRIM_DESC,
+    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing. The pin's reader
+    // and setter answer many more (colour, texture, shape, the material
+    // rules and the rest); the walk skips those whole here, the way it skips
+    // every rule the pin's own table does not define, and the recording
+    // carries none of them. A later row widens the two switches.
+
+    /// The setter walk over the caller's selection, and the answer the pin's
+    /// setter bodies answer: nothing for a walk that ran to its end, and the
+    /// walk's own shout for a walk that stopped with one. The pin's
+    /// `ShoutError` speaks inside the call and the call still answers its
+    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
+    /// way Q432d's inventory reads ride it; the sleep the pin closes the two
+    /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
+    /// is zero. A walk that stops on the application cap — Ferroan's guard,
+    /// `script.prim-params-set-applies`, which the pin has none of — refuses
+    /// the call: the frame thread answers the scene call (D39), so the cap
+    /// bounds one call's scene work, and the rules before it stay applied as
+    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
+    fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
+        let mut parts = parts;
+        let end = crate::prim_params::set_walk(
+            list,
+            &mut parts,
+            &|link| self.objects.link_parts(host, link),
+            &mut |part, code, values| self.prim_param_write(part, code, values),
+        );
+        match end {
+            crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
+            crate::prim_params::SetWalkEnd::Shouted(stop) => SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&stop.body())),
+            },
+            crate::prim_params::SetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::SET_WALK_APPLY_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            }
+        }
+    }
+
+    /// The getter walk over the caller's selection, and the answers list —
+    /// every rule for every prim before the next rule, the `PRIM_LINK_TARGET`
+    /// re-points the rules after it, and nothing for a rule the reader does
+    /// not answer (the getter walk never shouts, 8573-8615). The walk charges
+    /// what it appends under `script.scene-list-bytes` as it appends it, with
+    /// the encoder's own accounting, so an answer past the budget is refused
+    /// before the frame builds it, with the encoder's own refusal text riding
+    /// the call (Q501's review round, docs/found/Q501.md). A walk that stops
+    /// on the read cap — Ferroan's guard, `script.prim-params-get-reads`,
+    /// which the pin has none of — refuses the call as well: a rule the
+    /// reader does not answer builds no entry for the byte charge to trip
+    /// on, so the cap is what bounds the reads the frame thread runs.
+    fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
+        match crate::prim_params::get_walk(
+            list,
+            parts,
+            &|link| self.objects.link_parts(host, link),
+            &mut |part, slice, out| self.prim_param_read(part, slice, out),
+        ) {
+            crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
+            // This arm stays silent on purpose: the charge that stopped the
+            // walk has already reported the refusal on `script.scene-list-bytes`
+            // with the charge that tripped — `charge_answer_items` runs the
+            // encoder's own `charge_ok`, and `charge_ok` is the reporter on
+            // every limit it runs (ferroan-scripting's `scene.rs`). Reporting
+            // again here would leave two readouts for one over-budget call, so
+            // the arm answers and the budget test holds the counter delta at
+            // the one report the charge made.
+            crate::prim_params::GetWalkEnd::Refused => {
+                SceneAnswer::Failed("scene list answer is past its budget".into())
+            }
+            crate::prim_params::GetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_GET_READS,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::GET_WALK_READ_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params getter walk past its read cap".into())
+            }
+        }
+    }
+
+    /// `llSetPrimitiveParams` (7009-7014): the setter walk over the host
+    /// alone. The null host answers nothing, and sleeps nothing (7010).
+    fn scene_set_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(list) = call.args.lists.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its list is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llSetPrimitiveParams arrived without its rules".into());
+        };
+        self.prim_params_set(host, vec![host], list)
+    }
+
+    /// `llSetLinkPrimitiveParams` (7022-7028): the setter walk over the link
+    /// number's selection, the pin's own resolver through `link_parts`.
+    fn scene_set_link_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParams arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParams arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_set(host, parts, list)
+    }
+
+    /// `llSetLinkPrimitiveParamsFast` (7030-7035): the same walk and the same
+    /// answer — the pin's one difference is the sleep its sibling closes
+    /// with, which the bridge carries for neither form (docs/found/Q497.md,
+    /// docs/found/Q501.md).
+    fn scene_set_link_primitive_params_fast(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParamsFast arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkPrimitiveParamsFast arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_set(host, parts, list)
+    }
+
+    /// `llGetPrimitiveParams` (7016-7021): the getter walk over the host;
+    /// the null host answers the empty list (7017).
+    fn scene_get_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llGetPrimitiveParams arrived without its rules".into());
+        };
+        self.prim_params_get(host, &[host], list)
+    }
+
+    /// `llGetLinkPrimitiveParams` (7036-7040): the getter walk over the link
+    /// number's selection.
+    fn scene_get_link_primitive_params(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llGetLinkPrimitiveParams arrived without its link number".into(),
+            );
+        };
+        let Some(list) = call.args.lists.first() else {
+            return SceneAnswer::Failed(
+                "llGetLinkPrimitiveParams arrived without its rules".into(),
+            );
+        };
+        let parts = self.objects.link_parts(host, *link);
+        self.prim_params_get(host, &parts, list)
+    }
+
+    /// One setter rule on one prim: the cases of the pin's `SetPrimRule`
+    /// (7871) that Q501 ports — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
+    /// PRIM_POSITION and PRIM_POS_LOCAL 8005, PRIM_ROTATION 8034, PRIM_TEXT
+    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496. A rule the switch does not
+    /// name is the pin's unimplemented rule: the walk skips it whole, and the
+    /// pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
+    /// the server log, which no recording sees and Ferroan does not carry.
+    fn prim_param_write(&self, local_id: u32, code: i32, values: &[ListValue]) {
+        use crate::prim_params::{
+            PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
+            PRIM_SIZE, PRIM_TEXT,
+        };
+        match code {
+            PRIM_SIZE => {
+                // 7983-7994: the vector cast the pin's `catch` turns into a
+                // skipped rule, the per-axis clamp into [0.01, 64] — .NET's
+                // `Math.Min` and `Math.Max` answer NaN when either argument
+                // is one, and so does the clamp — and the resize, with no
+                // physics gate (unlike `llSetScale`'s `UsesPhysics` check at
+                // 2043-2044: the rule reaches `Resize` whatever the prim is). The
+                // resize clamps again to the scene's limits and fires the
+                // Scale setter's changed event (`SceneObjectPart.cs`
+                // 3304-3326), which the post carries before the viewer
+                // packet, as `scene_set_scale`'s does; the pin's `PhySleep`
+                // after it is a no-op at the harness's physics settings and
+                // has no counterpart, as `scene_set_scale`'s is.
+                let Some(ListValue::Vector([x, y, z])) = values.first() else {
+                    return;
+                };
+                let scale = [
+                    x.clamp(0.01, 64.0),
+                    y.clamp(0.01, 64.0),
+                    z.clamp(0.01, 64.0),
+                ];
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind: object_change::SCALE,
+                        position: [0.0; 3],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale,
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.post_part_changed(local_id, Self::CHANGED_SCALE);
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_ROT_LOCAL => {
+                // 7996-8003: `UpdateRotation` on the raw value — the rule,
+                // unlike `llSetLocalRot`'s body (2020-2025), does not
+                // normalise first — and the read-back the position recording
+                // fixed for the same setter (docs/found/Q497.md): a root in
+                // the scene reads its actor's `Orientation`, the value
+                // written, and a child the setter's normalise of it. So the
+                // root stores the raw rotation and the child the normalised
+                // one, the two writes `scene_set_local_rot` runs for a
+                // normalised input.
+                let Some(ListValue::Rotation(raw)) = values.first() else {
+                    return;
+                };
+                let Some(pose) = self.objects.part_pose(local_id) else {
+                    return;
+                };
+                let (kind, rotation) = if pose.is_root {
+                    (object_change::GROUP | object_change::ROTATION, *raw)
+                } else {
+                    (object_change::ROTATION, pin_normalize(*raw))
+                };
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind,
+                        position: [0.0; 3],
+                        rotation,
+                        scale: [0.0; 3],
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_POSITION | PRIM_POS_LOCAL => {
+                // 8005-8015: `SetPrimLocalPos` (7583-7604), the same write
+                // `scene_set_pos` runs for `llSetPos` — Halcyon's comment
+                // says both forms are "same as PRIM_POSITION on a SET
+                // operation" — so the helper below carries its shape: the
+                // in-transit object keeps its place, an attachment's root
+                // answers the pin's void and writes nothing (the attach
+                // rows own its target, the documented Q497 gap), and the
+                // move caps at 10 m for an unattached root from where it
+                // is, 54 m for an attachment's child and 256 m for any
+                // other child, stopping at the cap along the same line.
+                // Halcyon's caps apply per rule, so a list that repeats the
+                // rule moves once per rule.
+                let Some(ListValue::Vector(pos)) = values.first() else {
+                    return;
+                };
+                self.prim_set_local_pos(local_id, *pos);
+            }
+            PRIM_ROTATION => {
+                // 8034-8045: the normalise (`NormalizedRot`, 2028-2032),
+                // then the root turns the whole object to the rotation given
+                // and a child takes the root's rotation times the one given
+                // (SL's child-prim quirk, SVC-93) — the same two writes
+                // `scene_set_rot` runs and the same read-backs the position
+                // recording fixed: a root stores the normalised value it
+                // reads back, a child the normalised product. The rule
+                // carries no in-transit gate, which `llSetRot`'s body has
+                // (2011) and `SetPrimRule`'s does not.
+                let Some(ListValue::Rotation(raw)) = values.first() else {
+                    return;
+                };
+                let Some(pose) = self.objects.part_pose(local_id) else {
+                    return;
+                };
+                let rot = normalized_rot(*raw);
+                let (kind, rotation) = if pose.is_root {
+                    (object_change::GROUP | object_change::ROTATION, rot)
+                } else {
+                    (
+                        object_change::ROTATION,
+                        pin_normalize(quat_mul(pose.root_rotation, rot)),
+                    )
+                };
+                let applied = self.objects.apply_change(
+                    local_id,
+                    object_change::Change {
+                        kind,
+                        position: [0.0; 3],
+                        rotation,
+                        scale: [0.0; 3],
+                    },
+                    object_change::EditDecision {
+                        can_edit: true,
+                        can_move: false,
+                        can_entry: false,
+                    },
+                );
+                self.offer_edit(&applied.offers);
+            }
+            PRIM_TEXT => {
+                // 8047-8056: `[ PRIM_TEXT, text, vector color, float alpha ]`
+                // as `llSetText` on this prim — `PrimSetText` (7559-7573) —
+                // with the element's `.ToString()` for the text (the null the
+                // pin's `?.` guards answers the empty text, and the
+                // engine-unreachable list shape answers nothing), the colour
+                // that must be a vector, and the alpha through
+                // `Convert.ToDouble`, whose parse the pin's `catch` turns
+                // into a skipped rule. The 254-byte whole-character cut and
+                // the colour and alpha clamps ride the script-field path
+                // `scene_set_text` runs, as `llSetText`'s do, and the pack is
+                // the same `(int)(v * 0xff)` truncation `SetText` makes
+                // (`SceneObjectPart.cs` 4307-4333).
+                let Some(text) = values.first() else {
+                    return;
+                };
+                let text = match crate::prim_params::element_to_string(text) {
+                    Some(text) => text,
+                    None => match text {
+                        ListValue::Null => String::new(),
+                        ListValue::List(_) => return,
+                        _ => return,
+                    },
+                };
+                let Some(ListValue::Vector([x, y, z])) = values.get(1) else {
+                    return;
+                };
+                let Some(alpha) = values.get(2).and_then(crate::prim_params::alpha_to_f64) else {
+                    return;
+                };
+                let clamped = [
+                    x.clamp(0.0, 1.0),
+                    y.clamp(0.0, 1.0),
+                    z.clamp(0.0, 1.0),
+                    (alpha as f32).clamp(0.0, 1.0),
+                ];
+                let argb = ((clamped[3] as f64 * 255.0) as u32) << 24
+                    | ((clamped[0] * 255.0) as u32) << 16
+                    | ((clamped[1] * 255.0) as u32) << 8
+                    | (clamped[2] * 255.0) as u32;
+                let effect = self
+                    .objects
+                    .apply_script_field(local_id, &ScriptFieldEdit::Text { text, color: argb });
+                self.offer_script_effect(&effect);
+            }
+            PRIM_NAME => {
+                // 8488-8494: the element's `.ToString()`, then `CapPrimName`
+                // (1821-1825), the 63-UTF-16-unit cut — the setter's own
+                // 63-byte `osUTF8Name` field is not what the `Name` getter
+                // reads back (the getter answers the uncapped
+                // `osUTF8LargeName`, `SceneObjectPart.cs` 691-698), so the
+                // unit cut is the whole of it and the recording's multibyte
+                // name case is the record of that. The pin's setter
+                // schedules no update and marks no group change for a name,
+                // and neither does `set_text`'s store stamp a viewer offer.
+                let Some(value) = values.first() else {
+                    return;
+                };
+                let Some(name) = crate::prim_params::element_to_string(value) else {
+                    // The pin's `.ToString()` on a null throws uncaught and a
+                    // list element answers its type name; both shapes the
+                    // engine's marshalling cannot produce, and the rule is
+                    // skipped for them.
+                    return;
+                };
+                self.objects.set_text(
+                    local_id,
+                    Some(crate::prim_params::cap_prim_name(&name)),
+                    None,
+                );
+            }
+            PRIM_DESC => {
+                // 8496-8502: the element's `.ToString()`, then `CapPrimDesc`
+                // (1832-1840) — the 127-byte whole-character cut `set_text`
+                // runs through `cut_description`, the same cut the pin's
+                // setter runs on the field it stores.
+                let Some(value) = values.first() else {
+                    return;
+                };
+                let Some(desc) = crate::prim_params::element_to_string(value) else {
+                    return;
+                };
+                self.objects.set_text(local_id, None, Some(desc));
+            }
+            _ => {}
+        }
+    }
+
+    /// `SetPrimLocalPos` for one prim (7583-7604), the write `scene_set_pos`
+    /// runs for `llSetPos` and the position rules of the walk reach: the
+    /// in-transit gate, the attachment-root gap, the per-rule caps and the
+    /// two change kinds, as that handler's.
+    fn prim_set_local_pos(&self, local_id: u32, target: [f32; 3]) {
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return;
+        };
+        if self.objects.in_transit(local_id) {
+            return;
+        }
+        // The attachment root's write target is the root's `AttachedPos`
+        // (`SceneObjectGroup.cs` 5861-5863), which the attach rows (P2.13c)
+        // own and the change path does not carry: the rule answers the pin's
+        // void and writes nothing here (docs/found/Q497.md).
+        if pose.is_root && pose.attachment {
+            return;
+        }
+        let (anchor, limit) = if pose.is_root {
+            (pose.world_position, 10.0)
+        } else if pose.attachment {
+            ([0.0; 3], 54.0)
+        } else {
+            ([0.0; 3], 256.0)
+        };
+        let target = cap_move(target, anchor, limit);
+        let applied = if pose.is_root {
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::GROUP | object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: true,
+                },
+            )
+        } else {
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: false,
+                },
+            )
+        };
+        self.offer_edit(&applied.offers);
+    }
+
+    /// The per-part getter reader: one rule's slice and the answers the
+    /// slice's rules give for the part — the pin's `GetPrimParams(part,
+    /// parms)` (9034-9406) over the rules Q501 reads. The rule code is the
+    /// reader's own lenient conversion (9044's `Convert.ToInt32`,
+    /// [`crate::prim_params::get_code`]), which the outer walk's exact
+    /// `is int` pattern is not; a rule the switch does not name consumes its
+    /// getter value counts and contributes nothing (9400-9402), as the pin's
+    /// default does; and a part the store no longer resolves answers nothing,
+    /// as the pin's null part does (9035). The reads are the stored scene's
+    /// own: the pose through `part_pose` — the same resolution Q497's
+    /// handlers read — the labels and the text through `view` with the
+    /// admitted-part overlays applied, the read `scene_get_object_details`
+    /// takes for the same two fields.
+    fn prim_param_read(&self, local_id: u32, slice: &[ListValue], out: &mut Vec<ListValue>) {
+        let pose = self.objects.part_pose(local_id);
+        let scale = self.objects.part_scale(local_id);
+        let part = self
+            .objects
+            .view(local_id)
+            .map(|view| self.objects.with_edits(view.part));
+        let mut idx = 0usize;
+        while idx < slice.len() {
+            let Some(code) = slice.get(idx).and_then(crate::prim_params::get_code) else {
+                break;
+            };
+            idx += 1;
+            match code {
+                crate::prim_params::PRIM_LINK_TARGET => {
+                    // 9048-9052: the link is the caller's walk's routing; the
+                    // reader skips it and reads on.
+                    if idx >= slice.len() {
+                        break;
+                    }
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_POSITION => {
+                    // 9232-9234: `SlCompatiblePosition` (1973-1980), the read
+                    // `llGetPos` runs — the pose's world position.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Vector(pose.world_position));
+                    }
+                }
+                crate::prim_params::PRIM_POS_LOCAL => {
+                    // 9236-9238: `PartLocalPos` (7606-7613) — the root's
+                    // region position, an attachment's its `AttachedPos`, a
+                    // child its offset.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Vector(pose.local_position));
+                    }
+                }
+                crate::prim_params::PRIM_SIZE => {
+                    // 9240-9242: `part.Scale`.
+                    if let Some(scale) = scale {
+                        out.push(ListValue::Vector(scale));
+                    }
+                }
+                crate::prim_params::PRIM_ROTATION => {
+                    // 9244-9246: `PartRegionRot` (7621-7640) — the prim's
+                    // region rotation, the pose's world rotation.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Rotation(pose.world_rotation));
+                    }
+                }
+                crate::prim_params::PRIM_ROT_LOCAL => {
+                    // 9248-9252: `part.RotationOffset` — the part's local
+                    // rotation, a child's relative to the root.
+                    if let Some(pose) = pose {
+                        out.push(ListValue::Rotation(pose.local_rotation));
+                    }
+                }
+                crate::prim_params::PRIM_NAME => {
+                    // 9368-9370: `part.Name` — the field `set_text` and the
+                    // name rule store, the overlays applied.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Text(part.name.as_bytes().to_vec()));
+                    }
+                }
+                crate::prim_params::PRIM_DESC => {
+                    // 9372-9374: `part.Description`.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Text(part.description.as_bytes().to_vec()));
+                    }
+                }
+                crate::prim_params::PRIM_TEXT => {
+                    // 9376-9385: `[ string text, vector color, float alpha ]`
+                    // — the stored text, the colour's RGB as a vector and the
+                    // alpha, through `GetTextColor`'s byte-over-255 unpack
+                    // (`SceneObjectPart.cs` 5825-5833).
+                    if let Some(part) = &part {
+                        let argb = part.color;
+                        let r = ((argb >> 16) & 0xFF) as f32 / 255.0;
+                        let g = ((argb >> 8) & 0xFF) as f32 / 255.0;
+                        let b = (argb & 0xFF) as f32 / 255.0;
+                        let a = ((argb >> 24) & 0xFF) as f32 / 255.0;
+                        out.push(ListValue::Text(part.text.as_bytes().to_vec()));
+                        out.push(ListValue::Vector([r, g, b]));
+                        out.push(ListValue::Float(a));
+                    }
+                }
+                _ => {
+                    // 9400-9402: the unknown rule consumes its getter value
+                    // counts and contributes nothing.
+                    idx += crate::prim_params::get_value_count(code) as usize;
+                }
+            }
         }
     }
 
@@ -25741,6 +26836,7 @@ mod tests {
     mod keyframed_replay;
     mod link_inventory_getters_replay;
     mod link_replay;
+    mod link_unlink_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -25752,6 +26848,7 @@ mod tests {
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod position_replay;
+    mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
@@ -27382,6 +28479,203 @@ mod tests {
         assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
+    /// Q507's two edit-permission refusals, which the recording cannot carry.
+    /// Every replayed section of the row's replay
+    /// (`frame/tests/link_unlink_replay.rs`) installs `PermissionMode::NoModule`
+    /// — the answer the pin's module-less
+    /// harness scene gives `CanEditObject`, so [`Self::lsl_can_edit`] answers
+    /// true before any rule — and both silent-return arms of
+    /// [`Self::scene_create_link`] (the pin's 6825-6826 on the script's own
+    /// object and 6827-6833 on the target) stay unobserved there. The pin's
+    /// own `CanEditObject` (`Scene.Permissions.cs` 462-474) reads the
+    /// registered `OnEditObjectByIDs` handlers and the harness registers none,
+    /// so the refusal is not recordable at the pin either; what follows is
+    /// Ferroan's side of the gate wired the way the production module is:
+    /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
+    /// `ObjectAction::EditById`, which reads the owner mask's modify bit
+    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`client_flags.rs` 137). The three cases differ only in the two owner
+    /// masks, and the pin's refusal carries no error and no sleep, so the bare
+    /// `Value(Void)` the two refusals answer is itself the evidence that no
+    /// shout rode them — the mask gate's and the granter gate's both answer
+    /// `ValueDelayed` with one —
+    /// and what tells the cases apart is the answer and the structure the call
+    /// leaves: a bare void with no pause and two solos at link 0 under their
+    /// own roots when the gate refuses, the call's own 1000 ms pause with the
+    /// absorbed prim at link 2 under the caller when it does not.
+    #[test]
+    fn the_link_edit_permission_gate_refuses_silently_and_links_nothing() {
+        let owner = Uuid::from_u128(0x2222);
+        let caller = Uuid::from_u128(0x5070_0001);
+        let child = Uuid::from_u128(0x5070_0002);
+        let item = Uuid::from_u128(0x507_0101);
+
+        // One scene over the two objects under the two owner masks, the
+        // caller's script granted `PERMISSION_CHANGE_LINKS` by its owner so
+        // the mask gate at 6806-6812 passes and the call reaches the region's
+        // edit permission, and one `llCreateLink(child, 1)` through the
+        // bridge's own request shape. Each root also carries the base mask
+        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // is clamped by it (`client_flags.rs` 137), and a blank part's zero
+        // would clear the modify bit under either owner mask, so the refusal
+        // would then be the scene's and not the gate's.
+        let run = |caller_mask: u32, target_mask: u32| {
+            let mut caller_part = crate::xml::blank_part();
+            caller_part.uuid = caller;
+            caller_part.name = "Q507 caller".to_owned();
+            caller_part.owner_id = owner;
+            caller_part.owner_mask = caller_mask;
+            caller_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = item;
+            row.inv_type = INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.running = true;
+            row.perms_granter = owner;
+            row.perms_mask = PERM_CHANGE_LINKS;
+            caller_part.items.push(row);
+
+            let mut target_part = crate::xml::blank_part();
+            target_part.uuid = child;
+            target_part.name = "Q507 target".to_owned();
+            target_part.owner_id = owner;
+            target_part.owner_mask = target_mask;
+            target_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+
+            let frame = TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![caller_part],
+                    },
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![target_part],
+                    },
+                ]),
+                None,
+            )
+            .expect("the frame opens over two solos");
+            frame
+                .set_edit_permissions(PermissionMode::Enforce)
+                .expect("the mode is set")
+                .blocking_wait()
+                .expect("the mode lands");
+
+            let local = frame
+                .objects
+                .local_id_of_uuid(caller)
+                .expect("the frame holds the caller");
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_CREATE_LINK,
+                        // The nil form the sibling scene-call tests hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                        owner: ferroan_scripting::SceneOwner::Local(u64::from(local)),
+                        item: Some(item),
+                        args: ferroan_scripting::SceneArgs {
+                            texts: vec![child.to_string().into_bytes()],
+                            ints: vec![1],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .expect("the call is posted");
+            let answer = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered");
+
+            let structure = [caller, child]
+                .iter()
+                .map(|uuid| {
+                    let part = frame
+                        .objects
+                        .local_id_of_uuid(*uuid)
+                        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+                    let num = frame
+                        .objects
+                        .part_link_num(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no link number"));
+                    let root = frame
+                        .objects
+                        .root_local(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no root"));
+                    let root_uuid = frame
+                        .objects
+                        .part_uuid(root)
+                        .unwrap_or_else(|| panic!("the root of {uuid} has no uuid"));
+                    (*uuid, num, root_uuid)
+                })
+                .collect::<Vec<_>>();
+            (answer, structure)
+        };
+
+        // The control, and the reason the two refusals below mean anything:
+        // with both objects modifiable the same scene, the same mode and the
+        // same call link, so a silence in either refusal case is the gate's
+        // and not an earlier one in the handler or a scene that never opened.
+        // The answer is the success the pin's body owes — its own
+        // `ScriptSleep(1000)` and no shout — and not the refusal's bare void.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            },
+            "the control runs the link and the call's own second"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 1, caller), (child, 2, caller)],
+            "the control links the target under the caller at link 2"
+        );
+
+        // The script's own object refuses (6825-6826).
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the script's own object carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+
+        // The target refuses (6827-6833), the script's own object editable, so
+        // this arm is the one that runs and not the one above.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the target carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+    }
+
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
         let mut part = crate::xml::blank_part();
         part.uuid = Uuid::from_u128(id);
@@ -27562,6 +28856,37 @@ mod tests {
         let frame = TerrainFrame::start_without_map().unwrap();
         let pose = wait_for_physics_steps(&frame, 1);
         assert!(pose.stock_box.is_none());
+    }
+
+    /// The reset door's refusal (P5.76b, Q696): with the frame thread stopped
+    /// the request channel's receiver is gone and the door answers
+    /// `TerrainError::Stopped` — the state the ported body answers with the
+    /// pin's throw shape for a reset that cannot reach its parcels
+    /// (docs/found/Q696.md). The region's own stop path drops every handle,
+    /// the listener's included, so a stopped frame under a serving listener
+    /// is a dead thread; this is the door's half of that refusal.
+    #[test]
+    fn the_reset_door_refuses_a_stopped_frame() {
+        let mut frame = TerrainFrame::start_without_map().unwrap();
+        // Stop the loop the way the drop does, then let the thread finish so
+        // the receiver is gone before the door is asked.
+        frame.tx.send(Request::Stop).unwrap();
+        if let Some(thread) = frame.thread.take() {
+            thread.join().unwrap();
+        }
+        // The Ok half holds a `Pending` whose answer type carries no `Debug`,
+        // so the refusal is matched rather than printed.
+        assert!(
+            matches!(
+                frame.reset_land(crate::parcels::ResetLand {
+                    group: None,
+                    music: None,
+                    flags: None,
+                }),
+                Err(TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the door"
+        );
     }
 
     /// The frame keeps the stock pose from the heartbeat reply and matches
@@ -49377,7 +50702,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
