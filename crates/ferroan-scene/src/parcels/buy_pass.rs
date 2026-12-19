@@ -82,7 +82,10 @@
 //! protocol's fixed 46-byte shape, the local id is an `i32` map lookup, the
 //! alert texts are formatted from bounded inputs, and the stored list grows
 //! by one row per call exactly as the pin's does — a cap here would be a
-//! refusal the pin lacks. The integer arithmetic wraps as the pin's
+//! refusal the pin lacks. The grant is the fourth writer that fills
+//! `Parcel.access` beside the three Q651 bounded;
+//! [D-Q712](../../../../docs/decisions/D-Q712-the-pass-grant-adds-no-bound.md)
+//! records the exemption. The integer arithmetic wraps as the pin's
 //! unchecked `int` does (599-633); the two casts truncate as C#'s `(int)`
 //! does, except that a value past `i32` saturates here where the pin's
 //! conversion is undefined, an input no shipped parcel carries.

@@ -119,6 +119,12 @@ impl Scene {
     /// replace stands in for its `UpdateLandObject` (721-723): the pin's
     /// event is the land-stored one, whose store write is P2.0e4.w1's, so a
     /// granted pass lives in memory only.
+    ///
+    /// The append carries no bound, as the pin's does: the grant is a
+    /// fourth writer that fills `Parcel.access` beside the three Q651
+    /// bounded, and
+    /// [D-Q712](../../../../docs/decisions/D-Q712-the-pass-grant-adds-no-bound.md)
+    /// records the exemption.
     fn store_parcel_pass_entry(
         &mut self,
         local_id: i32,
