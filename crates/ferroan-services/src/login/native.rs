@@ -2962,6 +2962,16 @@ mod tests {
             admission.refusal(),
             Some(FailedLoginResponse::new("key", "no"))
         );
+        // The documented bound, pinned as the reply cap's test pins its own:
+        // the counts below read the constant, so without this a bound moved
+        // in code would keep the test green while drifting from
+        // `docs/limits/login.launch-attempts.md`'s row and from this test's
+        // own comment.
+        assert_eq!(
+            launch::LAUNCH_ATTEMPTS,
+            8,
+            "the bound the row and the comment above name"
+        );
         // Eight attempts: one question and one compressed create each. The
         // member map answers, so the bare-`false` retry never runs, and the
         // walk stopped with four of the twelve regions untried.
