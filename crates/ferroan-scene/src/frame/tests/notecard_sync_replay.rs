@@ -46,7 +46,7 @@ use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardFetch, NotecardInbox, NotecardJob, NotecardQ376Read,
     invalid_pattern_body, inventory_notecard_asset, notecard_find_line, notecard_match_cap,
     notecard_match_count, notecard_matches, notecard_not_found_body, notecard_not_found_short_body,
-    notecard_pattern, notecard_sync_line, ossl_notecard_text, pattern_timeout_body,
+    notecard_pattern, notecard_sync_line, ossl_notecard_text,
 };
 use ferroan_scripting::scene_ids::{
     SCENE_FIND_NOTECARD_TEXT_COUNT, SCENE_FIND_NOTECARD_TEXT_SYNC,
@@ -1191,6 +1191,19 @@ fn the_line_sync_miss_answers_the_recording_s_shout_and_the_eof() {
 /// The card is the backtracking one the walk's own timeout test builds and
 /// the deadline is the walk's real 250 ms, so the card spends it and the
 /// error back is the engine's own.
+///
+/// The two expected shouts below are spelled out as literals and not built
+/// with the production `pattern_timeout_body`: a helper on both sides of the
+/// comparison moves with the text it checks, so the shout it builds proves
+/// nothing even if `REGEX_TIMED_OUT` or the format string itself were wrong.
+/// The transcription is the pin's own lines — the catches' sentences at
+/// 10425 and 10452, `ScriptRegex.TimedOutMessage` at `ScriptRegex.cs` 23 and
+/// `ShoutError`'s `Script error: ` prefix at 658-663 — and the constant part
+/// is corroborated by the pin's engine's own recorded bytes: the `timeouts`
+/// section of `fixtures/script-oracle/regex-calls.txt` holds
+/// `Script error: regex timed out` for the engine's regex calls. These are
+/// the two answers the notecard-sync recording holds nowhere, the one case
+/// where this file's never-transcribe rule has nothing to read back.
 #[test]
 fn the_pattern_reads_answer_the_timeout_the_walk_s_deadline_raises() {
     let card = Card::new(&"a".repeat(40));
@@ -1218,7 +1231,7 @@ fn the_pattern_reads_answer_the_timeout_the_walk_s_deadline_raises() {
             assert!(found.is_empty(), "the timeout list is not the empty list");
             assert_eq!(
                 raised.as_deref(),
-                Some(shout(&pattern_timeout_body("llFindNotecardTextSync")).as_str()),
+                Some("Script error: llFindNotecardTextSync: regex timed out"),
                 "the list find's timeout shout is not the pin's"
             );
         }
@@ -1229,7 +1242,7 @@ fn the_pattern_reads_answer_the_timeout_the_walk_s_deadline_raises() {
     assert_eq!(text, "0", "the count's timeout answer is not \"0\"");
     assert_eq!(
         count_shout.as_deref(),
-        Some(shout(&pattern_timeout_body("llFindNotecardTextCount")).as_str()),
+        Some("Script error: llFindNotecardTextCount: regex timed out"),
         "the count's timeout shout is not the pin's"
     );
 }
@@ -1300,7 +1313,10 @@ fn the_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
     run.wait_say_prefix("got=");
     run.assert_quiet();
     let all = run.says_all();
-    let want_shout = shout(&pattern_timeout_body("llFindNotecardTextCount"));
+    // The same transcription as the timeout test's two literals (10452,
+    // `ScriptRegex.cs` 23, `ShoutError` 658-663): the production helper on
+    // both sides would move with the text and witness nothing.
+    let want_shout = "Script error: llFindNotecardTextCount: regex timed out".to_owned();
     let shout_at = all
         .iter()
         .position(|(channel, text)| *channel == DEBUG_CHANNEL && text == &want_shout);
