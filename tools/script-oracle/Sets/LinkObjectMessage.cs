@@ -51,7 +51,7 @@
 // - os-owner-line: `Allow_osMessageObject = <owner A's key>` — the shipped
 //   line's estate form needs world data this harness does not carry, so the
 //   row's "one allowed owner and one refused owner" runs as the OWNERUUID
-//   grant (OsslGate.cs 224-227): the script in owner A's prim is allowed and
+//   grant (OsslGate.cs 217-218): the script in owner A's prim is allowed and
 //   its dataserver lands, the script in owner B's prim is refused with
 //   `osMessageObject permission denied` inside the gate's wrap and stops.
 //
@@ -888,7 +888,7 @@ internal static partial class Program
             "the allowed call's dataserver does not name owner A's prim: " + said[adDs].Message);
 
         // Then owner B's: the grant names owner A, and the OWNERUUID test reads
-        // the host's owner (OsslGate.cs 224-227), so the call is refused with
+        // the host's owner (OsslGate.cs 217-218), so the call is refused with
         // the bare reason and the script stops. Its entry line runs beside
         // owner A's; nothing of its own follows.
         UUID ob = RezAssetSettled(h, primB, OsOwnerBScript, OsOwnerBAsset, "ob");

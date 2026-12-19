@@ -56,7 +56,7 @@
 //! - `os-owner-line`: `Allow_osMessageObject = <owner A's key>` — the shipped
 //!   line's estate form needs world data this harness does not carry, so the
 //!   row's "one allowed owner and one refused owner" runs as the OWNERUUID
-//!   grant (`OsslGate.cs` 224-227): the script in owner A's prim is allowed
+//!   grant (`OsslGate.cs` 217-218): the script in owner A's prim is allowed
 //!   and its dataserver lands, the script in owner B's prim is refused with
 //!   the bare reason inside the gate's wrap and stops.
 //!
@@ -83,7 +83,7 @@
 //! a part that is not there, so the recording carries no such section.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const LOM_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -2168,4 +2168,380 @@ fn the_owner_line_allows_one_owner_and_refuses_the_other() {
         &[("oa", LOM_A_OA), ("zd", LOM_A_ZD), ("ad", LOM_A_AD)],
         &[("ob", LOM_A_OB)],
     );
+}
+
+// ── The paths no recording carries ───────────────────────────────────────────
+//
+// The three rules below answer what the pin's harness cannot drive: a call
+// the generated bridge's own count check cannot produce, an owner the stored
+// scene no longer holds — the pin's null host, and for the object call the
+// null-`m_host` dereference `docs/found/Q371.md` records as Ferroan's own
+// answer — and a text over the bound both handlers refuse in front of their
+// fan-outs. The sibling rows carry the same three shapes for their calls
+// (Q369's instant-message replay is the model), and the spy is the
+// recording's own receiver: its queue and the diag counters are what a wrong
+// handler would move.
+
+/// The gone part's id — this row's block, a value the recording names for no
+/// prim — and the local index no stored part answers: the two owner shapes a
+/// call can carry whose owner the stored scene resolves to nothing.
+const LOM_GONE_PART: &str = "00000000-0000-0000-0000-0000037100ee";
+const LOM_GONE_LOCAL: u64 = 4242;
+
+/// One scene call on the frame's request channel — the bridge's own shape
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
+fn lom_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(LOM_FIRST_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The refuse counter reading the bound assertions take, so the
+/// process-global counter is read across the lock, as the save-appearance
+/// replay's `limit_hits` is.
+fn lom_limit_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    for line in ferroan_diag::metrics().lines() {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            return rest.parse().expect("the counter is a number");
+        }
+    }
+    0
+}
+
+/// The link handler's spy frame: the recording's linkset with the root-sender
+/// section's "first" receiver started and settled on it. A post that reached
+/// any prim would land here; the frame's other two scripts are rows the
+/// handler's walk reads and nothing else.
+fn lom_link_spy_frame() -> TerrainFrame {
+    let recording = lom_recording();
+    let section = recording.section("root-sender");
+    let root = section.prim("root");
+    let child_a = section.prim("childa");
+    let child_b = section.prim("childb");
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![lom_group(vec![
+            lom_part(root.uuid, root.owner, root.link, &[LOM_ITEM_SENDER]),
+            lom_part(child_a.uuid, child_a.owner, child_a.link, &[LOM_ITEM_FIRST]),
+            lom_part(child_b.uuid, child_b.owner, child_b.link, &[LOM_ITEM_THIRD]),
+        ])]),
+        None,
+    )
+    .expect("the frame opens");
+    let (tx, rx) = mpsc::channel();
+    let first = start_lom_script(
+        &frame,
+        child_a.uuid,
+        LOM_ITEM_FIRST,
+        LOM_ZERO_KEY,
+        section_source("root-sender", "first"),
+        tx,
+    );
+    assert_started("first", &first, None);
+    pump_and_drain(&frame, &rx);
+    frame
+}
+
+/// The object handler's spy frame: the os-body section's target prim with its
+/// two dataserver scripts started and settled, on the section's allowed ini —
+/// under it the gate passes for any owner, so a call reaches the handler's own
+/// host and bound rules. Both items of the prim matter: an over-bound message
+/// refused in front of the fan-out leaves one readout, and one the thread
+/// refused per item would leave two.
+fn lom_object_spy_frame() -> TerrainFrame {
+    let recording = lom_recording();
+    let section = recording.section("os-body");
+    let ini = lom_ini(section);
+    let target = section.prim("target");
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![lom_group(vec![lom_part(
+            target.uuid,
+            target.owner,
+            target.link,
+            &[LOM_O_ZD, LOM_O_AD],
+        )])]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        Config::parse(&ini).expect("the region ini parses"),
+    )
+    .expect("the frame opens");
+    let (tx, rx) = mpsc::channel();
+    let zd = start_lom_script(
+        &frame,
+        target.uuid,
+        LOM_O_ZD,
+        LOM_ZERO_KEY,
+        section_source("os-body", "zd"),
+        tx.clone(),
+    );
+    let ad = start_lom_script(
+        &frame,
+        target.uuid,
+        LOM_O_AD,
+        LOM_ZERO_KEY,
+        section_source("os-body", "ad"),
+        tx,
+    );
+    assert_started("zd", &zd, Some(false));
+    assert_started("ad", &ad, Some(false));
+    pump_and_drain(&frame, &rx);
+    frame
+}
+
+/// The spy scripts hold nothing: the queue each started session answers is
+/// empty, so a call that posted would be caught here.
+fn assert_spies_hold_nothing(frame: &TerrainFrame, items: &[u128]) {
+    let thread = lom_thread(frame);
+    for item in items {
+        let state = thread
+            .session_state(Uuid::from_u128(*item))
+            .expect("the session read-back")
+            .unwrap_or_else(|| panic!("the {item:x} session is gone"));
+        assert!(
+            state.queue.is_empty(),
+            "the {item:x} script holds {:?} after a call that should have posted nothing",
+            state.queue
+        );
+    }
+}
+
+/// The link handler's spy: the "first" receiver of the linkset frame.
+const LOM_SPY_LINK_ITEMS: [u128; 1] = [LOM_ITEM_FIRST];
+/// The object handler's spy: the target prim's two dataserver scripts.
+const LOM_SPY_OBJECT_ITEMS: [u128; 2] = [LOM_O_ZD, LOM_O_AD];
+
+/// The shapes the generated bridge's own count check cannot produce: neither
+/// handler's missing-argument `Failed` arms. The link call is refused for its
+/// two texts and then for its two integers; the object call — on the allowed
+/// ini, so the gate passes and the arms are the handler's own — for its
+/// target and message. No post and no kill note: the answer is the whole of
+/// it, and the spies hold nothing.
+#[test]
+fn a_call_without_its_arguments_is_refused() {
+    let root = parse_uuid(Some(LOM_ROOT), "the missing-arguments test's owner");
+    let target = parse_uuid(
+        Some(LOM_OS_TARGET_PRIM),
+        "the missing-arguments test's target",
+    );
+    {
+        let frame = lom_link_spy_frame();
+        for (args, want) in [
+            (
+                SceneArgs::default(),
+                "llMessageLinked arrived without its str and id",
+            ),
+            (
+                SceneArgs {
+                    texts: vec![b"one".to_vec()],
+                    ..SceneArgs::default()
+                },
+                "llMessageLinked arrived without its str and id",
+            ),
+            (
+                SceneArgs {
+                    texts: vec![b"one".to_vec(), b"two".to_vec()],
+                    ints: vec![1],
+                    ..SceneArgs::default()
+                },
+                "llMessageLinked arrived without its link number and num",
+            ),
+        ] {
+            let answer = lom_scene_call(
+                &frame,
+                SceneCall {
+                    func: SCENE_MESSAGE_LINKED,
+                    owner: SceneOwner::Part(root),
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
+                    args,
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Failed(want.into()),
+                "the call without its arguments was not refused with the arm's own text"
+            );
+        }
+        assert_spies_hold_nothing(&frame, &LOM_SPY_LINK_ITEMS);
+    }
+    {
+        let frame = lom_object_spy_frame();
+        for args in [
+            SceneArgs::default(),
+            SceneArgs {
+                texts: vec![LOM_OS_TARGET_PRIM.as_bytes().to_vec()],
+                ..SceneArgs::default()
+            },
+        ] {
+            let answer = lom_scene_call(
+                &frame,
+                SceneCall {
+                    func: SCENE_MESSAGE_OBJECT,
+                    owner: SceneOwner::Part(target),
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
+                    args,
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Failed(
+                    "osMessageObject arrived without its target and message".into()
+                ),
+                "the call without its arguments was not refused with the arm's own text"
+            );
+        }
+        assert_spies_hold_nothing(&frame, &LOM_SPY_OBJECT_ITEMS);
+    }
+}
+
+/// The gone part's void, in both owner shapes, on both handlers: the call
+/// answers the frame's established gone-part void — the pin's null host for
+/// the link call, and for the object call the null-`m_host` dereference the
+/// pin would die on and Ferroan answers as Q432c's gone rule — and no script
+/// of any target prim hears it.
+#[test]
+fn a_gone_part_answers_the_void_and_posts_nothing() {
+    let gone = parse_uuid(Some(LOM_GONE_PART), "the gone part's id");
+    {
+        let frame = lom_link_spy_frame();
+        for owner in [SceneOwner::Part(gone), SceneOwner::Local(LOM_GONE_LOCAL)] {
+            let answer = lom_scene_call(
+                &frame,
+                SceneCall {
+                    func: SCENE_MESSAGE_LINKED,
+                    owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs {
+                        ints: vec![1, 101],
+                        texts: vec![b"hello".to_vec(), LOM_SENT_KEY.as_bytes().to_vec()],
+                        ..SceneArgs::default()
+                    },
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "a gone part's link call did not answer the void"
+            );
+        }
+        assert_spies_hold_nothing(&frame, &LOM_SPY_LINK_ITEMS);
+    }
+    {
+        let frame = lom_object_spy_frame();
+        for owner in [SceneOwner::Part(gone), SceneOwner::Local(LOM_GONE_LOCAL)] {
+            let answer = lom_scene_call(
+                &frame,
+                SceneCall {
+                    func: SCENE_MESSAGE_OBJECT,
+                    owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs {
+                        texts: vec![LOM_OS_TARGET_PRIM.as_bytes().to_vec(), b"gone".to_vec()],
+                        ..SceneArgs::default()
+                    },
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "a gone part's object call did not answer the void"
+            );
+        }
+        assert_spies_hold_nothing(&frame, &LOM_SPY_OBJECT_ITEMS);
+    }
+}
+
+/// The two over-bound refusals, read at the diag counters under the lock: one
+/// `refuse` per call under each handler's existing id — `script.link-message-
+/// bytes` and `script.dataserver-post-bytes` — in front of the fan-out, not
+/// one per item the thread would refuse behind it, and the call still answers
+/// the void with no script of any target prim hearing the message.
+#[test]
+fn an_over_bound_text_is_refused_once_before_the_fan_out() {
+    let root = parse_uuid(Some(LOM_ROOT), "the over-bound test's owner");
+    let target = parse_uuid(Some(LOM_OS_TARGET_PRIM), "the over-bound test's sender");
+    let _limits = crate::parcels::limits_lock();
+    {
+        let before = lom_limit_hits(SCRIPT_LINK_MESSAGE_POST);
+        let frame = lom_link_spy_frame();
+        let answer = lom_scene_call(
+            &frame,
+            SceneCall {
+                func: SCENE_MESSAGE_LINKED,
+                owner: SceneOwner::Part(root),
+                session: SessionId::Item(Uuid::nil()),
+                item: None,
+                args: SceneArgs {
+                    // LINK_SET, not one prim's number: the fan-out reaches
+                    // three items across three prims, so a handler that
+                    // dropped its cap would leave three thread refusals
+                    // where the one in front of the fan-out leaves one.
+                    ints: vec![-1, 101],
+                    texts: vec![
+                        vec![b'x'; POST_LINK_TEXT_BYTES + 1],
+                        LOM_SENT_KEY.as_bytes().to_vec(),
+                    ],
+                    ..SceneArgs::default()
+                },
+            },
+        );
+        let after = lom_limit_hits(SCRIPT_LINK_MESSAGE_POST);
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the over-bound link call did not answer the void"
+        );
+        assert_eq!(
+            after - before,
+            1,
+            "the over-bound link str left {} link-message refusals, not the one in front of the fan-out",
+            after - before
+        );
+        assert_spies_hold_nothing(&frame, &LOM_SPY_LINK_ITEMS);
+    }
+    {
+        let before = lom_limit_hits(SCRIPT_DATASERVER_POST);
+        let frame = lom_object_spy_frame();
+        let answer = lom_scene_call(
+            &frame,
+            SceneCall {
+                func: SCENE_MESSAGE_OBJECT,
+                owner: SceneOwner::Part(target),
+                session: SessionId::Item(Uuid::nil()),
+                item: None,
+                args: SceneArgs {
+                    texts: vec![
+                        LOM_OS_TARGET_PRIM.as_bytes().to_vec(),
+                        vec![b'y'; POST_DATASERVER_BYTES + 1],
+                    ],
+                    ..SceneArgs::default()
+                },
+            },
+        );
+        let after = lom_limit_hits(SCRIPT_DATASERVER_POST);
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the over-bound object call did not answer the void"
+        );
+        assert_eq!(
+            after - before,
+            1,
+            "the over-bound object message left {} dataserver refusals, not the one in front of the fan-out",
+            after - before
+        );
+        assert_spies_hold_nothing(&frame, &LOM_SPY_OBJECT_ITEMS);
+    }
 }

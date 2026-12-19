@@ -6,7 +6,7 @@
 // message )` (ossl-builtins.txt 275, generated from the pin's Defaults.cs),
 // so the target rides the scene key reader as its text and the message the
 // text reader as it is. The pin's body is `LSLSystemAPI.cs` 13047-13058 at
-// Pin10 7dbaf74dd6 (OSSL_Api.cs:2099-2124, threat Low): the
+// Pin10 7dbaf74dd6 (OSSL_Api.cs:2164-2192, threat Low): the
 // `OsslCheck(TlLow, "osMessageObject")` gate first — the shipped `Allow_`
 // line is the estate form at osslDefaultEnable.ini 122, and the frame handler
 // runs the pin's full check, a denial stopping the script with the pin's

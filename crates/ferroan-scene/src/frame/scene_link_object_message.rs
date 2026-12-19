@@ -170,7 +170,7 @@ impl Scene {
     }
 
     /// `osMessageObject` (Q371, P4.F3.7): the pin's body at
-    /// `LSLSystemAPI.cs` 13047-13058 (OSSL_Api.cs:2099-2124, threat Low) —
+    /// `LSLSystemAPI.cs` 13047-13058 (OSSL_Api.cs:2164-2192, threat Low) —
     /// the `OsslCheck(TlLow, "osMessageObject")` gate first, then a key
     /// `UUID.TryParse` refuses shouting `osMessageObject() cannot send
     /// messages to objects with invalid UUIDs` and returning (13050), then a
@@ -191,7 +191,7 @@ impl Scene {
     /// denial stops the script with the pin's thrown text (D181). The caller
     /// carries the calling part's owner as the pin's `Test` reads
     /// `m_host.OwnerID` through an `OWNERUUID` grant line
-    /// (`OsslGate.cs` 224-227), which is what makes the row's allowed-owner
+    /// (`OsslGate.cs` 217-218), which is what makes the row's allowed-owner
     /// case readable at all.
     pub(super) fn scene_message_object(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
