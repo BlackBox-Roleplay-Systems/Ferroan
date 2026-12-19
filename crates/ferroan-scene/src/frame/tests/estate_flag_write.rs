@@ -513,9 +513,10 @@ fn field<'a>(row: &'a str, key: &str) -> Option<&'a str> {
 /// after, and it cannot tell a packet sent to the region from one sent to the
 /// asker — `Scene::send` (frame.rs 12198-12202) drops the packet when the agent
 /// has no viewer, so an unattached write answers one and sends nothing. The
-/// flags word answers both: 6713 reads `GetEstateFlags` off the estate, and all
-/// nine move it, so a packet built before the assignments carries the other
-/// word and a packet sent elsewhere never reaches this feed.
+/// flags word answers both: 6714 writes the word `EstateManagementModule.cs`
+/// 510 reads off the estate with `GetEstateFlags`, and all nine move it, so a
+/// packet built before the assignments carries the other word and a packet
+/// sent elsewhere never reaches this feed.
 #[test]
 fn the_udp_write_answers_one_packet_to_the_requester_alone() {
     let frame = flag_frame(None);
@@ -563,7 +564,7 @@ fn the_udp_write_answers_one_packet_to_the_requester_alone() {
         "2277 sends to the requester alone, not to the region"
     );
 
-    // 6710-6720 fill the ten parameters and 6713 writes the flags word into
+    // 6710-6720 fill the ten parameters and 6714 writes the flags word into
     // the fourth. `estate_flags` is `GetEstateFlags` and not `GetRegionFlags`,
     // the two read different objects and set different bits.
     let word = param_text(&packets[0].param_list[3].parameter);

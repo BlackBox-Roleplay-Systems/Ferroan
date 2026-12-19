@@ -247,7 +247,7 @@ fn estate_update_info(model: &RegionInfoModel, invoice: Uuid) -> msgs::EstateOwn
         parameter(&estate.estate_name),
         parameter(&estate.owner.to_string()),
         parameter(&estate.estate_id.to_string()),
-        // 6713: `GetEstateFlags`, not `GetRegionFlags`. The two read different
+        // 6714: `GetEstateFlags`, not `GetRegionFlags`. The two read different
         // objects and set different bits; `RegionInfoModel::estate_flags` is
         // this one and `region_flags` the other.
         parameter(&model.estate_flags().to_string()),
