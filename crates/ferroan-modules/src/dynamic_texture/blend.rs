@@ -764,7 +764,11 @@ mod tests {
     /// scales to nearest, SrcOver keeps an opaque source exact and a zero
     /// source's destination, `MergeBitMaps` at 0 and 255 keeps the endpoints,
     /// and `SetAlpha`'s zero leaves the joint transparent where any other
-    /// alpha scales all four components.
+    /// alpha scales all four components. The half-alpha vectors are literals
+    /// of the pin's arithmetic, not calls to the helpers under test — a
+    /// vector built with `over` or `mul255` moves with them when they change
+    /// and proves nothing — and one SrcOver witness carries the rounding the
+    /// endpoints cannot.
     #[test]
     fn the_arithmetic_rounds_to_nearest_and_keeps_the_endpoints() {
         assert_eq!(mul255(255, 255), 255);
@@ -778,6 +782,12 @@ mod tests {
         assert_eq!(over(200, 100, 255), 200);
         assert_eq!(over(0, 200, 0), 200);
         assert_eq!(over(128, 255, 128), 255);
+        // The rounding itself needs a witness the three above cannot carry:
+        // each of their `dst * (255 - src_alpha)` products is exactly
+        // divisible or clamped, so a truncation answers the same. 200*200 is
+        // 220 past 156*255, and the round-up step answers 157 where a
+        // truncation answers 156.
+        assert_eq!(over(0, 200, 55), 157);
         // MergeBitMaps' endpoints: 255 the front covers, 0 the back stands.
         let front = Image {
             width: 2,
@@ -806,18 +816,15 @@ mod tests {
         // darkened to 128 under the modulate, with 127 of the red carried
         // under it. The recording's decoded pin pixel measures (127, 0, 129)
         // against that arithmetic, its last unit the JPEG's own.
+        // The expected bytes are the pin's arithmetic as literals: pixel 0 is
+        // the modulated red front (128, 0, 0 at alpha 128) over the blue back
+        // — 128 of the front's red standing over nothing, 127 of the blue's
+        // carried under the front's 127/255 — and pixel 1 the same pair the
+        // recording measures, the mix before the JPEG's own rounding adds its
+        // unit to the blue.
         assert_eq!(
             merge_bitmaps(&front, &back, 128).premul,
-            vec![
-                over(128, 0, 128),
-                over(0, 0, 128),
-                over(0, 255, 128),
-                over(128, 255, 128),
-                over(0, 255, 128),
-                over(0, 0, 128),
-                over(128, 0, 128),
-                over(128, 255, 128),
-            ],
+            vec![128u8, 0, 127, 255, 127, 0, 128, 255],
             "the joint is the modulated front over the back"
         );
         assert_eq!(
@@ -845,16 +852,7 @@ mod tests {
         let half = set_alpha(&plain, 128);
         assert_eq!(
             half.premul,
-            vec![
-                mul255(10, 128),
-                mul255(20, 128),
-                mul255(30, 128),
-                mul255(200, 128),
-                mul255(40, 128),
-                mul255(50, 128),
-                mul255(60, 128),
-                mul255(100, 128),
-            ],
+            vec![5u8, 10, 15, 100, 20, 25, 30, 50],
             "all four components scale, as the recorded (1, 0, 128) measures"
         );
     }
