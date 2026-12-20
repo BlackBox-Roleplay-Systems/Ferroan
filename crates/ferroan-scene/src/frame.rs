@@ -278,6 +278,7 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+mod scene_buy_parcel_pass;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -29247,6 +29248,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod buy_parcel_pass_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
@@ -50295,6 +50297,7 @@ mod tests {
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)

@@ -1999,6 +1999,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::agent_alert(self.viewer, &text, false),
                     ));
                 }
+                // `SendAgentAlertMessage` with the pin's own modal flag
+                // (Q712): the same builder, the flag as the module passed it.
+                ferroan_scene::AvatarPacket::AgentAlertModal(text, modal) => {
+                    out.push(ferroan_client::AvatarPacket::AgentAlert(
+                        ferroan_client::agent_alert(self.viewer, &text, modal),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
