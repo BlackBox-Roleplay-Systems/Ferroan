@@ -11,6 +11,17 @@ through the pin's own verdict chain
 It does not build Tranquillity, does not run Ferroan and is not part of
 `cargo xtask check`.
 
+The `flag` section carries the same grammar's digit-count verdicts for the
+`llHTTPRequest` flag parse (Q372, P4.F3.8): the flag text's parse
+(`LSLSystemAPI.cs` 15092 at Pin10, and the module's walk re-parsing what the
+body accepted) is `int.TryParse` on script-supplied text with the parse alone
+as its verdict — the i32 range is the only digit refusal, and a digit run
+carries no length rule, so leading zeros never count against the range. The
+rows are the Q372 first-pass review's probe's, and
+`crates/ferroan-scene/src/http_request.rs`'s
+`the_flag_parse_follows_the_measured_grammar` re-drives every one through
+`parse_flag_int`.
+
 Regenerate from the repository root, then rewrite the digest beside the
 file (`measurements.sha256` holds the SHA-256 of `measurements.txt` alone,
 hex plus newline):

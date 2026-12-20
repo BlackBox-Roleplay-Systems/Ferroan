@@ -153,6 +153,19 @@ pub(super) enum Inbound {
         east: i32,
         north: i32,
     },
+    /// `ParcelJoin` (Q650): merge every parcel the selection samples into the
+    /// largest of them. The four bounds are whole metres, as `HandleParcelJoin`
+    /// (LLClientView.cs 10892-10899) rounds them. The frame stores the union
+    /// on the master and sends the master's properties to the avatars over the
+    /// result and the overlay to every client
+    /// (`LandManagementModule.cs` 1412-1413).
+    ParcelJoin {
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -347,6 +360,22 @@ pub(super) enum Inbound {
     /// gain change `llAdjustSoundVolume` and `osAdjustSoundVolume` reach
     /// (P4.S10 and P4.S20).
     AdjustSoundGain(crate::sound::GainChange),
+    /// `ISoundModule.PreloadSound` (`SoundModule.cs` 275–293 and 295–313).
+    /// The script rows that call it are P4.S10 and P4.S20 (`llPreloadSound`,
+    /// `osPreloadSound`). One inbound slot, no answer. (Q613)
+    PreloadSound(crate::sound::PreloadSound),
+    /// `ISoundModule.StopSound` (`SoundModule.cs` 260–264, the id overload
+    /// over the part overload at 266–273). The script rows that call it are
+    /// P4.G10.1 (Q487), P4.S10 (`llStopSound`) and P4.S20 (`osStopSound`).
+    /// One inbound slot, no answer. (Q613)
+    StopSound(Uuid),
+    /// `ISoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460). The script
+    /// rows that call it are P4.S10 (`llSetSoundQueueing`) and P4.S20. One
+    /// inbound slot, no answer. (Q613)
+    SetSoundQueueing {
+        object_id: Uuid,
+        queueing: bool,
+    },
     /// The (260) `refreshmapvisibility` estate command (Q740):
     /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
     /// past the estate gate the region's dispatch closure runs. The frame
@@ -762,6 +791,13 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             east,
             north,
         } => scene.apply_parcel_divide(agent, west, south, east, north),
+        Inbound::ParcelJoin {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        } => scene.apply_parcel_join(agent, west, south, east, north),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -816,6 +852,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
+        Inbound::PreloadSound(sound) => scene.preload_sound(&sound),
+        Inbound::StopSound(object_id) => scene.stop_sound(object_id),
+        Inbound::SetSoundQueueing {
+            object_id,
+            queueing,
+        } => scene.set_sound_queueing(object_id, queueing),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
