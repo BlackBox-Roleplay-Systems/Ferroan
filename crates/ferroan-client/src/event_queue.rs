@@ -71,6 +71,24 @@ pub enum EventQueueError {
     EventLimit,
 }
 
+/// The `WindLightRefresh` event `EventQueueGetHandlers.WindlightRefreshEvent`
+/// (`EventQueue/EventQueueGetHandlers.cs` 453-458 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) enqueues: `StartEvent`
+/// (48-56 — the `message` map with its `body` map) plus one `Interpolate`
+/// element, `interpolate > 0 ? 1 : 0`. An `int` `AddElem` writes
+/// `<integer>` (`fixtures/caps/events.response.xml` shows the element kinds a
+/// live capture carries), so the value is `Llsd::Integer`. The environment
+/// module's `WindlightRefresh` (`LLClientView.cs` 259-288) posts this event
+/// for a viewer whose caps word carries `ViewerFlags.WLEnv` (Q569d).
+pub fn windlight_refresh_event(interpolate: i32) -> Llsd {
+    let mut body = Llsd::new_map();
+    body.insert("Interpolate", if interpolate > 0 { 1 } else { 0 });
+    let mut event = Llsd::new_map();
+    event.insert("message", "WindLightRefresh");
+    event.insert("body", body);
+    event
+}
+
 struct State {
     events: VecDeque<Vec<u8>>,
     bytes: usize,
@@ -430,6 +448,42 @@ mod tests {
         let ids: Vec<_> = (0..32).map(|_| random_id()).collect();
         assert!(ids.iter().all(|id| (0..30_000_000).contains(id)));
         assert!(ids.iter().any(|id| *id != ids[0]));
+    }
+
+    #[tokio::test]
+    async fn the_windlight_refresh_event_matches_the_pins_enqueued_bytes() {
+        // StartEvent (EventQueueGetHandlers.cs 48-56) writes the message map
+        // with its body map, and `Enqueue(EndEventToBytes(sb), …)` stores the
+        // element as built, so assert the whole element the queue carries.
+        let queue = EventQueue::with_id(3);
+        queue.enqueue(windlight_refresh_event(1)).unwrap();
+        let PollReply::Events(body) = queue.poll().await else {
+            panic!("expected events");
+        };
+        let expected = concat!(
+            "<map><key>message</key><string>WindLightRefresh</string>",
+            "<key>body</key><map><key>Interpolate</key><integer>1</integer></map></map>",
+        );
+        assert!(
+            body.windows(expected.len())
+                .any(|window| window == expected.as_bytes()),
+            "polled body {body:?} does not carry the pin's element"
+        );
+
+        // `interpolate > 0 ? 1 : 0`: zero and negative values enqueue 0.
+        for value in [0, -7, i32::MIN] {
+            let queue = EventQueue::with_id(4);
+            queue.enqueue(windlight_refresh_event(value)).unwrap();
+            let PollReply::Events(body) = queue.poll().await else {
+                panic!("expected events");
+            };
+            let parsed = from_xml(&body).unwrap();
+            let events = parsed.get("events").as_array();
+            assert_eq!(events.len(), 1);
+            let event = &events[0];
+            assert_eq!(event.get("message").as_str(), "WindLightRefresh");
+            assert_eq!(event.get("body").get("Interpolate").as_i32(), 0);
+        }
     }
 
     #[tokio::test]
