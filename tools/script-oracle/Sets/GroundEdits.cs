@@ -24,7 +24,11 @@
 //   name match on AssetType.Texture (LSLSystemAPI.cs 19519-19527); set_zero
 //   parses as the zero UUID and the setter maps it to
 //   DEFAULT_TERRAIN_TEXTURE_1, which the readback carries; set_missing hits
-//   the silent return at 21527.
+//   the silent return at 21527 — and the set plants a notecard carrying that
+//   exact name, so the resolve's type conjunct is observable too: the pin
+//   skips the notecard at 19524 and returns silently exactly as for a truly
+//   missing name, while a port that dropped the type conjunct resolves the
+//   notecard and answers its asset.
 // - modify_allow and modify_denied: one brush script — 29 llModifyLand calls
 //   (actions 0-5 against brushes 0-3, then the five cast cases: unknown 6,
 //   256 wrapping to Flatten, -1 wrapping to 255 (unknown), brush 256
@@ -136,6 +140,22 @@ internal static partial class Program
     private static readonly UUID GeSet4 = new("00000000-0000-0000-0000-000004580035");
     private static readonly UUID GeNamedAsset = new("00000000-0000-0000-0000-000004580041");
     private static readonly UUID GeNamedItem = new("00000000-0000-0000-0000-000004580042");
+
+    // The type-filter probe: a notecard carrying the missing name's exact
+    // text, so set_missing's resolve meets a name whose item is not a
+    // texture. FindInventoryItem's type conjunct (19524) skips it and the
+    // silent return at 21527 fires exactly as for a truly missing name, so
+    // the recording keeps its bytes; a port that dropped the conjunct
+    // resolves the notecard and answers its asset, and the readback fails.
+    // The decoy cannot carry the texture's own name: the pin's task
+    // inventory renames a colliding name to "<name> 1"
+    // (SceneObjectPartInventory.cs FindAvailableInventoryName 1011-1027,
+    // reached through AddInventoryItem 1032-1035 and 1071-1074), which
+    // would drop the texture from the resolve entirely and move the
+    // recording. The notecard's name is unique, so neither item is renamed.
+    // The ids are this set's own, past the named item's.
+    private static readonly UUID GeNotecardAsset = new("00000000-0000-0000-0000-000004580043");
+    private static readonly UUID GeNotecardItem = new("00000000-0000-0000-0000-000004580044");
 
     private const string GeNamedTexture = "My Ground Texture";
     private const string GeMissingTexture = "No Such Texture";
@@ -379,9 +399,25 @@ internal static partial class Program
 
         UUID owner = partId == GePartOwner ? GeLord : partId == GePartManager ? GeManager : GeStranger;
         var part = GroundEditPrim(h, owner, partId, GePartAt);
+        // The type-filter probe, ahead of the named item exactly as the
+        // replay plants it: a notecard carrying the missing name's exact
+        // text, so set_missing's resolve meets a name whose item is not a
+        // texture and the pin's type conjunct (19524) skips it. AssetType.
+        // Notecard is 7 in the OpenMetaverse 1.2.9 this builds against,
+        // measured off the built OpenMetaverse.Types.dll. Its name is
+        // unique, so FindAvailableInventoryName (1011-1027) renames neither
+        // this item nor the texture below.
+        part.Inventory.AddInventoryItem(new TaskInventoryItem
+        {
+            Name = GeMissingTexture,
+            AssetID = GeNotecardAsset,
+            ItemID = GeNotecardItem,
+            Type = (int)AssetType.Notecard,
+            InvType = (int)InventoryType.Notecard,
+        }, true);
         // The named item, planted before the rez so the script finds it and
         // no changed event races the run. The denied part carries it too:
-        // the gate at 21515-21519 answers before the lookup at 21524, and
+        // the gate at 21516-21519 answers before the lookup at 21525, and
         // the recording proves that order.
         part.Inventory.AddInventoryItem(new TaskInventoryItem
         {

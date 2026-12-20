@@ -69,7 +69,8 @@ const GROUND_EDITS_WAIT: Duration = Duration::from_secs(300);
 /// The recording's ids, the C# set's own block (`GroundEdits.cs`): the
 /// estate, the stranger, the parcel's owner, the five parts, the four
 /// initial corner textures, the two set values the manual calls write, the
-/// named item's two ids, and the five script items of the replay.
+/// named item's two ids, the type-filter notecard's two ids, and the five
+/// script items of the replay.
 const GE_LORD: u128 = 0x458_0001;
 const GE_MANAGER: u128 = 0x458_0002;
 const GE_STRANGER: u128 = 0x458_0003;
@@ -87,6 +88,8 @@ const GE_SET0: u128 = 0x458_0031;
 const GE_SET4: u128 = 0x458_0035;
 const GE_NAMED_ASSET: u128 = 0x458_0041;
 const GE_NAMED_ITEM: u128 = 0x458_0042;
+const GE_NOTECARD_ASSET: u128 = 0x458_0043;
+const GE_NOTECARD_ITEM: u128 = 0x458_0044;
 const GE_ITEM_TEXTURE_OWNER: u128 = 0x458_0051;
 const GE_ITEM_TEXTURE_MANAGER: u128 = 0x458_0052;
 const GE_ITEM_TEXTURE_DENIED: u128 = 0x458_0053;
@@ -100,6 +103,11 @@ const GE_PART_AT: [f32; 3] = [100.25, 100.75, 33.5];
 
 /// The named item's name, as the oracle plants it.
 const GE_NAMED_TEXTURE: &str = "My Ground Texture";
+
+/// The missing name, as the oracle plants it — and the exact name of the
+/// notecard the set carries beside the texture, so the resolve's type
+/// conjunct is observable (`GroundEdits.cs` `GeMissingTexture`).
+const GE_MISSING_TEXTURE: &str = "No Such Texture";
 
 /// The refusal the pin's `ShoutError` carries, with the engine's prefix:
 /// `LSLSystemAPI.cs` 658-663 over 21518.
@@ -456,6 +464,25 @@ fn ground_edits_part(uuid: Uuid, owner: Uuid, item: Option<u128>, named: bool) -
         part.items.push(row);
     }
     if named {
+        // The type-filter probe, ahead of the named item exactly as the
+        // oracle plants it: a notecard carrying the missing name's exact
+        // text, so set_missing's resolve meets a name whose item is not a
+        // texture. The handler's `asset_type` conjunct skips it and the
+        // corner keeps its value, as the pin's silent return does; a handler
+        // that dropped the conjunct resolves this item and writes its asset,
+        // and the readback fails. `AssetType.Notecard` is 7 in the
+        // OpenMetaverse 1.2.9 the oracle builds against, measured off the
+        // built OpenMetaverse.Types.dll; the inv_type stays the blank's,
+        // as below, which no read in the handler checks. The name is unique,
+        // so it collides with neither the texture below — the pin's task
+        // inventory renames a collision and would drop the texture from the
+        // resolve entirely (GroundEdits.cs `FindAvailableInventoryName`).
+        let mut notecard = crate::xml::blank_item(1);
+        notecard.item_id = Uuid::from_u128(GE_NOTECARD_ITEM);
+        notecard.name = GE_MISSING_TEXTURE.to_owned();
+        notecard.asset_id = Uuid::from_u128(GE_NOTECARD_ASSET);
+        notecard.asset_type = 7;
+        part.items.push(notecard);
         let mut row = crate::xml::blank_item(1);
         row.item_id = Uuid::from_u128(GE_NAMED_ITEM);
         row.name = GE_NAMED_TEXTURE.to_owned();
@@ -1105,16 +1132,19 @@ fn the_gate_and_the_setter_fold_on_manual_calls() {
         "the named item did not resolve to its asset"
     );
 
-    // The missing name: silent, and the corner keeps the value the clamped
-    // set above left on it — a handler that wrote the zero or the default on
-    // a miss answers other text here.
+    // The missing name: the set plants a notecard carrying this exact name,
+    // so the resolve's type conjunct is observable — the pin skips the
+    // notecard and returns silently, and the corner keeps the value the
+    // clamped set above left on it; a handler that dropped the conjunct
+    // resolves the notecard and writes its asset here, and one that wrote
+    // the zero or the default on a true miss answers other text.
     let answer = ground_edits_call(
         &frame,
         ground_edits_scene_call(
             SCENE_SET_GROUND_TEXTURE,
             SceneOwner::Part(lord),
             vec![3],
-            vec![b"No Such Texture".to_vec()],
+            vec![GE_MISSING_TEXTURE.as_bytes().to_vec()],
         ),
     );
     assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
