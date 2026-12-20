@@ -2598,6 +2598,14 @@ pub(crate) enum Request {
         send: ServerTeleportSender,
         reply: oneshot::Sender<()>,
     },
+    /// The region's service source (Q445, Q273a's door supply): the region's
+    /// services behind one door per session, handed to the script thread so
+    /// every start after it boxes its session's key-value bodies from it. The
+    /// arm logs a take the thread refused; the answer carries nothing.
+    ServiceSource {
+        source: Arc<dyn ferroan_scripting::ServiceDoorSource>,
+        reply: oneshot::Sender<()>,
+    },
     /// The baked terrain row (Q624): `TerrainModule.m_baked`, installed from
     /// the store's `bakedterrain` before logins. Until it lands the frame
     /// thread holds the startup map's copy, the pin's `AddRegion` fallback
@@ -2713,14 +2721,6 @@ pub(crate) enum Request {
     /// The region's neighbour grid (Q460), installed beside the geometry.
     SimulatorGrid {
         grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
-        reply: oneshot::Sender<()>,
-    },
-    /// The region's service source (Q445, Q273a's door supply): the region's
-    /// services behind one door per session, handed to the script thread so
-    /// every start after it boxes its session's key-value bodies from it. The
-    /// arm logs a take the thread refused; the answer carries nothing.
-    ServiceSource {
-        source: Arc<dyn ferroan_scripting::ServiceDoorSource>,
         reply: oneshot::Sender<()>,
     },
     /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
@@ -8406,6 +8406,19 @@ fn answer(
             scene.server_teleport_out = Some(send);
             let _ = reply.send(());
         }
+        Request::ServiceSource { source, reply } => {
+            // Q445: the region installs the source before its script walk
+            // starts an item, while the script thread is idle and the command
+            // it sends runs at once — a thread mid-drive would wait for a
+            // scene call this loop is to answer (`Scene::install_service_source`
+            // documents the window). A take the thread refuses warns as the
+            // run's own installations warn, and the region starts without the
+            // supply: every session boxes the no-services door.
+            if !scene.install_service_source(source) {
+                log::warn!("ferroan-scene: the service source did not reach the script thread");
+            }
+            let _ = reply.send(());
+        }
         Request::SetBakedTerrain { baked, reply } => {
             scene.baked = Some(baked);
             let _ = reply.send(());
@@ -8507,19 +8520,6 @@ fn answer(
         }
         Request::SimulatorGrid { grid, reply } => {
             scene.sim_grid = Some(grid);
-            let _ = reply.send(());
-        }
-        Request::ServiceSource { source, reply } => {
-            // Q445: the region installs the source before its script walk
-            // starts an item, while the script thread is idle and the command
-            // it sends runs at once — a thread mid-drive would wait for a
-            // scene call this loop is to answer (`Scene::install_service_source`
-            // documents the window). A take the thread refuses warns as the
-            // run's own installations warn, and the region starts without the
-            // supply: every session boxes the no-services door.
-            if !scene.install_service_source(source) {
-                log::warn!("ferroan-scene: the service source did not reach the script thread");
-            }
             let _ = reply.send(());
         }
         Request::SimulatorHostname { hostname, reply } => {
