@@ -96,7 +96,7 @@ const BOT_CRI_T0: u64 = 5_000;
 /// `ChatSleep` (`LSLSystemAPI.cs` 258-261) leaves 15 ms under the throttle and
 /// nothing without it, and the recording's `change-owner` section carries no
 /// wake. `FormatStringThrottle` is not in the section and stays at the pin's
-/// default (`throttles.rs` 79-88).
+/// default (`throttles.rs` 89-98).
 ///
 /// The `[OSSL]` ceiling is the one section that drives `osOwnerSaveAppearance`
 /// needs — the outfit the `create-outfit` section's script then asks the create
@@ -1698,7 +1698,7 @@ fn a_gone_host_answers_the_zero_caller() {
 /// three readings Q558's pause test takes
 /// (`frame/tests/iw_search_replay.rs`'s `iws_chat_frame`): no `[InWorldz.Phlox]`
 /// section at all and the key at `true` are two readings of one default and must
-/// agree (`crates/ferroan-scripting/src/throttles.rs` 64-67, 79-88), and only
+/// agree (`crates/ferroan-scripting/src/throttles.rs` 73-76, 89-98), and only
 /// `false` drops the pause.
 fn bot_cri_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
     let mut text = String::from("[Startup]\nphysics = Jolt\n");

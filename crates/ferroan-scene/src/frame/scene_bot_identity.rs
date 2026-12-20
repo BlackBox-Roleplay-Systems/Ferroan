@@ -38,7 +38,8 @@
 //! `botChangeOwner` is the pin's one-line `NotImplemented("botChangeOwner")`
 //! (18637): the refusal shout, then the `ChatSleep` (258-261) behind
 //! `ScriptShoutError` (269-273 over 278) — the engine's chat throttle's 15 ms,
-//! which this handler carries as `notecard_chat_throttle` reads it. The pin's
+//! which this handler carries as `Scene::chat_throttle` reads it, the one reading
+//! Q375's notecard misses and Q372's `llHTTPRequest` refusals share. The pin's
 //! two wrappers divide on that pause and so do these handlers': a
 //! `ScriptShoutError` carries it (`llGetInventoryCreator`'s miss, 5469) and the
 //! plain `ShoutError` does not (`llGetInventoryDesc`'s and
@@ -325,7 +326,7 @@ impl Scene {
             // `NotImplemented` (278) is a `ScriptShoutError` (269-273), and its
             // `ChatSleep` (258-261) is the engine's 15 ms under `ChatThrottle`
             // and nothing without it.
-            sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+            sleep_ms: if self.chat_throttle { 15 } else { 0 },
             shout: Some(script_error_shout(
                 "Command not implemented: botChangeOwner",
             )),

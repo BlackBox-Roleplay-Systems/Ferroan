@@ -18,7 +18,7 @@
 // an unbound name (executor.cpp's `ossl_unported`): the binding makes it the
 // frame's answer rather than the placeholder's, on the pin's `ShoutError`
 // path, with the pin's own cut. The 15 ms `ChatSleep` is the frame handler's to
-// carry, as `notecard_chat_throttle` reads it: the pin's wrapper is a
+// carry, as `Scene::chat_throttle` reads it: the pin's wrapper is a
 // `ScriptShoutError` (278 over 269-273), and the handlers whose pin wrapper is
 // that one carry the pause while the plain `ShoutError` ones carry none. The
 // recording's config turns the throttle off, as the oracle's own does, so its
