@@ -90,7 +90,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Q495's identity row (P4.G12.1, `TASKS.md` 665): the fifteen names, keys
+//! Q495's identity row (P4.G12.1, `TASKS.md` 669): the fifteen names, keys
 //! and link numbers and the name and description setters. Every body here is
 //! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`, and the
 //! signatures are the pinned engine's own `builtins.txt` at secondlife/slua
@@ -240,12 +240,12 @@ impl Scene {
     /// new owner while `llGetCreator` beside it answers the one that rezzy it.
     ///
     /// P4.12 (Q246) bound this name for the permission session only —
-    /// `executor.cpp` 19122's `ll_get_owner`, installed by `register_perms`
-    /// 19411-19412 and reached from `populate_perms` and from no ordinary
+    /// `executor.cpp` 19200's `ll_get_owner`, installed by `register_perms`
+    /// 19489-19490 and reached from `populate_perms` and from no ordinary
     /// script's populate path — so before this row an ordinary region script
     /// calling `llGetOwner` stopped with the engine's "attempt to call a nil
     /// value". The two carriers answer the pin's one body: the probe's from the
-    /// owner key its host handed the session (`ferroan_executor.h` 1165-1170),
+    /// owner key its host handed the session (`ferroan_executor.h` 1205-1210),
     /// this one from the calling part's stored owner, which is the same field.
     /// The probe's `ll` table is built by `populate_perms`, which never calls
     /// `register_scene`, so the two installations do not meet and P4.12's

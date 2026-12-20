@@ -11,16 +11,16 @@
 //
 // The C function carries a name of its own because the symbol `ll_get_owner`
 // is already taken in this translation unit. P4.12 (Q246) bound `llGetOwner`
-// for the permission session alone — `executor.cpp` 19122's `ll_get_owner`
+// for the permission session alone — `executor.cpp` 19200's `ll_get_owner`
 // reads the `PermsRecord` the probe's `ferroan_executor_perms_open` fills, and
-// `register_perms` 19402-19420 is its only installer, reached from
+// `register_perms` 19480-19498 is its only installer, reached from
 // `populate_perms` and from no ordinary script's populate path — so an
 // ordinary region script had no `llGetOwner` at all and the row's recording
 // stopped on its second case with "attempt to call a nil value". The two
 // answer the pin's one body from two carriers: the probe's from the owner key
 // the host handed the session, this one from the calling part's stored owner,
 // which is the same field the probe's host supplies (`ferroan_executor.h`
-// 1165-1170). The probe's table is built by `populate_perms`, which never
+// 1205-1210). The probe's table is built by `populate_perms`, which never
 // calls `register_scene`, so the two installations do not meet and P4.12's
 // recording is untouched. docs/found/Q495.md carries the reading.
 //

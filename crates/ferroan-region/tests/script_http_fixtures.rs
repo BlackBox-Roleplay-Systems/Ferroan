@@ -514,3 +514,103 @@ fn refuses_outside_sizes() {
     );
     assert!(owners.check_throttle(7, extra, 2.0).unwrap());
 }
+
+/// The module's own value parse trims the pin's measured set, not the
+/// four-character set this row first carried: the pin's `int.Parse` on the
+/// `HTTP_VERIFY_CERT` value (`HttpRequestModule.cs` 398) and its
+/// `int.TryParse` on the `HTTP_BODY_MAXLENGTH` value (387) take the six
+/// ASCII white, the trailing NULs behind any white, and digit runs whose
+/// only refusal is the i32 range — the verdicts `.scratch/probe-intparse`'s
+/// `probe-out.txt` measured on .NET 10.0.15 and `parse_flag_int`'s doc
+/// carries. The values below ride the module's walk exactly as the frame's
+/// option loop passes them: raw script text, because the pin's body forwards
+/// the value unparsed (`LSLSystemAPI.cs` 15097, 15160) and only the module
+/// reads it as an integer.
+#[test]
+fn the_module_walk_trims_the_pins_set() {
+    let mut module = ScriptHttp::new(HttpConfig::pin_defaults(0), &Dns::default()).unwrap();
+    let item = Uuid::from_u128(1);
+    let who = |id: u128| StartWho {
+        id: Uuid::from_u128(id),
+        local: 1,
+        item,
+    };
+    // HTTP_VERIFY_CERT (3) with the vertical tab leading its value: the
+    // probe's `six-lead` row answers 1, so the pin's `int.Parse` trims it
+    // and the pending request carries verify. The old set threw here.
+    let started = module
+        .start(
+            who(11),
+            "http://example.test/a",
+            &["3".to_owned(), "\u{000B}1".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap();
+    assert!(started.verify);
+    // HTTP_BODY_MAXLENGTH (2) with the form feed behind a space: the
+    // probe's `six-trail` row answers, and the value rides clamped into the
+    // module's range as the pin's does.
+    let started = module
+        .start(
+            who(12),
+            "http://example.test/a",
+            &["2".to_owned(), " \u{000C}1024".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap();
+    assert_eq!(started.max_len, 1024);
+    // The trailing NUL behind the digits: the probe's `nul-order` row
+    // `"7\0"` answers, so `int.Parse` takes it and verify stands.
+    let started = module
+        .start(
+            who(13),
+            "http://example.test/a",
+            &["3".to_owned(), "1\u{0000}".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap();
+    assert!(started.verify);
+    // The NUL before the white: the probe's `"7\0 "` row refuses on the pin,
+    // so the module's walk throws where the old set also threw — for the
+    // pin's reason now, and the HTTP_PRAGMA_NO_CACHE parse (427) throws
+    // alike.
+    let error = module
+        .start(
+            who(14),
+            "http://example.test/a",
+            &["3".to_owned(), "1\u{0000} ".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap_err();
+    assert_eq!(error, StartError::Throw);
+    // The leading-zero value: the digit run carries no length rule — this
+    // run is eleven digits, past the ten the old rule capped — and the
+    // probe's `leading-zero` rows answer.
+    let started = module
+        .start(
+            who(15),
+            "http://example.test/a",
+            &["6".to_owned(), "\u{000B}00000000001".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap();
+    assert!(started.pragma);
+    // The out-of-range value with leading zeros: the probe's
+    // `000000002147483648` row overflows on the pin, so the walk throws on
+    // the VERIFY_CERT parse as `int.Parse` does.
+    let error = module
+        .start(
+            who(16),
+            "http://example.test/a",
+            &["3".to_owned(), "000000002147483648".to_owned()],
+            &[],
+            "",
+        )
+        .unwrap_err();
+    assert_eq!(error, StartError::Throw);
+}

@@ -513,7 +513,7 @@ fn seat_identity_avatar(frame: &TerrainFrame, on: Uuid) {
 /// One section's replay: tie the recording's prim line to the fixture's part,
 /// run the section's script through the frame, and compare every line. The
 /// seated section's avatar goes on before the start, so the run loop's inbound
-/// drain (run.rs 313-314, "A call sees every post its caller made before it")
+/// drain (run.rs 316-317, "A call sees every post its caller made before it")
 /// applies the seat before the first case reads it.
 fn replay_identity_section(
     section: &IdentitySection,
@@ -768,10 +768,10 @@ fn the_caps_section_matches_the_phlox_recording() {
 /// at 1796-1797 explains — the name rides the full `ObjectProperties` reply
 /// (`LLClientView.cs` 6381, 6384), so a viewer that is not pushed keeps what it
 /// had at its last select — and Ferroan's half of it is the write effect's
-/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5450-5461),
+/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5567-5578),
 /// `offer_script_effect` turns the second element into `offer_properties_all`
-/// (`frame.rs` 20138-20140) and that walks the open viewers' feeds
-/// (20146-20156). This test attaches one and drains it, the shape Q506's
+/// (`frame.rs` 20808-20810) and that walks the open viewers' feeds
+/// (20816-20826). This test attaches one and drains it, the shape Q506's
 /// `text_replay.rs` 1005-1054 gives the touch and sit labels.
 ///
 /// What it witnesses is the push and its addressing: one merged properties block
