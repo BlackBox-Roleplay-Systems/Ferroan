@@ -1003,6 +1003,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             }
             SceneCall::AgentUpdate(_)
             | SceneCall::InventoryOffer(_)
+            | SceneCall::InventoryResponse(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
@@ -13112,28 +13113,40 @@ async fn the_rez_object_packet_posts_the_inventory_rez() {
 
 /// `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126–9149) reads the
 /// message off the packet and hands it to whatever the sender's client
-/// subscribed; `InventoryTransferModule.OnNewClient` subscribes one (125–129),
-/// and only the `InventoryOffered` dialog has a Ferroan path — the module's
-/// other dialogs fall through its `switch` and post nothing. The two text
-/// fields are read differently (9132–9133): the name with `Util.FieldToString`
-/// — the last byte goes, then the cut at the first NUL, CR or LF, and a field
-/// with any byte outside printable ASCII, tab, CR, LF or NUL becomes a hex
-/// dump of the whole field (`Util.cs` 1680-1740) — and the message with
-/// `Utils.BytesToString`, which keeps an embedded one and drops one trailing
-/// one.
+/// subscribed; `InventoryTransferModule.OnNewClient` subscribes one (125–129).
+/// The client-level `switch` answers five dialogs (161, 274, 294, 344-345):
+/// the offer (Q625) posts [`SceneCall::InventoryOffer`], and the four accept
+/// and decline dialogs (Q665) post [`SceneCall::InventoryResponse`] — tested
+/// by `an_inventory_response_packet_posts_the_scene_call` below. The rest
+/// fall through and post nothing, `TaskInventoryOffered` among them: the
+/// module's task-offer arm (472-506) sits on the grid path, a separate entry
+/// this circuit does not carry. The two text fields are read differently
+/// (9132–9133): the name with `Util.FieldToString` — the last byte goes, then
+/// the cut at the first NUL, CR or LF, and a field with any byte outside
+/// printable ASCII, tab, CR, LF or NUL becomes a hex dump of the whole field
+/// (`Util.cs` 1680-1740) — and the message with `Utils.BytesToString`, which
+/// keeps an embedded one and drops one trailing one.
 #[tokio::test]
 async fn an_inventory_offer_packet_posts_the_scene_call() {
     let expect = identity(Uuid::from_u128(1));
     let calls: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::OfferPacket>>> = Arc::default();
+    let responses: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>> =
+        Arc::default();
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let io = FakeIo::default();
     state.login_scene = Some({
         let calls = Arc::clone(&calls);
+        let responses = Arc::clone(&responses);
         Arc::new(move |_agent, call| {
             let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
-            if let SceneCall::InventoryOffer(offer) = call {
-                calls.push(offer);
+            let mut responses = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            match call {
+                SceneCall::InventoryOffer(offer) => calls.push(offer),
+                SceneCall::InventoryResponse(response) => responses.push(response),
+                _ => {}
             }
             Ok(SceneReply::Applied).into()
         })
@@ -13165,7 +13178,8 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
         bytes
     };
 
-    // The offer, then a dialog the module routes elsewhere.
+    // The offer, then the task offer — a dialog the client-level switch does
+    // not answer (its arm is the grid path's, 472-506).
     handle_packet(
         &mut state,
         &io,
@@ -13177,12 +13191,19 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
         &mut state,
         &io,
         &expect,
-        &offer_packet(5, b"Giver\0", b"hello\0"),
+        &offer_packet(9, b"Giver\0", b"hello\0"),
     )
     .await;
 
     let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(calls.len(), 1, "only InventoryOffered posts");
+    let responses = responses
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        (calls.len(), responses.len()),
+        (1, 0),
+        "only the offer posts; the task offer posts nothing"
+    );
     assert_eq!(calls[0].recipient, recipient);
     assert_eq!(
         calls[0].from_name, "Giver",
@@ -13195,6 +13216,129 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
     assert_eq!(calls[0].position, [120.0, 130.0, 25.0]);
     assert!(!calls[0].from_group);
     assert_eq!(calls[0].bucket, bucket, "the bucket passes through whole");
+}
+
+/// Q665: the acceptor's answer posts [`SceneCall::InventoryResponse`] with
+/// the packet's own fields. Each of the four dialogs the client-level switch
+/// answers (161's neighbours: 274, 294, 344-345) posts one, addressed back to
+/// the packet's `ToAgentID` — the offer's giver — with the session id from
+/// `MessageBlock.ID`, the offline byte the pin's handler normalises (9143's
+/// `!= 0` into the constructor's bool, `GridInstantMessage.cs` 88-91 — checked
+/// below over a zero, a 1 and two bytes above it, where the offer's rewrite
+/// forces 0 at 256/262 and the answers carry theirs), and the bucket whole.
+/// The name and the message take the two inbound reads the offer test above
+/// pins.
+#[tokio::test]
+async fn an_inventory_response_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let responses: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>> =
+        Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let responses = Arc::clone(&responses);
+        Arc::new(move |_agent, call| {
+            let mut responses = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryResponse(response) = call {
+                responses.push(response);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let giver = Uuid::from_u128(0x625_0001);
+    let copy = Uuid::from_u128(0x625_00a0);
+    let mut bucket = vec![0u8; 17];
+    bucket[0] = 6;
+    bucket[1..].copy_from_slice(copy.as_bytes());
+    // Each packet carries its own sequence: a reliable packet whose sequence
+    // the circuit has already noted is dropped as a resend (circuit.rs 2149).
+    let mut sequence = 1;
+    let mut response_packet = |dialog: u8, offline: u8| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = giver;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.position = glam::Vec3::new(120.0, 130.0, 25.0);
+        packet.message_block.dialog = dialog;
+        packet.message_block.from_agent_name = b"Acceptor\0".to_vec();
+        packet.message_block.message = b"thanks\0".to_vec();
+        packet.message_block.offline = offline;
+        packet.message_block.id = copy;
+        packet.message_block.binary_bucket = bucket.clone();
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
+    };
+
+    for dialog in [5u8, 6, 10, 11] {
+        responses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        handle_packet(&mut state, &io, &expect, &response_packet(dialog, 1)).await;
+        let responses = responses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(responses.len(), 1, "dialog {dialog} posts one response");
+        let posted = &responses[0];
+        assert_eq!(
+            posted.giver, giver,
+            "dialog {dialog}: the forward's address"
+        );
+        assert_eq!(posted.dialog, dialog, "dialog {dialog}: carried through");
+        assert_eq!(
+            posted.from_name, "Acceptor",
+            "dialog {dialog}: FieldToString's read"
+        );
+        assert_eq!(
+            posted.message, "thanks",
+            "dialog {dialog}: BytesToString's read"
+        );
+        assert_eq!(posted.position, [120.0, 130.0, 25.0]);
+        assert!(!posted.from_group);
+        assert_eq!(
+            posted.offline, 1,
+            "dialog {dialog}: the viewer's offline byte 1 forwards as the pin's 1"
+        );
+        assert_eq!(posted.session, copy, "dialog {dialog}: the session id");
+        assert_eq!(
+            posted.bucket, bucket,
+            "dialog {dialog}: the bucket passes through whole"
+        );
+    }
+
+    // `LLClientView.cs` 9143's `MessageBlock.Offline != 0`, the bool the
+    // constructor writes as 1 or 0 (`GridInstantMessage.cs` 88-91), so a
+    // viewer byte above 1 forwards as 1 and the raw byte never reaches the
+    // wire's `im.offline` write (1193). The loop above carries 1 and every
+    // recorded response case carries `false`, so nothing else here could tell
+    // the raw byte from the normalised one.
+    for dialog in [5u8, 6, 10, 11] {
+        for (sent, expected) in [(0u8, 0u8), (2, 1), (0xFF, 1)] {
+            responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear();
+            handle_packet(&mut state, &io, &expect, &response_packet(dialog, sent)).await;
+            let posted = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(
+                posted.len(),
+                1,
+                "dialog {dialog}: the offline byte {sent} posts one response"
+            );
+            assert_eq!(
+                posted[0].offline, expected,
+                "dialog {dialog}: the viewer's offline byte {sent} forwards as the pin's {expected}"
+            );
+        }
+    }
 }
 
 /// The name read the way `Util.FieldToString` reads it, through the real path:
