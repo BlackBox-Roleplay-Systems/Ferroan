@@ -286,6 +286,11 @@ mod scene_state;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q650: the parcel join's doors — the region's post into the inbound queue
+// and the frame's apply behind it — live in their own file while this file is
+// being split (Q795c), the way the dispatcher's busy-file rule for the row
+// asks; the port of `LandManagementModule.Join` is `parcels::join`.
+mod scene_parcel_join;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -28953,6 +28958,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod parcel_experience_entries;
+    mod parcel_join;
     mod position_replay;
     mod prim_params_replay;
     mod probes;

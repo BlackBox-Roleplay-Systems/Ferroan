@@ -265,6 +265,12 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             east,
             north,
         } => queued(frame.parcel_divide(agent, west, south, east, north)),
+        SceneCall::ParcelJoin {
+            west,
+            south,
+            east,
+            north,
+        } => queued(frame.parcel_join(agent, west, south, east, north)),
         SceneCall::ParcelInfoRequest(parcel_id) => {
             queued(frame.parcel_info_request(agent, parcel_id))
         }
