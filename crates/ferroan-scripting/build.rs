@@ -78,8 +78,11 @@ const PATCH_DIFFS: &[&str] = &[
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this. Q474 moved it
 /// off `a384d3645220b6d23e314bc1f1027d795f4f253491d9d0746630c6fc51d42df6`
-/// by declaring `llSetHealth` in `ll-builtins.txt`.
-const PATCH_FINGERPRINT: &str = "5c8962716f9aa23c76e2435989f67cc47eceb1567ed0138e8c837d5003191c32";
+/// by declaring `llSetHealth` in `ll-builtins.txt`, and Q376 moved it off the
+/// same value by declaring `llFindNotecardTextSync` there; the merge of the
+/// two takes the union of those two appends, so the value below is over the
+/// file carrying both declarations and not over either side's.
+const PATCH_FINGERPRINT: &str = "0a7038bb4763bdac57dcb0b8128b16b12df0081577c9a36804dd0dec98b7e3d8";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.

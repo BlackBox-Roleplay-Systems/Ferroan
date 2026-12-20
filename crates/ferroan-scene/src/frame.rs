@@ -79,11 +79,11 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
     REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
-    refuse,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -97,7 +97,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_GET_ALPHA,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
+    SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
     SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
@@ -113,48 +114,59 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_LINE_SYNC,
+    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK,
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
     SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
-    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
+    SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
+    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
+    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
+    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
+    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_OFFSET_TEXTURE,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
     SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
-    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OS_GET_NOTECARD,
+    SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES, SCENE_OWNER_SAVE_APPEARANCE,
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
     SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
-    SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
-    SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_DAMAGE,
-    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_ROTATE_TEXTURE, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
+    SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
+    SCENE_SET_DAMAGE, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
     SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
     SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
     SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX,
-    SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+    SCENE_SET_LINK_TEXTURE, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM,
+    SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
+    SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS,
+    SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+};
+// Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
+// added to the block above: Q795c is splitting this file, and six more names in
+// that block repack all of it, which the row's brief forbids. These are the six
+// the dispatch arms in `Scene::scene_call` match on.
+use ferroan_scripting::scene_ids::{
+    SCENE_CLEAR_LINK_MEDIA, SCENE_CLEAR_PRIM_MEDIA, SCENE_GET_LINK_MEDIA,
+    SCENE_GET_PRIM_MEDIA_PARAMS, SCENE_SET_LINK_MEDIA, SCENE_SET_PRIM_MEDIA_PARAMS,
 };
 use ferroan_scripting::{
     CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
-    HostSay, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
+    HostSay, HttpReleaseHook, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
     POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
     RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
     SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
@@ -169,7 +181,8 @@ use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
 };
 use crate::avatars::{
-    AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
+    AttachedSound, AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, PreloadSound,
+    TriggeredSound, block_rotation,
 };
 use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
@@ -186,9 +199,17 @@ use crate::dialog::{
 };
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
+use crate::http_request::{
+    CustomHeader, HTTP_CAPPED_DELAY_MS, HTTP_CUSTOM_HEADER, HTTP_MIMETYPE, HttpDoorError,
+    HttpRequestDoor, HttpStartWho, NIL_KEY_TEXT, custom_header_rule, dotnet_to_string,
+    forbidden_header_silent, invalid_custom_header_name, lsl_string_item, merge_custom_header,
+    mime_valid, over_header_cut, parse_flag_int, set_simulator_header, verbose_throttle,
+    yengine_error_shout,
+};
 // The instant-message door's own error shares the remote-data door's name, and
 // the remote-data handler above matches its own, so this one is aliased.
 use crate::instant_message::{
@@ -206,10 +227,12 @@ use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::notecard::{
-    NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob, NotecardRead,
-    count_miss_sleep, line_miss_sleep, link_count_not_found_body, link_line_not_found_body,
-    link_miss_sleep, link_notecard_assets, link_segment_not_found_body, notecard_asset_in,
-    notecard_not_found_body, script_error_shout,
+    Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
+    NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
+    invalid_pattern_body, inventory_notecard_asset, line_miss_sleep, link_count_not_found_body,
+    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
+    notecard_asset_in, notecard_match_count, notecard_not_found_body,
+    notecard_not_found_short_body, notecard_pattern, pattern_timeout_body, script_error_shout,
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
@@ -263,7 +286,28 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+mod scene_buy_parcel_pass;
+// Q606's (P5.60b) new scene methods, beside the split's own child modules:
+// the blend arms' decision half and the expiry arm, in their own file while
+// this file is being split, as the split's busy-file rule carries.
+mod scene_dynamic_texture_blend;
+mod scene_estate_flag_write;
+// Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
+// row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
+// handlers were never in this file — and it holds one `impl Scene` block. What
+// this file adds for the row is this line, the six-id `use` above and the six
+// dispatch arms in `Scene::scene_call`.
+mod scene_prim_media;
 mod scene_state;
+// Q618: the estate ban delta's frame half, in its own file per the row's
+// busy-file rule while Q795c splits this file's `impl Scene` banner groups
+// into `frame/scene_<area>.rs`.
+mod scene_estate_bans;
+// Q650: the parcel join's doors — the region's post into the inbound queue
+// and the frame's apply behind it — live in their own file while this file is
+// being split (Q795c), the way the dispatcher's busy-file rule for the row
+// asks; the port of `LandManagementModule.Join` is `parcels::join`.
+mod scene_parcel_join;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -307,6 +351,7 @@ use run::run;
 use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
+use scene_dynamic_texture_blend::AssetDecision;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
 #[cfg(test)]
@@ -524,6 +569,36 @@ const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 /// The region size the minimap scales to. `ferroan-region` refuses any
 /// other size.
 const REGION_SIZE: [u32; 2] = [256, 256];
+/// `RuntimeState.MAX_EVENT_QUEUE_SIZE` (Q372): the scheduler's event-queue
+/// cap the pin's `GetEventQueueFreeSpacePercentage` divides by and clamps at
+/// (`PhloxEngine.cs` 240-242 at Pin10). The same figure the sleeps
+/// recording's pressure section measures (63 queued reads 48 ms, 39 reads
+/// 1 ms, 38 reads none).
+const MAX_EVENT_QUEUE_SIZE: usize = 64;
+/// The park that fraction costs a script in front of a call:
+/// `HttpQueuePressureSleep` (`LSLSystemAPI.cs` 15225-15236) sleeps once the
+/// script's own event queue is 60% or more full, growing to 50 ms as it fills.
+/// `queued` is the depth the script thread published at the drive's start, and
+/// `None` is the reading the pin answers for a script the engine does not run
+/// (`PhloxEngine.cs` 235-243: 1.0 free for one it does not run, 0.0 free at 64
+/// or more queued, else `1 - queued/64`), so an empty queue and a missing
+/// publication both cost nothing. The answer is the pin's float arithmetic —
+/// `(int)((1.0f - free / 0.4f) * 50)`, truncating — and `None` where the pin's
+/// `ScriptSleep` answers for a delay of zero or less (243). The sleeps
+/// recording's pressure section carries three figures, and they are the test's
+/// own three (`frame/tests/http_pressure.rs`).
+fn queue_pressure_sleep(queued: Option<usize>) -> Option<u32> {
+    let free: f32 = match queued {
+        None => 1.0,
+        Some(depth) if depth >= MAX_EVENT_QUEUE_SIZE => 0.0,
+        Some(depth) => 1.0 - depth as f32 / MAX_EVENT_QUEUE_SIZE as f32,
+    };
+    if free > 0.4 {
+        return None;
+    }
+    let delay = ((1.0 - free / 0.4) * 50.0) as i32;
+    u32::try_from(delay).ok().filter(|delay| *delay > 0)
+}
 /// The six `REGION_FLAG_*` bits `llGetRegionFlags` ORs for the region
 /// settings it holds (`LSL_Constants.cs` 617-625 at Pin10 `7dbaf74dd6`, the
 /// same six `SlConst.cs` 355-360 declares, and the six
@@ -723,6 +798,187 @@ fn inventory_item_by_name<'a>(
     text: &[u8],
 ) -> Option<&'a InventoryItem> {
     items.iter().find(|item| item.name.as_bytes() == text)
+}
+
+// ── The Q376 notecard answers ───────────────────────────────────────────────
+//
+// The values and shouts the seven synchronous and `os` reads answer, each at
+// the line of the pin's body that answers it. None of the seven carries a
+// pause: every one runs `ShoutError` (`LSLSystemAPI.cs` 658-663 at Pin10) and
+// not `ScriptShoutError`, and no body calls a sleep, so a shout rides
+// [`SceneAnswer::ValueDelayed`] with `sleep_ms` zero and leaves the script
+// running — which is what the plan's "no 15 ms" and "there is no pause" name.
+
+/// The EOF marker `\n\n\n` (186), which `llGetNotecardLineSync` answers for a
+/// gone host, an empty name, a card with no data and a line out of range
+/// (5847, 5853, 5855).
+fn notecard_eof_answer() -> SceneAnswer {
+    SceneAnswer::Value(SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()))
+}
+
+/// The integer find's -1, for a gone host, an empty name and a card with no
+/// data (5863, 5869).
+fn notecard_minus_one_answer() -> SceneAnswer {
+    SceneAnswer::Value(SceneValue::Int(-1))
+}
+
+/// The empty list the list find answers for a gone host, a missing argument
+/// and a pattern the engine refuses (10402, 10410).
+fn notecard_empty_list_answer() -> SceneAnswer {
+    SceneAnswer::Value(notecard_empty_list())
+}
+
+/// The empty list as a value (10402, 10410).
+fn notecard_empty_list() -> SceneValue {
+    SceneValue::List(Vec::new())
+}
+
+/// The NAK element as the list find's one-element list (10333, 10406):
+/// newline, U+0015, newline.
+fn notecard_nak_list() -> SceneValue {
+    SceneValue::List(vec![ListValue::Text(NOTECARD_NAK.as_bytes().to_vec())])
+}
+
+/// The pause a `notecard_read` answer leaves (Q375's `NotecardRead::
+/// answer_sleep`), or zero for Q376's count find, whose body calls no sleep on
+/// any path (`LSLSystemAPI.cs` 10435-10457 at Pin10 — the plan's "There is no
+/// pause"). The count is the one of the seven that rides this path, so the
+/// branch is on the job's Q376 read and Q375's six keep their pauses.
+fn q376_sleep(
+    cfg: &crate::notecard::NotecardConfig,
+    read: &NotecardRead,
+    q376: Option<&NotecardQ376Read>,
+    cached: bool,
+) -> u32 {
+    if q376.is_some() {
+        0
+    } else {
+        read.answer_sleep(cfg, cached)
+    }
+}
+
+/// The list find's miss answer: the NAK element with the shout
+/// `Notecard '<name>' could not be found.` and no pause (10404-10407 at
+/// Pin10). The same text answers a fetch that found no notecard, where the
+/// pin's list body reads the asset's type and data as part of the same test
+/// (10403-10407) and the worker's one failure shape stands in for all three.
+fn notecard_nak_shout(name: &str) -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: notecard_nak_list(),
+        sleep_ms: 0,
+        shout: Some(script_error_shout(&notecard_not_found_body(name))),
+    }
+}
+
+/// The three `os` reads' answer when no card is there: the shout
+/// `Notecard '<name>' could not be found.` and the read's own failure value
+/// (13974-13975, 13983-13984, 13994-13995). An empty name reaches it too,
+/// because `OsslNotecardLines` (13960) answers null for it and the bodies
+/// cannot tell the two apart, and so does a gone host, where the shout still
+/// carries the name the script passed.
+fn q376_ossl_miss(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
+    let value = match read {
+        NotecardQ376Read::OsslCount => SceneValue::Int(-1),
+        _ => SceneValue::Text(b"ERROR!".to_vec()),
+    };
+    SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms: 0,
+        shout: Some(script_error_shout(&notecard_not_found_body(name))),
+    }
+}
+
+/// [`NotecardQ376Answer`] onto the bridge's value (5856, 5876, 10421,
+/// 13976, 13987, 13996).
+fn q376_value_answer(answer: NotecardQ376Answer) -> SceneAnswer {
+    match answer {
+        NotecardQ376Answer::Text(text) => SceneAnswer::Value(SceneValue::Text(text.into_bytes())),
+        NotecardQ376Answer::Int(value) => SceneAnswer::Value(SceneValue::Int(value)),
+        NotecardQ376Answer::List(found) => SceneAnswer::Value(SceneValue::List(
+            found.into_iter().map(ListValue::Int).collect(),
+        )),
+        NotecardQ376Answer::Event(_) => {
+            // Only the count find answers an event, and its handler takes the
+            // event path; a value read that produced one is the internal
+            // mismatch the refusal names rather than a value pushed as the
+            // wrong kind.
+            log::warn!(
+                "ferroan-scene: a synchronous notecard read answered an event text; the call is refused"
+            );
+            SceneAnswer::Failed("a synchronous notecard read produced an event answer".into())
+        }
+    }
+}
+
+/// A pattern's failure inside a value read: the timeout the pin catches and
+/// shouts answers the empty list (10423-10426 at Pin10), and the two shapes
+/// Ferroan's engine refuses that .NET builds — a line past the subject cap and
+/// a balancing group — answer the same, with the bound's own readout already
+/// reported through ferroan-diag and a line for the rest. A refusal that
+/// stopped the parked script would answer less than the pin does.
+fn q376_pattern_error(read: &NotecardQ376Read, error: &ferroan_regex::MatchError) -> SceneAnswer {
+    let function = match read {
+        NotecardQ376Read::FindList { .. } => "llFindNotecardTextSync",
+        _ => "llFindNotecardTextCount",
+    };
+    if matches!(error, ferroan_regex::MatchError::Timeout { .. }) {
+        return SceneAnswer::ValueDelayed {
+            value: notecard_empty_list(),
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&pattern_timeout_body(function))),
+        };
+    }
+    log::warn!("ferroan-scene: the notecard pattern of {function} could not be searched: {error}");
+    notecard_empty_list_answer()
+}
+
+/// The count find's event text and the shout its pattern's timeout raises:
+/// the pin's answer closure catches `RegexMatchTimeoutException` and answers
+/// "0" after shouting `<function>: regex timed out` (10447-10455 at Pin10).
+/// The two shapes Ferroan's engine refuses that .NET builds answer "0" too,
+/// for the reason [`q376_pattern_error`] gives.
+fn q376_count_event(card: &Card, pattern: &str) -> (String, Option<String>) {
+    match notecard_match_count(card, pattern) {
+        Ok(text) => (text, None),
+        Err(ferroan_regex::MatchError::Timeout { .. }) => (
+            "0".to_owned(),
+            Some(script_error_shout(&pattern_timeout_body(
+                "llFindNotecardTextCount",
+            ))),
+        ),
+        Err(error) => {
+            log::warn!(
+                "ferroan-scene: the notecard pattern of llFindNotecardTextCount could not be searched: {error}"
+            );
+            ("0".to_owned(), None)
+        }
+    }
+}
+
+/// The answer a value read gives when the fetch found no notecard. Each is
+/// the pin's own branch for an asset with no data, or of another type, which
+/// the worker collapses into [`NotecardFetch::Failed`]: the two synchronous
+/// reads answer silently (5853, 5869), the list find shouts
+/// `could not be found.` and answers the NAK element (10404-10407), and the
+/// three `os` reads shout it and answer `ERROR!`, `ERROR!` or -1 (13974-13975,
+/// 13983-13984, 13994-13995).
+fn q376_fetch_failure(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
+    match read {
+        NotecardQ376Read::Line(_) => notecard_eof_answer(),
+        NotecardQ376Read::FindLine { .. } => notecard_minus_one_answer(),
+        NotecardQ376Read::FindList { .. } => notecard_nak_shout(name),
+        NotecardQ376Read::OsslLine(_) | NotecardQ376Read::OsslAll | NotecardQ376Read::OsslCount => {
+            q376_ossl_miss(read, name)
+        }
+        // The count find answers through the event path and never reaches a
+        // value answer; the arm is the enum's, not the pin's.
+        NotecardQ376Read::MatchCount { .. } => {
+            log::warn!(
+                "ferroan-scene: a notecard count job took the value answer path; the call is refused"
+            );
+            SceneAnswer::Failed("a notecard count job took the value answer path".into())
+        }
+    }
 }
 
 /// One item id or name as a list element: the pin appends
@@ -1960,6 +2216,18 @@ pub(crate) enum Request {
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
     },
+    /// One estate flag write (Q716): `HandleEstateChangeInfo`
+    /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
+    /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
+    /// path — the nine settings, the environment clear both guard, and on the
+    /// UDP path alone the `estateupdateinfo` to the requester. `detail` is
+    /// `None` for the cap, which sends no packet. The reply carries what ran;
+    /// the body is `frame::scene_estate_flag_write`, and the nine settings
+    /// themselves are read back through [`TerrainFrame::region_info_state`].
+    EstateFlagWrite {
+        input: crate::estate_flag_write::EstateFlagInput,
+        reply: oneshot::Sender<crate::estate_flag_write::EstateFlagWriteOutcome>,
+    },
     /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
     /// (Q715): the estate floater's `estateupdateinfo` packet and the four
     /// `setaccess` lists to **one** client — the one that opened the floater,
@@ -2058,6 +2326,11 @@ pub(crate) enum Request {
         hold: bool,
         reply: oneshot::Sender<()>,
     },
+    /// Install the HTTP-request door (Q372), or remove it with `None`.
+    HttpRequestDoor {
+        door: Option<Arc<dyn HttpRequestDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// The walk's bulk-update packets for one loaded owner (Q683), posted
     /// by the region's IAR drive. No answer: the drive does not wait on
     /// the delivery, as the copy worker does not on its create-update. The
@@ -2130,6 +2403,18 @@ pub(crate) enum Request {
         agent: Uuid,
         invulnerable: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// The `ExperienceID` of one task-inventory item, for the `GetMetadata`
+    /// capability (Q669): what `GetMetadataPostHandler` 996-1010 reads —
+    /// `GetSceneObjectPart(object_id)` and then
+    /// `Inventory.GetInventoryItem(item_id)`. `None` is the pin's undef for a
+    /// part or an item the scene does not hold. The read runs on the frame
+    /// thread, so it sees a runtime prim and every edit the frame has
+    /// applied (D6), as [`TerrainFrame::object_media`]'s does.
+    ItemExperience {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<Option<Uuid>>,
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -2485,6 +2770,22 @@ pub(crate) enum Request {
         reset: crate::parcels::ResetLand,
         reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
     },
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took (Q665). The frame seats the move's
+    /// packets and the user decline's forward; the worker does not wait, as
+    /// [`Self::GiveDone`] does not.
+    ResponseDone {
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    },
+    /// An `InventoryAccepted` the frame decided to forward (Q665): the Scene
+    /// checks the giver's presence (280) and hands the message over (283), or
+    /// logs the off-region send P5.35 owns. No worker — the arm reads no
+    /// inventory service — so this rides the request channel like
+    /// [`Self::GiveAlert`] does.
+    ResponseForward {
+        job: inventory_transfer::ResponseJob,
+    },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
     /// `CurrentNavTarget` with the step clock restarted (1288–1295) or the next
@@ -2751,12 +3052,14 @@ pub(crate) enum Request {
         hostname: String,
         reply: oneshot::Sender<()>,
     },
-    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    /// `SoundModule` values the frame does not own. [`crate::sound::DEFAULT_MAX_DISTANCE`]
-    /// and 0 until the region installs them.
+    /// `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the
+    /// `[Sounds] Module` gate, the `SoundModule` values the frame does not
+    /// own. [`crate::sound::DEFAULT_MAX_DISTANCE`], 0 and `true` until the
+    /// region installs them. (Q613)
     Sound {
         max_distance: f32,
         region_handle: u64,
+        enabled: bool,
         reply: oneshot::Sender<()>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
@@ -3117,17 +3420,18 @@ struct DynamicUpdaterEntry {
 /// The pin's call at `SoundModule.cs` 396 and 423 is
 /// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
 /// bflags)` into the signature at 122–124 — `(UUID soundID, UUID ownerID,
-/// UUID objectID, double gain, Vector3 position, byte flags)` — and while
-/// the body is Q613's empty seam the record is the only way a test sees
-/// what the call site passed: it is written from the seam's own parameters,
-/// so deleting the call empties the sink and reordering, swapping,
-/// substituting or unclamping any argument shows up here. The sink is
-/// test-only — the production build carries no field and no write — and
-/// its bound is the test's own post count. Q613 replaces the body and the
-/// record with it; its delivery then carries five of the six on the wire
+/// UUID objectID, double gain, Vector3 position, byte flags)`. Q613 filled
+/// the body the seam named, and the record stayed: it is written from the
+/// seam's own parameters, so deleting the call empties the sink and
+/// reordering, swapping, substituting or unclamping any argument shows up
+/// here. The sink is test-only — the production build carries no field and
+/// no write — and its bound is the test's own post count. The ported body's
+/// delivery carries five of the six on the wire
 /// (`SendPlayAttachedSound(soundID, objectID, ownerID, (float)gain,
-/// flags)`, 147–148 and 158–159), and the test that pinned the sixth —
-/// `position`, which the pin's body never reads — hands the pinning over.
+/// flags)`, 147–148 and 158–159); the sixth — `position`, which the pin's
+/// body never reads — is observable only through this record, which is why
+/// the handing-over test asserts the packet beside the record instead of
+/// replacing it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg(test)]
 struct AttachedSoundSeamRecord {
@@ -3267,6 +3571,16 @@ pub const GIVE_JOBS: usize = 16;
 /// the pin's `catch` hears an exception (`LSLSystemAPI.cs` 3065-3070).
 pub const REMOTE_LOAD_JOBS: usize = 16;
 
+/// Accepts and declines waiting for the region's response worker
+/// (`region.response-jobs`, Q665). C# runs the module's three other arms to
+/// completion on the packet's own handler thread
+/// (`InventoryTransferModule.cs` 274-401), so this is a Ferroan bound like
+/// [`GIVE_JOBS`]: the frame thread does no I/O and the decline's trash move
+/// and the task accept's move need a worker. An `InventoryAccepted` never
+/// queues — its arm reads no service — so the queue holds only the dialogs
+/// that move.
+pub const RESPONSE_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -3336,6 +3650,12 @@ pub struct TerrainFrame {
     /// worker has not taken yet, bounded by [`REMOTE_LOAD_JOBS`] (Q452).
     /// Handed out once by [`Self::remote_load_inbox`].
     remote_load_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::remote_load::RemoteLoadRez>>>,
+    /// Accepts and declines the frame has admitted and the region's response
+    /// worker has not taken yet, bounded by [`RESPONSE_JOBS`] (Q665). An
+    /// `InventoryAccepted` never queues — its arm reads no service — so this
+    /// holds only the dialogs that move a copy.
+    response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
+    response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -3753,19 +4073,29 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, which
-    /// `SoundModule` reads for a triggered sound. The region calls this at
-    /// startup. Until then a triggered sound uses
-    /// [`crate::sound::DEFAULT_MAX_DISTANCE`] and a handle of 0.
+    /// `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    /// Module` gate, which `SoundModule` reads for its sounds. The region
+    /// calls this at startup. Until then a triggered sound uses
+    /// [`crate::sound::DEFAULT_MAX_DISTANCE`], a handle of 0, and the
+    /// enabled side. `enabled` is the comparison `Initialise` 75–78 makes:
+    /// false leaves the module's own doors answering the pin's null-module
+    /// case (`RegionLoaded` 89–98), while `MaxDistance` still installs — the
+    /// pin reads both keys before the gate runs, and the fixture's
+    /// `other_module` shape records the pair (docs/found/Q610.md F2). The
+    /// gain change is the pin's one exception and rides past a closed gate:
+    /// `llAdjustSoundVolume` (`LSL_Api.cs` 7379–7383) calls the part's
+    /// `AdjustSoundGain` with no module check (docs/found/Q613.md F7). (Q613)
     pub fn set_sound(
         &self,
         max_distance: f32,
         region_handle: u64,
+        enabled: bool,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Sound {
             max_distance,
             region_handle,
+            enabled,
             reply,
         })?;
         Ok(answer)
@@ -3818,6 +4148,20 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RemoteDataDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the HTTP-request door the `llHTTPRequest` handler and the
+    /// frame's response pump reach the region's HTTP request module through
+    /// (Q372). `None` removes it. Nothing installs one until the transport row
+    /// mounts the module and its wire (`docs/found/Q372.md`), and the scene
+    /// then runs the pin's null-module case on every HTTP path.
+    pub fn set_http_request_door(
+        &self,
+        door: Option<Arc<dyn HttpRequestDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HttpRequestDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -4618,6 +4962,27 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// What `GetMetadataPostHandler` 996-1010 reads from one part and its
+    /// inventory (Q669): the task-inventory item's `ExperienceID`, or `None`
+    /// for a part the scene does not hold or an item the part does not hold —
+    /// the pin's two undef cases. The read runs on the frame thread, so it
+    /// sees a runtime prim and every edit the frame has applied (D6), as
+    /// [`Self::object_media`]'s does; the `GetMetadata` capability binds it
+    /// through `experience_caps::FrameMetadataScene`.
+    pub fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ItemExperience {
+            object,
+            item,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// One prim media write through the real path the capability uses (Q609):
     /// `HandleObjectMediaUpdate` (`MoapModule.cs` 347–448) or
     /// `HandleObjectMediaNavigateMessage` (460–541). The `Err` is the pin's
@@ -4977,6 +5342,139 @@ impl TerrainFrame {
         outcome: inventory_transfer::GiveOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::GiveDone { job, outcome })
+    }
+
+    /// An `ImprovedInstantMessage` whose dialog is one of the module's three
+    /// other arms (Q665, `InventoryTransferModule.cs` 274-401), as the circuit
+    /// decoded it. `agent` is the acceptor — the circuit's authenticated agent,
+    /// the offer's recipient, whose inventory holds the copy.
+    ///
+    /// The accept (274-291) reads no inventory service — its
+    /// `IInventoryService invService = scene.InventoryService` (279) is
+    /// assigned and never used — so the frame forwards it at once through
+    /// [`Request::ResponseForward`], which checks the giver's presence (280)
+    /// on the frame thread. A decline (344-401) and a task accept (294-342)
+    /// each move a copy through the service, so they wait on the region's
+    /// response worker, which posts the answer back through
+    /// [`Self::response_done`]. A full queue refuses the job and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    pub fn response_item(
+        &self,
+        agent: Uuid,
+        packet: inventory_transfer::ResponsePacket,
+    ) -> Result<(), TerrainError> {
+        match inventory_transfer::plan_response(&packet) {
+            // 276-278, 296-301 and the module's fall-through: nothing happens.
+            inventory_transfer::Response::AcceptZero
+            | inventory_transfer::Response::TaskSkip
+            | inventory_transfer::Response::Unhandled => {}
+            inventory_transfer::Response::Accept => {
+                // The second this was admitted, which is when the pin stamped
+                // its own `GridInstantMessage` (`GridInstantMessage.cs`
+                // 101-102, `addTimestamp` true); the forward carries it.
+                let timestamp = self.offer_timestamp();
+                self.request(Request::ResponseForward {
+                    job: inventory_transfer::ResponseJob {
+                        actor: agent,
+                        giver: packet.giver,
+                        dialog: packet.dialog,
+                        session: packet.session,
+                        destination: None,
+                        forward: Some(inventory_transfer::ForwardMessage {
+                            from_name: packet.from_name,
+                            message: packet.message,
+                            position: packet.position,
+                            from_group: packet.from_group,
+                            offline: packet.offline,
+                            bucket: packet.bucket,
+                            timestamp,
+                        }),
+                    },
+                })?;
+            }
+            inventory_transfer::Response::Decline { user } => {
+                let timestamp = self.offer_timestamp();
+                // 387: only the user decline forwards; the task decline shares
+                // the trash move and does not.
+                let forward = user.then_some(inventory_transfer::ForwardMessage {
+                    from_name: packet.from_name,
+                    message: packet.message,
+                    position: packet.position,
+                    from_group: packet.from_group,
+                    offline: packet.offline,
+                    bucket: packet.bucket,
+                    timestamp,
+                });
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: None,
+                    forward,
+                });
+            }
+            inventory_transfer::Response::TaskMove { destination } => {
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: Some(destination),
+                    forward: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand one admitted decline or task accept to the region's response
+    /// worker. A full queue refuses it and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    fn enqueue_response(&self, job: inventory_transfer::ResponseJob) {
+        match self.response_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_RESPONSE_JOBS,
+                    Kind::Hard,
+                    RESPONSE_JOBS as u64,
+                    RESPONSE_JOBS as u64 + 1,
+                    "response",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no response worker; the dialog {} for {} was not answered",
+                    job.dialog,
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's response worker takes this once.
+    pub fn response_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>> {
+        self.response_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took. The frame seats the move's
+    /// packets on the acceptor's viewer and the user decline's forward on the
+    /// giver's; the worker does not wait. A stopped frame refuses the post.
+    pub fn response_done(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ResponseDone { job, outcome })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -5384,6 +5882,36 @@ impl TerrainFrame {
     /// attached-sound volume change. One inbound slot, no answer.
     pub fn adjust_sound_gain(&self, change: crate::sound::GainChange) -> Result<(), TerrainError> {
         self.push(Inbound::AdjustSoundGain(change))
+    }
+
+    /// `ISoundModule.PreloadSound` (`SoundModule.cs` 275–293 and 295–313).
+    /// One inbound slot, no answer: the method only sends, so a refused post
+    /// is lost. Nothing calls it yet — the rows that do are P4.S10 and
+    /// P4.S20 (`llPreloadSound`, `osPreloadSound`), which reach the script
+    /// engine. (Q613)
+    pub fn preload_sound(&self, sound: crate::sound::PreloadSound) -> Result<(), TerrainError> {
+        self.push(Inbound::PreloadSound(sound))
+    }
+
+    /// `ISoundModule.StopSound` (`SoundModule.cs` 260–273). One inbound slot,
+    /// no answer: the method writes the part and sends a full update, so a
+    /// refused post is lost. Nothing calls it yet — the rows that do are
+    /// P4.G10.1 (Q487) and the sound rows of P4.S10 and P4.S20, which reach
+    /// the script engine. (Q613)
+    pub fn stop_sound(&self, object_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::StopSound(object_id))
+    }
+
+    /// `ISoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460). One
+    /// inbound slot, no answer: the method writes the part's flag and sends
+    /// nothing, so a refused post is lost. Nothing calls it yet — the rows
+    /// that do are P4.S10 (`llSetSoundQueueing`) and P4.S20, which reach the
+    /// script engine. (Q613)
+    pub fn set_sound_queueing(&self, object_id: Uuid, queueing: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::SetSoundQueueing {
+            object_id,
+            queueing,
+        })
     }
 
     /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
@@ -7047,8 +7575,10 @@ impl TerrainFrame {
     /// received so far, in arrival order — the six the `SendSound` attached
     /// call site passed (`SoundModule.cs` 396, 423), each as the seam's own
     /// parameters carry it. Tests only, and read after the posts have been
-    /// drained: the record is the call site's proof while [`Scene::play_attached_sound`]'s
-    /// body is Q613's, and the shared Mutex is the hand-over, as
+    /// drained: Q613 filled [`Scene::play_attached_sound`]'s body, and the
+    /// record stays the call site's proof for the one argument the ported
+    /// delivery never puts on the wire — `position`, which the pin's body
+    /// never reads either — while the shared Mutex is the hand-over, as
     /// [`Self::wall_override`] is (Q612's first-pass review, check 4).
     #[cfg(test)]
     fn attached_sound_seam_records(&self) -> Vec<AttachedSoundSeamRecord> {
@@ -7273,6 +7803,12 @@ fn answer(
     };
     let media = match &request {
         Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
+    let item_experience = match &request {
+        Request::ItemExperience { object, item, .. } => {
+            scene.objects.item_experience(*object, *item)
+        }
         _ => None,
     };
     let presences = &mut scene.presences;
@@ -7688,14 +8224,35 @@ fn answer(
             let _ = reply.send(scene.permission_mode);
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
-            // the list reply the pin's idle flush sends (886–889): the same
-            // order on the viewer's feed. The mirror takes the changed list,
-            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
-            // new manager; the pin's single live `EstateSettings` needs no
-            // mirror because every read goes through the one object.
+            // The pin's worker sends the ban branch's alerts inline (1067
+            // onward, Q618) and the owner-only gate's (1208) before it
+            // reaches the flush, and the flush answers the allow-and-ban
+            // lists (877–884) before the manager list (886–889): the same
+            // order on the viewer's feed. The ban branch runs against the
+            // live estate model in `scene_estate_bans.rs` and answers its
+            // alerts and the two lists; the mirror takes the changed manager
+            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
+            // the new manager; the pin's single live `EstateSettings` needs
+            // no mirror because every read goes through the one object.
+            let ban = send
+                .bans
+                .as_ref()
+                .map(|bans| scene.estate_ban_delta(agent, bans));
+            if let Some(ban) = &ban {
+                for text in &ban.alerts {
+                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
+                }
+            }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(ban) = &ban {
+                for packet in &ban.replies {
+                    scene.send(
+                        &agent,
+                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
+                    );
+                }
             }
             if let Some(list) = send.managers {
                 if let Some(parcels) = &scene.parcels {
@@ -7726,6 +8283,9 @@ fn answer(
                 location: scene.script_clock.location,
                 estate: scene.region_info.estate.clone(),
             });
+        }
+        Request::EstateFlagWrite { input, reply } => {
+            let _ = reply.send(scene.estate_flag_write(input));
         }
         Request::EstateFloater {
             agent,
@@ -7800,6 +8360,30 @@ fn answer(
             scene.rez_follow_hold = hold;
             let _ = reply.send(());
         }
+        Request::HttpRequestDoor { door, reply } => {
+            // The reset's release hook (Q372's review FIX), installed with
+            // the door: the pin's `OnScriptReset` runs
+            // `HttpRequestPlugin.RemoveEvents` plus
+            // `StopHttpRequestsInCore` on its scheduler thread
+            // (`LSLSystemAPI.cs` 693, 826, 829-836 at Pin10
+            // `7dbaf74dd6`), and the script thread's reset runs the hook
+            // where the pin runs them. The hook is the door's `forget`, and
+            // its locks are short — the wire runs off both threads — so the
+            // pin's synchronous shape needs no command round trip; the
+            // removal clears the hook with the door, and a reset then
+            // releases nothing, as a world with no registered module keeps
+            // no requests.
+            if let Some(runtime) = scene.script_runtime.as_ref() {
+                runtime.set_http_release_hook(door.as_ref().map(|door| {
+                    let door = Arc::clone(door);
+                    let hook: HttpReleaseHook =
+                        Arc::new(move |local: u32, item: Uuid| door.forget(local, item));
+                    hook
+                }));
+            }
+            scene.http_request = door;
+            let _ = reply.send(());
+        }
         Request::IarBulkUpdate { agent, packets } => {
             scene.deliver_iar_bulk(&agent, packets);
         }
@@ -7847,6 +8431,9 @@ fn answer(
                 avatar.health.set_invulnerable(invulnerable);
             }
             let _ = reply.send(());
+        }
+        Request::ItemExperience { reply, .. } => {
+            let _ = reply.send(item_experience);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -8295,6 +8882,12 @@ fn answer(
         Request::ResetLand { reset, reply } => {
             let _ = reply.send(scene.apply_reset_land(reset));
         }
+        Request::ResponseDone { job, outcome } => {
+            scene.deliver_response(job, outcome);
+        }
+        Request::ResponseForward { job } => {
+            scene.deliver_response_forward(&job);
+        }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
             // (Q635). A re-sent move carries this frame's map for the same
@@ -8422,8 +9015,19 @@ fn answer(
             // The worker rides along for the calls that read the actors
             // (Q530's `osGetInertiaData`); the direct-call path's `None`
             // answers that read the way the worker-less requests above do.
+            // The reply rides the scene for the one call that defers its answer
+            // (Q376): a synchronous notecard read whose card the cache does not
+            // hold takes the sender out and hands it to the fetch job, so the
+            // slot is empty when the call returns and the frame answers nothing
+            // here — the script thread's wait ends when the fetch lands, which
+            // is what the pin's service lane does (`Defer` parks the script in
+            // `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10). Every other call
+            // leaves the slot set and is answered here, as before.
+            scene.scene_reply_slot = Some(reply);
             let answer = scene.scene_call(&call, map, physics);
-            let _ = reply.send(answer);
+            if let Some(reply) = scene.scene_reply_slot.take() {
+                let _ = reply.send(answer);
+            }
         }
         #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
@@ -8561,10 +9165,12 @@ fn answer(
         Request::Sound {
             max_distance,
             region_handle,
+            enabled,
             reply,
         } => {
             scene.sound_max_distance = max_distance;
             scene.region_handle = region_handle;
+            scene.sound_enabled = enabled;
             let _ = reply.send(());
         }
         #[cfg(test)]
@@ -8638,6 +9244,17 @@ fn answer(
                         // so the frame answers the hold with the refusal.
                         Some((part, root, stored)) => {
                             let item_id = item.item_id;
+                            // The part's local id for the reset's HTTP
+                            // release (Q372's review FIX), resolved here as
+                            // the scene-call handler resolves the same
+                            // figure: the pin's API object keeps it for the
+                            // instance's life (`m_localID`,
+                            // `LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`). A
+                            // part the scene no longer holds answers
+                            // `None`, and the session releases nothing at
+                            // its reset — it answers no scene call the
+                            // request would ride in.
+                            let local = scene.objects.local_id_of_uuid(item.part_id);
                             let done = Arc::clone(&held);
                             let facts = root
                                 .as_ref()
@@ -8652,6 +9269,7 @@ fn answer(
                                 stored.flags,
                                 layout,
                                 facts,
+                                local,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -9824,13 +10442,15 @@ fn install_ossl_gate(thread: &ScriptThread, gate: Arc<OsslGate>) {
     }
 }
 
-/// Put the engine's two anti-abuse switches in front of the scripts on the
+/// Put the engine's anti-abuse switches in front of the scripts on the
 /// thread before any script starts on it (Q348): the pin's engine holds the
-/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310) and every
-/// `iwFormatString` call meets them. The thread is fresh and nothing in the
-/// command can fail, so the only refusals left are a stopped thread or a
-/// full command queue, neither possible before the first command; either is
-/// logged.
+/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310, 311) and
+/// every `iwFormatString` call meets them. The struct's third switch,
+/// `HttpInFlightThrottle` (Q372), rides along on the thread's copy but is
+/// read here by the frame's `llHTTPRequest` handler instead of by the
+/// engine. The thread is fresh and nothing in the command can fail, so the
+/// only refusals left are a stopped thread or a full command queue, neither
+/// possible before the first command; either is logged.
 fn install_engine_throttles(thread: &ScriptThread, throttles: EngineThrottles) {
     if let Err(error) = thread.set_engine_throttles(throttles) {
         log::error!("ferroan-scene: the engine throttles did not reach the script thread: {error}");
@@ -10138,16 +10758,29 @@ fn consider_culling(scene: &mut Scene) {
     }
 }
 
-/// What a script's colour or alpha call asks one part's texture entry to do
-/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// What a script's colour, alpha or texture call asks one part's texture entry
+/// to do: Q499's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
 /// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
-/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
-/// parts their link number selects, one part at a time, as the pin's loops do.
+/// `SetAlpha` (7266-7299), and Q500's `SetTexture` (7213-7251),
+/// `ScaleTexture` (7442-7471), `OffsetTexture` (7474-7503) and `RotateTexture`
+/// (7506-7529). The link forms run the same rules over the parts their link
+/// number selects, one part at a time, as the pin's loops do.
 enum TextureRule {
     /// `SetColor(part, colour, face)`.
     Colour { colour: [f32; 3], face: i32 },
     /// `SetAlpha(part, alpha, face)`.
     Alpha { alpha: f32, face: i32 },
+    /// `SetTexture(part, texture_id, face)` — the asset id already resolved
+    /// against the script's prim by `KeyOrName`; a nil id is the pin's early
+    /// return and [`crate::prim_appearance::set_face_texture_id`] writes
+    /// nothing for one.
+    TextureId { texture_id: Uuid, face: i32 },
+    /// `ScaleTexture(part, u, v, face)`.
+    Repeat { u: f32, v: f32, face: i32 },
+    /// `OffsetTexture(part, u, v, face)`.
+    Offset { u: f32, v: f32, face: i32 },
+    /// `RotateTexture(part, rotation, face)`.
+    Rotation { rotation: f32, face: i32 },
 }
 
 impl Scene {
@@ -10305,6 +10938,24 @@ impl Scene {
         self.login_groups(agent).contains_key(&parcel.group)
     }
 
+    /// `SoundModule.Enabled`'s gate, the one check at the top of every
+    /// module's door here: `RegionLoaded` 89–98 returns before the module
+    /// registers when `Initialise` 75–78 found the `[Sounds] Module` key set
+    /// to another assembly's name, so scripts hold a null `ISoundModule` and
+    /// answer its null checks, and the `OnNewClient` subscription never runs,
+    /// so a viewer's `SoundTrigger` reaches nobody. A disabled module is not a
+    /// quieter one: every door behind it does nothing, while `MaxDistance`
+    /// still installs — the pin reads both keys before the gate runs, and the
+    /// fixture's `other_module` shape records the pair (docs/found/Q610.md
+    /// F2). The one door that carries no gate is [`Scene::adjust_sound_gain`]:
+    /// at the pin `llAdjustSoundVolume` reaches the part's `AdjustSoundGain`
+    /// without the module (`LSL_Api.cs` 7379–7383, against `llLoopSound`'s
+    /// `m_SoundModule is null` return at 3055–3056), so the gain change sends
+    /// behind a closed gate too. (Q613)
+    fn sound_gate_open(&self) -> bool {
+        self.sound_enabled
+    }
+
     /// `SoundModule.TriggerSound` (`SoundModule.cs` 163–209).
     ///
     /// The part branch is the pin's own: a part holding `object_id` gives the
@@ -10313,6 +10964,9 @@ impl Scene {
     /// because `HandleSoundTrigger` passes the agent as the object id and an
     /// agent is not a part; the script rows that pass a prim do.
     fn trigger_sound(&self, request: &crate::sound::TriggerSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
         let crate::sound::TriggerSound {
             sound_id,
             owner_id,
@@ -10393,6 +11047,9 @@ impl Scene {
     /// limit is not: a presence exactly at `MaxDistance` is served and its
     /// gain scales to 0.
     fn trigger_sound_limited(&self, request: &crate::sound::TriggerSoundLimited) {
+        if !self.sound_gate_open() {
+            return;
+        }
         let crate::sound::TriggerSoundLimited {
             object_id,
             sound,
@@ -10467,6 +11124,9 @@ impl Scene {
     /// [`Scene::trigger_sound`] records the same missing model where the pin
     /// returns instead (docs/found/Q610.md F1).
     fn loop_sound(&self, request: &crate::sound::LoopSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
         let crate::sound::LoopSound {
             object_id,
             sound_id,
@@ -10515,15 +11175,18 @@ impl Scene {
     /// The method writes nothing on the part and schedules no update: unlike
     /// `LoopSound` it only sends.
     ///
-    /// The attached branch is **not** delivered. It builds the pin's word at
-    /// 389–395 and hands it to `PlayAttachedSound` (396, 423), which is
-    /// P5.73a (Q613) and Ferroan does not have yet, so this branch refuses
-    /// nothing and sends nothing; [`crate::sound::send_sound_flags`] holds the
-    /// word's arithmetic and the fixture proves it, and the six arguments the
-    /// call passes are pinned at the seam by
-    /// [`Self::play_attached_sound`]'s test-only record. The deviation is
-    /// recorded in docs/found/Q612.md.
+    /// The attached branch builds the pin's word at 389–395 and hands it to
+    /// `PlayAttachedSound` (396, 423) — Q613's port of it, which delivers one
+    /// packet per root with no distance test and writes the part's two fields;
+    /// [`crate::sound::send_sound_flags`] holds the word's arithmetic, the
+    /// fixture proves the packet's bytes, and the six arguments the call passes
+    /// stay pinned at the seam by [`Self::play_attached_sound`]'s test-only
+    /// record. Q612 left this branch undelivered and recorded the deviation
+    /// in docs/found/Q612.md; Q613 filled it.
     fn send_sound(&self, request: &crate::sound::SendSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
         let crate::sound::SendSound {
             object_id,
             sound_id,
@@ -10575,54 +11238,119 @@ impl Scene {
         });
     }
 
-    /// **P5.73a (Q613)'s method, not ported.** `SoundModule.PlayAttachedSound`
-    /// (`SoundModule.cs` 122–160) is the attached send `SendSound` 396 and 423
-    /// calls, and this row's brief stops at the choice: it names
-    /// `LoopSound`, `SendSound` and `SendAttachedSoundGainChange`, while
-    /// P5.73a's row names 122–160 and owns what the attached branch does —
-    /// leaving `Sound` unchanged, clearing `SoundFlags`, setting the radius and
-    /// the queue bit, the private-attachment and parcel tests, and the send to
-    /// every root presence.
-    ///
-    /// So this is the seam that call site reaches and no more: the six arguments
+    /// `SoundModule.PlayAttachedSound` (`SoundModule.cs` 122–160), the
+    /// attached send `SendSound` 396 and 423 calls — Q613's port of it, which
+    /// Q612 left as the named seam this body fills (D-Q612). The six arguments
     /// arrive exactly as the pin passes them, `bflags` already built at
-    /// 389–395, and the body sends nothing. Q613 replaces the body; the call
-    /// site and the word stay. The deviation is recorded in docs/found/Q612.md.
+    /// 389–395, and the body is the pin's own order:
     ///
-    /// While the body is a seam the six arguments are observable only from
-    /// inside it, so the test build records them here — from the seam's own
-    /// parameters, which is what makes the record the call site's proof:
-    /// deleting the call empties the sink, and reordering, swapping,
-    /// substituting or unclamping any argument shows up in it. The frame
-    /// test `the_attached_call_site_passes_the_pins_six_arguments_to_the_seam`
-    /// reads the sink back and pins all six, each against the value the pin
-    /// or the fixture names (Q612's first-pass review, check 4). The record
-    /// and the field are `cfg(test)`; the production build carries neither,
-    /// and Q613 replaces the body and the record with it — its delivery then
-    /// carries five of the six on the wire, and `position`, which the pin's
-    /// body never reads, is the one the handing-over test must keep pinning
-    /// from the call site's side.
+    /// * 125–126, `TryGetSceneObjectPart` — an id no part holds returns
+    ///   having written nothing;
+    /// * 128–129, a zero `SoundRadius` becomes `MaxDistance` and is written
+    ///   back — the widened `float`, as `LoopSound`'s write-back carries;
+    /// * 130, `part.SoundFlags = 0;` — the assignment **replaces** whatever
+    ///   the flags held, and `Sound` is left unchanged (122–160 never write
+    ///   it, the row's own words);
+    /// * 132–133, the part's stored `SoundQueueing` ORs the `QUEUE` bit into
+    ///   the **packet's** word — the part's own field stays at the 0 just
+    ///   written;
+    /// * 135–137, `if(grp == null | grp.IsDeleted) return;` — TB223's
+    ///   non-short-circuit `|` throws a null reference the fixture records,
+    ///   and section 5 item 12 (decided 10 December 2026) has Ferroan skip
+    ///   the send when the group is null. A part with no group cannot be
+    ///   resolved here at all — [`StoredScene::sound_target`] answers the
+    ///   root through `parts_of` — so the skip rides the 125–126 lookup's own
+    ///   refusal, and the deleted-group leg has no counterpart either: a
+    ///   removed group's parts are hidden and unresolvable, where the pin's
+    ///   window is the deletion itself (docs/found/Q613.md);
+    /// * 139–154, the attachment branch — `TryGetScenePresence` on
+    ///   `grp.AttachedAvatar` fails while Ferroan carries no wearer (Q610's
+    ///   F1, Q612's F9), so a marked part returns without sending: not the
+    ///   wearer alone of a private point, and not the parcel-filtered
+    ///   broadcast of a public one either. The deviation is recorded;
+    /// * 156–160, `ForEachRootScenePresence` — one
+    ///   `SendPlayAttachedSound(soundID, objectID, ownerID, (float)gain,
+    ///   flags)` per root, with **no distance test**: the `position`
+    ///   parameter is never read by the body, which is why the handing-over
+    ///   record below keeps pinning it from the call site's side.
+    ///
+    /// The test build still records the six arguments from the body's own
+    /// parameters — Q612's call-site proof survives the port, because five of
+    /// the six ride the wire and the sixth does not: deleting the
+    /// `send_sound` call empties the sink, and reordering, swapping,
+    /// substituting or unclamping any argument shows up in it. The record and
+    /// the field stay `cfg(test)`; the production build carries neither, and
+    /// the wire now carries the delivery.
     fn play_attached_sound(
         &self,
-        _sound_id: Uuid,
-        _owner_id: Uuid,
-        _object_id: Uuid,
-        _gain: f64,
+        sound_id: Uuid,
+        owner_id: Uuid,
+        object_id: Uuid,
+        gain: f64,
+        // The pin's body never reads `position` (122–160), so the production
+        // build carries the parameter unused; the underscore is the record's
+        // side of it, and the handing-over test below keeps pinning it.
         _position: [f32; 3],
-        _flags: u8,
+        flags: u8,
     ) {
         #[cfg(test)]
         self.attached_seam
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(AttachedSoundSeamRecord {
-                sound_id: _sound_id,
-                owner_id: _owner_id,
-                object_id: _object_id,
-                gain: _gain,
+                sound_id,
+                owner_id,
+                object_id,
+                gain,
                 position: _position,
-                flags: _flags,
+                flags,
             });
+        // 125–126: `TryGetSceneObjectPart(objectID, out part)`.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 128–129: `if (part.SoundRadius == 0) part.SoundRadius = MaxDistance;`
+        // — the pin schedules no update for it and neither does this.
+        if let Some(radius) =
+            crate::sound::loop_sound_radius(target.sound_radius, self.sound_max_distance)
+        {
+            let _ = self.objects.set_sound_radius(target.local_id, radius);
+        }
+        // 130: `part.SoundFlags = 0;` — the same plain write, and `Sound`
+        // is not among the fields any of 122–160 touches.
+        let _ = self.objects.set_sound_flags(target.local_id, 0);
+        // 132–133: the part's queue bit joins the packet's word; the part's
+        // own flags stay at the 0 written above.
+        let flags = if target.sound_queueing {
+            flags | crate::sound::FLAG_QUEUE
+        } else {
+            flags
+        };
+        // 139–154: the attachment branch. The wearer is not modelled, so the
+        // pin's `TryGetScenePresence(grp.AttachedAvatar)` — a zero uuid an
+        // attachment with no wearer holds — fails here exactly as it fails
+        // there, and the return at 142–143 precedes 145's private/public
+        // split: the method returns having written the two fields above, at
+        // any point. (docs/found/Q613.md F2)
+        if target.attachment {
+            return;
+        }
+        // 156–160: `ForEachRootScenePresence`, one packet per root, no
+        // distance test, the `objectID` the call site passed (the part's own
+        // uuid — the lookup resolved it) and the gain narrowed as 147 and
+        // 158 narrow it.
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::AttachedSound(AttachedSound {
+                    sound_id,
+                    object_id,
+                    owner_id,
+                    gain: gain as f32,
+                    flags,
+                }),
+            );
+        }
     }
 
     /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
@@ -10644,6 +11372,16 @@ impl Scene {
     /// The method writes no field on the part: `SoundGain` stays at whatever
     /// `LoopSound` or a restore left there, and only the packet carries the new
     /// volume.
+    ///
+    /// This door carries **no** `[Sounds] Module` gate, and the pin's order is
+    /// why: `llAdjustSoundVolume` (`LSL_Api.cs` 7379–7383) calls
+    /// `m_host.AdjustSoundGain(volume)` directly, with no `m_SoundModule is
+    /// null` check the way `llLoopSound` opens with one (3052–3056), and every
+    /// caller at the pin — `LSL_Api` 7381 and 7388, `OSSL_Api` 5106, the
+    /// Phlox engine's 9842, 12883 and 21430 — reaches the part method the same
+    /// way. `AdjustSoundGain` itself (`SceneObjectPart.cs` 2209–2220) names no
+    /// module, so a disabled `[Sounds] Module` silences the module's doors and
+    /// leaves this one sending. (Q613)
     fn adjust_sound_gain(&self, request: &crate::sound::GainChange) {
         let crate::sound::GainChange { object_id, volume } = *request;
         // The pin's method holds the part its caller resolved, so there is no
@@ -10663,6 +11401,135 @@ impl Scene {
                 }),
             );
         }
+    }
+
+    /// `SoundModule.PreloadSound` (`SoundModule.cs` 275–293), both overloads:
+    /// the id overload's lookup is the frame's door's, and the part overload's
+    /// body is the same lines with `part` written for what the lookup
+    /// resolved.
+    ///
+    /// The order is the pin's: a zero `soundID` is refused **before** the part
+    /// is looked up (277, 297); the part's `SoundRadius` narrows to a `float`
+    /// and a zero becomes `MaxDistance`, written back widened (280–285); the
+    /// limit is then `radius * (4.0f * radius)` (287) — twice the radius, so
+    /// the squared limit is four radii squared — and the test at 290 is a
+    /// **strict** `<` against the squared distance from each root presence to
+    /// the **part's** `AbsolutePosition`, not to anything the caller passes.
+    /// A served root gets one `SendPreLoadSound(objectID, part.OwnerID,
+    /// soundID)` (291); the part overload sends the same three (311). There
+    /// is no parcel test, no attachment test and no distance cap of its own
+    /// here: the limit is the part's, doubled.
+    fn preload_sound(&self, request: &crate::sound::PreloadSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
+        let crate::sound::PreloadSound {
+            object_id,
+            sound_id,
+        } = *request;
+        // 277: `if (soundID.IsZero() || !TryGetSceneObjectPart(...)) return;`
+        // — the zero check first, as the pin's short circuit puts it.
+        if sound_id.is_nil() {
+            return;
+        }
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 280–287: the narrowing, the write-back and the doubled limit.
+        let (limit, written) =
+            crate::sound::preload_radius(target.sound_radius, self.sound_max_distance);
+        if let Some(radius) = written {
+            // 284: `part.SoundRadius = radius;`. The pin schedules no update
+            // for it and neither does this, as `TriggerSound`'s write-back
+            // at 195 schedules none.
+            let _ = self.objects.set_sound_radius(target.local_id, radius);
+        }
+        // 288–292: `ForEachRootScenePresence`, the strict `<`, and one packet
+        // per presence served. The delegate's `return` is the pin's skip of
+        // one presence, so the port's `continue` is it (Q610's F7).
+        for agent in self.root_recipients() {
+            let Some(pose) = self
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.pose.position)
+            else {
+                continue;
+            };
+            if !crate::sound::preload_reaches(
+                crate::sound::distance_squared(pose, target.position),
+                limit,
+            ) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::PreloadSound(PreloadSound {
+                    object_id: target.uuid,
+                    owner_id: target.owner_id,
+                    sound_id,
+                }),
+            );
+        }
+    }
+
+    /// `SoundModule.StopSound` (`SoundModule.cs` 260–273), both overloads:
+    /// the id overload's lookup is the frame's door's, and the part overload
+    /// at 266–273 is the body — the row's own words: a full update with a
+    /// **zero** `Sound`, the **STOP** flag and gain **0**.
+    ///
+    /// The flag is an assignment, not an addition: whatever the part's flags
+    /// held — a loop bit, a master bit, the queue bit — 269 replaces it with
+    /// 32 alone. The radius is not among the four writes, so a part keeps the
+    /// radius it holds. `ScheduleFullUpdate` and `SendFullUpdateToAllClients`
+    /// (271–272) are the two `PseudoCRC` increments and the update
+    /// `LoopSound`'s path already carries, through the same
+    /// [`ScriptFieldEdit::Sound`] arm — and with it the attachment-audience
+    /// deviation Q612's F9 records: an attached part's full update reaches
+    /// every open viewer here, where the pin's is the wearer's.
+    ///
+    /// The pin has no zero-sound check here — stopping a part that plays
+    /// nothing writes the same three fields — and neither does this.
+    fn stop_sound(&self, object_id: Uuid) {
+        if !self.sound_gate_open() {
+            return;
+        }
+        // 262–263: `TryGetSceneObjectPart(objectID, out m_host)` — an id no
+        // part holds writes nothing and schedules nothing.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 268–270: `Sound = UUID.Zero`, `SoundFlags = STOP`, `SoundGain = 0`.
+        // 271–272: schedule and send, as the `Sound` arm's two steps carry.
+        let effect = self.objects.apply_script_field(
+            target.local_id,
+            &ScriptFieldEdit::Sound {
+                sound: Uuid::nil(),
+                gain: 0.0,
+                flags: crate::sound::FLAG_STOP,
+                radius: None,
+            },
+        );
+        self.offer_script_effect(&effect);
+    }
+
+    /// `SoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460): the lookup,
+    /// then the part's flag. The row's own words — queue writes the part
+    /// flag — and nothing else: no schedule, no update and no packet ride the
+    /// pin's write, and none ride this one. The pin's only writer of the flag
+    /// the object XML carries (`SceneObjectSerializer.cs` 534, 897–900), so
+    /// until a script row calls it a part answers the value its archive held,
+    /// and `LoopSound`'s and `PlayAttachedSound`'s queue bit read what sits
+    /// here afterwards.
+    fn set_sound_queueing(&self, object_id: Uuid, queueing: bool) {
+        if !self.sound_gate_open() {
+            return;
+        }
+        // 458–459: `if (TryGetSceneObjectPart(objectID, out part))
+        // part.SoundQueueing = shouldQueue;`
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        let _ = self.objects.set_sound_queueing(target.local_id, queueing);
     }
 
     /// `HandleEstateOwnerMessage`'s `refreshmapvisibility` case
@@ -13512,6 +14379,81 @@ impl Scene {
                 element.len(),
                 agent
             ),
+        }
+    }
+
+    /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
+    /// 280-290): the giver's presence decides the branch, as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` does. A giver in the
+    /// region gets the message unchanged and the copy is never touched — the
+    /// accept leaves it where the offer put it. A giver outside needs the
+    /// region instant-message sender (P4.30, P5.35), which this row does not
+    /// have, so it is logged and nothing is sent — as the pin does when it has
+    /// no transfer module either.
+    fn deliver_response_forward(&self, job: &inventory_transfer::ResponseJob) {
+        let Some(forward) = job.forward.as_ref() else {
+            // An accept always carries the forward; a job without one has
+            // nothing to hand over.
+            return;
+        };
+        if !self.presences.contains_key(&job.giver) {
+            tracing::info!(
+                "ferroan-scene: {} answered an offer but {} is not in the region; the off-region send is P5.35",
+                job.actor,
+                job.giver
+            );
+            return;
+        }
+        let message = inventory_transfer::response_message(
+            job,
+            forward,
+            self.im_region_id,
+            self.im_parent_estate_id,
+        );
+        self.send(&job.giver, AvatarPacket::InstantMessage(Box::new(message)));
+    }
+
+    /// One admitted decline or task accept's answer (Q665). The move's packets
+    /// go to the acceptor's own viewer — the item's create-update (371, 325) or
+    /// the folder's bulk walk (384, 339) — and then, for a user decline whose
+    /// giver is a presence there (387-392), the forward. An alert ends the arm:
+    /// no move and no forward, as the pin's `return` after 351 and 358 does.
+    fn deliver_response(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) {
+        match outcome {
+            inventory_transfer::ResponseOutcome::Alert(text) => {
+                self.send(&job.actor, AvatarPacket::AgentAlert(text));
+            }
+            inventory_transfer::ResponseOutcome::Moved {
+                create_update,
+                bulk,
+            } => {
+                if let Some(item) = create_update {
+                    // 371, 325: `client.SendInventoryItemCreateUpdate(item, 0)`
+                    // on the acceptor's own client, with no presence gate —
+                    // unlike Q213's copy reply, whose owner gate is
+                    // `CopyBundleToInventory`'s and not this module's.
+                    self.send(
+                        &job.actor,
+                        AvatarPacket::CreateUpdate(Box::new(
+                            crate::create_update::create_update_packet(job.actor, &item),
+                        )),
+                    );
+                }
+                for packet in bulk {
+                    self.send(&job.actor, AvatarPacket::BulkUpdate(Box::new(packet)));
+                }
+                if job.forward.is_some() {
+                    self.deliver_response_forward(&job);
+                }
+            }
+            // The folder branch's walk stopped on a refused collection: the
+            // pin's throw skips the packets and the forward (384-399), and the
+            // move the service took stays.
+            inventory_transfer::ResponseOutcome::Stopped => {}
         }
     }
 
@@ -16657,6 +17599,16 @@ impl Scene {
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
             SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
+            SCENE_SET_TEXTURE => self.scene_set_texture(call),
+            SCENE_SCALE_TEXTURE => self.scene_scale_texture(call),
+            SCENE_OFFSET_TEXTURE => self.scene_offset_texture(call),
+            SCENE_ROTATE_TEXTURE => self.scene_rotate_texture(call),
+            SCENE_GET_TEXTURE => self.scene_get_texture(call),
+            SCENE_GET_TEXTURE_OFFSET => self.scene_get_texture_offset(call),
+            SCENE_GET_TEXTURE_SCALE => self.scene_get_texture_scale(call),
+            SCENE_GET_TEXTURE_ROT => self.scene_get_texture_rot(call),
+            SCENE_SET_TEXTURE_ANIM => self.scene_set_texture_anim(call),
+            SCENE_SET_LINK_TEXTURE => self.scene_set_link_texture(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
             SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
@@ -16693,6 +17645,7 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT => self.scene_remote_load_script(call),
@@ -16704,6 +17657,34 @@ impl Scene {
             }
             SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
             SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
+            // The seven of P4.F3.12 (Q376). The three `os` reads run the gate
+            // and the body after it rather than `scene_gated`'s closure,
+            // because the body needs the frame mutably — the same shape
+            // `osAgentSaveAppearance`'s two take, and the same VeryHigh level
+            // and gate name (`OsslCheck(TlVeryHigh, ...)` at
+            // `LSLSystemAPI.cs` 13972, 13982 and 13995).
+            SCENE_GET_NOTECARD_LINE_SYNC => self.scene_get_notecard_line_sync(call),
+            SCENE_FIND_NOTECARD_TEXT_SYNC => self.scene_find_notecard_text_sync(call),
+            SCENE_FIND_NOTECARD_TEXT_SYNC_LIST => self.scene_find_notecard_text_sync_list(call),
+            SCENE_FIND_NOTECARD_TEXT_COUNT => self.scene_find_notecard_text_count(call),
+            SCENE_OS_GET_NOTECARD_LINE => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNotecardLine") {
+                    Ok(()) => self.scene_os_get_notecard_line(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
+            SCENE_OS_GET_NOTECARD => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNotecard") {
+                    Ok(()) => self.scene_os_get_notecard(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
+            SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNumberOfNotecardLines") {
+                    Ok(()) => self.scene_os_get_number_of_notecard_lines(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
@@ -16926,6 +17907,18 @@ impl Scene {
             // script runs on and the pin defers both off the script thread.
             SCENE_SET_DAMAGE => self.scene_set_damage(call),
             SCENE_GET_HEALTH => self.scene_get_health(call),
+            // Q490's six prim media bindings (P4.G10.4): the set, the get and
+            // the clear on the script's own part and on one link. The bodies
+            // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
+            // Pin10 7dbaf74dd6, over the `SetMediaEntry` door Q609's script
+            // write took; the handlers are this row's own module,
+            // `frame/scene_prim_media.rs`, and no body of one lives here.
+            SCENE_SET_PRIM_MEDIA_PARAMS => self.scene_set_prim_media_params(call),
+            SCENE_SET_LINK_MEDIA => self.scene_set_link_media(call),
+            SCENE_GET_PRIM_MEDIA_PARAMS => self.scene_get_prim_media_params(call),
+            SCENE_GET_LINK_MEDIA => self.scene_get_link_media(call),
+            SCENE_CLEAR_PRIM_MEDIA => self.scene_clear_prim_media(call),
+            SCENE_CLEAR_LINK_MEDIA => self.scene_clear_link_media(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -18335,6 +19328,18 @@ impl Scene {
             TextureRule::Alpha { alpha, face } => {
                 crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
             }
+            TextureRule::TextureId { texture_id, face } => {
+                crate::prim_appearance::set_face_texture_id(&mut entry, sides, *face, *texture_id);
+            }
+            TextureRule::Repeat { u, v, face } => {
+                crate::prim_appearance::set_face_repeat(&mut entry, sides, *face, *u, *v);
+            }
+            TextureRule::Offset { u, v, face } => {
+                crate::prim_appearance::set_face_offset(&mut entry, sides, *face, *u, *v);
+            }
+            TextureRule::Rotation { rotation, face } => {
+                crate::prim_appearance::set_face_rotation(&mut entry, sides, *face, *rotation);
+            }
         }
         let effect = self.objects.apply_appearance(
             local_id,
@@ -18350,7 +19355,7 @@ impl Scene {
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
     /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
-    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7080), a
     /// null host's empty selection included. The pin's bytes are
     /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
     /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
@@ -18390,21 +19395,7 @@ impl Scene {
         let Some(&rate) = call.args.floats.get(2) else {
             return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its rate".into());
         };
-        let blob = if mode == 0 {
-            // `ANIM_OFF`: the pin's `Utils.EmptyBytes`, which also clears
-            // what the part carried.
-            Vec::new()
-        } else {
-            let mut blob = Vec::with_capacity(16);
-            blob.push(mode as u8);
-            blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
-            blob.push(sizex as u8);
-            blob.push(sizey as u8);
-            blob.extend_from_slice(&start.to_le_bytes());
-            blob.extend_from_slice(&length.to_le_bytes());
-            blob.extend_from_slice(&rate.to_le_bytes());
-            blob
-        };
+        let blob = Self::texture_anim_blob(mode, face, sizex, sizey, start, length, rate);
         for part in self.get_link_parts(local_id, link) {
             let part_local = part.local_id;
             if self.objects.apply_texture_anim(part_local, blob.clone()) {
@@ -18767,7 +19758,7 @@ impl Scene {
         if mask & PERM_CHANGE_LINKS == 0 {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                sleep_ms: if self.chat_throttle { 15 } else { 0 },
                 shout: Some(script_error_shout(
                     "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set",
                 )),
@@ -18790,6 +19781,320 @@ impl Scene {
         }
         let plan = link::plan_lsl_break_all(parts, !self.viewers.is_empty());
         self.run_lsl_delink(root, plan)
+    }
+
+    // ── The texture calls of the G12.6 row (Q500) ────────────────────────────
+    //
+    // The pin's eleven bodies and their helpers, at Pin10 7dbaf74dd6:
+    // `llSetTexture` (`LSLSystemAPI.cs` 9522-9526 over `SetTexture`
+    // 7213-7251), `llScaleTexture` (9575-9579 over `ScaleTexture` 7442-7471),
+    // `llOffsetTexture` (9581-9585 over `OffsetTexture` 7474-7503),
+    // `llRotateTexture` (9587-9591 over `RotateTexture` 7506-7529),
+    // `llGetTexture` (9528-9541 over `ConditionalTextureNameOrUUID`
+    // 9552-9562), `llGetTextureOffset` (9593-9603), `llGetTextureScale`
+    // (9605-9615), `llGetTextureRot` (9617-9626), `llSetTextureAnim`
+    // (9653-9656 over `SetPrimTextureAnim` 7532-7548), `llSetLinkTexture`
+    // (9640-9645) and `llSetLinkTextureAnim` (9647-9651, Q432d's worked
+    // example). The four entry writes run [`Self::scene_write_texture`], the
+    // Q499 colour/alpha write's own path, over [`TextureRule`]'s texture
+    // variants; the four reads mirror [`Self::scene_get_colour`]; the two
+    // animation calls share [`Self::texture_anim_blob`]. The five entry writes
+    // end in the pin's `ScriptSleep(200)` and the two animation calls and the
+    // four reads do not.
+
+    /// The 200 ms the pin's five texture writes leave the script asleep for
+    /// (`ScriptSleep(200)`, `LSLSystemAPI.cs` 9525, 9578, 9584, 9590 and 9644
+    /// at Pin10 7dbaf74dd6). The sleep runs after the write whether or not the
+    /// host resolved — `SetTexture` and friends return on a null part but the
+    /// sleep is the next statement — and the pin's own comment is that the
+    /// script sees its call's work as before and runs on after it (253-255), so
+    /// the frame leaves the same pause on every path.
+    const TEXTURE_WRITE_SLEEP_MS: u32 = 200;
+
+    /// The 16 bytes `AddTextureAnimation` stores for one animation, or the
+    /// empty bytes for the off mode (`SceneObjectPart.cs` 2186-2207 at Pin10
+    /// 7dbaf74dd6, reached from `SetPrimTextureAnim` 7532-7548): the flag byte,
+    /// the face byte (`ALL_SIDES` a 255), the two size bytes — the pin's
+    /// unsigned casts take the low byte, as Rust's `as u8` does — then Start,
+    /// Length and Rate as little-endian floats. The off mode (the literal 0:
+    /// the engine's constant table declares `ANIM_ON` but no `ANIM_OFF`, and
+    /// the pin's own constant table carries none either) stores
+    /// `Utils.EmptyBytes`, which also clears what the part carried.
+    fn texture_anim_blob(
+        mode: i32,
+        face: i32,
+        sizex: i32,
+        sizey: i32,
+        start: f32,
+        length: f32,
+        rate: f32,
+    ) -> Vec<u8> {
+        if mode == 0 {
+            return Vec::new();
+        }
+        let mut blob = Vec::with_capacity(16);
+        blob.push(mode as u8);
+        blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
+        blob.push(sizex as u8);
+        blob.push(sizey as u8);
+        blob.extend_from_slice(&start.to_le_bytes());
+        blob.extend_from_slice(&length.to_le_bytes());
+        blob.extend_from_slice(&rate.to_le_bytes());
+        blob
+    }
+
+    /// `llSetTexture` (Q500): `SetTexture(m_host, texture, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9522-9526 at Pin10 7dbaf74dd6).
+    /// `KeyOrName` (7132-7146) resolves the texture against the script's own
+    /// prim — a name match first, then a key — and `SetTexture` (7213-7251)
+    /// writes the asset id to the face or every face it names, a nil id (an
+    /// empty name and a key that parses to nothing) returning without a write.
+    /// The sleep runs whether or not the host resolved.
+    fn scene_set_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return done();
+        };
+        let Some(texture) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetTexture arrived without its texture".into());
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetTexture arrived without its face".into());
+        };
+        let texture_id = gltf::key_or_name(&host, &String::from_utf8_lossy(texture));
+        self.scene_write_texture(local_id, &TextureRule::TextureId { texture_id, face });
+        done()
+    }
+
+    /// `llScaleTexture` (Q500): `ScaleTexture(m_host, u, v, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9575-9579 at Pin10 7dbaf74dd6, the
+    /// body at 7442-7471). No name resolves and no host word is read beyond the
+    /// part the entry write addresses, so a gone part writes nothing and still
+    /// leaves the pause.
+    fn scene_scale_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(u), Some(v), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llScaleTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Repeat { u, v, face });
+        done()
+    }
+
+    /// `llOffsetTexture` (Q500): `OffsetTexture(m_host, u, v, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9581-9585 at Pin10 7dbaf74dd6, the
+    /// body at 7474-7503), in [`Self::scene_scale_texture`]'s shape.
+    fn scene_offset_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(u), Some(v), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llOffsetTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Offset { u, v, face });
+        done()
+    }
+
+    /// `llRotateTexture` (Q500): `RotateTexture(m_host, rot, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9587-9591 at Pin10 7dbaf74dd6, the
+    /// body at 7506-7529), one float and one face.
+    fn scene_rotate_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(rotation), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llRotateTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Rotation { rotation, face });
+        done()
+    }
+
+    /// `llGetTexture` (Q500): `m_host.Shape.Textures` read at the face, then
+    /// `ConditionalTextureNameOrUUID` (`LSLSystemAPI.cs` 9528-9541, 9552-9562 at
+    /// Pin10 7dbaf74dd6). ALL_SIDES reads face zero; a face outside `[0, sides)`
+    /// leaves the pin's `UUID.Zero`; the asset id then reads as its inventory
+    /// name, its key on a full-perm object, or `NULL_KEY`
+    /// ([`gltf::conditional_texture_name_or_uuid`]). A gone part and a part with
+    /// no texture entry answer `NULL_KEY` as the pin's null host and null entry
+    /// do.
+    fn scene_get_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let none = || SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return none();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return none();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return none();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTexture arrived without its face".into());
+        };
+        let asset_id = crate::prim_appearance::texture_id_at(&entry, sides, face);
+        SceneAnswer::Value(SceneValue::Text(
+            gltf::conditional_texture_name_or_uuid(&part, asset_id).into_bytes(),
+        ))
+    }
+
+    /// `llGetTextureOffset` (Q500): `m_host.Shape.Textures` read at the face,
+    /// answering the face's OffsetU and OffsetV with a zero Z
+    /// (`LSLSystemAPI.cs` 9593-9603 at Pin10 7dbaf74dd6). A gone part and a part
+    /// with no texture entry answer <0, 0, 0>; ALL_SIDES reads face zero and a
+    /// face outside `[0, sides)` answers <0, 0, 0>.
+    fn scene_get_texture_offset(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureOffset arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(
+            crate::prim_appearance::texture_offset_of(&entry, sides, face),
+        ))
+    }
+
+    /// `llGetTextureScale` (Q500): the face's RepeatU and RepeatV with a zero Z
+    /// (`LSLSystemAPI.cs` 9605-9615 at Pin10 7dbaf74dd6), in
+    /// [`Self::scene_get_texture_offset`]'s shape.
+    fn scene_get_texture_scale(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureScale arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(
+            crate::prim_appearance::texture_scale_of(&entry, sides, face),
+        ))
+    }
+
+    /// `llGetTextureRot` (Q500): the face's Rotation, or zero
+    /// (`LSLSystemAPI.cs` 9617-9626 at Pin10 7dbaf74dd6), in
+    /// [`Self::scene_get_texture_offset`]'s shape.
+    fn scene_get_texture_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Float(0.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureRot arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::texture_rot_of(
+            &entry, sides, face,
+        )))
+    }
+
+    /// `llSetTextureAnim` (Q500): `SetPrimTextureAnim(m_host, mode, face,
+    /// sizex, sizey, start, length, rate)` (`LSLSystemAPI.cs` 9653-9656 at Pin10
+    /// 7dbaf74dd6) — the script's own prim, no link selection and no sleep, the
+    /// sibling [`Self::scene_set_link_texture_anim`] runs over a selection. The
+    /// part takes the pin's full update and the group its `HasGroupChanged`, and
+    /// texture animation fires no script event.
+    fn scene_set_texture_anim(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(mode), Some(face), Some(sizex), Some(sizey)) = (
+            call.args.ints.first().copied(),
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+            call.args.ints.get(3).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetTextureAnim arrived without its arguments".into());
+        };
+        let (Some(start), Some(length), Some(rate)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.floats.get(2).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetTextureAnim arrived without its timing".into());
+        };
+        let blob = Self::texture_anim_blob(mode, face, sizex, sizey, start, length, rate);
+        if self.objects.apply_texture_anim(local_id, blob) {
+            self.offer_appearance(local_id, false);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkTexture` (Q500): `SetTexture(part, texture, face)` over every
+    /// part of `GetLinkParts(link)`, then `ScriptSleep(200)`
+    /// (`LSLSystemAPI.cs` 9640-9645 at Pin10 7dbaf74dd6). `KeyOrName` resolves
+    /// against the script's own prim — the pin's `KeyOrName` reads
+    /// `m_host.TaskInventory`, not the target part's — so every selected part
+    /// takes the asset id the script's prim names, and a nil id writes nothing
+    /// to any of them. An empty selection (a gone host, a link past the last
+    /// prim) leaves the pause.
+    fn scene_set_link_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return done();
+        };
+        let (Some(link), Some(texture), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.texts.first(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkTexture arrived without its arguments".into());
+        };
+        let texture_id = gltf::key_or_name(&host, &String::from_utf8_lossy(texture));
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &TextureRule::TextureId { texture_id, face });
+        }
+        done()
     }
 
     /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
@@ -19975,7 +21280,7 @@ impl Scene {
                 // and `AnErrorHalcyonPausedOnPauses15Ms` asserts the pause while
                 // `ThePauseChangesNoTextChannelOrResult` proves the recording's
                 // text, channel and result are the same either way.
-                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                sleep_ms: if self.chat_throttle { 15 } else { 0 },
                 shout: Some(shout),
             };
         }
@@ -20038,7 +21343,7 @@ impl Scene {
                 // `ScriptShoutError` at 18495 and 18515 carries the same
                 // `ChatSleep` (258-261), and the pin's paused table names both
                 // wordings (`ErrorPauseTests.cs` 209-210).
-                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                sleep_ms: if self.chat_throttle { 15 } else { 0 },
                 shout: Some(script_error_shout(&format!(
                     "IW_MATCH_COUNT/REGEX not valid for {function}"
                 ))),
@@ -20864,6 +22169,468 @@ impl Scene {
         }
     }
 
+    // ── The Q372 HTTP request row ─────────────────────────────────────────
+    //
+    // `llHTTPRequest` (`LSLSystemAPI.cs` 15049-15181 at Pin10 7dbaf74dd6):
+    // the pin's body and the helper bodies it runs — the queue-pressure
+    // sleep (`HttpQueuePressureSleep` 15225-15236 over
+    // `PhloxEngine.GetEventQueueFreeSpacePercentage` 235-243), the throttle
+    // refusal (15059-15068 with `VerboseThrottle` 15238-15251), the
+    // outbound filter's refusal (`OutboundAllowed` 15193-15203), the option
+    // loop with its four refusal texts and the custom-header rules
+    // (`CustomHeaderRule` 15286-15295, the forbidden table 15258-15272, the
+    // eight-header cap and the 253-character cut 15122-15141), the media
+    // type check (15154-15158, `HttpRequestMimeType.IsValid`
+    // `IHttpRequests.cs` 55-91), the simulator's own nine headers
+    // (`AddSimulatorHeaders` 15303-15328) and the plugin's start with its
+    // in-flight caps (`AsyncCommand/Plugins/HttpRequest.cs` 179-194 around
+    // `HttpRequestModule.StartHttpRequest` 354-446).
+    //
+    // The door carries the module and plugin side (throttle buckets, the
+    // outbound filter, the start's caps and tracking, the pump's drain);
+    // everything above is the engine's own and runs here. The sleeps are the
+    // pin's `ScriptSleep` assignments (241-252 — `NextWakeup = now + ms`,
+    // last writer wins) tracked in one `sleep_ms`, and the shouts ride the
+    // answer: the first inside the call ([`SceneAnswer::ValueDelayed`]'s
+    // `shout`, spoken by `scene_answer_pause` the way the pin shouts before
+    // it sleeps), the repeats on the thread's shout queue. The divergences
+    // this row carries — the null-module case with no door, the owner name
+    // with no account service, the repeat shout's place after the call's
+    // slice, the module's `int.Parse` throw mapping to a refusal instead of
+    // the pin's kill — are recorded in `docs/found/Q372.md`.
+
+    /// `llHTTPRequest` (Q372): the pin's body at `LSLSystemAPI.cs`
+    /// 15049-15181. The null module answers the all-zeros key text with no
+    /// sleep and no shout (15051-15054); every refusal below answers the
+    /// text the pin's body returns there — the all-zeros key on the seven
+    /// `UUID.Zero` returns (15051, 15054, 15066, 15087, 15095, 15103, 15118),
+    /// the empty text on the four `string.Empty` returns (15072, 15134, 15140, 15158) — with the pause
+    /// and the shout the body runs on that path.
+    fn scene_http_request(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(door) = self.http_request.as_ref() else {
+            // The pin's null module (15053-15054): the world answers null for
+            // a region that never registered one, and the body returns the
+            // all-zeros key text before the pressure sleep, the throttle or
+            // the filter — no sleep, no shout, no request.
+            return Self::nil_key_answer();
+        };
+        let Some(item) = call.item else {
+            // Every script the pin runs has an item id, as the remote-data
+            // handlers refuse (Q443): the door's tracking keys by it.
+            return SceneAnswer::Failed("llHTTPRequest arrived without the script's item".into());
+        };
+        let Some(local) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed(
+                "llHTTPRequest arrived without the part it belongs to".into(),
+            );
+        };
+        let Some(part) = self.objects.script_part(local) else {
+            return SceneAnswer::Failed("llHTTPRequest's part is gone".into());
+        };
+        let (Some(url), Some(options)) = (call.args.texts.first(), call.args.lists.first()) else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its texts or list is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llHTTPRequest arrived without its url or options".into());
+        };
+        let Some(body) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed("llHTTPRequest arrived without its body".into());
+        };
+        let url = String::from_utf8_lossy(url);
+        let body = String::from_utf8_lossy(body);
+        // `m_host.ParentGroup?.UUID ?? m_host.UUID` (15170): the group's UUID
+        // is its root part's (`SceneObjectGroup.cs` 2033-2036), and a solo
+        // prim is its own root. The in-flight caps group by it.
+        let root = self
+            .objects
+            .describe(local)
+            .and_then(|facts| {
+                if facts.root_local_id == local {
+                    None
+                } else {
+                    self.objects.script_part(facts.root_local_id)
+                }
+            })
+            .unwrap_or_else(|| part.clone());
+
+        // The pin's back-pressure: the engine's `HttpInFlightThrottle`
+        // (15056, `PhloxEngine.cs` 311), the frame's own reading. It gates
+        // the pressure sleep, the throttle refusal's 80 ms and the start's.
+        let back_pressure = self.http_in_flight_throttle;
+        // The pin's `ScriptSleep` (241-252) assigns `NextWakeup`, so the last
+        // assignment on the path taken wins; this tracks it.
+        let mut sleep_ms: u32 = 0;
+        // The shouts in the pin's order: the first rides the answer (spoken
+        // inside the call, before the return), the repeats ride the thread's
+        // shout queue (`docs/found/Q372.md` records the place after the
+        // call's slice they land in).
+        let mut shouts: Vec<String> = Vec::new();
+
+        if back_pressure {
+            // `HttpQueuePressureSleep` (15225-15236): the script's own event
+            // queue 60% or more full sleeps, growing to 50 ms as it fills. The
+            // depth is the thread's publication at the drive's start
+            // (`SharedRuntime::queue_depth`), the queue's own less the head the
+            // drive delivers, and a self-post before the call is not counted —
+            // `docs/found/Q372.md` records the two ways that reading differs
+            // from the pin's. The arithmetic and the pin's reading for a depth
+            // it has none of are [`queue_pressure_sleep`].
+            if let Some(pressure) = queue_pressure_sleep(
+                self.script_runtime
+                    .as_ref()
+                    .and_then(|runtime| runtime.queue_depth(call.session)),
+            ) {
+                sleep_ms = pressure;
+            }
+        }
+
+        // The throttle's refusal (15059-15067): the shout under the scan's
+        // answer, the 80 ms under back-pressure, the all-zeros key text. A
+        // module bound on the call refuses it and stops the script, as the
+        // start's bound does.
+        let throttled = match door.check_throttle(local, part.owner_id) {
+            Ok(throttled) => throttled,
+            Err(error) => {
+                self.http_refused(&error);
+                return SceneAnswer::Failed(format!("llHTTPRequest was refused: {error}").into());
+            }
+        };
+        if !throttled {
+            if verbose_throttle(options) {
+                shouts.push(script_error_shout(
+                    "llHTTPRequest: request throttled: too many HTTP requests from this object or owner.",
+                ));
+            }
+            if back_pressure {
+                sleep_ms = HTTP_CAPPED_DELAY_MS;
+            }
+            return self.http_answer(
+                item,
+                SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                sleep_ms,
+                &mut shouts,
+            );
+        }
+
+        // The operator's outbound filter (15071-15072, `OutboundAllowed`
+        // 15193-15203): the door runs the pre-check — a text that is not an
+        // absolute http or https URL is admitted, and so is a URL the world's
+        // filter allows — and its refusal answers YEngine's result: the shout
+        // on DEBUG_CHANNEL, the one-second sleep, the empty text, no request.
+        if !door.outbound_allowed(&url) {
+            shouts.push(yengine_error_shout(
+                "llHttpRequest",
+                &format!("Request to {url} disallowed by filter"),
+            ));
+            sleep_ms = 1000;
+            return self.http_answer(item, SceneValue::Key(Vec::new()), sleep_ms, &mut shouts);
+        }
+
+        // The option loop (15076-15160): the pairs into the module's
+        // parameter list and the custom-header dictionary. The pin's
+        // dictionary is `StringComparer.OrdinalIgnoreCase` — one spelling is
+        // one header, the first spelling's kept — and `headers` below is the
+        // ordered list carrying that lookup.
+        let mut params: Vec<String> = Vec::new();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut custom_headers: i32 = 0;
+        let mut i = 0usize;
+        while i < options.len() {
+            // A flag with no value is an error, not dropped (15084-15088).
+            if i + 1 >= options.len() {
+                shouts.push(script_error_shout(
+                    "Invalid number of parameters in options list for llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            }
+            // The flag as the list writes it (`GetLSLStringItem` 15090-15095:
+            // a float reads "1.000000" and `int.TryParse` refuses it).
+            let Some(option) = parse_flag_int(&lsl_string_item(&options[i])) else {
+                shouts.push(script_error_shout(
+                    "Invalid flag passed in parameters list of llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            };
+            // The value side: the member's own `ToString` (15097).
+            let value = dotnet_to_string(&options[i + 1]);
+            // HTTP_CUSTOM_HEADER without its value is an error (15100-15103).
+            if option == HTTP_CUSTOM_HEADER && i + 2 >= options.len() {
+                shouts.push(script_error_shout(
+                    "Invalid number of parameters in the HTTP_CUSTOM_HEADER options for llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            }
+            if option == HTTP_CUSTOM_HEADER {
+                let name = value;
+                let header_value = dotnet_to_string(&options[i + 2]);
+                // The pin's `i++` (15111) consumes the extra parameter; the
+                // pair step below then lands on the next flag.
+                i += 1;
+                match custom_header_rule(&name, &header_value) {
+                    CustomHeader::RuntimeError => {
+                        // SL's runtime script error, plain `ShoutError`
+                        // (15115-15118): no `ChatSleep`, and the pressure
+                        // sleep already assigned stands.
+                        shouts.push(script_error_shout(
+                            "llHTTPRequest: Content-Type cannot be set with HTTP_CUSTOM_HEADER; use HTTP_MIMETYPE.",
+                        ));
+                        return self.http_answer(
+                            item,
+                            SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                            sleep_ms,
+                            &mut shouts,
+                        );
+                    }
+                    CustomHeader::Dropped => {}
+                    CustomHeader::Allowed => {
+                        if custom_headers >= 8 {
+                            // The excess is ignored, not refused (15124-15127):
+                            // the shout, then the loop continues.
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                "Max number of custom headers is 8, excess ignored",
+                            ));
+                        } else if invalid_custom_header_name(&name) {
+                            // 15129-15134: YEngine's error, the empty text,
+                            // no sleep — the parameter number is the name's
+                            // index after the pin's `i++`.
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                &format!("Name is invalid as a custom header at parameter {i}"),
+                            ));
+                            return self.http_answer(
+                                item,
+                                SceneValue::Key(Vec::new()),
+                                sleep_ms,
+                                &mut shouts,
+                            );
+                        } else if forbidden_header_silent(&name) {
+                            // 15136: left out silently.
+                        } else if over_header_cut(&name, &header_value) {
+                            // 15137-15140: the 253-character cut, in UTF-16
+                            // units, with the pin's own spelling of "exceds".
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                &format!(
+                                    "name and value length exceds 253 characters for custom header at parameter {i}"
+                                ),
+                            ));
+                            return self.http_answer(
+                                item,
+                                SceneValue::Key(Vec::new()),
+                                sleep_ms,
+                                &mut shouts,
+                            );
+                        } else {
+                            custom_headers += 1;
+                            merge_custom_header(&mut headers, name, &header_value);
+                        }
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            // HTTP_MIMETYPE becomes the Content-Type line as given, so the
+            // core refuses any value that is not a media type (15148-15158):
+            // YEngine's error, the one-second sleep, the empty text, no
+            // request.
+            if option == HTTP_MIMETYPE && !mime_valid(&value) {
+                shouts.push(yengine_error_shout(
+                    "llHTTPRequest",
+                    "HTTP_MIMETYPE is not a valid media type",
+                ));
+                sleep_ms = 1000;
+                return self.http_answer(item, SceneValue::Key(Vec::new()), sleep_ms, &mut shouts);
+            }
+            params.push(option.to_string());
+            params.push(value);
+            i += 2;
+        }
+
+        // The simulator's own values, set last so they always win over
+        // anything the script sent (15303-15328).
+        self.add_simulator_headers(&mut headers, &part, &root);
+
+        // The start (15168-15180): the plugin's caps and tracking around the
+        // module's walk. The pin's `WhileOurs` (586-598) guards the setup
+        // against the region moving the item to another engine while the
+        // call runs; Ferroan has no engine hand-off holders — one script
+        // thread per region, and the calling thread is blocked inside this
+        // call, which the frame answers — so no reset or removal can
+        // interleave with the start, and the guard has nothing to guard. A
+        // reset releases the door after the call returns, through the hook
+        // `apply_reset` runs on the script thread (Q372's review FIX).
+        let who = HttpStartWho {
+            local,
+            item,
+            object: root.uuid,
+        };
+        let outcome = match door.start(who, &url, &params, &headers, &body) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // The module's bounds and its `int.Parse` throw (15173-15175,
+                // `HttpRequestModule.cs` 397-399, 426-428): the bound reports
+                // under its own limit id and stops the script, the frame's
+                // established shape; the throw maps to a refusal here instead
+                // of the pin's kill-with-shout (`docs/found/Q372.md`).
+                self.http_refused(&error);
+                return SceneAnswer::Failed(format!("llHTTPRequest was refused: {error}").into());
+            }
+        };
+        // Halcyon's in-flight caps refuse with NULL_KEY and no error (15176-
+        // 15179): the 80 ms under back-pressure, whichever of the two the
+        // start answered.
+        if back_pressure && (outcome.capped || outcome.request_id.is_nil()) {
+            sleep_ms = HTTP_CAPPED_DELAY_MS;
+        }
+        let text = if outcome.request_id.is_nil() {
+            NIL_KEY_TEXT.to_owned()
+        } else {
+            outcome.request_id.to_string()
+        };
+        self.http_answer(
+            item,
+            SceneValue::Key(text.into_bytes()),
+            sleep_ms,
+            &mut shouts,
+        )
+    }
+
+    /// The answer an `llHTTPRequest` path rides: the first shout inside the
+    /// call, the repeats on the thread's shout queue. The pin shouts each
+    /// `ShoutError`/`YEngineError` synchronously inside the call; the answer
+    /// carries one, and [`ScriptThread::post_shout`]'s command runs on the
+    /// thread's command loop once the drive ends — after the call's own
+    /// slice, so a say later in the slice precedes the repeats. Only two or
+    /// more excess custom headers in one call show it, and the recording
+    /// carries one (`docs/found/Q372.md`).
+    fn http_answer(
+        &self,
+        item: Uuid,
+        value: SceneValue,
+        sleep_ms: u32,
+        shouts: &mut Vec<String>,
+    ) -> SceneAnswer {
+        let first = if shouts.is_empty() {
+            None
+        } else {
+            Some(shouts.remove(0))
+        };
+        for extra in shouts.drain(..) {
+            let Some(thread) = self.script_clock.thread.as_ref() else {
+                break;
+            };
+            if let Err(error) = thread.post_shout(item, extra) {
+                log::warn!(
+                    "ferroan-scene: an llHTTPRequest error shout did not reach the script thread: {error}"
+                );
+            }
+        }
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout: first,
+        }
+    }
+
+    /// Logs a module refusal the pin does not have — the door's bound or the
+    /// module's throw — beside the frame's answer. The bound already
+    /// reported under its own limit id at the door; the throw has no text
+    /// the pin's kill would carry, so the log is the readout.
+    fn http_refused(&self, error: &HttpDoorError) {
+        log::warn!("ferroan-scene: llHTTPRequest was refused: {error}");
+    }
+
+    /// The pin's `AddSimulatorHeaders` (`LSLSystemAPI.cs` 15303-15328): the
+    /// nine X-SecondLife-* values SL's simulator sends, set last so they
+    /// always win. The pin's removal pass (15305-15306) finds nothing here —
+    /// `custom_header_rule` drops every x-secondlife name before the option
+    /// loop reaches them — and none of the nine can meet a script's for the
+    /// same reason, so [`set_simulator_header`]'s replace arm is the defense
+    /// the pin's carries and the push is the path every recording reads.
+    ///
+    /// The facts are the pin's own reads: the position is the part's world
+    /// position (`m_host.AbsolutePosition`), the velocity the part's
+    /// (`m_host.Velocity`, 1046-1055 — the physics actor's or the stored one,
+    /// the stored one here), the rotation the part's `RotationOffset`
+    /// (997-1010 — the root's actor orientation, a child's root-relative,
+    /// which is the stored rotation either way), the owner the part's
+    /// `OwnerID` (1540). The owner's name is the presence's when the owner
+    /// is here (`ScenePresence.Name` 1202, "Firstname Lastname") and the
+    /// empty text otherwise — `OwnerNameLookup`'s account service has no
+    /// counterpart (`docs/found/Q372.md`). The region is the name and the
+    /// corner in global metres, the same figures `llGetRegionName` and
+    /// `llGetRegionCorner` answer (16971-16998).
+    fn add_simulator_headers(
+        &self,
+        headers: &mut Vec<(String, String)>,
+        part: &ObjectPart,
+        root: &ObjectPart,
+    ) {
+        let position = Self::world_position(root, part);
+        let owner = part.owner_id;
+        let owner_name = self
+            .presences
+            .get(&owner)
+            .map(|avatar| self.presence_name(owner, avatar))
+            .unwrap_or_default();
+        let [loc_x, loc_y] = self.script_clock.location;
+        // `"{0} ({1}, {2})"` with the corner in global metres (15321): the
+        // same `uint * uint` wrapping multiply `llGetRegionCorner` runs
+        // (16984-16991), printed as the pin's integer.
+        let region = format!(
+            "{} ({}, {})",
+            self.region_info.sim_name,
+            loc_x.wrapping_mul(REGION_SIZE[0]),
+            loc_y.wrapping_mul(REGION_SIZE[1]),
+        );
+        set_simulator_header(headers, "X-SecondLife-Shard", self.http_shard.clone());
+        set_simulator_header(headers, "X-SecondLife-Object-Name", part.name.clone());
+        set_simulator_header(headers, "X-SecondLife-Object-Key", part.uuid.to_string());
+        set_simulator_header(headers, "X-SecondLife-Region", region);
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Position",
+            format_vec3(position),
+        );
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Velocity",
+            format_vec3(part.velocity),
+        );
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Rotation",
+            format_vec4(part.rotation),
+        );
+        set_simulator_header(headers, "X-SecondLife-Owner-Name", owner_name);
+        set_simulator_header(headers, "X-SecondLife-Owner-Key", owner.to_string());
+    }
+
     // ── The Q375 notecard readers ─────────────────────────────────────────
     //
     // The six bindings (`LSLSystemAPI.cs` 5792-5843 and 6324-6380 at Pin10)
@@ -20932,7 +22699,7 @@ impl Scene {
         let line = call.args.ints.first().copied().unwrap_or(0);
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        let miss_sleep = line_miss_sleep(self.chat_throttle);
         self.notecard_read(
             item,
             owner_local,
@@ -20941,6 +22708,7 @@ impl Scene {
             notecard_not_found_body(&name),
             miss_sleep,
             NotecardRead::Line(line),
+            None,
         )
     }
 
@@ -20966,7 +22734,7 @@ impl Scene {
         let name = String::from_utf8_lossy(name);
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.notecard_chat_throttle, true);
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.chat_throttle, true);
         self.notecard_read(
             item,
             owner_local,
@@ -20975,6 +22743,7 @@ impl Scene {
             notecard_not_found_body(&name),
             miss_sleep,
             NotecardRead::Count,
+            None,
         )
     }
 
@@ -21012,7 +22781,7 @@ impl Scene {
         };
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        let miss_sleep = line_miss_sleep(self.chat_throttle);
         self.notecard_read(
             item,
             owner_local,
@@ -21025,6 +22794,7 @@ impl Scene {
                 start_offset,
                 max_length,
             },
+            None,
         )
     }
 
@@ -21059,11 +22829,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = count_miss_sleep(
-            &self.notecard_cfg,
-            self.notecard_chat_throttle,
-            parts.len() == 1,
-        );
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.chat_throttle, parts.len() == 1);
         self.notecard_read(
             item,
             owner_local,
@@ -21072,6 +22838,7 @@ impl Scene {
             link_count_not_found_body(link, &name),
             miss_sleep,
             NotecardRead::Count,
+            None,
         )
     }
 
@@ -21103,7 +22870,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let miss_sleep = link_miss_sleep(self.chat_throttle, !parts.is_empty());
         let line = call.args.ints.get(1).copied().unwrap_or(0);
         self.notecard_read(
             item,
@@ -21113,6 +22880,7 @@ impl Scene {
             link_line_not_found_body(link, &name),
             miss_sleep,
             NotecardRead::Line(line),
+            None,
         )
     }
 
@@ -21143,7 +22911,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let miss_sleep = link_miss_sleep(self.chat_throttle, !parts.is_empty());
         let (Some(line), Some(start_offset), Some(max_length)) = (
             call.args.ints.get(1).copied(),
             call.args.ints.get(2).copied(),
@@ -21163,6 +22931,7 @@ impl Scene {
                 start_offset,
                 max_length,
             },
+            None,
         )
     }
 
@@ -21192,6 +22961,7 @@ impl Scene {
         miss_body: String,
         miss_sleep: u32,
         read: NotecardRead,
+        q376: Option<NotecardQ376Read>,
     ) -> SceneAnswer {
         let Some(asset) = asset else {
             // The call-time miss: the shout and its pause, NULL_KEY, and no
@@ -21207,12 +22977,21 @@ impl Scene {
         let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
         if self.notecard_cfg.cache_enabled {
             if let Some(card) = self.notecard_cache.try_get(asset, now_ms) {
-                let text = read.answer_text(&card, self.notecard_cfg.line_cap);
+                // Q376's count find answers the event with the number of
+                // matches its pattern gives; Q375's six answer with the text
+                // their read computes. The two share this path because the pin
+                // shares `AnswerNotecardRead`'s (406-413).
+                let (text, shout) = match q376.as_ref() {
+                    Some(NotecardQ376Read::MatchCount { pattern }) => {
+                        q376_count_event(&card, pattern)
+                    }
+                    _ => (read.answer_text(&card, self.notecard_cfg.line_cap), None),
+                };
                 self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
                 return SceneAnswer::ValueDelayed {
                     value: SceneValue::Key(query.to_string().into_bytes()),
-                    sleep_ms: read.answer_sleep(&self.notecard_cfg, true),
-                    shout: None,
+                    sleep_ms: q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), true),
+                    shout,
                 };
             }
             // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
@@ -21221,7 +23000,7 @@ impl Scene {
         // The fetch's own pause and the miss shout: the shape every refusal
         // below answers, the event never coming. The pause is computed here
         // because the read moves into the job the refusals follow.
-        let fetch_sleep = read.answer_sleep(&self.notecard_cfg, false);
+        let fetch_sleep = q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), false);
         let fetch_answer = || SceneAnswer::ValueDelayed {
             value: SceneValue::Key(query.to_string().into_bytes()),
             sleep_ms: fetch_sleep,
@@ -21236,6 +23015,7 @@ impl Scene {
             asker_part,
             query: *query.as_bytes(),
             read,
+            q376,
             name: name.to_owned(),
         };
         match self.notecard_tx.try_send(job) {
@@ -21363,23 +23143,17 @@ impl Scene {
     /// the loss is not silent, then shouts with no pause and no event
     /// (426, 437 through `ShoutError` 658-663).
     fn notecard_fetched(&mut self, job: NotecardJob, fetch: NotecardFetch) {
+        // Q376's seven ride the same fetch and answer differently: the count
+        // find's event carries the number of matches, and the five synchronous
+        // and `os` reads answer the call's own value through the reply their
+        // handler left parked. The branch is on the job, so Q375's six keep
+        // the path below untouched.
+        if let Some(read) = job.q376.clone() {
+            self.notecard_q376_fetched(job, fetch, &read);
+            return;
+        }
         let NotecardFetch::Card(card) = fetch else {
-            log::warn!(
-                "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
-                job.name,
-                job.asset,
-                job.asker
-            );
-            if let Some(thread) = self.script_clock.thread.as_ref()
-                && let Err(error) = thread.post_shout(
-                    job.asker,
-                    script_error_shout(&notecard_not_found_body(&job.name)),
-                )
-            {
-                log::warn!(
-                    "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
-                );
-            }
+            self.notecard_fetch_failed(&job);
             return;
         };
         if self.notecard_cfg.cache_enabled {
@@ -21389,6 +23163,552 @@ impl Scene {
         }
         let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
         self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+    }
+
+    // ── The Q376 synchronous and `os` notecard readers ───────────────────────
+    //
+    // The seven bodies of P4.F3.12 (`LSLSystemAPI.cs` 5844-5879, 10400-10457
+    // and 13958-13997 at Pin10) read a card the way Q375's six do and answer
+    // it as the call's own value instead of through a `dataserver` event, with
+    // three exceptions of shape worth naming before the handlers:
+    //
+    // - The name lookup is not one rule. `llGetNotecardLineSync` and the
+    //   integer find read the name only, through `FindInventoryItem`
+    //   (19519-19527), so a name that spells a key names no card. The list
+    //   find, the count find and the three `os` reads go through
+    //   `NotecardAssetIn` (5777-5785) or `OsslNotecardLines` (13958-13968),
+    //   which also read the name as an asset key.
+    // - The miss shout is not one text. The two synchronous reads shout
+    //   `not found.` (5849, 5865); the other five shout `could not be found.`
+    //   (10406, 10443, 13975, 13984, 13995). All seven run `ShoutError` and
+    //   not `ScriptShoutError`, so none carries the 15 ms.
+    // - The deferral is the pin's service lane, and it is this section's one
+    //   piece of new machinery. `NeedsService` (157-162, 163-171) sends a call to the
+    //   lane exactly when the item exists and the asset is not cached, and
+    //   `Defer` (`SyscallShim.cs` 1125-1150) parks the script in `Syscall`
+    //   until the lane answers, the script waking to the body's value or to
+    //   the `Defer` failure value when the lane's deadline passes. Ferroan's
+    //   frame thread does no I/O (D39), so the bytes come from the region's
+    //   notecard worker as they do for Q375's six; what is new is that the
+    //   call's own reply waits for them. [`Self::scene_reply_slot`] carries
+    //   the frame's `ScriptScene` reply channel into the handler, the handler
+    //   hands it to the fetch job through
+    //   [`Self::pending_sync_reply`], and [`Self::notecard_q376_fetched`]
+    //   answers it when the card lands. The frame loop never waits on the
+    //   script thread, so the region keeps stepping while the one script that
+    //   asked waits — the shape the pin's own lane has — and a reply that can
+    //   never be answered is dropped, which ends the wait with the bridge's
+    //   own refusal rather than a hang.
+    //
+    // The count find is the exception that proves the rule: its shim is the
+    // one of the seven that is not `Defer` (`SyscallShim.cs` 7480-7487), so it
+    // answers the query key inline and the count arrives as an event, and it
+    // rides Q375's `notecard_read` with no pause on any path (10432).
+
+    /// The fetch's one failure answer, shared by Q375's six and by Q376's
+    /// count find: the pin's `LogNotecardFetchFailed` line (449-456 at Pin10)
+    /// so the loss is not silent, then `ShoutError("Notecard '<name>' could
+    /// not be found.")` with no pause and no event (420-428, 433-438, through
+    /// `ShoutError` 658-663).
+    fn notecard_fetch_failed(&self, job: &NotecardJob) {
+        log::warn!(
+            "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
+            job.name,
+            job.asset,
+            job.asker
+        );
+        if let Some(thread) = self.script_clock.thread.as_ref()
+            && let Err(error) = thread.post_shout(
+                job.asker,
+                script_error_shout(&notecard_not_found_body(&job.name)),
+            )
+        {
+            log::warn!(
+                "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
+            );
+        }
+    }
+
+    /// `llGetNotecardLineSync` (`LSLSystemAPI.cs` 5844-5859 at Pin10): the
+    /// line of the prim's notecard named `name`, uncapped. A gone host, an
+    /// empty name and a name that names no notecard item all answer the EOF
+    /// marker, and only the last shouts (5847, 5848-5849).
+    fn scene_get_notecard_line_sync(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNotecardLineSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_eof_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_eof_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return notecard_eof_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return notecard_eof_answer();
+        }
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        let asset = inventory_notecard_asset(part.items.as_slice(), &name);
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            // 5849: the inventory miss shouts the short "not found" before it
+            // answers, and the shout rides the answer with no pause, as the
+            // other six reads' shouts do. The bare EOF this argument carried
+            // answered the value without the shout the pin raises.
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&notecard_not_found_short_body(&name))),
+            },
+            NotecardQ376Read::Line(line),
+            notecard_eof_answer(),
+        )
+    }
+
+    /// The integer `llFindNotecardTextSync` (`LSLSystemAPI.cs` 5860-5879 at
+    /// Pin10): the number of the first line at or after `line` that holds
+    /// `text`, or -1. The name is read by name only, and the miss shouts
+    /// `not found.` (5864-5865).
+    fn scene_find_notecard_text_sync(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_minus_one_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_minus_one_answer();
+        };
+        let (Some(name), Some(text)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return notecard_minus_one_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return notecard_minus_one_answer();
+        }
+        let text = String::from_utf8_lossy(text);
+        let from = call.args.ints.first().copied().unwrap_or(0);
+        let case_sensitive = call.args.ints.get(1).copied().unwrap_or(0) != 0;
+        let asset = inventory_notecard_asset(part.items.as_slice(), &name);
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Int(-1),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&notecard_not_found_short_body(&name))),
+            },
+            NotecardQ376Read::FindLine {
+                text: text.into_owned(),
+                from,
+                case_sensitive,
+            },
+            notecard_minus_one_answer(),
+        )
+    }
+
+    /// The list `llFindNotecardTextSync` (`LSLSystemAPI.cs` 10400-10428 at
+    /// Pin10): the strided list of the matches of `pattern`. The card is
+    /// resolved before the pattern is built, so a missing card with a bad
+    /// pattern answers the NAK and never shouts about the pattern.
+    fn scene_find_notecard_text_sync_list(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_empty_list_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_empty_list_answer();
+        };
+        let (Some(name), Some(pattern)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return notecard_empty_list_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let pattern = String::from_utf8_lossy(pattern);
+        let start = call.args.ints.first().copied().unwrap_or(0);
+        let count = call.args.ints.get(1).copied().unwrap_or(0);
+        // 5777-5785 and 10403: the name, else the name read as a notecard
+        // asset key. An empty name is the miss without a parse.
+        let asset = {
+            let found = notecard_asset_in(part.items.as_slice(), &name, omv_uuid(&name));
+            (found != Uuid::nil()).then_some(found)
+        };
+        let Some(asset) = asset else {
+            // 10404-10407: the shout and the NAK element.
+            return notecard_nak_shout(&name);
+        };
+        // 10383-10391 and 10409-10410: the pattern is built before the card is
+        // read, and a pattern the engine refuses is shouted with its own
+        // message and answers the empty list.
+        if let Err(message) = notecard_pattern(&pattern) {
+            return SceneAnswer::ValueDelayed {
+                value: notecard_empty_list(),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&invalid_pattern_body(
+                    "llFindNotecardTextSync",
+                    &message,
+                ))),
+            };
+        }
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            Some(asset),
+            // The miss answered above; the parameter is the shared path's, and
+            // the shape it would answer is this one.
+            notecard_nak_shout(&name),
+            NotecardQ376Read::FindList {
+                pattern: pattern.into_owned(),
+                start,
+                count,
+            },
+            notecard_nak_shout(&name),
+        )
+    }
+
+    /// `llFindNotecardTextCount` (`LSLSystemAPI.cs` 10435-10457 at Pin10):
+    /// the query key now, the match count as a `dataserver` event later. The
+    /// pattern is built before the card is resolved, the reverse of the list
+    /// find's order, and no path pauses (10432).
+    fn scene_find_notecard_text_count(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextCount arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let (Some(name), Some(pattern)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let pattern = String::from_utf8_lossy(pattern);
+        // 10439-10440: the pattern first, so a bad pattern on a missing card
+        // never resolves the card.
+        if let Err(message) = notecard_pattern(&pattern) {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&invalid_pattern_body(
+                    "llFindNotecardTextCount",
+                    &message,
+                ))),
+            };
+        }
+        let found = notecard_asset_in(part.items.as_slice(), &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        self.notecard_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            0,
+            NotecardRead::Count,
+            Some(NotecardQ376Read::MatchCount {
+                pattern: pattern.into_owned(),
+            }),
+        )
+    }
+
+    /// `osGetNotecardLine` (`LSLSystemAPI.cs` 13971-13977 at Pin10), gated
+    /// VeryHigh by its dispatch arm: one line of the card, uncapped, and the
+    /// EOF marker for a line out of range (13976).
+    fn scene_os_get_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslLine(line))
+    }
+
+    /// `osGetNotecard` (`LSLSystemAPI.cs` 13980-13988 at Pin10), gated
+    /// VeryHigh by its dispatch arm: every line joined with a newline after
+    /// each, so the text ends with one.
+    fn scene_os_get_notecard(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslAll)
+    }
+
+    /// `osGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 13991-13997 at Pin10),
+    /// gated VeryHigh by its dispatch arm: the number of lines.
+    fn scene_os_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslCount)
+    }
+
+    /// The three `os` reads' one body (13958-13997 at Pin10): the card
+    /// `OsslNotecardLines` finds, the answer `read` gives it, and the
+    /// shout-and-failure the pin answers when there is no card — which an
+    /// empty name reaches too, because `OsslNotecardLines` answers null for it
+    /// and the bodies cannot tell the two apart (13974-13975, 13983-13984,
+    /// 13994-13995).
+    ///
+    /// The lookup is 13961's: the name read as an item id answers the
+    /// item that carries it whatever its type, and any other name answers the
+    /// first **notecard** item of that name. The pin's id branch reads the
+    /// part's whole inventory and Ferroan's `part.items` is its task
+    /// inventory, the one list Q375's readers and Q535's six getters already
+    /// read; a notecard is in both, so the two agree on every card, and
+    /// docs/found/Q376.md records the difference for an item that is in the
+    /// inventory and not in the task inventory.
+    fn scene_os_notecard_read(&mut self, call: &SceneCall, read: NotecardQ376Read) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "an os notecard read arrived without the script's item".into(),
+            );
+        };
+        // The generated arm's count check admits this id's text argument, so
+        // the missing-argument shape cannot arrive; the empty name is what
+        // `OsslNotecardLines` answers null for anyway (13960), and the shout
+        // carries the name the script passed, a gone host included.
+        let name = match call.args.texts.first() {
+            Some(text) => String::from_utf8_lossy(text).into_owned(),
+            None => String::new(),
+        };
+        let miss = q376_ossl_miss(&read, &name);
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return miss;
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return miss;
+        };
+        let key = omv_uuid(&name);
+        let asset = if key != Uuid::nil() {
+            part.items
+                .iter()
+                .find(|item| item.item_id == key)
+                .map(|item| item.asset_id)
+        } else {
+            inventory_notecard_asset(part.items.as_slice(), &name)
+        };
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            q376_ossl_miss(&read, &name),
+            read.clone(),
+            q376_fetch_failure(&read, &name),
+        )
+    }
+
+    /// Q376's one path for the five value reads: the card the pin's body
+    /// resolved, answered from the cache when the cache holds it, else the
+    /// region's fetch queued with the call's reply parked for it. One
+    /// deferral is in flight at a time: a call that arrives while another
+    /// read's reply is parked is answered with the fetch's own failure shape
+    /// and queues no job, and a call with no reply to park queues none
+    /// either, so a landing job only ever answers the call it was queued
+    /// for.
+    ///
+    /// The fetch's refusal shapes — the queue full or closed — answer the
+    /// `Defer` failure value, which for all five is the same text the body's
+    /// own failure paths answer (`SyscallShim.cs` 6459, 6468, 8925, 8930,
+    /// 8935 at Pin10): a fetch that cannot deliver leaves the script waking to
+    /// the failure rather than to a hang, and the queue bound reports through
+    /// `region.notecard-fetch-jobs` as Q375's six do. The collision answer is
+    /// the same value for the same reason: the script wakes to the failure
+    /// rather than to a hang, and the frame logs its own line.
+    #[allow(clippy::too_many_arguments)]
+    fn notecard_q376_read(
+        &mut self,
+        asker: Uuid,
+        asker_part: u32,
+        name: &str,
+        asset: Option<Uuid>,
+        miss: SceneAnswer,
+        read: NotecardQ376Read,
+        fetch_failure: SceneAnswer,
+    ) -> SceneAnswer {
+        let Some(asset) = asset else {
+            return miss;
+        };
+        let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+        if self.notecard_cfg.cache_enabled
+            && let Some(card) = self.notecard_cache.try_get(asset, now_ms)
+        {
+            return match read.answer(&card) {
+                Ok(answer) => q376_value_answer(answer),
+                Err(error) => q376_pattern_error(&read, &error),
+            };
+        }
+        if self.notecard_cfg.cache_enabled {
+            // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
+            self.notecard_cache.cache_check(now_ms);
+        }
+        // One deferral at a time. The parked reply is the only thing that can
+        // unblock the script thread that made the first call, and a second
+        // deferral would leave the landing job answering the wrong call: it
+        // would send the first call's value down the second call's sender when
+        // the two name the same part and asker, and drop the second call's
+        // sender — ending its wait with the bridge's refusal while its own job
+        // still had no reply left to find — when they do not. A call that
+        // arrives while another read is parked is answered with the fetch's
+        // own failure shape and queues no job. The region's one script thread
+        // blocks in `SceneBridge::call`, so production does not reach this;
+        // the answer is what makes it harmless if it ever does.
+        if self.pending_sync_reply.is_some() {
+            log::warn!(
+                "ferroan-scene: a synchronous notecard read for '{name}' arrived while another read was parked; answering it with the fetch's failure and queueing no second job"
+            );
+            return fetch_failure;
+        }
+        // The reply the frame's `ScriptScene` arm left for this call. A call
+        // with none — a test driving `scene_call` itself — answers the failure
+        // now and queues no job: the fetch could not answer it, and a queued
+        // job whose answer has nowhere to land would find the next call parked
+        // and answer the wrong one.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return fetch_failure;
+        };
+        let Some(slot) = NotecardSlot::take(&self.notecard_waiting) else {
+            // The queue is full and reported; the reply goes back for the
+            // frame's arm to answer the call with, as the refusals below do.
+            self.scene_reply_slot = Some(reply);
+            return fetch_failure;
+        };
+        let job = NotecardJob {
+            asset,
+            asker,
+            asker_part,
+            // A value read answers no event, so the key the six async readers'
+            // fan-out reads is the nil key and is never read here.
+            query: [0; 16],
+            // Unused: `q376` is what the answer path reads for this job.
+            read: NotecardRead::Count,
+            // Cloned: the job carries the read the answer path reads, and the
+            // call keeps its own.
+            q376: Some(read.clone()),
+            name: name.to_owned(),
+        };
+        match self.notecard_tx.try_send(job) {
+            Ok(()) => {
+                slot.keep();
+                self.pending_sync_reply = Some((asker_part, asker, reply));
+                // The call's answer is the fetch's, so the frame's
+                // `ScriptScene` arm finds an empty slot and sends
+                // nothing. The answer this returns is unreachable, and
+                // a bug that dropped the parked reply would stop the
+                // script with this line rather than answer a value no
+                // card gave.
+                SceneAnswer::Failed("a deferred notecard read has no answer of its own".into())
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                refuse(
+                    REGION_NOTECARD_FETCH_JOBS,
+                    Kind::Hard,
+                    NOTECARD_JOBS as u64,
+                    (NOTECARD_JOBS as u64).saturating_add(1),
+                    "notecard-fetch",
+                );
+                self.scene_reply_slot = Some(reply);
+                fetch_failure
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                log::warn!(
+                    "ferroan-scene: the notecard fetch for '{name}' was dropped; no notecard worker holds the queue"
+                );
+                self.scene_reply_slot = Some(reply);
+                fetch_failure
+            }
+        }
+    }
+
+    /// Q376's half of the fetch's answer. The count find keeps Q375's shape —
+    /// the failure logs and shouts with no event, and a card answers with the
+    /// number of matches, a pattern's timeout shouting and answering "0" where
+    /// the pin's closure does (10447-10455 at Pin10) — and the five value
+    /// reads answer the reply their handler parked, which is what the pin's
+    /// `CompleteSyscall` hands back to a parked script.
+    ///
+    /// The reply is taken whatever the fetch gave, so a job that cannot answer
+    /// it cannot leave the script thread waiting: dropping the sender ends the
+    /// wait with the bridge's own refusal, as the frame's stop does.
+    fn notecard_q376_fetched(
+        &mut self,
+        job: NotecardJob,
+        fetch: NotecardFetch,
+        read: &NotecardQ376Read,
+    ) {
+        // Both branches answer from the card the fetch brought back, and both
+        // leave it in the cache. The pin's synchronous bodies read
+        // `World.AssetService.Get`, which is the region's asset cache behind a
+        // `NeedsService` test on `GetCached` (161, 170), so a second read of the
+        // same card is a hit there and has to be one here: a value read that
+        // never wrote the cache would put a job on `region.notecard-fetch-jobs`
+        // for every call, sixteen of them deep.
+        if let NotecardFetch::Card(card) = &fetch
+            && self.notecard_cfg.cache_enabled
+        {
+            let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+            self.notecard_cache
+                .cache(job.asset, Arc::clone(card), now_ms);
+        }
+        if read.is_event() {
+            let NotecardFetch::Card(card) = &fetch else {
+                self.notecard_fetch_failed(&job);
+                return;
+            };
+            let (text, shout) = match read {
+                NotecardQ376Read::MatchCount { pattern } => q376_count_event(card, pattern),
+                _ => ("0".to_owned(), None),
+            };
+            if let (Some(shout), Some(thread)) = (shout, self.script_clock.thread.as_ref())
+                && let Err(error) = thread.post_shout(job.asker, shout)
+            {
+                log::warn!(
+                    "ferroan-scene: the count's pattern-timeout shout did not reach the script thread: {error}"
+                );
+            }
+            self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+            return;
+        }
+        let Some((part, asker, reply)) = self.pending_sync_reply.take() else {
+            log::warn!(
+                "ferroan-scene: a synchronous notecard fetch for '{}' (asset {}) came back with no parked call to answer",
+                job.name,
+                job.asset
+            );
+            return;
+        };
+        if part != job.asker_part || asker != job.asker {
+            // The parked reply belongs to another call. The read path's
+            // one-deferral rule keeps a parked reply and its job together, so
+            // this branch is the backstop for a shape the rule forbids.
+            // Dropping the sender ends that call's wait with the bridge's
+            // refusal, which is the honest answer to a fetch that cannot say
+            // which call it was for.
+            log::warn!(
+                "ferroan-scene: a synchronous notecard fetch for '{}' (asset {}) came back for a different call",
+                job.name,
+                job.asset
+            );
+            return;
+        }
+        let answer = match &fetch {
+            NotecardFetch::Card(card) => match read.answer(card) {
+                Ok(answer) => q376_value_answer(answer),
+                Err(error) => q376_pattern_error(read, &error),
+            },
+            NotecardFetch::Failed => q376_fetch_failure(read, &job.name),
+        };
+        let _ = reply.send(answer);
     }
 
     /// `llGround` (Q457): `if (World == null || m_host == null) return 0f;
@@ -25939,11 +28259,15 @@ impl Scene {
     }
 
     /// The pin's `DynamicTextureUpdater.DataReceived` (468-549): the asset
-    /// for the rendered data, cached, and the face write. The blend arms
-    /// (489-514) are Q606's; with blend off and the alpha at 255 — every
-    /// value a Q604 caller can pass — the front bytes are copied as they
-    /// stand (517-521). The `DISP_EXPIRE` expiry of the replaced temporary
-    /// asset (538-546) is Q606's too.
+    /// for the rendered data, cached, and the face write. The blend
+    /// decision half (489-521) and the `DISP_EXPIRE` expiry half (538-545)
+    /// live in `scene_dynamic_texture_blend` (Q606, P5.60b), and this
+    /// function holds the pin's order around them: the decision first,
+    /// then the asset built over its bytes (524-532), cached (534), the
+    /// face write (536), the expiry (538-545) and the return (548). A
+    /// refused decode answers the pin's throw shape (TB390): the zero and
+    /// the operator log line, with nothing stored, no face written and no
+    /// asset expired.
     fn data_received(
         &mut self,
         updater: &crate::dynamic_texture::DynamicTextureUpdater,
@@ -25997,9 +28321,32 @@ impl Scene {
             };
             return (Uuid::nil(), Some(chat));
         }
+        // 489-521: the decision half — which bytes the asset carries, and
+        // the old asset the blend arm resolved for the expiry's `??=` (540).
+        let (asset_data, old_asset) = match self.dynamic_texture_asset_data(&part, updater, &data) {
+            AssetDecision::Throw(where_) => {
+                // TB390's shape: the pin's `SKBitmap.Decode` threw, and the
+                // exception leaves `DataReceived` through `ReturnData` to the
+                // caller — no asset stored, no face written, no asset
+                // expired. Ferroan's answer rides the tuple, so the zero the
+                // null-part arm answers beside the chat it cannot write
+                // stands in, and the log line keeps the operator's readout
+                // the script's error carried on the pin's side.
+                log::error!(
+                    "[DYNAMICTEXTUREMODULE]: The blend's decode refused the {where_:?} image; \
+                     the pin's exception reaches its caller and nothing is stored"
+                );
+                return (Uuid::nil(), None);
+            }
+            AssetDecision::Store { data, old_asset } => (data, old_asset),
+        };
         // 524-532: the asset.
-        let asset =
-            crate::dynamic_texture::build_asset(part.owner_id, &updater.url, data, updater.disp);
+        let asset = crate::dynamic_texture::build_asset(
+            part.owner_id,
+            &updater.url,
+            asset_data,
+            updater.disp,
+        );
         // 534: `iac.Cache(asset)`.
         self.dynamic_assets.cache(asset.clone());
         // 536: `UpdatePart` — the face write and the dirty gate. The pin
@@ -26019,6 +28366,15 @@ impl Scene {
         if written.is_some_and(|update| update.changed) {
             self.offer_textures(local_id);
         }
+        // 538-545: the expiry half — the replaced asset leaves the store
+        // when the flags say expire, the old id is not zero and the asset
+        // was temporary. A permanent one stands retrievable, as the row's
+        // evidence carries both halves.
+        self.dynamic_texture_expire_replaced(
+            old_asset,
+            written.map_or(Uuid::nil(), |update| update.old_id),
+            updater.disp,
+        );
         (asset.id, None)
     }
 
@@ -27232,6 +29588,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod buy_parcel_pass_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
@@ -27243,12 +29600,22 @@ mod tests {
     mod damage_health_replay;
     mod detected_pose_replay;
     mod dialog_replay;
+    mod dynamic_texture_blend_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod estate_bans;
+    mod estate_flag_write;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
     mod health_damage;
+    mod http_flag_grammar;
+    mod http_post_bound;
+    mod http_post_fanout;
+    mod http_pressure;
+    mod http_queue_pressure;
+    mod http_refusal_pauses;
+    mod http_throttle;
     mod inertia_replay;
     mod instant_message_replay;
     mod inventory_names_replay;
@@ -27264,11 +29631,17 @@ mod tests {
     mod map_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
+    mod notecard_sync_oracle_replay;
+    mod notecard_sync_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod parcel_experience_entries;
+    mod parcel_join;
     mod position_replay;
+    mod prim_media_past_list;
+    mod prim_media_replay;
     mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
@@ -27282,6 +29655,7 @@ mod tests {
     mod stored_arrival;
     mod text_replay;
     mod texture_animation_replay;
+    mod texture_replay;
     mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
@@ -27408,6 +29782,9 @@ mod tests {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard: "OpenSim".to_owned(),
+            http_in_flight_throttle: true,
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
@@ -27461,8 +29838,10 @@ mod tests {
             _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
-            notecard_chat_throttle: true,
+            chat_throttle: true,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -27470,6 +29849,12 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            // The shipped `[Sounds]` block names this assembly's module
+            // (`RegionServerDefaults.ini` 2957–2962), so a scene whose region
+            // has not installed the ini yet answers the enabled side, as
+            // `SoundModule.Initialise` 70–71 does for a config with no
+            // section. (Q613)
+            sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -48202,8 +50587,9 @@ mod tests {
     /// create-update, region-info and parcel-info replies, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
     /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`, and an access-list reply reports its bucket flag
-    /// under `L`.
+    /// under `S` and `G`, an access-list reply reports its bucket flag
+    /// under `L`, and the two Q613 sound sends the part's own uuid under
+    /// `U` (attached) and `P` (preload).
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -48223,6 +50609,11 @@ mod tests {
                 AvatarPacket::AttachedSoundGainChange(change) => {
                     Some(('G', change.object_id.as_u128()))
                 }
+                // `SendPlayAttachedSound` (LLClientView.cs 3306–3318) and
+                // `SendPreLoadSound` (3291–3304), the two Q613 sound sends:
+                // the part's own uuid under `U` and `P`, beside `S` and `G`.
+                AvatarPacket::AttachedSound(sound) => Some(('U', sound.object_id.as_u128())),
+                AvatarPacket::PreloadSound(sound) => Some(('P', sound.object_id.as_u128())),
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
@@ -48249,6 +50640,7 @@ mod tests {
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
@@ -49059,6 +51451,7 @@ mod tests {
                 invoice,
                 managers: vec![manager, added],
             }),
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)
@@ -49125,6 +51518,7 @@ mod tests {
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             managers: None,
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)
@@ -50233,6 +52627,9 @@ mod tests {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard: "OpenSim".to_owned(),
+            http_in_flight_throttle: true,
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
@@ -50286,8 +52683,10 @@ mod tests {
             _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
-            notecard_chat_throttle: true,
+            chat_throttle: true,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -50295,6 +52694,12 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            // The shipped `[Sounds]` block names this assembly's module
+            // (`RegionServerDefaults.ini` 2957–2962), so a scene whose region
+            // has not installed the ini yet answers the enabled side, as
+            // `SoundModule.Initialise` 70–71 does for a config with no
+            // section. (Q613)
+            sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -66238,6 +68643,39 @@ mod tests {
         }
     }
 
+    /// The bounded window for the item's "sends nothing" observations on a
+    /// feed the region's own traffic may reach: a missing gate's send would
+    /// land within the frame's first turns, so the window — not a fixed
+    /// sleep — is the proof, and the only packet the coarse tick may drop on
+    /// an attached feed inside it is the record's one-shot empty `Coarse`
+    /// (this file's found doc, 18 December 2026: one empty packet at the
+    /// first tick, ≈ 4.5 s after the viewers attach, and nothing else). Every
+    /// other kind reddens the window, so a wrong send of any kind fails here
+    /// whether the tick has fired or not — the emptiness the fixed sleep
+    /// observed, watched for the whole window and tolerant only of the
+    /// measured background.
+    fn feed_takes_no_packet(what: &str, feed: &ViewerFeed) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let landed = feed.take_avatar_packets(64);
+            assert!(
+                landed.iter().all(|p| matches!(
+                    p,
+                    AvatarPacket::Coarse(c)
+                        if c.locations.is_empty()
+                            && c.you == -1
+                            && c.prey == -1
+                            && c.agents.is_empty()
+                )),
+                "{what} — but the bounded window took a packet that is not the region's one-shot empty coarse update: {landed:?}"
+            );
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Q625: the whole give path at the frame — the queue slot the circuit's
     /// post fills, the job the worker reads and answers, the copy's
     /// bulk-update element on the recipient's own event queue and the rewritten
@@ -67009,6 +69447,561 @@ mod tests {
         );
     }
 
+    /// Q665: the whole accept and decline path at the frame — the accept's
+    /// forward at once (274-291, the arm that reads no service), the zero
+    /// accept's nothing (276-278), the decline's queued job and the worker's
+    /// answer with the create-update on the acceptor's own feed and the
+    /// forward on the giver's (387-399), the task decline's queued job with no
+    /// forward (387's test is false for 11), the refusal alert alone (351,
+    /// 358), the stopped walk's no packet and no forward (2738's throw skipping
+    /// 384-399), the absent giver's forward dropped at the gate on the
+    /// decline's delivery and on the accept's own (392-400), over a feed
+    /// attached but never logged in — the place an ungated send would land —
+    /// with the move's packets still arriving, and the task accept's bulk
+    /// packet with no message (294-342).
+    #[test]
+    fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
+        use crate::create_update::CreateUpdateItem;
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+            DIALOG_TASK_INVENTORY_DECLINED, ITEM_OR_FOLDER_NOT_FOUND,
+        };
+
+        let giver = Uuid::from_u128(0x625_0001);
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let absent = Uuid::from_u128(0x625_0003);
+        let copy = Uuid::from_u128(0x625_00a0);
+        let trash = Uuid::from_u128(0x625_00a1);
+        let dest = Uuid::from_u128(0x625_00a2);
+        let region = Uuid::from_u128(0x625_0060);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(giver)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_giver_id, giver_feed, _) = attach(&frame, giver);
+        let (_acceptor_id, acceptor_feed, _) = attach(&frame, acceptor);
+        login(&frame, giver, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, acceptor, pose_at([130.0, 128.0, 25.0]));
+        frame
+            .set_im_region(region)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A login queues its own packets; both feeds start empty.
+        giver_feed.take_avatar_packets(64);
+        acceptor_feed.take_avatar_packets(64);
+
+        let packet = |dialog: u8, giver: Uuid, session: Uuid, bucket: Vec<u8>| {
+            inventory_transfer::ResponsePacket {
+                giver,
+                dialog,
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                session,
+                bucket,
+            }
+        };
+        let plain_bucket = vec![0x06, 0xAA, 0xBB];
+        let mut dest_bucket = vec![0u8; 16];
+        dest_bucket.copy_from_slice(dest.as_bytes());
+
+        // 274-291: the accept forwards at once — no queue slot, no job.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_ACCEPTED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let accepted = wait_for_give("the accept's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            accepted.agent_data.agent_id, acceptor,
+            "the acceptor sent it"
+        );
+        assert!(
+            accepted.agent_data.session_id.is_nil(),
+            "LLClientView.cs 1183"
+        );
+        assert_eq!(accepted.message_block.to_agent_id, giver);
+        assert_eq!(
+            accepted.message_block.dialog, DIALOG_INVENTORY_ACCEPTED,
+            "the message's own dialog"
+        );
+        assert_eq!(
+            accepted.message_block.id, copy,
+            "the session id is carried, not rewritten"
+        );
+        assert_eq!(
+            accepted.message_block.offline, 1,
+            "the packet's offline byte passes through where the offer's rewrite forces 0"
+        );
+        assert_eq!(
+            accepted.message_block.binary_bucket, plain_bucket,
+            "the bucket is forwarded unchanged"
+        );
+        assert_eq!(
+            accepted.message_block.region_id, region,
+            "the region installed it"
+        );
+        assert!(
+            accepted.message_block.timestamp > 0,
+            "the frame stamps the forward it admitted"
+        );
+        assert_eq!(
+            accepted.message_block.from_agent_name,
+            b"Acceptor Resident\0".to_vec()
+        );
+        assert_eq!(accepted.message_block.message, b"thanks\0".to_vec());
+
+        // 276-278: a zero-session accept posts nothing at all.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        feed_takes_no_packet("the zero accept is not forwarded", &giver_feed);
+
+        // 344-401: the decline queues the job that carries the forward (387),
+        // and the worker's answer seats the create-update on the acceptor's
+        // own feed and the forward on the giver's.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let mut inbox = frame
+            .response_inbox()
+            .expect("the frame holds a response queue");
+        let job = inbox.try_recv().expect("the admitted decline is queued");
+        assert_eq!(job.actor, acceptor, "the circuit's authenticated agent");
+        assert_eq!(job.giver, giver);
+        assert_eq!(job.dialog, DIALOG_INVENTORY_DECLINED);
+        assert_eq!(job.session, copy);
+        assert_eq!(
+            job.destination, None,
+            "the decline's destination is the trash the worker reads (348)"
+        );
+        assert!(job.forward.is_some(), "the user decline owes the forward");
+        frame
+            .response_done(
+                job.clone(),
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: Some(CreateUpdateItem {
+                        item_id: copy,
+                        asset_id: Uuid::from_u128(0x625_0041),
+                        folder: trash,
+                        creator_id: Uuid::from_u128(0x625_0004),
+                        owner_id: acceptor,
+                        group_id: Uuid::nil(),
+                        group_owned: false,
+                        base_mask: 0x0009_e000,
+                        owner_mask: 0x0009_e000,
+                        group_mask: 0,
+                        everyone_mask: 0,
+                        next_owner_mask: 0x0008_2000,
+                        asset_type: 6,
+                        inv_type: 6,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                        name: "Copy".into(),
+                        description: "a description".into(),
+                        creation_date: 1_700_000_000,
+                    }),
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        let moved = wait_for_give("the moved item's create-update", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::CreateUpdate(update) => Some(update.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            moved.inventory_data[0].item_id, copy,
+            "the acceptor's own viewer is owed the move's packet"
+        );
+        let forwarded = wait_for_give("the decline's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            forwarded.message_block.dialog, DIALOG_INVENTORY_DECLINED,
+            "387: the user decline forwards"
+        );
+        assert_eq!(forwarded.message_block.to_agent_id, giver);
+        assert_eq!(forwarded.message_block.id, copy);
+
+        // 387's test is false for 11: the task decline shares the trash move
+        // and forwards nothing, so its queued job carries no forward and its
+        // delivery sends the giver nothing.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_TASK_INVENTORY_DECLINED,
+                    giver,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task decline is queued");
+        assert_eq!(
+            job.dialog, DIALOG_TASK_INVENTORY_DECLINED,
+            "the circuit's dialog code rides the job"
+        );
+        assert!(
+            job.forward.is_none(),
+            "the task decline forwards nothing (387)"
+        );
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        feed_takes_no_packet("the task decline sends no message", &giver_feed);
+
+        // 356-360: the alert ends the arm — the acceptor is told, the giver
+        // is not.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the zero-session decline is queued");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Alert(ITEM_OR_FOLDER_NOT_FOUND.into()),
+            )
+            .unwrap();
+        let alert = wait_for_give("the refusal alert", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alert, ITEM_OR_FOLDER_NOT_FOUND);
+        feed_takes_no_packet(
+            "the alert ends the arm before the forward (359)",
+            &giver_feed,
+        );
+
+        // 384-399's throw: the folder branch's move ran and its bulk walk
+        // stopped on a collection the service refused, which is the pin's null
+        // dereference at `LLClientView.cs` 2738 throwing out of the module —
+        // so the walk's packets and the user decline's forward are both
+        // skipped, and the move the service already took stays with the
+        // acceptor. The job carries the forward a user decline owes (387); a
+        // stopped answer must spend neither it nor a packet.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the stopped walk's decline is queued");
+        assert!(
+            job.forward.is_some(),
+            "a user decline owes the forward the throw then skips"
+        );
+        frame
+            .response_done(job, inventory_transfer::ResponseOutcome::Stopped)
+            .unwrap();
+        feed_takes_no_packet(
+            "the stopped walk sends the acceptor no packet: 2738's throw skips 384",
+            &acceptor_feed,
+        );
+        feed_takes_no_packet("the pin's throw skips 387's forward too", &giver_feed);
+
+        // The giver outside the region: the move's packets still arrive and
+        // the forward's presence gate (392-400) drops it. The absent giver
+        // attaches a feed and never logs in: the gate reads presences and a
+        // send reads viewers, so this feed is where a send without the gate
+        // would land, and an empty feed after the frame has had its turn is
+        // the gate's drop observed from outside. The line's words are pinned
+        // by the synchronous test below, where a scoped subscriber can hear
+        // them; the frame thread's own emission is beyond a test thread's
+        // default, the same wall `response_drive`'s capture gives its reason.
+        let (_absent_id, absent_feed, _) = attach(&frame, absent);
+        absent_feed.take_avatar_packets(64);
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the absent-giver decline is queued");
+        let walk = ferroan_protocol::msgs::BulkUpdateInventory::default();
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the absent giver's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk, "the move's packet reaches the acceptor");
+        // The walk packet's arrival proves the frame took the request and ran
+        // the answer; the gate follows the walk's send in the same pass, and
+        // this window watches its drop instead of assuming it after a fixed
+        // sleep — taking every kind but the record's one-shot empty coarse
+        // update, so a wrong send of any kind lands here as red.
+        feed_takes_no_packet(
+            "the gate drops the decline's forward to a giver who is not a presence (392): the attached feed is where an ungated send would land",
+            &absent_feed,
+        );
+
+        // 274-291's accept to a giver outside the region: the forward rides
+        // the request channel to the same gate, which answers it with the
+        // line and the drop — nothing lands on any feed.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        // No positive wait proves the frame took this request before the
+        // observation, so the window is the proof: no packet but the record's
+        // one-shot empty coarse update lands on the feed through the whole
+        // bounded window, where a missing gate's send — of any kind — would
+        // land within the frame's first turns.
+        feed_takes_no_packet(
+            "the accept's forward to a giver who is not a presence is dropped at the same gate",
+            &absent_feed,
+        );
+
+        // 294-342: the task accept queues without a forward, and its bulk
+        // packet arrives with no message anywhere.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_TASK_INVENTORY_ACCEPTED, giver, copy, dest_bucket),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task accept is queued");
+        assert_eq!(
+            job.destination,
+            Some(dest),
+            "the bucket's destination (300)"
+        );
+        assert!(job.forward.is_none(), "the task accept forwards nothing");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the task accept's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk);
+        // The claim is the message, and the observation rides the same bounded
+        // window the five sites above ride: it takes the region's one-shot
+        // empty coarse update and nothing else, so a wrong send from the task
+        // accept reddens the site's own message inside the window — where a
+        // single drain after a fixed sleep passes a send that lands after the
+        // drain, the shape the five sites above just left.
+        feed_takes_no_packet("the task accept sends no message", &giver_feed);
+    }
+
+    /// Q665: the frame's own bound on admitted responses. C# has no queue —
+    /// the module runs each arm to completion on the packet's own handler
+    /// thread — so this is Ferroan's, and `docs/LIMITS.md` carries it as
+    /// `region.response-jobs`. The pure dialogs take no slot at all.
+    #[test]
+    fn the_response_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+        };
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.response-jobs`. The fills below run from the literal so
+        // a constant that drifts off the documented sixteen fails here.
+        assert_eq!(RESPONSE_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let giver = Uuid::from_u128(0x625_0001);
+        let mut inbox = frame.response_inbox().expect("the frame holds a queue");
+        // The pure dialogs: a zero accept (276-278) and a short-bucket task
+        // accept (296-297) take no slot.
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::nil(),
+                    bucket: vec![0x06],
+                },
+            )
+            .unwrap();
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_TASK_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::from_u128(0x625_00a0),
+                    bucket: vec![0x06, 0xAA],
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "the pure dialogs queue nothing"
+        );
+        let decline = |id: u128| inventory_transfer::ResponsePacket {
+            giver,
+            dialog: DIALOG_INVENTORY_DECLINED,
+            from_name: String::new(),
+            message: String::new(),
+            position: [0.0; 3],
+            from_group: false,
+            offline: 0,
+            session: Uuid::from_u128(id),
+            bucket: vec![0x06],
+        };
+        let before = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        for id in 1..=16u128 {
+            frame.response_item(acceptor, decline(id)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.response_item(acceptor, decline(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        for id in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the decline is queued");
+            assert_eq!(queued.session, Uuid::from_u128(id));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the job drops with
+        // its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        frame.response_item(acceptor, decline(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
     /// A `MakeWriter` collecting everything a subscriber formats, so a test can
     /// assert on the lines the code under test emitted rather than on a claim
     /// that it emitted them.
@@ -67109,6 +70102,85 @@ mod tests {
             crate::parcels::limit_hits("region.give-jobs", "refuse"),
             hits,
             "the drop is not this bound, and a log line is not a refusal"
+        );
+    }
+
+    /// Q665: the absent giver's gate, pinned where its line can be heard. The
+    /// real path delivers the forward on the frame thread, whose emission no
+    /// test-thread subscriber reaches — the wall `response_drive`'s `capture`
+    /// gives its reason for — so this builds the gate's own object by hand and
+    /// drives it on the test thread under the scoped capturing subscriber
+    /// `the_closed_give_queue_logs_the_drop_it_performs` uses. The giver opens
+    /// a stored viewer through the same attach the frame applies — a viewer
+    /// entry and no presence, the absent-giver state exactly — so a gate that
+    /// stopped checking would send onto that feed and the empty-feed assertion
+    /// below would fail; the real-path test above asserts the same drop from
+    /// outside on both of the forward's roads. The line's words are pinned
+    /// here and only here: the acceptor, the giver, "is not in the region".
+    #[test]
+    fn the_absent_giver_forward_logs_the_off_region_deferral_and_sends_nothing() {
+        use crate::inventory_transfer::{DIALOG_INVENTORY_ACCEPTED, ForwardMessage, ResponseJob};
+        let mut scene = object_scene(
+            vec![],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let giver = Uuid::from_u128(0x625_0102);
+        // A viewer entry and no presence: the gate reads presences and a send
+        // reads viewers, so a forward that reached a send without the gate
+        // would land on this feed.
+        let feed = open_stored_viewer(&mut scene, giver);
+        let job = ResponseJob {
+            actor: Uuid::from_u128(0x625_0101),
+            giver,
+            dialog: DIALOG_INVENTORY_ACCEPTED,
+            session: Uuid::from_u128(0x625_0103),
+            destination: None,
+            forward: Some(ForwardMessage {
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                bucket: vec![0x06, 0xAA, 0xBB],
+                timestamp: 1_700_000_000,
+            }),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            scene.deliver_response_forward(&job);
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("answered an offer but"),
+            "the gate logs the deferral; what it emitted was: {out}"
+        );
+        assert!(
+            out.contains(&job.actor.to_string()) && out.contains(&giver.to_string()),
+            "the line names the acceptor and the giver: {out}"
+        );
+        assert!(
+            out.contains("is not in the region"),
+            "the line names the road the send is not: {out}"
+        );
+        assert!(
+            feed.take_avatar_packets(64).is_empty(),
+            "the gate returns before any send"
         );
     }
 
@@ -70994,6 +74066,152 @@ mod tests {
             whitelist_enable: false,
             width_pixels: 0,
         }
+    }
+
+    /// The `GetMetadata` capability's frame read (Q669): what
+    /// `GetMetadataPostHandler` 996-1010 asks — a part by uuid, then an item
+    /// in that part's inventory — over the frame thread, from the admitted
+    /// snapshot the region start places. The placed row answers the
+    /// `ExperienceID` it carries, including the zero id, which is the row's
+    /// and not the capability's empty map; every id the scene does not hold
+    /// answers `None`, the pin's undef for the part or the item (998, 1002).
+    #[test]
+    fn the_item_experience_read_answers_the_placed_row_and_the_undef() {
+        let owner = Uuid::from_u128(102);
+        let object = Uuid::from_u128(0x669_0001);
+        let item = Uuid::from_u128(0x669_0002);
+        let carried = Uuid::from_u128(0x666_0003);
+        let bare = Uuid::from_u128(0x669_0004);
+        let mut part = link_part(58, owner, [120.0, 128.0, 30.0]);
+        part.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        part.items.push(row);
+        let mut bare_row = crate::xml::blank_item(0);
+        bare_row.item_id = bare;
+        part.items.push(bare_row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let read = |object: Uuid, item: Uuid| {
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        assert_eq!(read(object, item), Some(carried), "the placed row");
+        assert_eq!(
+            read(object, bare),
+            Some(Uuid::nil()),
+            "a placed row whose id is the zero UUID answers the zero id: \
+             the empty map is the capability's, not the read's"
+        );
+        assert_eq!(
+            read(Uuid::from_u128(0x669_0005), item),
+            None,
+            "an object the scene does not hold"
+        );
+        assert_eq!(
+            read(object, Uuid::from_u128(0x669_0006)),
+            None,
+            "an item the part does not hold"
+        );
+        assert_eq!(
+            read(Uuid::nil(), Uuid::nil()),
+            None,
+            "the nil pair the two absent keys coerce to"
+        );
+    }
+
+    /// The same read over the runtime layer: a duplicated part's row answers
+    /// from the runtime set, the layer `local_of_uuid` scans when the admitted
+    /// index does not hold the uuid — a prim the frame has rezzed or copied is
+    /// visible to `GetMetadata` (D6), as the media get's copy is. The
+    /// duplicate keeps the row's `ExperienceID` and resets its item id, as
+    /// `ResetInventoryIDs` does (`link.rs`'s `reset_item_ids`), so the read
+    /// answers from the copy's uuid and the row's fresh id — and the source's
+    /// id is not the copy's row, which the read says `None` for.
+    #[test]
+    fn the_item_experience_read_sees_a_runtime_part() {
+        let owner = Uuid::from_u128(103);
+        let object = Uuid::from_u128(0x669_0011);
+        let item = Uuid::from_u128(0x669_0012);
+        let carried = Uuid::from_u128(0x666_0013);
+        let mut source = link_part(59, owner, [120.0, 128.0, 30.0]);
+        source.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        source.items.push(row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, object, "the copy is its own part");
+        let row = copy.items.first().expect("the duplicate kept the row");
+        assert_eq!(
+            row.experience_id, carried,
+            "the duplicate kept the row's experience id"
+        );
+        assert_ne!(
+            row.item_id, item,
+            "the duplicate reset the row's id, as `ResetInventoryIDs` does"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, row.item_id)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the runtime layer's row answers over the frame with its fresh id"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            None,
+            "the source's id is not the copy's row"
+        );
+        assert_eq!(
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the admitted source still answers beside it"
+        );
     }
 
     /// The frame a media write runs on: one part of the owner's, the owner
@@ -76841,7 +80059,7 @@ mod tests {
         }
         frame.set_child(child, true).unwrap();
         frame
-            .set_sound(100.0, 0x202_0000_0007)
+            .set_sound(100.0, 0x202_0000_0007, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -76962,7 +80180,7 @@ mod tests {
             reuse(&frame, agent);
         }
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77040,7 +80258,7 @@ mod tests {
             reuse(&frame, agent);
         }
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77069,7 +80287,7 @@ mod tests {
         assert!(!target.attachment);
 
         frame
-            .set_sound(10.0, 0x101_0000_0003)
+            .set_sound(10.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77152,7 +80370,7 @@ mod tests {
         reuse(&frame, middle);
         reuse(&frame, beyond);
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77298,7 +80516,7 @@ mod tests {
         // time. Without the write-back the part would still hold 0 and the
         // second trigger would use 10 m.
         frame
-            .set_sound(10.0, 0x101_0000_0003)
+            .set_sound(10.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77524,7 +80742,7 @@ mod tests {
         login(&frame, near, pose_at([138.0, 128.0, 30.0]));
         reuse(&frame, near);
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77633,7 +80851,7 @@ mod tests {
         login(&frame, near, pose_at([138.0, 128.0, 30.0]));
         reuse(&frame, near);
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x101_0000_0003, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77743,7 +80961,7 @@ mod tests {
         }
         let handle = 0x101_0000_0003u64;
         frame
-            .set_sound(200.0, handle)
+            .set_sound(200.0, handle, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -77908,12 +81126,13 @@ mod tests {
         }
     }
 
-    /// A one-part frame for the three Q612 methods. `queueing` goes on the part
-    /// so `LoopSound`'s queue bit is reachable: `SetSoundQueueing`
-    /// (`SoundModule.cs` 456–460) is P5.73a, but the object XML carries the flag
-    /// (`SceneObjectSerializer.cs` 534, 897–900) and an archive can hold it.
-    /// `radius` is the part's `SoundRadius` before the call, so 0 exercises the
-    /// write-back at 341–342 and a set radius exercises the test's other arm.
+    /// A one-part frame for the Q612 and Q613 methods. `queueing` goes on the
+    /// part so `LoopSound`'s queue bit is reachable: the object XML carries the
+    /// flag (`SceneObjectSerializer.cs` 534, 897–900) and an archive can hold
+    /// it, and `SetSoundQueueing` (`SoundModule.cs` 456–460) — Q613's door —
+    /// overwrites it from the test side in the queue tests. `radius` is the
+    /// part's `SoundRadius` before the call, so 0 exercises the write-back at
+    /// 341–342 and a set radius exercises the test's other arm.
     fn sound_frame(
         max_distance: f32,
         handle: u64,
@@ -77937,11 +81156,59 @@ mod tests {
         }];
         let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
         frame
-            .set_sound(max_distance, handle)
+            .set_sound(max_distance, handle, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
         (frame, prim, owner)
+    }
+
+    /// The three sound packet kinds `feed` held, in one drain:
+    /// `TriggeredSound`, `AttachedSound` and `PreloadSound`. The single-kind
+    /// helpers (`sounds_in`, `gain_changes_in`) take the whole avatar queue and
+    /// drop what they do not match, so a test asserting on two kinds must not
+    /// call both — the second call would find the queue empty. The three
+    /// vectors keep the queue's order within each kind. (Q613)
+    fn sound_packets_in(
+        feed: &ViewerFeed,
+    ) -> (
+        Vec<crate::avatars::TriggeredSound>,
+        Vec<crate::avatars::AttachedSound>,
+        Vec<crate::avatars::PreloadSound>,
+    ) {
+        feed.take_avatar_packets(usize::MAX).into_iter().fold(
+            (Vec::new(), Vec::new(), Vec::new()),
+            |(mut triggered, mut attached, mut preload), packet| {
+                match packet {
+                    AvatarPacket::TriggeredSound(sound) => triggered.push(sound),
+                    AvatarPacket::AttachedSound(sound) => attached.push(sound),
+                    AvatarPacket::PreloadSound(sound) => preload.push(sound),
+                    _ => {}
+                }
+                (triggered, attached, preload)
+            },
+        )
+    }
+
+    /// How many of the four sound packets `feed` held — the three above plus
+    /// the gain change — in one drain. An emptiness assertion wants this
+    /// rather than an empty queue: the `reuse` arrival legitimately queues
+    /// other packets, so "the queue is empty" is the wrong claim for a door
+    /// that should send nothing, and "no sound packet left" is the right one.
+    /// (Q613)
+    fn sound_packet_count(feed: &ViewerFeed) -> usize {
+        feed.take_avatar_packets(usize::MAX)
+            .iter()
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    AvatarPacket::TriggeredSound(_)
+                        | AvatarPacket::AttachedSound(_)
+                        | AvatarPacket::PreloadSound(_)
+                        | AvatarPacket::AttachedSoundGainChange(_)
+                )
+            })
+            .count()
     }
 
     /// `SoundModule.LoopSound` (`SoundModule.cs` 323–367) end to end: the four
@@ -78285,7 +81552,10 @@ mod tests {
     /// `OpenSim.Framework.Util.Clamp`'s, which answers 0 — and -3.0 clamps to 0.
     /// A zero sound is refused before the part is looked up (374–375), an
     /// unknown part sends nothing (377–378), and the attached branch is
-    /// P5.73a's `PlayAttachedSound`, which sends nothing here.
+    /// Q613's `PlayAttachedSound` port: its packet reaches **both** roots, the
+    /// 150 m-out one included, because 156–160 runs no distance test — the
+    /// word it carries is the crossed build at 389–395 plus the part's queue
+    /// bit, which this part does not queue.
     #[test]
     fn a_send_sound_clamps_and_chooses_the_trigger() {
         let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_0005u64, false, 0.0);
@@ -78337,7 +81607,8 @@ mod tests {
                 is_master: false,
             })
             .unwrap();
-        // The attached branch: `PlayAttachedSound` is P5.73a (Q613).
+        // The attached branch: Q613's `PlayAttachedSound` port, which serves
+        // every root the triggered branch's radius would have excluded.
         frame
             .send_sound(crate::sound::SendSound {
                 object_id: prim,
@@ -78350,7 +81621,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 3);
 
-        let served = sounds_in(&feeds[0].1);
+        let (served, attached, _preloads) = sound_packets_in(&feeds[0].1);
         assert_eq!(
             served.len(),
             3,
@@ -78381,20 +81652,47 @@ mod tests {
             "382: AbsolutePosition"
         );
 
+        // The attached packet: both master bits from the crossed build, no
+        // queue bit (the part does not queue), the clamped 0.5, and the part's
+        // own ids — 147–148 narrows the double the clamp answered.
+        let packet = &attached[0];
+        assert_eq!(attached.len(), 1, "one attached packet");
+        assert_eq!(packet.sound_id, Uuid::from_u128(0x51a));
+        assert_eq!(packet.object_id, prim, "147: part.UUID");
+        assert_eq!(packet.owner_id, owner, "147: part.OwnerID");
+        assert_eq!(packet.gain, 0.5, "147: (float)gain");
+        assert_eq!(
+            packet.flags,
+            crate::sound::FLAG_SYNC_MASTER | crate::sound::FLAG_SYNC_SLAVE,
+            "389–395: the crossed word, no queue bit"
+        );
+
+        let (far_served, far_attached, _far_preloads) = sound_packets_in(&feeds[1].1);
         assert!(
-            sounds_in(&feeds[1].1).is_empty(),
+            far_served.is_empty(),
             "150 m out, past the squared radius at 199"
         );
+        assert_eq!(
+            far_attached.len(),
+            1,
+            "156–160 runs no distance test, so the far root hears the attached sound too"
+        );
+        assert_eq!(far_attached[0].sound_id, Uuid::from_u128(0x51a));
+        assert_eq!(far_attached[0].flags, packet.flags);
     }
 
     /// The `SendSound` attached call site's six arguments, pinned at the seam:
     /// the pin's call at `SoundModule.cs` 396 and 423 is
     /// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
     /// bflags)` into the 122–124 signature `(UUID soundID, UUID ownerID,
-    /// UUID objectID, double gain, Vector3 position, byte flags)`. The body
-    /// is Q613's empty seam and sends nothing, so the arguments are
-    /// observable only through the record the seam pushes — written from the
-    /// seam's own parameters, which is what makes it the call site's proof.
+    /// UUID objectID, double gain, Vector3 position, byte flags)`. Q613 filled
+    /// the seam: five of the six arguments now ride the packet as well, and the
+    /// sixth — `position` — never reaches the wire because the pin's body
+    /// never reads it, so the record the seam pushes stays the call site's
+    /// proof for that one. It is written from the seam's own parameters, and
+    /// this test now asserts the packet beside it: the record and the wire
+    /// carry the same words, and a branch crossed in either direction shows up
+    /// as a missing or extra entry on one side or the other.
     ///
     /// Every recorded argument is asserted against the value the pin or the
     /// fixture names, so each of the six mutations turns this red: deleting
@@ -78411,9 +81709,8 @@ mod tests {
     /// construction — the lookup resolved it — so substituting one for the
     /// other changes no observable value and is not a mutation this test can
     /// catch, nor one the pin's answer distinguishes.) The attached calls
-    /// record and send no packet; the triggered call sends its packet and
-    /// records nothing, so a branch crossed in either direction shows up as
-    /// a missing or extra entry on one side or the other.
+    /// record and now also send; the triggered call sends its packet and
+    /// records nothing.
     #[test]
     fn the_attached_call_site_passes_the_pins_six_arguments_to_the_seam() {
         let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000bu64, false, 0.0);
@@ -78500,9 +81797,29 @@ mod tests {
             "380+396: the NaN arrives at the clamp's answer, 1"
         );
 
-        // The triggered call took the other door: one packet in the feed,
-        // and its id among none of the records.
-        let served = sounds_in(&feed);
+        // The wire carries the records: four attached packets in call order,
+        // each with the recorded ids and word and the recorded gain narrowed
+        // as 147 and 158 narrow it, and the triggered call took the other
+        // door — one packet in the feed, and its id among none of the records.
+        let (served, attached, _preloads) = sound_packets_in(&feed);
+        assert_eq!(
+            attached.len(),
+            records.len(),
+            "one attached packet per attached call"
+        );
+        for (record, packet) in records.iter().zip(&attached) {
+            assert_eq!(packet.sound_id, record.sound_id, "the wire's sound id");
+            assert_eq!(packet.object_id, record.object_id, "the wire's object id");
+            assert_eq!(packet.owner_id, record.owner_id, "the wire's owner id");
+            assert_eq!(
+                packet.gain, record.gain as f32,
+                "147/158: the packet carries the recorded gain narrowed"
+            );
+            assert_eq!(
+                packet.flags, record.flags,
+                "the part does not queue, so the wire's word is the recorded one"
+            );
+        }
         assert_eq!(
             served.len(),
             1,
@@ -78512,6 +81829,821 @@ mod tests {
         assert!(
             !ids.contains(&Uuid::from_u128(0x524)),
             "the trigger branch records nothing"
+        );
+    }
+
+    /// `SoundModule.PlayAttachedSound` (`SoundModule.cs` 122–160) end to end
+    /// through `SendSound`'s attached branch: the packet every root receives
+    /// (156–160 runs **no distance test** — the far root stands 1150 m out and
+    /// hears it), the two part writes (128–133) and the field 122–160 never
+    /// writes, `Sound`.
+    ///
+    /// The loop sound first puts a flag word on the part that 130 replaces and
+    /// a `Sound` the attached call must leave alone; the frame queues, so the
+    /// packet's word carries the `QUEUE` bit the part's stored flag ORs in at
+    /// 132–133 beside the crossed master bits. The part's radius starts at 0,
+    /// but the loop's own 341–342 write-back widens it to `MaxDistance` before
+    /// the attached call runs, so the radius the part holds afterwards is the
+    /// loop's: 128–129 sees a non-zero one and lets it stand, as the pin's
+    /// `if (part.SoundRadius == 0)` does. 128–129's write-back on a zero-radius
+    /// part is proved in `a_marked_attachment_sends_nothing_but_still_writes_the_two_fields`,
+    /// which runs the attached call with no loop before it.
+    #[test]
+    fn a_play_attached_sound_serves_every_root_and_rewrites_the_part() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000du64, true, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let feeds = [(near, attach(&frame, near).1), (far, attach(&frame, far).1)];
+        for (agent, position) in [(near, [128.0, 128.0, 30.0]), (far, [1278.0, 128.0, 30.0])] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x512),
+                volume: 0.75,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x513),
+                volume: 0.25,
+                triggered: false,
+                use_master: true,
+                is_master: true,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        for (agent, feed) in &feeds {
+            let (_triggered, attached, _preloads) = sound_packets_in(feed);
+            assert_eq!(
+                attached.len(),
+                1,
+                "{agent}: 156–160 runs no distance test, so 1150 m out still hears"
+            );
+            let packet = &attached[0];
+            assert_eq!(packet.sound_id, Uuid::from_u128(0x513));
+            assert_eq!(packet.object_id, prim, "147: the part's own uuid");
+            assert_eq!(packet.owner_id, owner, "147: part.OwnerID");
+            assert_eq!(packet.gain, 0.25, "147: (float)gain of the clamped volume");
+            assert_eq!(
+                packet.flags,
+                crate::sound::FLAG_SYNC_MASTER
+                    | crate::sound::FLAG_SYNC_SLAVE
+                    | crate::sound::FLAG_QUEUE,
+                "132–133: the crossed word plus the part's queue bit"
+            );
+        }
+
+        // The part's own state: the flags replaced by 0 (130), the radius the
+        // loop's 341–342 write-back widened — the attached call's 128–129 sees
+        // the non-zero one and lets it stand — and `Sound` untouched, 122–160
+        // never writing it, the row's own words.
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags, 0,
+            "130: the assignment replaces, it does not add"
+        );
+        assert_eq!(
+            part.sound_radius, 100.0,
+            "341–342 widened it before the call; 128–129 lets the non-zero radius stand"
+        );
+        assert_eq!(
+            part.sound,
+            Uuid::from_u128(0x512),
+            "122–160 never write Sound"
+        );
+    }
+
+    /// 139–154's attachment branch and the one precondition Ferroan lacks
+    /// from it: the wearer is not modelled (Q610's F1, Q612's F9), so the
+    /// pin's `TryGetScenePresence(grp.AttachedAvatar)` — a zero uuid an
+    /// attachment with no wearer holds — fails here too at 142–143, and that
+    /// return precedes 145's private/public split: a marked part
+    /// **sends nothing** — not to the wearer alone as the private branch
+    /// (145–150) would, and not to the parcel-filtered broadcast as the
+    /// public path (152–160) would. The pin answers a public point with no
+    /// wearer the same way, so the refusal is the faithful answer, not a
+    /// suppression (docs/found/Q613.md F2). The two writes at 128–133 still
+    /// happen — the pin's order puts them before the branch — and the
+    /// unmarked control proves the refusal is the mark's, not the part's.
+    #[test]
+    fn a_marked_attachment_sends_nothing_but_still_writes_the_two_fields() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000eu64, true, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // A HUD point; the wearer's absence makes the branch refuse before
+        // either the private or the public answer could apply.
+        frame.objects.set_attachment(local_id, 4);
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x514),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        let (_triggered, attached, _preloads) = sound_packets_in(&feed);
+        assert!(
+            attached.is_empty(),
+            "139–154: a marked attachment sends nothing here"
+        );
+        // The two writes happened, in the pin's order — before the branch.
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(part.sound_flags, 0, "130 ran before the branch returned");
+        assert_eq!(
+            part.sound_radius, 100.0,
+            "128–129 ran before the branch returned"
+        );
+
+        // The control: the same part unmarked is an ordinary broadcast.
+        frame.objects.clear_attachment(local_id);
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x515),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        let (_triggered, attached, _preloads) = sound_packets_in(&feed);
+        assert_eq!(
+            attached.len(),
+            1,
+            "unmarked, the root beside the part hears the same call"
+        );
+        assert_eq!(attached[0].sound_id, Uuid::from_u128(0x515));
+        assert_eq!(attached[0].owner_id, owner);
+    }
+
+    /// `SoundModule.PreloadSound` (`SoundModule.cs` 275–313) end to end: the
+    /// strict `<` at 290, the doubled limit (287), the distance measured from
+    /// the part's `AbsolutePosition` (290) and the three ids the packet
+    /// carries (291). The radius is a set 50, so the limit is `50 * (4 * 50)`
+    /// = 10000 squared metres: a viewer 10 m out is served and one 150 m out
+    /// is not. The strict `<` itself is replayed from the fixture's
+    /// `boundaries` in `crate::sound` — the frame's geometry leaves the
+    /// vertical to gravity (Q610's discipline), so this test stands well
+    /// inside both margins.
+    #[test]
+    fn a_preload_sound_serves_the_roots_inside_the_doubled_radius() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000fu64, false, 50.0);
+        let served_agent = Uuid::from_u128(1);
+        let refused_agent = Uuid::from_u128(2);
+        let feeds = [
+            (served_agent, attach(&frame, served_agent).1),
+            (refused_agent, attach(&frame, refused_agent).1),
+        ];
+        for (agent, x) in [(served_agent, 138.0), (refused_agent, 278.0)] {
+            login(&frame, agent, pose_at([x, 128.0, 30.0]));
+            reuse(&frame, agent);
+        }
+
+        frame
+            .preload_sound(crate::sound::PreloadSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x516),
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let (_triggered, _attached, preloads) = sound_packets_in(&feeds[0].1);
+        assert_eq!(preloads.len(), 1, "10 m is inside the 100 m doubled radius");
+        assert_eq!(preloads[0].object_id, prim, "291: the part's uuid");
+        assert_eq!(preloads[0].owner_id, owner, "291: part.OwnerID");
+        assert_eq!(preloads[0].sound_id, Uuid::from_u128(0x516));
+        let (_triggered, _attached, far_preloads) = sound_packets_in(&feeds[1].1);
+        assert!(
+            far_preloads.is_empty(),
+            "150 m is past the squared limit at 290"
+        );
+    }
+
+    /// 280–285's write-back arm and the two refusals ahead of it: a zero
+    /// radius becomes `MaxDistance` — widened, as the fixture's
+    /// `writeback_bits64` records — and the doubled limit then reaches 200 m,
+    /// so a viewer 150 m out is served where the 50 m radius of the test
+    /// beside this one would have refused. A nil sound is refused **before**
+    /// the part is looked up (277's short circuit), and an id no part holds
+    /// sends nothing. The write-back schedules no update (284), as 195's does
+    /// not.
+    #[test]
+    fn a_preload_sound_writes_back_the_zero_radius_and_refuses_the_two() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_0010u64, false, 0.0);
+        let agent = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, agent);
+        // 150 m out: inside the doubled zero-radius limit, outside the 50 m
+        // radius the part does not hold.
+        login(&frame, agent, pose_at([278.0, 128.0, 30.0]));
+        reuse(&frame, agent);
+
+        frame
+            .preload_sound(crate::sound::PreloadSound {
+                object_id: prim,
+                sound_id: Uuid::nil(),
+            })
+            .unwrap();
+        frame
+            .preload_sound(crate::sound::PreloadSound {
+                object_id: Uuid::from_u128(0x999),
+                sound_id: Uuid::from_u128(0x517),
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let (_triggered, _attached, preloads) = sound_packets_in(&feed);
+        assert!(
+            preloads.is_empty(),
+            "277: the nil sound is refused before the lookup, the unknown id nothing"
+        );
+
+        frame
+            .preload_sound(crate::sound::PreloadSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x518),
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        let (_triggered, _attached, preloads) = sound_packets_in(&feed);
+        assert_eq!(
+            preloads.len(),
+            1,
+            "287: the zero radius became 100, the limit 40000, and 150 m is inside"
+        );
+        assert_eq!(preloads[0].sound_id, Uuid::from_u128(0x518));
+        assert_eq!(preloads[0].object_id, prim);
+        assert_eq!(preloads[0].owner_id, owner);
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_radius, 100.0,
+            "284: the zero radius became MaxDistance"
+        );
+        feed.begin_update_pass();
+        let mut updates = 0;
+        while feed.take_update().is_some() {
+            updates += 1;
+        }
+        assert_eq!(updates, 0, "284 schedules no update");
+    }
+
+    /// `SoundModule.StopSound` (`SoundModule.cs` 260–273): the full update
+    /// with a **zero** `Sound`, the **STOP** flag and gain **0** (268–270),
+    /// the two `PseudoCRC` steps 271–272 schedule and send, and the radius
+    /// 266–273 does not write. The flag is an assignment: the loop word the
+    /// part held is replaced by 32 alone.
+    ///
+    /// The pin has no zero-sound check here, and a second stop proves it: a
+    /// part that plays nothing stops the same way, which a guard port would
+    /// refuse. An id no part holds writes nothing and schedules nothing
+    /// (262–263).
+    #[test]
+    fn a_stop_sound_replaces_the_flags_and_offers_two_steps() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0011u64, true, 7.5);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        // A loop word first, so 269 replaces something.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x519),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "the word the stop replaces"
+        );
+        let crc_looped = updates[0].5;
+
+        frame.stop_sound(prim).unwrap();
+        wait_frames(&frame, 3);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "271–272: one full update for the stop");
+        let (uuid, sound, gain, flags, radius, crc_stopped) = updates[0];
+        assert_eq!(uuid, prim, "the part the update carries");
+        assert_eq!(sound, Uuid::nil(), "268: the zero sound");
+        assert_eq!(gain, 0.0, "270: the zero gain");
+        assert_eq!(flags, crate::sound::FLAG_STOP, "269: 32 alone");
+        assert_eq!(radius, 7.5, "266–273: the radius is not among the writes");
+        assert_eq!(
+            crc_stopped,
+            crc_looped.wrapping_add(2),
+            "ScheduleFullUpdate and SendFullUpdateToAllClients are this arm's two steps"
+        );
+
+        // The second stop: the part now plays nothing, and the pin's method
+        // holds no guard — the same three fields ride the same two steps.
+        frame.stop_sound(prim).unwrap();
+        wait_frames(&frame, 3);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates.len(),
+            1,
+            "a part that plays nothing stops the same way"
+        );
+        assert_eq!(updates[0].1, Uuid::nil());
+        assert_eq!(updates[0].3, crate::sound::FLAG_STOP);
+        assert_eq!(updates[0].2, 0.0);
+
+        // The unknown id: 262–263's lookup writes and schedules nothing.
+        frame.stop_sound(Uuid::from_u128(0x999)).unwrap();
+        wait_frames(&frame, 2);
+        feed.begin_update_pass();
+        let mut extra = 0;
+        while feed.take_update().is_some() {
+            extra += 1;
+        }
+        assert_eq!(extra, 0, "an id no part holds offers nothing");
+    }
+
+    /// The two stores meet. The attached branch's direct writes (128–133) sit
+    /// on the stored part's overlay, while `LoopSound` and `StopSound` commit
+    /// through the script-field path — and that commit folds the overlay into
+    /// the part it poses. The pin has one field and one answer: a commit must
+    /// consume the overlay entries for the fields it rewrites, the way a link
+    /// commit bakes them into the live part and drops them (Q71, Q710), or a
+    /// stale entry keeps shadowing the committed word on every later read.
+    /// This is the witness the collision review asked for: an attached send,
+    /// then a loop and a stop on the same stored part, each read back through
+    /// the part and the offered update. (Q613)
+    #[test]
+    fn an_attached_write_back_does_not_shadow_a_later_loop_or_stop() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0012u64, true, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // The attached branch: the packet goes out and the two writes sit on
+        // the part. The send schedules nothing; the flush below empties what
+        // the arrival flow may have left so the drains stay exact.
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(part.sound_flags, 0, "130 ran");
+        assert_eq!(part.sound_radius, 100.0, "128–129 wrote back");
+
+        // The loop after it: 338–340's word replaces the overlay's 0, and the
+        // offered update and the part both carry it.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "344–345 offer the loop's one update");
+        assert_eq!(updates[0].1, Uuid::from_u128(0x51b), "338: the sound");
+        assert_eq!(updates[0].2, 1.0, "339: the gain as given");
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "329–336: the word the overlay's 0 must not shadow"
+        );
+        assert_eq!(updates[0].4, 100.0, "341–342: the radius stands");
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "the part reads the committed word, not the stale 0"
+        );
+
+        // The stop after it: 269's word lands the same way, and 266–273 do
+        // not write the radius.
+        frame.stop_sound(prim).unwrap();
+        wait_frames(&frame, 3);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "271–272: one full update for the stop");
+        assert_eq!(updates[0].1, Uuid::nil(), "268: the zero sound");
+        assert_eq!(updates[0].2, 0.0, "270: the zero gain");
+        assert_eq!(updates[0].3, crate::sound::FLAG_STOP, "269: 32 alone");
+        assert_eq!(updates[0].4, 100.0, "266–273: the radius is not written");
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags,
+            crate::sound::FLAG_STOP,
+            "the stop's word is the part's answer"
+        );
+    }
+
+    /// A non-sound script edit after an attached send — the read-back the
+    /// first-pass review of 19 December 2026 asked for beside the two stores'
+    /// meeting. The pin has **one** field, so `llSetText` on a part whose 130
+    /// write cleared the word neither revives the word the clear left nor
+    /// consumes an entry the fold already baked: the offered update and the
+    /// part both read the cleared `0`, the loop's `Sound` stands (122–160
+    /// never write it, and the text edit writes only its own field —
+    /// `LSLSystemAPI.cs` 9658–9661, `PrimSetText` 7559–7573,
+    /// `SceneObjectPart.SetText` 4307–4338), and the radius the loop wrote
+    /// back stands. The edit rides the frame's own request channel, the shape
+    /// `FrameBridge::deliver` uses, so the path the script thread runs is the
+    /// one measured.
+    ///
+    /// The clearing in [`StoredScene::apply_script_field`] stays scoped to the
+    /// `Sound` edit that rewrites the fields, and this test does not pretend
+    /// to prove the scope: widening it to every edit is an equivalent mutant,
+    /// because the fold bakes the entry into the committed part before the
+    /// edit writes, so the entry a non-`Sound` edit leaves behind always
+    /// equals the word the part holds and either variant answers the same
+    /// here (docs/found/Q613.md records the adjudication). What the test does
+    /// kill is the wrong implementations beside it: the fold skipped for
+    /// non-`Sound` edits, which offers the loop's word instead of the cleared
+    /// one, and the text write's own schedule dropped, which offers nothing.
+    /// (Q613)
+    #[test]
+    fn a_text_edit_after_an_attached_send_offers_the_cleared_word() {
+        use ferroan_scripting::SceneArgs;
+
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0015u64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // A loop first, so the 130 write has a word that is not empty to
+        // replace: 130's assignment replaces whatever the flags held.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates[0].1, Uuid::from_u128(0x51b));
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP,
+            "the loop's word stands before the send (the part is unqueued)"
+        );
+        assert_eq!(updates[0].4, 100.0, "341–342 wrote the radius back");
+
+        // The attached send: 130 clears the word on the stored part's overlay,
+        // and 128–129 reads the loop's non-zero radius through the fold and
+        // lets it stand. The send schedules nothing; the flush below empties
+        // what the arrival flow may have left so the drains stay exact, as the
+        // witness above does.
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags, 0,
+            "130 ran: the folded word is the cleared one"
+        );
+        assert_eq!(
+            part.sound_radius, 100.0,
+            "128–129 sees the loop's radius and lets it stand"
+        );
+
+        // The non-sound edit: llSetText through the frame's own request
+        // channel, the shape FrameBridge::deliver uses (Q457).
+        let (reply, answer) = std::sync::mpsc::channel();
+        frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_SET_TEXT,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(prim),
+                    item: None,
+                    args: SceneArgs {
+                        texts: vec![b"renamed by script".to_vec()],
+                        vectors: vec![[1.0, 0.0, 0.0]],
+                        floats: vec![1.0],
+                        ..SceneArgs::default()
+                    },
+                },
+                reply,
+            })
+            .expect("the frame is running");
+        match answer.recv().expect("the frame did not answer") {
+            SceneAnswer::Value(SceneValue::Void) => {}
+            other => panic!("llSetText answered {other:?}"),
+        }
+        wait_frames(&frame, 2);
+
+        // The offered update reads the cleared word — not the loop's, and not
+        // a stale entry resurrecting anything. The text write's own schedule
+        // (4321/4330: the text changed) is the one update the edit offers.
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates[0].1,
+            Uuid::from_u128(0x51b),
+            "the loop's sound stands: neither 122–160 nor the text edit writes Sound"
+        );
+        assert_eq!(
+            updates[0].2, 1.0,
+            "the gain stands: the text edit writes no sound field"
+        );
+        assert_eq!(
+            updates[0].3, 0,
+            "the offered word is 130's cleared one, not the loop's"
+        );
+        assert_eq!(updates[0].4, 100.0, "the radius stands");
+
+        // And the part reads the same back, the edit's own write landed.
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(part.sound_flags, 0, "the cleared word is the part's answer");
+        assert_eq!(
+            part.text, "renamed by script",
+            "the edit's own write landed"
+        );
+    }
+
+    /// `SoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460): the lookup,
+    /// then the part's flag — and nothing else. The row's own words: queue
+    /// writes the part flag. The write is observable through the next
+    /// `LoopSound`'s queue bit (335–336), and no packet and no update ride it:
+    /// the pin schedules nothing here, and neither does this. An id no part
+    /// holds writes nothing (458–459's lookup).
+    #[test]
+    fn set_sound_queueing_writes_the_flag_and_offers_nothing() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0012u64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        assert!(
+            !frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_queueing,
+            "the frame starts unqueued"
+        );
+
+        frame.set_sound_queueing(prim, true).unwrap();
+        frame
+            .set_sound_queueing(Uuid::from_u128(0x999), true)
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        assert_eq!(
+            sound_packet_count(&feed),
+            0,
+            "456–460 sends nothing (the arrival's own packets are not sounds)"
+        );
+        feed.begin_update_pass();
+        let mut updates = 0;
+        while feed.take_update().is_some() {
+            updates += 1;
+        }
+        assert_eq!(updates, 0, "456–460 schedules nothing");
+
+        // The flag itself: the part reads queued, and the next loop's word
+        // carries the queue bit the frame started without.
+        assert!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the part")
+                .sound_queueing,
+            "the write landed"
+        );
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "335–336: the queue bit reads the flag SetSoundQueueing wrote"
+        );
+
+        // And back down again: the bit leaves the next word.
+        frame.set_sound_queueing(prim, false).unwrap();
+        wait_frames(&frame, 2);
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 0.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP,
+            "the queue bit is the part's flag, and nothing else"
+        );
+    }
+
+    /// The `[Sounds] Module` gate at the frame's side (Q613): `sound_enabled`
+    /// false — the region's answer to the fixture's `other_module` shape — and
+    /// every module's door does nothing: no packet, no update and no write.
+    /// The gain change is the pin's one exception and rides past: `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+    /// `m_SoundModule is null` check, so its packet is the closed gate's only
+    /// delivery. `MaxDistance` still installs (the pin reads both keys before
+    /// the gate runs, and `RegionLoaded` 89–98's unregistered module), so the
+    /// open-gate control proves the doors were silenced and not disarmed.
+    #[test]
+    fn a_closed_sound_gate_silences_the_module_doors_but_not_the_gain_change() {
+        let (frame, prim, _owner) = sound_frame(42.5, 0x102_0000_0013u64, true, 0.0);
+        frame
+            .set_sound(42.5, 0x102_0000_0013u64, false)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        // Every door, once each: both trigger doors, the loop, both attached
+        // and triggered `SendSound` branches, the gain change, the preload,
+        // the stop and the queue write — the seven module doors behind the
+        // gate and the gain change the pin leaves ungated.
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: Uuid::from_u128(0x520),
+                owner_id: viewer,
+                object_id: viewer,
+                parent_id: viewer,
+                gain: 0.5,
+                position: [128.0, 128.0, 30.0],
+                handle: 0x102_0000_0013,
+            })
+            .unwrap();
+        frame
+            .trigger_sound_limited(crate::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x521),
+                volume: 0.5,
+                min: [0.0, 0.0, -1000.0],
+                max: [1000.0, 1000.0, 1000.0],
+            })
+            .unwrap();
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x522),
+                volume: 0.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x523),
+                volume: 0.5,
+                triggered: false,
+                use_master: true,
+                is_master: true,
+            })
+            .unwrap();
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x524),
+                volume: 0.5,
+                triggered: true,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        frame
+            .adjust_sound_gain(crate::sound::GainChange {
+                object_id: prim,
+                volume: 0.5,
+            })
+            .unwrap();
+        frame
+            .preload_sound(crate::sound::PreloadSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x525),
+            })
+            .unwrap();
+        frame.stop_sound(prim).unwrap();
+        frame.set_sound_queueing(prim, false).unwrap();
+        wait_frames(&frame, 4);
+
+        // One drain folds all four sound kinds: the module doors sent nothing
+        // (the arrival's own packets are not sounds), and the pin's one
+        // ungated door delivered its gain change — 2218's packet, the part's
+        // uuid and the clamped volume.
+        let mut gains = Vec::new();
+        let mut silenced = 0;
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::AttachedSoundGainChange(change) => gains.push(change),
+                AvatarPacket::TriggeredSound(_)
+                | AvatarPacket::AttachedSound(_)
+                | AvatarPacket::PreloadSound(_) => silenced += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(silenced, 0, "every module door sent nothing");
+        assert_eq!(gains.len(), 1, "the gain change rides past the gate");
+        assert_eq!(gains[0].object_id, prim, "2218: the part's own uuid");
+        assert_eq!(gains[0].gain, 0.5, "2211–2214: 0.5 clamps to 0.5");
+        feed.begin_update_pass();
+        let mut updates = 0;
+        while feed.take_update().is_some() {
+            updates += 1;
+        }
+        assert_eq!(updates, 0, "no door scheduled anything");
+        // And no write: the queue flag the frame started set is still set —
+        // the door's `false` did not land — and the radius was not written
+        // back.
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert!(
+            target.sound_queueing,
+            "456–460 behind the gate wrote nothing"
+        );
+        assert_eq!(target.sound_radius, 0.0, "no write-back behind the gate");
+
+        // The control: the gate opens and the loop door works, at the
+        // installed 42.5.
+        frame
+            .set_sound(42.5, 0x102_0000_0013u64, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x526),
+                volume: 0.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates[0].1, Uuid::from_u128(0x526));
+        assert_eq!(
+            updates[0].4, 42.5,
+            "the write-back ran at the installed MaxDistance"
         );
     }
 
@@ -78621,7 +82753,7 @@ mod tests {
         }
         let handle = 0x101_0000_0003u64;
         frame
-            .set_sound(100.0, handle)
+            .set_sound(100.0, handle, true)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -78707,7 +82839,7 @@ mod tests {
         }
         let handle = 0x101_0000_0003u64;
         frame
-            .set_sound(100.0, handle)
+            .set_sound(100.0, handle, true)
             .unwrap()
             .blocking_wait()
             .unwrap();

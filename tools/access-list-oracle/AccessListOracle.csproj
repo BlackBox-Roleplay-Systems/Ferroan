@@ -43,8 +43,22 @@
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/data/avataranimations.xml" Link="data/avataranimations.xml" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The pinned money module the buy-pass cases (Q712) register: the
+         single file compiled the way the money oracle compiles it, with the
+         pin's own xmlrpc library its XmlRpc handlers reference. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs" Link="SampleMoneyModule.cs" />
+    <Reference Include="xmlrpc" HintPath="$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll" />
     <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The shipped module's AddRegion touches MainServer's default HTTP
+         server type; the reference flows transitively from CoreModules, but
+         the compile of the single file names it directly. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
   </ItemGroup>
 </Project>

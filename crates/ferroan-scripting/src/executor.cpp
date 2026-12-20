@@ -10613,6 +10613,9 @@ int ran_code(int event) {
     // worn attachments' scripts (PhloxEngine.cs 1871-1911 at Pin10).
     case Luau::LSLEvent::OnDamage: return FERROAN_RAN_ON_DAMAGE;
     case Luau::LSLEvent::FinalDamage: return FERROAN_RAN_FINAL_DAMAGE;
+    // Q372: the completed request the module's pump posted to the prim's
+    // scripts reports its own code, the shape the dataserver code took.
+    case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
     default: return 0;
     }
 }
@@ -11884,6 +11887,18 @@ struct HeadEvent {
     const uint8_t *lm_text = nullptr;
     size_t lm_text_len = 0;
     const uint8_t *lm_key = nullptr; // 16 bytes
+    // The `http_response` event's values (Q372): the request id's text, the
+    // status and the body, as the module's pump posts every completed
+    // request to the prim it belongs to (HttpRequest.cs 94-100 at Pin10).
+    // The post's fourth argument is the metadata list, and the pin's own
+    // comment says HTTP_BODY_TRUNCATED is not implemented, so the list is
+    // always empty (HttpRequest.cs 98) — the push writes the empty table and
+    // the head carries no slot for it.
+    const uint8_t *hr_key = nullptr;
+    size_t hr_key_len = 0;
+    int32_t hr_status = 0;
+    const uint8_t *hr_body = nullptr;
+    size_t hr_body_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -11995,6 +12010,31 @@ void push_control_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->ctrl_agent);
     luaSL_pushnativeinteger(handler, head->ctrl_held);
     luaSL_pushnativeinteger(handler, head->ctrl_change);
+}
+
+// The `http_response()` handler's four arguments (key request id, integer
+// status, list metadata, string body — LSLBuiltins.h 89 and builtins.txt
+// 1645 at the pinned slua: `event http_response( key request_id, integer
+// status, list metadata, string body )`), pushed from the head the drive was
+// handed (Q372). The pin's post builds the same four
+// (`HttpRequest.cs` 94-100 at Pin10: the request id's text, the status,
+// `new object[0]` and the body), and the comment at 98 says
+// HTTP_BODY_TRUNCATED is not implemented — the metadata list is always empty,
+// so the empty table the push writes is the pin's own list on every path.
+// The request id crosses as the pin passes it, the id's text, and the
+// engine's string-to-key cast interns it (`luaSL_pushuuidlstring`, the push
+// the remote_data heads ride); the status is the engine's integer push; the
+// empty list is a table with no entries (`lua_createtable`, the shape
+// `ll_json_2_list` builds lists with, executor.cpp above); the body is the
+// module's `read_body` text. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_http_response_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->hr_key),
+                          head->hr_key_len);
+    luaSL_pushnativeinteger(handler, head->hr_status);
+    lua_createtable(handler, 0, 0);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hr_body), head->hr_body_len);
 }
 
 // The `email` event's packed mail (Q273a): four [u32 little-endian
@@ -12424,6 +12464,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.event);
                     kind_event = head.event;
                     break;
+                case FERROAN_HEAD_HTTP_RESPONSE:
+                    // The completed request the module's pump posted to the
+                    // prim's scripts (Q372): the request id, the status and
+                    // the body ride the head, as the dispatch below reads
+                    // them. The kind rides `kind_event` for the reason the
+                    // link message's case above records: main's switch
+                    // assigns `event` once after the handler-mask check, so
+                    // writing it here would be overwritten with the `None`
+                    // the variable was initialised to and the drive would
+                    // hand the engine no event at all.
+                    bit = Luau::LSLEventBit::HttpResponse;
+                    kind_event = Luau::LSLEvent::HttpResponse;
+                    break;
                 default:
                     break;
                 }
@@ -12592,6 +12645,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 result = script->callEventHandler(event, push_lane_event, &session.record);
                 session.record.lane_event_pop_front();
             }
+        } else if (event == Luau::LSLEvent::HttpResponse) {
+            // The completed request the module's pump posted (Q372): the
+            // head the drive was handed, its four arguments — the request
+            // id, the status, the always-empty metadata list and the body —
+            // read from the posted queue's payload, which stays for the
+            // call's duration as the listen and remote_data payloads do.
+            result = script->callEventHandler(event, push_http_response_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -14983,6 +15043,11 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_lm_text,
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
+                                                const uint8_t *head_hr_key,
+                                                size_t head_hr_key_len,
+                                                int32_t head_hr_status,
+                                                const uint8_t *head_hr_body,
+                                                size_t head_hr_body_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -15077,12 +15142,17 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text = head_lm_text;
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
+    head.hr_key = head_hr_key;
+    head.hr_key_len = head_hr_key_len;
+    head.hr_status = head_hr_status;
+    head.hr_body = head_hr_body;
+    head.hr_body_len = head_hr_body_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
         head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
-        head_kind != FERROAN_HEAD_DAMAGE) {
+        head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -15145,6 +15215,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         (head_lm_text == nullptr || head_lm_key == nullptr ||
          head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_HTTP_RESPONSE &&
+        (head_hr_key == nullptr || head_hr_body == nullptr ||
+         head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
+         head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
+        write_cstr(err, err_cap, "posted http_response event is not valid");
         return 1;
     }
     *lane_parked = 0;
