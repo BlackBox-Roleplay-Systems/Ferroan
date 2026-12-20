@@ -1509,11 +1509,15 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
 /// script whose part the store no longer holds dies with a
 /// `NullReferenceException`, and Ferroan answers the zero caller as every scene
 /// read and write has since Q432c. No recording can carry it — every section's
-/// script lives on a part the harness holds for the whole run — so the three
-/// bodies that read the owner are driven through the request channel here
-/// against a part the store does not hold: the two lists, the create and the
+/// script lives on a part the harness holds for the whole run — so four calls are
+/// driven through the request channel here against a part the store does not
+/// hold: the three that read the owner (the my-bots list, the create and the
 /// remove, the last two of which the pin's `finally` still posts on the
-/// exception's way out.
+/// exception's way out) and the region list, which reads no owner and answers the
+/// region's bots either way. `botGetPos` is the fourth that reads the owner and is
+/// not driven: a nil caller is the one caller `crate::bot::permits` admits for
+/// every record, so a gone host changes nothing its answer can show, and the
+/// gate's refusal is what the recording's `not-owner-identity` section carries.
 #[test]
 fn a_gone_host_answers_the_zero_caller() {
     let sections = bot_cri_recording();

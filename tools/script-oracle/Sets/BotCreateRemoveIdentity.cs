@@ -145,9 +145,10 @@
 //   shouts the pin's one create failure reason (537) and answers the all-zeros
 //   key on the same 2000 ms. The seed beside it proves the refusal is the cap's
 //   and not an empty session's.
-// - `identity`: the five inline getters on a seeded bot, beside the same five on
-//   a key nothing holds and on `NULL_KEY`. Every answer here is a literal, so
-//   the section compares byte for byte on both sides.
+// - `identity`: the four inline getters (`botIsBot`, `botGetOwner`, `botGetPos`
+//   and `botGetName`) on a seeded bot, beside the same four on a key nothing
+//   holds and on `NULL_KEY`. Every answer here is a literal, so the section
+//   compares byte for byte on both sides.
 // - `not-owner-identity`: the same reads from a prim another avatar owns.
 //   `botGetPos` is the one gated read of the nine — `GetBotWithPermission`
 //   (276-282) over `NPCModule.CheckPermissions` (451-467) — so it answers the
@@ -156,7 +157,7 @@
 //   while `botGetAllBotsInRegion` answers the seed. An implementation that
 //   gated the other reads, or that gated this one on membership alone, answers
 //   a different line.
-// - `remove-owner`: the remove from the bot's own owner's prim, then the five
+// - `remove-owner`: the remove from the bot's own owner's prim, then the four
 //   reads and the two lists again. The record goes (570) and the NPC goes with
 //   it (567), so every read after it answers the nothing shape — and the
 //   `seed-presence` line is the door's own evidence that the presence went.
@@ -373,8 +374,10 @@ internal static partial class Program
         "llSay(0, \"all-count=\" + (string)llGetListLength(botGetAllBotsInRegion()));",
         "llSay(0, \"done\");");
 
-    // The identity section: the five inline getters on a seeded bot, and the same
-    // five on a key nothing holds and on `NULL_KEY`. Every answer is a literal.
+    // The identity section: the four inline getters — `botIsBot`, `botGetOwner`,
+    // `botGetPos` and `botGetName`, the nine's four that answer a read inline —
+    // on a seeded bot, and the same four on a key nothing holds and on
+    // `NULL_KEY`. Every answer is a literal.
     private static string BotCriIdentityScript => BotCriScript(
         "llSay(0, \"is-bot=\" + (string)botIsBot(\"" + BotCriSeedA + "\"));",
         "llSay(0, \"is-bot-absent=\" + (string)botIsBot(\"" + BotCriAbsent + "\"));",
@@ -403,7 +406,7 @@ internal static partial class Program
 
     // The remove section, run twice: once from the bot's owner's prim and once
     // from another avatar's. The calls before it are the state the script read
-    // before, and the ones after it are what the door left — five reads and the
+    // before, and the ones after it are what the door left — four reads and the
     // two lists, so an admitted remove and a refused one carry different lines
     // for the same script.
     private static string BotCriRemoveScript => BotCriScript(
