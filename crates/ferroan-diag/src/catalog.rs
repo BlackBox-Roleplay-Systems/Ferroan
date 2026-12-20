@@ -777,6 +777,17 @@ pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
 /// of. The parse's own field cap sits above any body the bound admits, so the
 /// byte bound is the reachable one.
 pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
+/// The estate ban list's cap (Q618): `Constants.EstateAccessLimits.EstateBans`
+/// 500 at the pin, the count the worker's ban-add branch tests before it adds
+/// (`EstateManagementModule.cs` 1074-1081) and `EstateSettings.AddBan`
+/// re-tests inside the fold (`EstateSettings.cs` 435-441). Ferroan refuses the
+/// add at the cap exactly where the pin does - the row is not stored and the
+/// viewer gets the pin's `Estate Ban list is full` alert - and reports the hit
+/// under this id, the observed value being the count the list would have
+/// reached. The hard kind marks the refused add, as `region.npc-cap` marks a
+/// refused create; the sibling manager cap stays under docs/found/Q617.md's
+/// exemption, which docs/found/Q618.md records beside this id's row.
+pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";

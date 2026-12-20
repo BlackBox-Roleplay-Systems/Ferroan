@@ -1710,9 +1710,10 @@ fn estate_access_delta(
         delta.access_type,
         delta.user,
         |send| {
-            if send.alert.is_none() && send.managers.is_none() {
-                // The pin's drop: the outer gate, the owner drop, or no manager
-                // bit. No alert, no list, no change.
+            if send.is_drop() {
+                // The pin's drop: the outer gate, the owner drop, or no bit
+                // this region routes (Q618 added the ban bits to the routed
+                // set). No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2110,6 +2111,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // and into none of the `estateupdateinfo` one.
                 ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
+                }
+                // The frame built the `ScriptControlChange` whole from the
+                // script's `llTakeControls` (Q475): the controls word and the
+                // two flags. It carries no `AgentData`, so as with the parcel
+                // media packets above there is no session for the circuit to
+                // stamp.
+                ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
             }
         }
