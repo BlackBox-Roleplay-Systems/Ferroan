@@ -1,0 +1,327 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q650: the UDP `ParcelJoin` end to end through the frame — the post the
+//! circuit makes, the store `parcels::join` writes and the pin's two sends
+//! after it (`LandManagementModule.cs` 1412-1413: the master's properties to
+//! the avatars over the result, then the overlay to every client). The map
+//! the joins run on is `ParcelMap::test_east_west`: two same-owner halves of
+//! the 256 m region, the fixture's happy path.
+
+use super::*;
+
+/// The two halves with dwells the sum makes observable: west 1.0, east 2.5.
+fn join_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
+    let mut parcels = crate::parcels::ParcelMap::test_east_west(
+        owner,
+        crate::parcels::edit::flags::ALLOW_FLY
+            | crate::parcels::edit::flags::CREATE_OBJECTS
+            | crate::parcels::edit::flags::SHOW_DIRECTORY,
+    );
+    let mut west = parcels.by_local_id(1).expect("the west half").clone();
+    west.dwell = 1.0;
+    parcels = parcels.replaced(1, west).expect("the seeded west half");
+    let mut east = parcels.by_local_id(2).expect("the east half").clone();
+    east.dwell = 2.5;
+    parcels = parcels.replaced(2, east).expect("the seeded east half");
+    Arc::new(parcels)
+}
+
+/// Q650: the join stores the union on the master — the tie keeps the first
+/// sampled parcel, the dwell sums, the slave's slot goes to zero and answers
+/// no id — and makes the pin's two sends in its order: the master's
+/// properties to every root over the result (the stranger's, too, once the
+/// union covers the east half), then the overlay to every client, the child
+/// included. The merged boundary is observable in the overlay: the cell east
+/// of the old split loses its west-border bit, because its west neighbour is
+/// the same parcel now.
+#[tokio::test]
+async fn a_parcel_join_stores_the_union_and_sends_the_pins_two() {
+    let owner = default_parcel_owner();
+    let stranger = Uuid::from_u128(31);
+    let child = Uuid::from_u128(33);
+    let parcels = join_cover(owner);
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+    let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+    let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+    // The owner stands over the west half and the stranger over the east, so
+    // the stranger only hears after the union covers their feet.
+    arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+    arrive_in(&mut scene, stranger, [200.0, 64.0, 25.0]);
+    let (reply, _answer) = oneshot::channel();
+    assert!(answer(
+        Request::ViewChild {
+            agent: child,
+            pose: pose_at([64.0, 64.0, 25.0]),
+            owner,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+
+    // The baseline the merged boundary is measured against: the split column
+    // carries its west-border bit while the halves are two parcels.
+    let baseline: Vec<[u8; 1024]> = parcels
+        .overlay(owner, |_| false)
+        .map(|chunk| chunk.data)
+        .collect();
+    let split = 16 * 64 + 32;
+    assert_eq!(
+        baseline[split / 1024][split % 1024] & 0x40,
+        0x40,
+        "the cell east of the split carries its west border"
+    );
+
+    sent.lock().unwrap().clear();
+    for feed in [&owner_feed, &stranger_feed, &child_feed] {
+        feed.take_avatar_packets(usize::MAX);
+    }
+
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+
+    let map = scene.parcels.as_ref().unwrap();
+    // A tie on area keeps the first sample: the master is the west half, and
+    // it keeps its global id — the join creates nothing (1381-1382).
+    let master = map.by_local_id(1).expect("the master");
+    assert_eq!(master.id, parcels.by_local_id(1).expect("before").id);
+    assert_eq!(master.area, 65536, "the union");
+    assert_eq!(master.dwell, 3.5, "1.0 + 2.5 (915)");
+    assert_eq!(master.simwide_area, 65536);
+    assert!(map.by_local_id(2).is_none(), "the slave is gone (916)");
+    assert!(map.by_local_id(0).is_none(), "the slot answers no id");
+    assert_eq!(map.parcels().len(), 2, "the slave keeps its slot");
+    // The grid moved: every cell reads the master's id.
+    assert!(map.contains_point(1, 4, 4));
+    assert!(map.contains_point(1, 200, 4));
+    assert!(!map.contains_point(2, 4, 4));
+
+    let elements = |agent: Uuid| -> Vec<String> {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|(to, _)| *to == agent)
+            .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+            .collect()
+    };
+    // 1412: the master's properties to every root over the result — the
+    // owner over the west and the stranger over what was the east, both now
+    // over the master.
+    for (name, agent) in [("owner", owner), ("stranger", stranger)] {
+        let heard = elements(agent);
+        assert_eq!(heard.len(), 1, "{name} hears once");
+        assert!(
+            heard[0].contains("<key>LocalID</key><integer>1</integer>"),
+            "{name}: {} ",
+            heard[0]
+        );
+        assert!(
+            heard[0].contains("<key>Area</key><integer>65536</integer>"),
+            "{name}: the union's area"
+        );
+        assert!(
+            heard[0].contains("<key>SequenceID</key><integer />")
+                && heard[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
+            "{name}: SendLandProperties(0, false, 0) (997)"
+        );
+    }
+    assert!(
+        elements(child).is_empty(),
+        "a child is not a root (SceneGraph.ForEachRootScenePresence)"
+    );
+
+    // 1413: the overlay goes to every client, four packets for 4096 cells.
+    let after = overlays(&owner_feed);
+    for (name, feed) in [("stranger", &stranger_feed), ("child", &child_feed)] {
+        let chunks = overlays(feed);
+        assert_eq!(chunk_sequences(&chunks), vec![0, 1, 2, 3], "{name}");
+    }
+    assert_eq!(chunk_sequences(&after), vec![0, 1, 2, 3], "owner");
+
+    // The merged boundary: the split column lost its west-border bit, because
+    // its west neighbour is the same parcel now (overlay.rs 106). The byte
+    // inside each half did not change: its neighbours were already the same
+    // parcel.
+    assert_eq!(
+        after[split / 1024].1[split % 1024] & 0x40,
+        0,
+        "the cell east of the merge lost its west border"
+    );
+    let inside = 16 * 64 + 16;
+    assert_eq!(
+        after[inside / 1024].1[inside % 1024],
+        baseline[inside / 1024][inside % 1024],
+        "a cell inside the west half did not change"
+    );
+}
+
+/// Q650: a selection the pin refuses stores nothing and sends nothing, and
+/// sends no alert. A selection over one parcel (1378-1380) and a selection
+/// whose slaves carry another owner (1389-1394) are the two the row names.
+#[tokio::test]
+async fn a_parcel_join_the_pin_refuses_stores_and_sends_nothing() {
+    let owner = default_parcel_owner();
+    let stranger = Uuid::from_u128(31);
+
+    // One parcel: the selection stays inside the west half.
+    let parcels = join_cover(owner);
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+    arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+    sent.lock().unwrap().clear();
+    feed.take_avatar_packets(usize::MAX);
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 64,
+            north: 256,
+        },
+        &mut scene,
+    );
+    let map = scene.parcels.as_ref().unwrap();
+    assert_eq!(map.parcels().len(), 2, "nothing was stored");
+    assert!(map.by_local_id(2).is_some(), "the second parcel stands");
+    assert_eq!(
+        map.by_local_id(1).unwrap().area,
+        32768,
+        "the west half stands"
+    );
+    assert!(sent.lock().unwrap().is_empty(), "no element was sent");
+    assert!(overlays(&feed).is_empty(), "no overlay was sent");
+
+    // Different owners: the east half belongs to the stranger, so the owner
+    // check refuses even though both gates admit them.
+    let mut parcels = join_cover(owner);
+    let mut east = parcels.by_local_id(2).expect("the east half").clone();
+    east.owner = stranger;
+    parcels = Arc::new(parcels.replaced(2, east).expect("the seeded east half"));
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+    arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+    sent.lock().unwrap().clear();
+    feed.take_avatar_packets(usize::MAX);
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+    let map = scene.parcels.as_ref().unwrap();
+    assert_eq!(map.parcels().len(), 2, "nothing was stored");
+    assert!(map.by_local_id(2).is_some(), "the stranger's parcel stands");
+    assert_eq!(
+        map.by_local_id(1).unwrap().area,
+        32768,
+        "the west half stands"
+    );
+    assert!(sent.lock().unwrap().is_empty(), "no element was sent");
+    assert!(overlays(&feed).is_empty(), "no overlay was sent");
+}
+
+/// Q650: the first gate reads the region's setting for the join the way it
+/// reads it for the divide (`JoinDivideAllowed` 1331-1336, read at 1349):
+/// with `AllowLandJoinDivide` off an ordinary owner is refused before the
+/// sample walk, while an estate manager who owns the parcels passes both
+/// gates — TB233's `allowManager` drop does not bite the owner.
+#[tokio::test]
+async fn the_first_gate_reads_the_region_setting_for_a_join() {
+    let owner = default_parcel_owner();
+    let manager = Uuid::from_u128(41);
+    let estate = Uuid::from_u128(99);
+
+    // The owner is not on the estate: the first gate refuses them.
+    let parcels = crate::parcels::ParcelMap::test_east_west(
+        owner,
+        crate::parcels::edit::flags::ALLOW_FLY
+            | crate::parcels::edit::flags::CREATE_OBJECTS
+            | crate::parcels::edit::flags::SHOW_DIRECTORY,
+    );
+    parcels.set_estate(Some(estate), vec![manager], false);
+    let parcels = Arc::new(parcels);
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+    arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+    shut_the_gate(&mut scene);
+    sent.lock().unwrap().clear();
+    feed.take_avatar_packets(usize::MAX);
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+    assert!(
+        scene.parcels.as_ref().unwrap().by_local_id(2).is_some(),
+        "the first gate refused before the store"
+    );
+    assert!(sent.lock().unwrap().is_empty(), "no element was sent");
+    assert!(overlays(&feed).is_empty(), "no overlay was sent");
+
+    // The estate manager owns the parcels: the first gate admits them and the
+    // second admits the owner, so the join stores and the sends run.
+    let parcels = crate::parcels::ParcelMap::test_east_west(
+        manager,
+        crate::parcels::edit::flags::ALLOW_FLY
+            | crate::parcels::edit::flags::CREATE_OBJECTS
+            | crate::parcels::edit::flags::SHOW_DIRECTORY,
+    );
+    parcels.set_estate(Some(estate), vec![manager], false);
+    let parcels = Arc::new(parcels);
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let (feed, _) = open_viewer_flags(&mut scene, manager, true, 1 << 7);
+    arrive_in(&mut scene, manager, [64.0, 64.0, 25.0]);
+    shut_the_gate(&mut scene);
+    sent.lock().unwrap().clear();
+    feed.take_avatar_packets(usize::MAX);
+    apply(
+        Inbound::ParcelJoin {
+            agent: manager,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+    let map = scene.parcels.as_ref().unwrap();
+    assert!(map.by_local_id(1).is_some(), "the master stands");
+    assert!(map.by_local_id(2).is_none(), "the join stored");
+    assert_eq!(map.by_local_id(1).unwrap().area, 65536, "the union");
+    let heard = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(to, _)| *to == manager)
+        .count();
+    assert_eq!(heard, 1, "the manager stands over the union and hears once");
+    assert_eq!(chunk_sequences(&overlays(&feed)), vec![0, 1, 2, 3]);
+}

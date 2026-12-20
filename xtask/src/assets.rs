@@ -422,6 +422,9 @@ pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) agentprefs: Option<&'a Path>,
     pub(crate) avatar: Option<&'a Path>,
     pub(crate) groups: Option<&'a Path>,
+    /// A copy of the UserProfiles fixture the regions' `ProfileServiceURL`
+    /// points at (Q34f). `[UserProfilesService]` alone selects the service.
+    pub(crate) profiles: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -530,6 +533,7 @@ fn services_ini(
         agentprefs: agentprefs_database,
         avatar: avatar_database,
         groups: groups_database,
+        profiles: profiles_database,
     } = databases;
     if !grid_service
         && asset_database.is_none()
@@ -539,9 +543,10 @@ fn services_ini(
         && agentprefs_database.is_none()
         && avatar_database.is_none()
         && groups_database.is_none()
+        && profiles_database.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar or groups database, or the grid service"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, groups or profiles database, or the grid service"
                 .to_string(),
         );
     }
@@ -671,6 +676,39 @@ fn services_ini(
             "[Groups]\n    \
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n"
+        ));
+    }
+    if let Some(database) = profiles_database {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+            || agentprefs_database.is_some()
+            || avatar_database.is_some()
+            || grid_service
+            || groups_database.is_some()
+        {
+            ini.push('\n');
+        }
+        // `[UserProfilesService]` selects the service in an ini without a
+        // connector list, the way `[Groups]` selects the groups connector.
+        // `Enabled = true` is the pin's own gate: `UserProfilesConnector.cs`
+        // 71-75 returns before the plugin load without it, and the section
+        // then registers nothing (`UserProfilesConnector.cs` 67-75). The
+        // `UserAccountService` key names the plugin the service loads for
+        // the preference email lookups (`UserProfilesService.cs` 49-60);
+        // with no `[UserAccountService]` section to read, the open degrades
+        // to the settings-error refusal Q34e recorded, exactly as the pin's
+        // `LoadPlugin` null does. The database must already be a
+        // UserProfiles store; this program creates and migrates neither.
+        let db = database.display();
+        ini.push_str(&format!(
+            "[UserProfilesService]\n    \
+             Enabled = true\n    \
+             LocalServiceModule = \"OpenSim.Services.UserProfilesService.dll:UserProfilesService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n    \
+             UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n"
         ));
     }
     if let Some(metrics) = metrics_port {
@@ -1102,6 +1140,7 @@ mod tests {
                 agentprefs: None,
                 avatar: None,
                 groups: None,
+                profiles: None,
             },
             8080,
             None,
@@ -1134,6 +1173,7 @@ mod tests {
                 agentprefs: None,
                 avatar: None,
                 groups: None,
+                profiles: None,
             },
             8080,
             Some(8081),
@@ -1157,12 +1197,68 @@ mod tests {
                 agentprefs: None,
                 avatar: None,
                 groups: None,
+                profiles: None,
             },
             8080,
             None,
         )
         .expect_err("no service named");
         assert!(error.contains("or the grid service"));
+    }
+
+    /// Q34f: the profiles database alone writes the `[UserProfilesService]`
+    /// section the service opens from — the pin's `Enabled` gate, the plugin
+    /// name, the SQLite store and the account plugin key — and the section
+    /// separator lands behind another service.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_profiles_ini_names_the_enabled_section_and_the_plugin() {
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: Some(Path::new("profiles.db")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        assert!(alone.starts_with(
+            "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[UserProfilesService]\n"
+        ));
+        assert!(alone.contains("Enabled = true"));
+        assert!(alone.contains(
+            "LocalServiceModule = \"OpenSim.Services.UserProfilesService.dll:UserProfilesService\""
+        ));
+        assert!(alone.contains("StorageProvider = \"OpenSim.Data.SQLite.dll\""));
+        assert!(alone.contains("ConnectionString = \"Data Source=profiles.db;Version=3;\""));
+        assert!(alone.contains(
+            "UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\""
+        ));
+
+        let behind = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("asset.db")),
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: Some(Path::new("profiles.db")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        assert!(behind.contains("Version=3;\"\n\n[UserProfilesService]"));
     }
 
     fn capture(request: &[u8], response: &[u8]) -> Vec<u8> {
