@@ -139,6 +139,24 @@ impl ReturnThrottle {
         self.returned.push_back((now, prims));
         true
     }
+
+    /// Undo the `count` most recent charges: the window loses their entries
+    /// and the total loses their prims. The pin has no counterpart — its
+    /// cannot-copy check (14679-14683) answers before any charge — and this
+    /// is `charge`'s mirror on the one path that can fail after charging:
+    /// the queue's refusal. The last `count` entries are exactly the
+    /// refusing call's charges: `return_throttle` is charged at the one site
+    /// in `return_groups_to_owners`, that site's loop holds the lock across
+    /// the whole walk, and the frame thread (D6) is the only thread that
+    /// charges, so nothing can interleave between the walk and the refund.
+    /// `pub(super)` for the refusing call's arm.
+    pub(super) fn refund(&mut self, count: usize) {
+        for _ in 0..count {
+            if let Some((_, prims)) = self.returned.pop_back() {
+                self.total -= prims;
+            }
+        }
+    }
 }
 
 /// The three facts one call reads off `m_host` and its group, resolved once:
@@ -310,7 +328,11 @@ impl Scene {
     /// `ReturnGroupsToOwners` (`LSLSystemAPI.cs` 14676-14710 at Pin10): charge
     /// the region's hourly window, then hand the charged groups to the frame's
     /// return door. The count answered is the number of objects handed to the
-    /// return, or `ERR_THROTTLED` when the charge stopped it before any.
+    /// return, `ERR_THROTTLED` when the charge stopped it before any, or
+    /// `ERR_GENERIC` when the queue refused the job — and on that refusal this
+    /// call's charges roll back, because the pin's cannot-copy check answers
+    /// before any charge and its charge runs only for the groups the next loop
+    /// hands to `DeRezObjects` (14694-14707).
     ///
     /// Two of the pin's steps have no counterpart and
     /// [docs/found/Q456.md](../../../../docs/found/Q456.md) records both. The
@@ -326,7 +348,11 @@ impl Scene {
     /// Ferroan module interface to test: the counterpart is the derez-copy
     /// queue, whose closed end is a region with no inventory service to copy
     /// into — the same refusal, `ERR_GENERIC`, and the full reservation
-    /// reports `region.take-jobs` where it refuses.
+    /// reports `region.take-jobs` where it refuses. As the pin's check answers
+    /// before it charges, the refusal's arm answers with the window as it was:
+    /// the call's charges roll back and the object stays in the scene, so no
+    /// later call in the same hour is throttled for an object that never
+    /// returned.
     fn return_groups_to_owners(&mut self, groups: &[ReturnCandidate]) -> i32 {
         if groups.is_empty() {
             return 0;
@@ -363,7 +389,25 @@ impl Scene {
             ReturnOutcome::Rode => charged.len() as i32,
             // The queue refused the job: the reservation was full or the
             // channel closed, the pin's no-module answer's Ferroan counterpart.
-            ReturnOutcome::QueueRefused => ERR_GENERIC,
+            // The pin's cannot-copy check (14679-14683) answers before any
+            // charge, and its charge (14694-14698) runs only for the groups
+            // the next loop (14704-14707) hands to `DeRezObjects` — a refused
+            // job is never handed over and its object stays in the scene, so
+            // this call's charges roll back here. The window keeps no prims
+            // for an object that did not return: once phantom prims carried
+            // the total past `RegionInfo.ObjectCapacity` (14693), a later call
+            // in the same hour answered `ERR_THROTTLED` for an object that was
+            // never returned, and on a closed queue the same phantom total
+            // turned the refusal from -1 to -5. `NoAdmittedRoot` below is the
+            // arm the pin's missing recheck makes and does not roll back;
+            // docs/found/Q456.md records the difference.
+            ReturnOutcome::QueueRefused => {
+                self.return_throttle
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .refund(charged.len());
+                ERR_GENERIC
+            }
             // Every charged root vanished between the selection and the door.
             // The pin charges and derezs without rechecking, so nothing rode
             // and the count is zero.

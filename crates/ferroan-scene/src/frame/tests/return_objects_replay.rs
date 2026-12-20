@@ -83,11 +83,14 @@
 //! `charge` and `expire` on synthetic `Instant`s carry the window's own
 //! arithmetic: a charge that fits, one that does not, an entry that expires at
 //! exactly one hour (14691's `>=`), and the total coming back down after expiry.
-//! Three beside-tests through the frame carry the three answers a refusal gives
+//! Four beside-tests through the frame carry the answers a refusal gives
 //! the call, which the struct cannot show: `ERR_THROTTLED` when the first charge
 //! is refused and nothing moves, the truncated count when a later one is and the
-//! groups before it stay charged and returned, and `ERR_GENERIC` when the derez
-//! queue refuses the job after the charge was spent. The capacity is the
+//! groups before it stay charged and returned, `ERR_GENERIC` when the derez
+//! queue refuses the job — with the call's charge rolled back, so a second call
+//! in the same hour is answered by the queue and not by the window — and, on the
+//! reservation-full cause with sixteen real rides and a drained inbox, the
+//! second call returning the object the first refused. The capacity is the
 //! region's own field, installed through `set_parcel_region` — the door the
 //! region itself uses after its settings load — and the calls go on the frame's
 //! scene-call channel, so each is the production path and not a copy of it. The
@@ -104,6 +107,7 @@
 
 use super::*;
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SessionId};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -2011,19 +2015,22 @@ fn a_charge_refused_after_an_earlier_one_answers_the_truncated_count() {
     );
 }
 
-/// The derez queue refusing the job after the charge was spent: the charge is
-/// made first (14694-14702) and the `DeRezObjects` after it, so a refusal at the
-/// second leaves the window charged and the object in the scene, and the pin's
-/// no-inventory-module answer (14679-14683) is `ERR_GENERIC`.
+/// The derez queue refusing the job: the pin's cannot-copy check (14679-14683)
+/// answers `ERR_GENERIC` before any charge, and this row's counterpart — the
+/// queue's refusal, whose arm rolls the call's charges back — answers the same
+/// code with the object still in the scene and the window as it was. The
+/// capacity is one prim so the rollback is the call's whole window: a second
+/// call in the same hour on a window still carrying the phantom charge would be
+/// answered `ERR_THROTTLED` (-5) for the box the refused call never returned,
+/// and the -1 below is the witness that it is not.
 ///
 /// The refusal is driven the way the region reaches it with no copy worker: the
 /// inbox is handed out once and dropped, so `enqueue_derez_copies`'s send finds
 /// the channel closed and answers false, which `return_objects` names
 /// `ReturnOutcome::QueueRefused`. The other refusal cause — the reservation full
-/// at `TAKE_JOBS` — is the same arm and is proven at the unit level by
-/// `frame.rs`'s `return_objects_answers_the_guard_and_the_queue_apart`, which
-/// fills all sixteen slots; reaching it here would need sixteen groups and
-/// sixteen calls to fill a queue this row's rig cannot.
+/// at `TAKE_JOBS` — is the same arm, and the test below drives it end to end:
+/// sixteen real rides fill every slot, the inbox frees them, and a second call
+/// in the same hour returns the object the refused call left.
 ///
 /// The first half of the test is the contrast that makes the second mean what it
 /// says: the same rig and the same call on a frame whose copy worker is present
@@ -2039,6 +2046,10 @@ fn the_derez_queue_refusing_answers_the_generic_code() {
          present, so the refusal below would prove nothing"
     );
     let frame = return_frame(rig);
+    // One prim of window: the refused call's charge is its whole window, so a
+    // window that kept it answers the second call -5 and the -1 below is the
+    // rollback's witness.
+    install_return_capacity(&frame, 1);
     let seeded = return_seeded(rig, &frame);
     let worker = frame.take_inbox();
     assert!(
@@ -2061,6 +2072,159 @@ fn the_derez_queue_refusing_answers_the_generic_code() {
         frame.objects.local_id_of_uuid(west.uuid).is_some(),
         "the refused return took the west box out of the scene; a refused job \
          copies nothing and deletes nothing"
+    );
+    // The same call again in the same hour. The window holds one prim and the
+    // west box is one, so a window still carrying the refused call's charge
+    // refuses this one's charge and answers -5; the -1 says the refund put the
+    // prim back and the queue, not the window, is what still refuses.
+    let second = return_scene_call(&frame, return_by_id_call(&[KEY_W_BOX]));
+    assert_eq!(
+        second,
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the refused call's charge was not rolled back: the second call in the \
+         same hour was answered ERR_THROTTLED for the box that never returned"
+    );
+}
+
+/// The queue rig's keys, `RETURN_QUEUE_KEY_BASE` up: sixteen of them ride and
+/// the seventeenth answers the refused call twice. The base is past every key
+/// this file's rigs name (the highest is `KEY_HOST_PART` at 0x4580).
+const RETURN_QUEUE_KEY_BASE: u128 = 0x4590;
+
+/// The queue rig's box count: the sixteen `TAKE_JOBS` rides fill the
+/// reservation, and the seventeenth is the call the refusal and the second
+/// answer.
+const RETURN_QUEUE_BOX_COUNT: usize = 17;
+
+/// The seventeen plain TARGET boxes of the reservation-full rig, built at run
+/// time and leaked: the rig type carries `&'static` slices and the test process
+/// owns the memory for its life. Every box stands on the middle strip the
+/// script's owner owns, four metres apart, so none overlaps another and every
+/// one resolves to a parcel that returns it — 14849-14850's null-parcel skip
+/// and the exemption never fire on this rig.
+fn return_queue_boxes() -> &'static [ReturnBox] {
+    let boxes: Vec<ReturnBox> = (0..RETURN_QUEUE_BOX_COUNT)
+        .map(|index| ReturnBox {
+            name: Box::leak(format!("q-box-{index:02}").into_boxed_str()),
+            owner: KEY_TARGET,
+            key: RETURN_QUEUE_KEY_BASE + index as u128,
+            at: [
+                90.0 + 4.0 * index as f32,
+                RETURN_AT_MIDDLE[1],
+                RETURN_AT_MIDDLE[2],
+            ],
+            attachment: false,
+        })
+        .collect();
+    Box::leak(boxes.into_boxed_slice())
+}
+
+/// The reservation-full rig: seventeen boxes and nothing the two bodies read
+/// differently — the same grant, owner and land channel as `RETURN_THROTTLE_RIG`.
+fn return_queue_rig() -> ReturnRig {
+    ReturnRig {
+        source: None,
+        granter: Some(KEY_SCRIPT_OWNER),
+        estate_owner: None,
+        managers: &[],
+        west_group: None,
+        boxes: return_queue_boxes(),
+        linkset: false,
+        record_host: false,
+    }
+}
+
+/// The reservation-full refusal, end to end: sixteen real `llReturnObjectsByID`
+/// calls ride sixteen boxes and hold every `region.take-jobs` slot — the jobs
+/// buffer in the channel because the inbox the test holds is never read — and
+/// the seventeenth box's call refuses at the full reservation with the window's
+/// last prim of room charged, which the refusal rolls back. Draining the
+/// sixteen jobs through the inbox, the worker's own door with each `try_recv`
+/// freeing its slot, and calling again in the same hour then rides: the answer
+/// 1 and the gone box are the rollback's witness, because a window still
+/// carrying the phantom prim (capacity 17, total 17) would refuse the second
+/// call's charge and answer -5.
+#[test]
+fn a_refused_call_rolls_back_the_charge_and_a_second_call_returns_the_object() {
+    let rig = return_queue_rig();
+    let frame = return_frame(&rig);
+    // The seventeen prims of the queue's own arithmetic: the sixteen rides
+    // charge one each and the refused call's seventeenth fits exactly.
+    install_return_capacity(&frame, RETURN_QUEUE_BOX_COUNT as i32);
+    let mut inbox = frame
+        .take_inbox()
+        .expect("a fresh frame's copy worker was not there to hold");
+    let seeded = return_seeded(&rig, &frame);
+    assert_eq!(
+        seeded.len(),
+        RETURN_QUEUE_BOX_COUNT,
+        "the rig did not seed seventeen boxes"
+    );
+    // The sixteen rides, each through the real scene-call door, each answering
+    // 1 and each holding its slot until the inbox takes the job.
+    for box_ in &rig.boxes[..RETURN_QUEUE_BOX_COUNT - 1] {
+        assert_eq!(
+            return_scene_call(&frame, return_by_id_call(&[box_.key])),
+            SceneAnswer::Value(SceneValue::Int(1)),
+            "the ride of {} did not answer 1",
+            box_.name
+        );
+    }
+    assert_eq!(
+        frame.take_waiting.load(Ordering::Acquire),
+        16,
+        "the sixteen rides did not fill all sixteen slots"
+    );
+    // The seventeenth call refuses at the full reservation: the pin's
+    // no-module counterpart's other cause, the window's last prim charged and
+    // the refusal's witness that the box stays and the slot count holds.
+    let last = &rig.boxes[RETURN_QUEUE_BOX_COUNT - 1];
+    let last_uuid = Uuid::from_u128(last.key);
+    assert_eq!(
+        return_scene_call(&frame, return_by_id_call(&[last.key])),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the reservation-full refusal did not answer ERR_GENERIC (SlConst.cs \
+         88), the counterpart of 14679-14683"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(last_uuid).is_some(),
+        "the refused call took {} out of the scene; a refused job copies \
+         nothing and deletes nothing",
+        last.name
+    );
+    assert_eq!(
+        frame.take_waiting.load(Ordering::Acquire),
+        16,
+        "the refusal did not leave the sixteen slots held"
+    );
+    // The worker takes the sixteen buffered jobs and each frees its slot, the
+    // way the region's copy worker does.
+    let mut taken = 0;
+    while let Ok(job) = inbox.try_recv() {
+        assert_eq!(
+            job.action,
+            crate::take::DerezAction::Return,
+            "the inbox held a job that is not a return"
+        );
+        taken += 1;
+    }
+    assert_eq!(taken, 16, "the inbox did not hold the sixteen rides");
+    assert_eq!(
+        frame.take_waiting.load(Ordering::Acquire),
+        0,
+        "draining the inbox did not free the slots"
+    );
+    // The second call in the same hour rides and returns the object.
+    assert_eq!(
+        return_scene_call(&frame, return_by_id_call(&[last.key])),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the second call in the same hour did not return the object: the \
+         refused call's charge was not rolled back"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(last_uuid).is_none(),
+        "the returned {} stayed in the scene",
+        last.name
     );
 }
 
