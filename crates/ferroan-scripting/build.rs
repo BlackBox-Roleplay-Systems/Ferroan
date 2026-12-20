@@ -81,8 +81,8 @@ const PATCH_DIFFS: &[&str] = &[
 /// `llGetAttachedListFiltered` integer form beside Q445's four key-value
 /// declarations, Q482's `llGetAgentRot` and Q474's `llSetHealth` and the ones
 /// origin/main added (Q472's `llGetVehicleFlags` and Q458's ground-texture
-/// pair among them).
-const PATCH_FINGERPRINT: &str = "170c429299a14f6824d0d0cb677fcd33a476b241991bd12985481efc9575517d";
+/// pair among them), with Q451's derez and transfer-ownership pair last.
+const PATCH_FINGERPRINT: &str = "9aa638db624dd3537d75b57a992f9f0f26579edaadfa4524563bac60770c9d1b";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
