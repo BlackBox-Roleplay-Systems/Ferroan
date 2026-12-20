@@ -15,9 +15,10 @@
 //! [`super::scene_bot_identity`]. The script's own lines are the comparison:
 //! every `said` line the recording carries, hex for hex, against what the frame's
 //! session says on the sink. The out-of-band lines are the session's own state,
-//! read here through the frame's doors — `bot_state` for the record,
-//! `bot_outfit_names` and [`crate::bot::outfit_key`] for the store — and
-//! compared to what the tool read out of the pin's module.
+//! read here through the frame's doors — `bot_state` for the record, the region
+//! list's own ids for what the session holds, `bot_outfit_names` and
+//! [`crate::bot::outfit_key`] for the store — and compared to what the tool read
+//! out of the pin's module.
 //!
 //! # The drawn keys, and the two orders
 //!
@@ -1026,8 +1027,8 @@ fn bot_cri_compare(
 }
 
 /// The session's own state after the run, against the recording's out-of-band
-/// lines: the count, the created record's three fields, the store's names and the
-/// key the pin's `OutfitKey` folds the name to.
+/// lines: the count, the created record's three fields, the store's names and
+/// the key the pin's `OutfitKey` folds the name to.
 fn bot_cri_session(
     frame: &TerrainFrame,
     section: &BotCriSection,
@@ -1056,99 +1057,92 @@ fn bot_cri_session(
             .expect("the frame is running")
             .blocking_wait()
             .expect("the frame answered the record");
-        if section.created {
-            held += 1;
-            let record =
-                record.unwrap_or_else(|| panic!("{name}: the created bot holds no record"));
-            assert_eq!(
-                Some(record.owner),
-                section.created_owner,
-                "{name}: the record's owner is not the one the pin stored"
-            );
-            assert_eq!(
-                Some(record.script_item),
-                section.created_script_item,
-                "{name}: the record's script item is not the item the drive carried"
-            );
-            assert_eq!(
-                section.created_path_scripts,
-                Some(record.path_scripts.len()),
-                "{name}: the record registers {} path scripts, the pin's records {}",
-                record.path_scripts.len(),
-                section.created_path_scripts.expect("a count")
-            );
+        // `created` is `Some` exactly for the sections whose recording says
+        // `created yes` — the caller derives it from that line — so this is the
+        // created path and the record the create drew must be there.
+        held += 1;
+        let record = record.unwrap_or_else(|| panic!("{name}: the created bot holds no record"));
+        assert_eq!(
+            Some(record.owner),
+            section.created_owner,
+            "{name}: the record's owner is not the one the pin stored"
+        );
+        assert_eq!(
+            Some(record.script_item),
+            section.created_script_item,
+            "{name}: the record's script item is not the item the drive carried"
+        );
+        assert_eq!(
+            section.created_path_scripts,
+            Some(record.path_scripts.len()),
+            "{name}: the record registers {} path scripts, the pin's records {}",
+            record.path_scripts.len(),
+            section.created_path_scripts.expect("a count")
+        );
 
-            // The two reads the pin's module answers and the recording carries
-            // out of band — `GetBotName` (`BotManager.cs` 582-588) and
-            // `GetBotPosition` (1375-1382) — through the doors the calls bind.
-            // The section's own `name=` and `pos=` lines already carry both
-            // through the script; these read the same two facts straight off the
-            // frame, so a handler that answered the script's lines from anywhere
-            // but the session and the presence fails here too.
-            let key = bot.to_string().into_bytes();
-            let answer = bot_cri_scene_call(
-                frame,
-                ferroan_scripting::scene_ids::SCENE_BOT_GET_NAME,
-                SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
-                SceneArgs {
-                    texts: vec![key.clone()],
-                    ..SceneArgs::default()
-                },
-                section.item,
-            );
-            let SceneAnswer::Value(SceneValue::Text(got)) = &answer else {
-                panic!("{name}: botGetName answered {answer:?} for the created bot");
-            };
-            assert_eq!(
-                Some(&String::from_utf8_lossy(got).into_owned()),
-                section.created_name.as_ref(),
-                "{name}: the name read is not the one the pin's module holds"
-            );
+        // The two reads the pin's module answers and the recording carries
+        // out of band — `GetBotName` (`BotManager.cs` 582-588) and
+        // `GetBotPosition` (1375-1382) — through the doors the calls bind.
+        // The section's own `name=` and `pos=` lines already carry both
+        // through the script; these read the same two facts straight off the
+        // frame, so a handler that answered the script's lines from anywhere
+        // but the session and the presence fails here too.
+        let key = bot.to_string().into_bytes();
+        let answer = bot_cri_scene_call(
+            frame,
+            ferroan_scripting::scene_ids::SCENE_BOT_GET_NAME,
+            SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
+            SceneArgs {
+                texts: vec![key.clone()],
+                ..SceneArgs::default()
+            },
+            section.item,
+        );
+        let SceneAnswer::Value(SceneValue::Text(got)) = &answer else {
+            panic!("{name}: botGetName answered {answer:?} for the created bot");
+        };
+        assert_eq!(
+            Some(&String::from_utf8_lossy(got).into_owned()),
+            section.created_name.as_ref(),
+            "{name}: the name read is not the one the pin's module holds"
+        );
 
-            let answer = bot_cri_scene_call(
-                frame,
-                ferroan_scripting::scene_ids::SCENE_BOT_GET_POS,
-                SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
-                SceneArgs {
-                    texts: vec![key],
-                    ..SceneArgs::default()
-                },
-                section.item,
-            );
-            let SceneAnswer::Value(SceneValue::Vector(got)) = &answer else {
-                panic!("{name}: botGetPos answered {answer:?} for the created bot");
-            };
-            let recorded = section.created_pos.as_deref().unwrap_or_else(|| {
-                panic!("{name}: the recording carries no position for a bot it created")
-            });
-            let mut parts = recorded.split(' ');
-            for (index, component) in got.iter().enumerate() {
-                let want: f32 = parts
-                    .next()
-                    .unwrap_or_else(|| {
-                        panic!("{name}: the recorded position {recorded} is not three numbers")
-                    })
-                    .parse()
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "{name}: the recorded position {recorded} is not three numbers: {error}"
-                        )
-                    });
-                assert_eq!(
-                    *component, want,
-                    "{name}: the position's component {index} is {component}, the pin's module reads {want}"
-                );
-            }
-            assert!(
-                parts.next().is_none(),
-                "{name}: the recorded position {recorded} carries more than three numbers"
-            );
-        } else {
-            assert!(
-                record.is_none(),
-                "{name}: the refused create left a record behind"
+        let answer = bot_cri_scene_call(
+            frame,
+            ferroan_scripting::scene_ids::SCENE_BOT_GET_POS,
+            SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
+            SceneArgs {
+                texts: vec![key],
+                ..SceneArgs::default()
+            },
+            section.item,
+        );
+        let SceneAnswer::Value(SceneValue::Vector(got)) = &answer else {
+            panic!("{name}: botGetPos answered {answer:?} for the created bot");
+        };
+        let recorded = section.created_pos.as_deref().unwrap_or_else(|| {
+            panic!("{name}: the recording carries no position for a bot it created")
+        });
+        let mut parts = recorded.split(' ');
+        for (index, component) in got.iter().enumerate() {
+            let want: f32 = parts
+                .next()
+                .unwrap_or_else(|| {
+                    panic!("{name}: the recorded position {recorded} is not three numbers")
+                })
+                .parse()
+                .unwrap_or_else(|error| {
+                    panic!("{name}: the recorded position {recorded} is not three numbers: {error}")
+                });
+            assert_eq!(
+                *component, want,
+                "{name}: the position's component {index} is {component}, the pin's module reads {want}"
             );
         }
+        assert!(
+            parts.next().is_none(),
+            "{name}: the recorded position {recorded} carries more than three numbers"
+        );
     }
     assert_eq!(
         held, section.session,
@@ -1296,26 +1290,57 @@ fn every_section_matches_the_recording() {
 
         let source = bot_cri_substitute(section.source(), &drawn);
         let (outcome, mut run) = bot_cri_start(&frame, section, &source);
-        // The created bot, for the sections whose script created one: the one id
-        // the session holds that is not a seed.
-        let created = if section.created {
-            let answer = bot_cri_scene_call(
+        // The ids the region's session holds after the run, read through the door
+        // `botGetAllBotsInRegion` binds, for every section and not only the two
+        // whose script created one.
+        let region = bot_cri_list_ids(
+            &bot_cri_scene_call(
                 &frame,
                 ferroan_scripting::scene_ids::SCENE_BOT_GET_ALL_BOTS_IN_REGION,
                 SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
                 SceneArgs::default(),
                 section.item,
-            );
-            let ids = bot_cri_list_ids(&answer, &name);
-            let found = ids
-                .iter()
-                .find(|id| !drawn.contains(id))
-                .copied()
-                .expect("the section created a bot and the session holds none but the seeds");
-            Some(found)
+            ),
+            &name,
+        );
+        // The created bot, for the sections whose script created one: the one id
+        // the session holds that is not a seed.
+        let created = if section.created {
+            Some(
+                region
+                    .iter()
+                    .find(|id| !drawn.contains(id))
+                    .copied()
+                    .expect("the section created a bot and the session holds none but the seeds"),
+            )
         } else {
             None
         };
+        // The region's list against the ids this section accounts for — the seeds
+        // it drew, plus the one the create drew where the recording says
+        // `created yes`. An id beyond those is a record the session holds that no
+        // call in the section stored: a create the pin refused and the handler
+        // stored anyway. Nothing else here sees it. The count `bot_cri_session`
+        // compares reads only the section's own seeds, so the nine sections whose
+        // recording says `created no` count the seed they hold or the seed their
+        // script removed and a refused create that left a record behind moves
+        // neither; and of those two, `module-off` and `create-refused`, the one
+        // whose script reads the list itself would redden on its own `all=` or
+        // `all-count=` line rather than on the record that caused it, which is
+        // why this runs before the compare and not after it.
+        let mut accounted: Vec<Uuid> = drawn.to_vec();
+        accounted.extend(created);
+        let leaked: Vec<Uuid> = region
+            .iter()
+            .copied()
+            .filter(|id| !accounted.contains(id))
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "{name}: the refused create left a record behind: the region holds {leaked:?} \
+             beyond the {} id(s) this section accounts for {accounted:?}",
+            accounted.len()
+        );
         bot_cri_compare(section, &drawn, &outcome, &mut run);
         bot_cri_session(&frame, section, &drawn, created);
     }
