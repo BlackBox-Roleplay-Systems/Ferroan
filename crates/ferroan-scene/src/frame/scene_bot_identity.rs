@@ -318,9 +318,16 @@ impl Scene {
     /// off, as the oracle's own does, so its `change-owner` section carries no
     /// wake and the replay runs the same stance. The two keys cross the bridge
     /// and the handler reads neither, as the body does.
-    pub(super) fn scene_bot_change_owner(&self, call: &SceneCall) -> SceneAnswer {
-        // The count check passed (two texts); the body reads neither (18637).
-        let _ = call.args.texts.len();
+    pub(super) fn scene_bot_change_owner(&self, _call: &SceneCall) -> SceneAnswer {
+        // The marker's `args=kk` is checked before this runs and not here: the
+        // generated arm hands `scene_arm` the counts tuple the marker names
+        // (`bindings_gen.rs` 1049 and 1069) and `scene_arm` refuses a block
+        // whose six counts differ (`executor.rs` 7305-7314), so the two keys are
+        // counted and bounded on the way in. Nothing here reads them, as the
+        // pin's body reads neither (18637), and the parameter is the crate's
+        // `_call` for a handler that reads none — the shape
+        // `scene_remote_load_script` and the five `scene_region_identity`
+        // handlers take.
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
             // `NotImplemented` (278) is a `ScriptShoutError` (269-273), and its

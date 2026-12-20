@@ -577,7 +577,7 @@ fn bot_cri_optional_id(value: &str) -> Option<Uuid> {
 }
 
 fn bot_cri_unhex(hex: &str) -> Vec<u8> {
-    assert!(hex.len() % 2 == 0, "a hex string has a half byte");
+    assert!(hex.len().is_multiple_of(2), "a hex string has a half byte");
     (0..hex.len() / 2)
         .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("a hex pair is hex"))
         .collect()
