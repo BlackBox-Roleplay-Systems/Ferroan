@@ -66,7 +66,23 @@
 //! failed run leaves no half-split tree. `--list` prints every top-level item
 //! with its range, which is how a new area's rows are chosen.
 //!
-//! None of the four is part of `cargo xtask check`; the record names the
+//! `banners <area>` performs Q795c's move, the same command over the scene's
+//! banner groups: it reads the working tree's `crates/ferroan-scene/src/frame.rs`,
+//! finds each area's `// ── … ──` banner inside the one `impl Scene` block, cuts
+//! the run from that banner to the last member its row names, widens every
+//! member that was private to `pub(super)` and writes the run into its own
+//! child module beside it inside an `impl Scene` of its own, so the move is a
+//! re-runnable command and not a hand edit. A group is named by a substring of
+//! its banner and by its members' names, never by a line range, so a merge that
+//! has moved the file still finds it and a merge that has added a member inside
+//! the run is refused instead of moved under a banner that is not its own. It
+//! refuses a `frame.rs` that already declares one of the areas' modules, for the
+//! reason `split` gives, and adds no `use` to `frame.rs` beyond the module
+//! declarations: an associated item is reached through the type, not through the
+//! module's namespace. `--list` prints every banner of `impl Scene` and the area
+//! that moves it.
+//!
+//! None of the five is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -256,7 +272,7 @@ fn pin_refusal(pinned: &str, given: &str, resolved: &str) -> Option<String> {
 }
 
 /// The workspace root: the parent of this crate's manifest directory.
-fn repo_root() -> std::path::PathBuf {
+pub(crate) fn repo_root() -> std::path::PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest
         .parent()
@@ -776,13 +792,13 @@ fn classify_semi(header: &str) -> Option<(&'static str, String)> {
 /// statement that ended in `;`); `path` holds the ancestor labels, nearest
 /// first.
 #[derive(Debug)]
-struct Item {
-    kind: &'static str,
-    label: String,
-    start: usize,
-    end: usize,
-    brace_line: usize,
-    path: Vec<String>,
+pub(crate) struct Item {
+    pub(crate) kind: &'static str,
+    pub(crate) label: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) brace_line: usize,
+    pub(crate) path: Vec<String>,
 }
 
 /// The stable identity a hunk is attributed to: an item that only moved
@@ -797,8 +813,8 @@ fn key_of(it: &Item) -> Key {
     (it.kind.to_string(), it.label.clone(), it.path.clone())
 }
 
-struct Scan {
-    items: Vec<Item>,
+pub(crate) struct Scan {
+    pub(crate) items: Vec<Item>,
     /// 1-based line to the innermost item that spans it. Sized as the
     /// Python scan's: `split('\n')` length plus two.
     owner: Vec<Option<usize>>,
@@ -807,7 +823,7 @@ struct Scan {
 /// Walk the neutralised code tracking brace, paren and bracket depth, and
 /// return the items plus a per-line owner map. Unbalanced input is an error,
 /// as in the scan this port reproduces.
-fn scan(text: &str) -> Result<Scan, String> {
+pub(crate) fn scan(text: &str) -> Result<Scan, String> {
     let code_bytes = neutralise(text.as_bytes());
     let code = String::from_utf8(code_bytes)
         .map_err(|_| "neutralised code is not valid UTF-8".to_string())?;
@@ -2069,61 +2085,7 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
             if list {
                 return ExitCode::SUCCESS;
             }
-            // The formatter's edition is read before anything is written, so a
-            // manifest this command cannot read fails the run with the tree
-            // untouched.
-            let edition = match workspace_edition(&root) {
-                Ok(edition) => edition,
-                Err(problem) => {
-                    eprintln!("frame-split split: {problem}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let frame = root.join(FRAME);
-            // The pre-run image of every file this command is about to write,
-            // so a formatter failure can put the tree back exactly as the run
-            // found it. `frame.rs` exists -- the plan was computed from it --
-            // and a child module the tree does not hold yet is recorded as
-            // absent, which the restore removes again.
-            let original_frame = match std::fs::read_to_string(&frame) {
-                Ok(text) => text,
-                Err(error) => {
-                    eprintln!(
-                        "frame-split split: cannot read {} for the restore image: {error}",
-                        frame.display()
-                    );
-                    return ExitCode::FAILURE;
-                }
-            };
-            let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
-            for &(path, _) in &plan.children {
-                let target = root.join(path);
-                match std::fs::read_to_string(&target) {
-                    Ok(text) => original_children.push((path, Some(text))),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        original_children.push((path, None));
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "frame-split split: cannot read {} for the restore image: {error}",
-                            target.display()
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            let rustfmt = env::var_os("RUSTFMT")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from("rustfmt"));
-            write_and_format(
-                &root,
-                &frame,
-                &plan,
-                &original_frame,
-                &original_children,
-                &edition,
-                &rustfmt,
-            )
+            emit_plan(&root, plan, "frame-split split")
         }
         Err(text) => {
             eprintln!("frame-split split: {text}");
@@ -2144,7 +2106,7 @@ fn split_usage(problem: &str) -> ExitCode {
 /// frame's `async` is not a keyword and the files would not parse, and a
 /// hardcoded edition in this command would go stale the day the workspace
 /// moves.
-fn workspace_edition(root: &Path) -> Result<String, String> {
+pub(crate) fn workspace_edition(root: &Path) -> Result<String, String> {
     let path = root.join("Cargo.toml");
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -2235,13 +2197,14 @@ fn fail_restored(
     original_frame: &str,
     children: &[(&'static str, Option<String>)],
     problem: &str,
+    label: &str,
 ) -> ExitCode {
-    eprintln!("frame-split split: {problem}");
+    eprintln!("{label}: {problem}");
     let failures = restore_tree(root, frame, original_frame, children);
     if failures.is_empty() {
-        eprintln!("frame-split split: every file is back as the run found it");
+        eprintln!("{label}: every file is back as the run found it");
     } else {
-        eprintln!("frame-split split: the restore failed for:");
+        eprintln!("{label}: the restore failed for:");
         for failure in &failures {
             eprintln!("  {failure}");
         }
@@ -2260,15 +2223,18 @@ fn fail_restored(
 /// otherwise.
 fn write_and_format(
     root: &Path,
-    frame: &Path,
     plan: &Plan,
     original_frame: &str,
     original_children: &[(&'static str, Option<String>)],
     edition: &str,
     rustfmt: &Path,
+    label: &str,
 ) -> ExitCode {
+    // The one file every run writes, at the one repository-relative path it
+    // always is.
+    let frame = root.join(FRAME);
     let mut problem: Option<String> = None;
-    if let Err(error) = std::fs::write(frame, &plan.frame_out) {
+    if let Err(error) = std::fs::write(&frame, &plan.frame_out) {
         problem = Some(format!("cannot write {}: {error}", frame.display()));
     }
     if problem.is_none() {
@@ -2306,7 +2272,7 @@ fn write_and_format(
         // reports the lines it changed rather than guessing them.
         written.push((
             FRAME.to_string(),
-            std::fs::read_to_string(frame).unwrap_or_default(),
+            std::fs::read_to_string(&frame).unwrap_or_default(),
         ));
         for (path, _) in &plan.children {
             written.push((
@@ -2329,7 +2295,14 @@ fn write_and_format(
         }
     }
     if let Some(problem) = problem {
-        return fail_restored(root, frame, original_frame, original_children, &problem);
+        return fail_restored(
+            root,
+            &frame,
+            original_frame,
+            original_children,
+            &problem,
+            label,
+        );
     }
     let mut changed = 0usize;
     for (path, before) in &written {
@@ -2358,12 +2331,12 @@ fn write_and_format(
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
-struct Placed {
-    area: usize,
-    kind: &'static str,
-    label: String,
-    start: usize,
-    end: usize,
+pub(crate) struct Placed {
+    pub(crate) area: usize,
+    pub(crate) kind: &'static str,
+    pub(crate) label: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// Everything the split computed. Writing is the caller's, so nothing reaches
@@ -2836,7 +2809,10 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
 /// The item's text as the file holds it, widened, and whether every widened
 /// line is the original with `WIDEN` inserted after its indent and nothing
 /// else touched.
-fn moved_and_widened(orig: &[&str], p: &Placed) -> Result<(Vec<String>, usize, bool), String> {
+pub(crate) fn moved_and_widened(
+    orig: &[&str],
+    p: &Placed,
+) -> Result<(Vec<String>, usize, bool), String> {
     if p.end >= orig.len() {
         return Err(format!(
             "the item at {}-{} runs past the file's {} lines",
@@ -2930,7 +2906,11 @@ fn widen_block(block: &mut [String], kind: &str) -> Result<usize, String> {
 }
 
 /// The keyword that declares a line, read off the text after an optional `pub`
-/// and its scope, or `None` when the line declares nothing the walk knows.
+/// and its scope and the qualifiers that only precede a declaration's own
+/// keyword -- `async fn`, `unsafe fn` and `unsafe impl`, `default fn` -- or
+/// `None` when the line declares nothing the walk knows. `const` is not a
+/// qualifier: `const fn` stays `const`, and a `const` before a name is the
+/// item itself.
 fn decl_keyword(line: &str) -> Option<&'static str> {
     let mut t = line.trim_start();
     if let Some(rest) = t.strip_prefix("pub") {
@@ -2941,6 +2921,23 @@ fn decl_keyword(line: &str) -> Option<&'static str> {
             t = rest.trim_start();
         } else {
             return None;
+        }
+    }
+    loop {
+        let mut stripped = false;
+        // A qualifier before the declaration keyword moves the keyword on,
+        // which is what reads an `async fn` item as an `fn`. `const` is not
+        // among them: `const fn` is the frame table's own shape, and its
+        // keyword stays `const`.
+        for q in ["async ", "unsafe ", "default "] {
+            if let Some(rest) = t.strip_prefix(q) {
+                t = rest.trim_start();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
         }
     }
     for kw in [
@@ -2987,7 +2984,7 @@ fn decl_is(orig: &[&str], it: &Item, keyword: &str) -> bool {
 
 /// Whether a top-level item is test code: its own header or attributes carry a
 /// `cfg` that reads `test`. `#[cfg(not(test))]` is production code.
-fn gated_test(orig: &[&str], it: &Item) -> bool {
+pub(crate) fn gated_test(orig: &[&str], it: &Item) -> bool {
     let stop = if it.brace_line > 0 {
         it.brace_line
     } else {
@@ -3070,7 +3067,7 @@ fn widen_line(line: &str) -> String {
 }
 
 /// The neutralised code of a file, one entry per line.
-fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
     let code = neutralise(text.as_bytes());
     String::from_utf8(code)
         .map(|text| text.split('\n').map(str::to_string).collect())
@@ -3080,7 +3077,7 @@ fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
 /// How many times a line names `name` as a path of its own: not as a field or
 /// a method after a `.`, and not after a `::`, which is a variant or another
 /// item's member.
-fn count_refs(line: &str, name: &str) -> usize {
+pub(crate) fn count_refs(line: &str, name: &str) -> usize {
     let b = line.as_bytes();
     let nb = name.as_bytes();
     let mut count = 0usize;
@@ -3097,6 +3094,927 @@ fn count_refs(line: &str, name: &str) -> usize {
         from = rel + 1;
     }
     count
+}
+
+// --------------------------------------------------------------------------
+// the Q795c split: the scene's banner groups
+// --------------------------------------------------------------------------
+
+/// One banner group of `impl Scene`: the `// ── … ──` banner, the comment under
+/// it and the run of members that follows, which move together into their own
+/// child module of `crate::frame`.
+///
+/// A group is named by a substring of its banner line and by the names of its
+/// members, never by a line range, so a merge that has moved the file still
+/// finds its group, and a merge that has added a member inside the run is
+/// refused rather than moved under a banner that is not its own.
+struct BannerArea {
+    /// The command's argument and the child module's name.
+    name: &'static str,
+    /// The child module's path beside `frame.rs`.
+    file: &'static str,
+    /// A substring of the group's banner line. Exactly one banner of
+    /// `impl Scene` carries it.
+    banner: &'static str,
+    /// The child file's module doc's own lines, one per entry without its
+    /// `//!`; [`BANNER_DOC_TAIL`] closes every one of them.
+    doc: &'static [&'static str],
+    /// The group's members in file order: a method's name, or an associated
+    /// `const`'s. The command cuts the run from the banner to the last of them
+    /// and refuses a run whose members are not exactly this list, in this
+    /// order.
+    members: &'static [&'static str],
+    /// Whether the row names the whole of its run, up to the next banner of
+    /// `impl Scene`. A clean run -- the one whose members between banners are
+    /// nothing but the banner's own feature -- is named whole, and the command
+    /// then refuses a run that stops short of the next banner, because a member
+    /// left behind inside the span would split one feature across two files and
+    /// no later check would see it. A run that holds members another feature
+    /// added without a banner is not clean, its row stops at the last member
+    /// the banner owns, and this is false.
+    whole_run: bool,
+}
+
+/// Q795c's ten banner groups, in the order the file holds them. The move map of
+/// [docs/found/Q795.md](../../../docs/found/Q795.md) gives this row the scene's
+/// feature methods, "one file per banner"; these are the ten whose run between
+/// banners holds nothing but the banner's own feature. The other nine runs hold
+/// members other features added without a banner, and splitting those is a
+/// later part's work against its own measurement.
+///
+/// The rows outlive the move. `compute_banner_split` refuses an already-split
+/// `frame.rs`, so on a tree that has the move they are a record and not a
+/// recipe, and the shipped-tree guard
+/// (`the_shipped_banner_rows_match_the_shipped_frame_in_both_states`) holds each
+/// child module to exactly the members its row names, in the row's order. Adding
+/// a member to one of the ten child modules, or a merge reordering two of them,
+/// therefore requires adding it to, or reordering, the row's `members`; the
+/// guard reddens on a child that has drifted from its row. That is the same
+/// exact reading that catches a row truncated to drop a member the child still
+/// holds -- the partial move the guard exists to refuse -- and the two cannot be
+/// told apart, a dropped member and an added one leaving the child holding more
+/// than the row names.
+const BANNER_AREAS: [BannerArea; 10] = [
+    BannerArea {
+        name: "scene_bot_nav",
+        file: "crates/ferroan-scene/src/frame/scene_bot_nav.rs",
+        banner: "Q634 (P5.46): bot navigation points and follow",
+        doc: &[
+            "Q634's bot navigation: the points a bot walks to, the follow",
+            "it runs between them, and the stops that end either.",
+        ],
+        members: &[
+            "set_bot_navigation_points",
+            "start_following_avatar",
+            "stop_all_movement",
+            "stop_move_to_target",
+            "teleport_bot",
+            "move_to_next_nav_point",
+            "nav_poll_due",
+            "nav_poll",
+            "follow_step",
+            "follow_lost_step",
+            "store_follow",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_remote_load",
+        file: "crates/ferroan-scene/src/frame/scene_remote_load.rs",
+        banner: "The Q452 remote-script-load bindings",
+        doc: &[
+            "Q452's remote-script-load bindings: the access pin, the load",
+            "it pins, and the deprecated call that reaches no host.",
+        ],
+        members: &[
+            "scene_set_remote_script_access_pin",
+            "scene_remote_load_script_pin",
+            "scene_remote_load_script",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_position",
+        file: "crates/ferroan-scene/src/frame/scene_position.rs",
+        banner: "The Q497 position and rotation bindings",
+        doc: &[
+            "Q497's position and rotation bindings: the world, local and",
+            "region reads and writes of a part's position and rotation.",
+        ],
+        members: &[
+            "scene_get_pos",
+            "scene_get_local_pos",
+            "scene_get_rot",
+            "scene_get_local_rot",
+            "scene_get_root_position",
+            "scene_get_root_rotation",
+            "scene_set_pos",
+            "scene_set_rot",
+            "scene_set_local_rot",
+            "scene_set_region_pos",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_region_identity",
+        file: "crates/ferroan-scene/src/frame/scene_region_identity.rs",
+        banner: "The Q459 region identity and flags bindings",
+        doc: &[
+            "Q459's region identity and flags bindings: the region's name,",
+            "corner, agent count, host name, flags and the stats reads.",
+        ],
+        members: &[
+            "scene_get_region_name",
+            "scene_get_region_corner",
+            "scene_get_region_agent_count",
+            "scene_get_simulator_hostname",
+            "scene_get_region_flags",
+            "scene_script_danger",
+            "scene_get_sim_stats",
+            "root_agent_count",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_animation",
+        file: "crates/ferroan-scene/src/frame/scene_animation.rs",
+        banner: "The Q476 animation bindings",
+        doc: &[
+            "Q476's animation bindings: the grant, the start and the stop,",
+            "and the override a script sets and resets.",
+        ],
+        members: &[
+            "inventory_animation",
+            "scene_script_grant",
+            "scene_start_animation",
+            "scene_stop_animation",
+            "scene_get_animation",
+            "scene_get_animation_list",
+            "scene_get_animation_override",
+            "scene_set_animation_override",
+            "scene_reset_animation_override",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_detected_pose",
+        file: "crates/ferroan-scene/src/frame/scene_detected_pose.rs",
+        banner: "The Q494 detected pose and touch-geometry bindings",
+        doc: &[
+            "Q494's detected-pose bindings: the running detect, the pose the",
+            "engine detects, and the touch geometry it reports.",
+        ],
+        members: &[
+            "running_detect",
+            "scene_detected_pos",
+            "scene_detected_vel",
+            "scene_detected_grab",
+            "scene_detected_rot",
+            "scene_detected_touch_uv",
+            "scene_detected_touch_face",
+            "scene_detected_touch_pos",
+            "scene_detected_touch_normal",
+            "scene_detected_touch_binormal",
+            "scene_detected_touch_st",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_render_material",
+        file: "crates/ferroan-scene/src/frame/scene_render_material.rs",
+        banner: "The Q505 render-material and GLTF-override bindings",
+        doc: &[
+            "Q505's render-material bindings: the material read and write, the",
+            "GLTF override, and the link-wide forms of both.",
+        ],
+        members: &[
+            "get_link_parts",
+            "offer_material",
+            "apply_render_material",
+            "scene_get_render_material",
+            "scene_set_render_material",
+            "scene_render_material",
+            "scene_is_link_gltf_material",
+            "scene_set_link_gltf_overrides",
+            "scene_get_material_override",
+            "scene_set_link_render_material",
+            "scene_get_link_gltf_overrides",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_object_animation",
+        file: "crates/ferroan-scene/src/frame/scene_object_animation.rs",
+        banner: "The Q477 object-animation bindings",
+        doc: &[
+            "Q477's object-animation bindings: the animation names an object's",
+            "inventory holds and the one that plays them.",
+        ],
+        members: &[
+            "ASSET_TYPE_ANIMATION",
+            "animation_asset_id",
+            "scene_get_object_animation_names",
+            "scene_start_object_animation",
+            "scene_stop_object_animation",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_inventory_getters",
+        file: "crates/ferroan-scene/src/frame/scene_inventory_getters.rs",
+        banner: "The Q447 inventory-getter bindings",
+        doc: &[
+            "Q447's inventory-getter bindings: the number, name, type, key,",
+            "creator, description, acquire time and permission mask.",
+        ],
+        members: &[
+            "inventory_part",
+            "inventory_is_full_perm",
+            "inventory_asset_key",
+            "scene_get_inventory_number",
+            "scene_get_inventory_name",
+            "scene_get_inventory_type",
+            "scene_get_inventory_key",
+            "scene_get_inventory_creator",
+            "scene_get_inventory_desc",
+            "scene_get_inventory_acquire_time",
+            "scene_get_inventory_perm_mask",
+        ],
+        whole_run: true,
+    },
+    BannerArea {
+        name: "scene_engine_identity",
+        file: "crates/ferroan-scene/src/frame/scene_engine_identity.rs",
+        banner: "The Q531 engine-identity and volume-detect bindings",
+        doc: &[
+            "Q531's engine-identity bindings: the physics engine's type and",
+            "name, the ODE check and the volume detect.",
+        ],
+        members: &[
+            "scene_get_physics_engine_type",
+            "scene_get_physics_engine_name",
+            "scene_check_ode",
+            "scene_volume_detect",
+        ],
+        whole_run: true,
+    },
+];
+
+/// The closing paragraphs every Q795c child module's doc carries, appended to
+/// the area's own lines.
+const BANNER_DOC_TAIL: [&str; 13] = [
+    "",
+    "Q795c moved this group out of `crate::frame`'s `impl Scene` and edited no",
+    "body, so a feature that edits one of these methods lands here and not in",
+    "`frame.rs`, and a merge that changes one lands here too. The banner and the",
+    "comment under it came with the group. The split command runs only against",
+    "an unsplit `frame.rs`: once the move has landed, main's `frame.rs` declares",
+    "this module and the command refuses it, so a later round resolves in the",
+    "child modules, or restores the `frame.rs` from before the declarations",
+    "landed and re-runs `banners all`. A method the move took out is",
+    "`pub(super)`, which is the visibility a private method of `crate::frame`",
+    "had before the move: the frame module and its descendants, and no one else.",
+    "The measurement behind the split and the rest of the map are in",
+    "[docs/found/Q795.md](../../../../docs/found/Q795.md).",
+];
+
+/// The line the Q795c declarations go after: the last of Q795b's child modules.
+const BANNER_DECL_ANCHOR: &str = "mod scene_state;";
+
+/// The comment the Q795c declarations carry, one line per entry.
+const BANNER_DECL_DOC: [&str; 10] = [
+    "// Q795c: the scene's banner groups that moved out of this file's `impl",
+    "// Scene`, one child module per banner. Each holds its own `impl Scene`",
+    "// block for the methods its banner groups, and every method a move took",
+    "// out is `pub(super)` in its own, which is the visibility a private",
+    "// method of `crate::frame` had. An associated item is reached through the",
+    "// type, so the move adds no `use` here beyond these declarations. The move",
+    "// is re-runnable only while the branch carrying it is unmerged: `cargo",
+    "// xtask frame-split banners <area>` reads an unsplit `frame.rs` and refuses",
+    "// one that already declares these modules. The rest of the map is in",
+    "// docs/found/Q795.md.",
+];
+
+/// The indent of the `impl` body's own members, which is also the indent of the
+/// banners that group them.
+const BANNER_INDENT: &str = "    ";
+
+/// The prefix of a banner line: the `impl` body's indent and the rule comment
+/// the file's feature banners are written as.
+const BANNER_PREFIX: &str = "    // ── ";
+
+/// One banner group's run in `frame.rs`: the area it belongs to, the line of its
+/// banner and the last line the run holds.
+struct BannerSpan {
+    area: usize,
+    banner: usize,
+    end: usize,
+}
+
+pub(crate) fn banners(args: &[&str]) -> ExitCode {
+    let mut list = false;
+    let mut want: Vec<&'static str> = Vec::new();
+    for arg in args {
+        match *arg {
+            "--list" => list = true,
+            "all" => {
+                for area in BANNER_AREAS.iter().map(|a| a.name) {
+                    if !want.contains(&area) {
+                        want.push(area);
+                    }
+                }
+            }
+            other => match BANNER_AREAS.iter().find(|a| a.name == other) {
+                Some(area) => {
+                    if !want.contains(&area.name) {
+                        want.push(area.name);
+                    }
+                }
+                None => return banners_usage(&format!("unknown area {other}")),
+            },
+        }
+    }
+    if !list && want.is_empty() {
+        return banners_usage("banners needs at least one area or all");
+    }
+    let root = repo_root();
+    match compute_banner_split(&root, &BANNER_AREAS, &want, list) {
+        Ok(plan) => {
+            for line in &plan.report {
+                println!("{line}");
+            }
+            for warning in &plan.warnings {
+                println!("{warning}");
+            }
+            if list {
+                return ExitCode::SUCCESS;
+            }
+            emit_plan(&root, plan, "frame-split banners")
+        }
+        Err(text) => {
+            eprintln!("frame-split banners: {text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn banners_usage(problem: &str) -> ExitCode {
+    eprintln!("frame-split banners: {problem}");
+    eprintln!(
+        "usage: cargo xtask frame-split banners [--list] <{}|all>...",
+        BANNER_AREAS
+            .iter()
+            .map(|a| a.name)
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    ExitCode::from(2)
+}
+
+fn compute_banner_split(
+    root: &Path,
+    areas: &[BannerArea],
+    want: &[&str],
+    list: bool,
+) -> Result<Plan, String> {
+    let path = root.join(FRAME);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if !text.ends_with('\n') {
+        return Err(format!("{FRAME} does not end with a newline"));
+    }
+    let orig: Vec<&str> = text.split('\n').collect();
+    let nlines = orig.len() - 1;
+    let code = neutralised_lines(&text)?;
+    let (open, close) = impl_scene_span(&orig)?;
+    let banners: Vec<usize> = (open + 1..close)
+        .filter(|&ln| orig[ln - 1].starts_with(BANNER_PREFIX))
+        .collect();
+
+    // A file that already declares one of the areas' modules is the split
+    // image: this branch's own `frame.rs` once the move has run, and
+    // origin/main's once it has landed. The command regenerates the child
+    // modules from an unsplit base, and inserting the declarations a second time
+    // would leave the earlier block behind, so refuse it for the reason `split`
+    // gives for Q795b's areas, and name the recovery that can run.
+    for area in areas.iter().filter(|a| want.contains(&a.name)) {
+        let decl = format!("mod {};", area.name);
+        if orig.contains(&decl.as_str()) {
+            return Err(format!(
+                "{FRAME} already declares `{decl}`, so this is the split image and holds \
+                 none of the runs left to cut: restore the `frame.rs` from before the \
+                 declarations landed -- the merge base's, for instance -- and run \
+                 `banners all`, or edit the child modules directly."
+            ));
+        }
+    }
+
+    if list {
+        let mut report = vec![format!(
+            "`impl Scene` at {open}-{close} holds {} banners; the {} this command knows are \
+             marked with the module each moves to, and a `-` is a banner whose run holds \
+             members other features added without one:",
+            banners.len(),
+            areas.len()
+        )];
+        for &b in &banners {
+            let area = areas
+                .iter()
+                .find(|a| orig[b - 1].contains(a.banner))
+                .map(|a| a.name)
+                .unwrap_or("-");
+            report.push(format!("{b:>6}  {area:<24} {}", orig[b - 1].trim()));
+        }
+        return Ok(Plan {
+            frame_out: String::new(),
+            children: Vec::new(),
+            report,
+            warnings: Vec::new(),
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // locate every wanted group's run
+    // ------------------------------------------------------------------
+    let mut spans: Vec<BannerSpan> = Vec::new();
+    for (ai, area) in areas.iter().enumerate() {
+        if !want.contains(&area.name) {
+            continue;
+        }
+        let hits: Vec<usize> = banners
+            .iter()
+            .copied()
+            .filter(|&b| orig[b - 1].contains(area.banner))
+            .collect();
+        match hits.len() {
+            1 => {}
+            0 => {
+                return Err(format!(
+                    "the `{}` area names the banner `{}`, which `impl Scene`'s {} banners do \
+                     not carry: the file is already split, or the area's row is stale. \
+                     `banners --list` prints them.",
+                    area.name,
+                    area.banner,
+                    banners.len()
+                ));
+            }
+            n => {
+                return Err(format!(
+                    "the `{}` area's banner `{}` matches {n} banners; the split needs \
+                     exactly one",
+                    area.name, area.banner
+                ));
+            }
+        }
+        let banner = hits[0];
+        let all = members_after(&orig, &code, banner, close)?;
+        let mut last: Option<usize> = None;
+        for name in area.members {
+            let hits: Vec<usize> = all
+                .iter()
+                .filter(|(_, n)| n == name)
+                .map(|(ln, _)| *ln)
+                .collect();
+            match hits.len() {
+                1 => last = Some(hits[0]),
+                0 => {
+                    return Err(format!(
+                        "the `{}` area names `{name}`, which `impl Scene` does not declare \
+                         after the banner at {banner}: the file is already split, or the \
+                         area's row is stale",
+                        area.name
+                    ));
+                }
+                n => {
+                    return Err(format!(
+                        "the `{}` area names `{name}`, which `impl Scene` declares {n} times \
+                         after the banner at {banner}; the split needs exactly one",
+                        area.name
+                    ));
+                }
+            }
+        }
+        let Some(last) = last else {
+            return Err(format!("the `{}` area names no member", area.name));
+        };
+        let end = member_end(&code, last)?;
+        if end >= close {
+            return Err(format!(
+                "the `{}` area's run reaches {end}, which is past `impl Scene`'s closing \
+                 brace at {close}",
+                area.name
+            ));
+        }
+        // A row that reaches the next banner names the whole of a clean run, so
+        // a run that stops short of it is refused: a member left behind inside
+        // the span would split one feature across two files and no later check
+        // would see it.
+        if area.whole_run {
+            let next = banners
+                .iter()
+                .copied()
+                .find(|&b| b > banner)
+                .unwrap_or(close);
+            if let Some((ln, name)) = all.iter().find(|(ln, _)| *ln > end && *ln < next) {
+                return Err(format!(
+                    "the `{}` area's row stops at {end}, but `{name}` is declared at {ln} \
+                     inside the run up to the next banner at {next}: a whole-run row names \
+                     every member between the banner and it",
+                    area.name
+                ));
+            }
+        }
+        // The run holds exactly the named members, in the named order. A merge
+        // that added, removed or moved one inside the run is refused here
+        // rather than moved under a banner that is not its own.
+        let found: Vec<String> = all
+            .iter()
+            .filter(|(ln, _)| *ln >= banner && *ln <= end)
+            .map(|(_, n)| n.clone())
+            .collect();
+        let named: Vec<String> = area.members.iter().map(|m| (*m).to_string()).collect();
+        if found != named {
+            return Err(format!(
+                "the `{}` area's run {}-{} holds {} member(s) [{}] but its row names {} [{}]; \
+                 a merge added, removed or moved one: put it in the row if the banner owns \
+                 it, or end the run before it",
+                area.name,
+                banner,
+                end,
+                found.len(),
+                found.join(", "),
+                named.len(),
+                named.join(", ")
+            ));
+        }
+        spans.push(BannerSpan {
+            area: ai,
+            banner,
+            end,
+        });
+    }
+    spans.sort_by_key(|s| s.banner);
+    for pair in spans.windows(2) {
+        if pair[1].banner <= pair[0].end {
+            return Err(format!(
+                "moved runs overlap: {}-{} and {}-{}",
+                pair[0].banner, pair[0].end, pair[1].banner, pair[1].end
+            ));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // the child files: the run verbatim, widened, inside its own `impl Scene`
+    // ------------------------------------------------------------------
+    let mut children: Vec<(&'static str, String)> = Vec::new();
+    let mut report: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut moved_lines = 0usize;
+    let mut widened = 0usize;
+    // The spans are in the file's order and `BannerSpan::area` indexes the
+    // table, so every located area is written exactly once and no lookup can
+    // miss.
+    for span in &spans {
+        let area = &areas[span.area];
+        let mut out = String::new();
+        out.push_str("// Copyright (c) 2026 Ferroan contributors\n");
+        out.push_str("// SPDX-License-Identifier: MIT\n");
+        out.push('\n');
+        for line in area.doc.iter().chain(BANNER_DOC_TAIL.iter()) {
+            if line.is_empty() {
+                out.push_str("//!\n");
+            } else {
+                out.push_str("//! ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+        out.push_str("use super::*;\n");
+        out.push('\n');
+        out.push_str("impl Scene {\n");
+        let mut area_widened = 0usize;
+        for ln in span.banner..=span.end {
+            let line = orig[ln - 1];
+            let written = match member_name(line) {
+                Some(_) if !has_pub(line.trim_start()) => {
+                    area_widened += 1;
+                    widen_line(line)
+                }
+                _ => line.to_string(),
+            };
+            // A file-relative path in the moved text -- a doc link, an
+            // `include_str!` -- resolves against the file that holds it, and
+            // the child sits one directory deeper than `frame.rs`. The move
+            // copies the run verbatim, so it cannot tell which relative paths
+            // mean to re-base and which are resolved at runtime against the
+            // working directory; it names every moved line that carries one and
+            // leaves the check to the round.
+            if written.contains("../") {
+                warnings.push(format!(
+                    "  warning: {} carries `{}` at frame line {}; a child module sits one \
+                     directory deeper than {FRAME}, so a file-relative path there -- a doc \
+                     link, an include -- needs one more `../` level; check {} after the run",
+                    area.name,
+                    written.trim(),
+                    ln,
+                    area.file
+                ));
+            }
+            out.push_str(&written);
+            out.push('\n');
+        }
+        out.push_str("}\n");
+        moved_lines += span.end - span.banner + 1;
+        widened += area_widened;
+        children.push((area.file, out));
+        report.push(format!(
+            "  {}: {}-{} moved, {} members, {} widened",
+            area.name,
+            span.banner,
+            span.end,
+            area.members.len(),
+            area_widened
+        ));
+    }
+
+    // ------------------------------------------------------------------
+    // the frame's own file: the runs out, each with the blank line the cut
+    // leaves behind, and the declarations in Q795b's place
+    // ------------------------------------------------------------------
+    let anchor = orig
+        .iter()
+        .position(|l| *l == BANNER_DECL_ANCHOR)
+        .ok_or_else(|| {
+            format!("{FRAME} holds no `{BANNER_DECL_ANCHOR}` line to declare the modules after")
+        })?;
+    let mut drop_line = vec![false; nlines + 2];
+    for s in &spans {
+        for slot in drop_line.iter_mut().take(s.end + 1).skip(s.banner) {
+            *slot = true;
+        }
+        // The blank line the cut leaves behind goes with the run, so the member
+        // above and the one below keep the one blank between them.
+        let after = s.end + 1;
+        if after <= nlines && orig[after - 1].trim().is_empty() {
+            drop_line[after] = true;
+        }
+    }
+    let mut frame_out = String::new();
+    for (i, line) in orig.iter().enumerate().take(nlines) {
+        let ln = i + 1;
+        if drop_line[ln] {
+            continue;
+        }
+        frame_out.push_str(line);
+        frame_out.push('\n');
+        if ln == anchor + 1 {
+            // A blank line and this comment keep Q795a's and Q795b's two runs of
+            // declarations apart, so `cargo fmt` sorts each on its own and each
+            // comment still names only its own modules.
+            frame_out.push('\n');
+            for line in BANNER_DECL_DOC {
+                frame_out.push_str(line);
+                frame_out.push('\n');
+            }
+            let mut mods: Vec<&str> = areas
+                .iter()
+                .filter(|a| want.contains(&a.name))
+                .map(|a| a.name)
+                .collect();
+            mods.sort_unstable();
+            for name in mods {
+                frame_out.push_str(&format!("mod {name};\n"));
+            }
+        }
+    }
+    let dropped: usize = drop_line.iter().filter(|&&d| d).count();
+    report.push(format!(
+        "  {FRAME}: {} lines moved out, {} blank lines dropped with them, {} member \
+         declarations widened, {} module declarations added after `{BANNER_DECL_ANCHOR}`",
+        moved_lines,
+        dropped - moved_lines,
+        widened,
+        spans.len()
+    ));
+    Ok(Plan {
+        frame_out,
+        children,
+        report,
+        warnings,
+    })
+}
+
+/// The 1-based first and last lines of the file's one `impl Scene` block: the
+/// block's own line, and the first closing brace at the file's indent after it.
+fn impl_scene_span(orig: &[&str]) -> Result<(usize, usize), String> {
+    impl_block_span(orig, FRAME)
+}
+
+/// The same span for any one file, `what` naming it in the messages: the guard
+/// reads a child module's own block with it, and a message that named `frame.rs`
+/// for a child would send the round to the wrong file.
+fn impl_block_span(orig: &[&str], what: &str) -> Result<(usize, usize), String> {
+    let hits: Vec<usize> = orig
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| **l == "impl Scene {")
+        .map(|(i, _)| i + 1)
+        .collect();
+    match hits.len() {
+        1 => {}
+        0 => return Err(format!("{what} holds no `impl Scene {{` block")),
+        n => {
+            return Err(format!(
+                "{what} holds {n} `impl Scene {{` blocks; the split needs exactly one"
+            ));
+        }
+    }
+    let open = hits[0];
+    let close = (open..orig.len())
+        .find(|&ln| orig[ln - 1] == "}")
+        .ok_or_else(|| {
+            format!("`impl Scene` at {open} has no closing brace at the file's indent")
+        })?;
+    Ok((open, close))
+}
+
+/// Every member `impl Scene` declares from `from` on up to `stop`, each skipped
+/// past its own body so a line inside one cannot read as a declaration: the
+/// line and the name.
+fn members_after(
+    orig: &[&str],
+    code: &[String],
+    from: usize,
+    stop: usize,
+) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    let mut ln = from + 1;
+    while ln <= stop {
+        if let Some((_kind, name)) = member_name(orig[ln - 1]) {
+            out.push((ln, name));
+            ln = member_end(code, ln)? + 1;
+            continue;
+        }
+        ln += 1;
+    }
+    Ok(out)
+}
+
+/// What a member declaration line at the `impl` body's own indent declares: the
+/// keyword and the name. A line deeper indented, or one declaring nothing the
+/// walk knows, is `None`.
+fn member_name(line: &str) -> Option<(&'static str, String)> {
+    let rest = line.strip_prefix(BANNER_INDENT)?;
+    if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+        return None;
+    }
+    let mut t = rest;
+    if let Some(r) = t.strip_prefix("pub") {
+        if let Some(r) = r.strip_prefix('(') {
+            let close = r.find(')')?;
+            t = r[close + 1..].trim_start();
+        } else if r.starts_with(|c: char| c.is_whitespace()) {
+            t = r.trim_start();
+        } else {
+            return None;
+        }
+    }
+    // `const fn` is a method and a bare `const` is an associated item, and the
+    // two share their first token.
+    if let Some(r) = t.strip_prefix("const ") {
+        let r = r.trim_start();
+        if !r.starts_with("fn ") {
+            return Some(("const", head_name(r)?));
+        }
+        t = r;
+    } else if let Some(r) = t.strip_prefix("static ") {
+        return Some(("static", head_name(r.trim_start())?));
+    }
+    loop {
+        let mut matched = false;
+        for q in ["async ", "unsafe ", "default "] {
+            if let Some(r) = t.strip_prefix(q) {
+                t = r.trim_start();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    t.strip_prefix("fn ")
+        .and_then(|r| head_name(r.trim_start()).map(|name| ("fn", name)))
+}
+
+/// The name at the head of `rest`, up to its first character that cannot be in
+/// one.
+fn head_name(rest: &str) -> Option<String> {
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    if end == 0 {
+        None
+    } else {
+        Some(rest[..end].to_string())
+    }
+}
+
+/// The last line of the member declared at `from`: the closing brace of its
+/// body, or the `;` that ends an associated item. The braces are counted on the
+/// neutralised code, so one inside a comment or a literal moves no boundary.
+fn member_end(code: &[String], from: usize) -> Result<usize, String> {
+    let mut depth = 0i64;
+    let mut pdepth = 0i64;
+    let mut kdepth = 0i64;
+    let mut ln = from;
+    loop {
+        if ln >= code.len() {
+            return Err(format!(
+                "the member declared at line {from} runs past the file's {} lines",
+                code.len()
+            ));
+        }
+        for c in code[ln - 1].bytes() {
+            match c {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                b'(' => pdepth += 1,
+                b')' => pdepth -= 1,
+                b'[' => kdepth += 1,
+                b']' => kdepth -= 1,
+                _ => {}
+            }
+        }
+        if depth == 0 && pdepth == 0 && kdepth == 0 {
+            let trimmed = code[ln - 1].trim_end();
+            if trimmed.ends_with(';') || trimmed.ends_with('}') {
+                return Ok(ln);
+            }
+        }
+        ln += 1;
+    }
+}
+
+/// Capture the tree's pre-run images, write the plan's files, format what was
+/// written and nothing else, and put the tree back if any step fails. `label`
+/// names the command in every message.
+fn emit_plan(root: &Path, plan: Plan, label: &str) -> ExitCode {
+    // The formatter's edition is read before anything is written, so a
+    // manifest this command cannot read fails the run with the tree untouched.
+    let edition = match workspace_edition(root) {
+        Ok(edition) => edition,
+        Err(problem) => {
+            eprintln!("{label}: {problem}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let frame = root.join(FRAME);
+    // The pre-run image of every file this command is about to write, so a
+    // formatter failure can put the tree back exactly as the run found it.
+    // `frame.rs` exists -- the plan was computed from it -- and a child module
+    // the tree does not hold yet is recorded as absent, which the restore
+    // removes again.
+    let original_frame = match std::fs::read_to_string(&frame) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!(
+                "{label}: cannot read {} for the restore image: {error}",
+                frame.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
+    for &(path, _) in &plan.children {
+        let target = root.join(path);
+        match std::fs::read_to_string(&target) {
+            Ok(text) => original_children.push((path, Some(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                original_children.push((path, None));
+            }
+            Err(error) => {
+                eprintln!(
+                    "{label}: cannot read {} for the restore image: {error}",
+                    target.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let rustfmt = env::var_os("RUSTFMT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("rustfmt"));
+    write_and_format(
+        root,
+        &plan,
+        &original_frame,
+        &original_children,
+        &edition,
+        &rustfmt,
+        label,
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -3507,6 +4425,21 @@ mod tests {
                 .expect("the fixture scene_open");
             std::fs::write(src.join("frame").join("tests").join("one.rs"), FIXTURE_TEST)
                 .expect("the fixture test file");
+            Fixture(dir)
+        }
+
+        /// A fixture holding only a `frame.rs` the test writes, for the banner
+        /// split, which reads no other file of the tree.
+        fn with_frame(tag: &str, text: &str) -> Fixture {
+            let dir =
+                std::env::temp_dir().join(format!("q795b-split-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            // `FRAME` is a repository-relative path, so the fixture's root is
+            // the directory it joins onto and `src` is what it lands in.
+            let frame = dir.join(FRAME);
+            let src = frame.parent().expect("the fixture frame has a directory");
+            std::fs::create_dir_all(src).expect("the fixture tree");
+            std::fs::write(&frame, text).expect("the fixture frame");
             Fixture(dir)
         }
 
@@ -4039,12 +4972,12 @@ fn one() -> u32 {
         let missing = fx.root().join("no-such-formatter");
         let code = write_and_format(
             fx.root(),
-            &frame,
             &plan,
             &original_frame,
             &original_children,
             "2021",
             &missing,
+            "frame-split split",
         );
         assert_eq!(
             code,
@@ -4333,6 +5266,22 @@ fn one() -> u32 {
         assert_eq!(decl_keyword("macro_rules! make {"), Some("macro_rules!"));
         assert_eq!(decl_keyword("static COUNT: u32 = 1;"), Some("static"));
         assert_eq!(decl_keyword("type Alias = u64;"), Some("type"));
+        // A qualifier before the declaration keyword moves the keyword on,
+        // which is how the region tool reads `async fn serve` as an `fn`;
+        // `const` is not a qualifier and keeps its own keyword.
+        assert_eq!(decl_keyword("async fn pump() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub async fn pump() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("async unsafe fn both_qualifiers() {}"),
+            Some("fn")
+        );
+        assert_eq!(decl_keyword("unsafe fn raw() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("unsafe impl Marker for Scene {}"),
+            Some("impl")
+        );
+        assert_eq!(decl_keyword("default fn fallback() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub(crate) const fn keep() {}"), Some("const"));
         // An attribute, a comment and a longer word that starts with a keyword
         // declare nothing.
         assert_eq!(decl_keyword("#[cfg(test)]"), None);
@@ -4365,5 +5314,480 @@ fn one() -> u32 {
         assert!(!fn_after_qualifiers("pub(super) fn run() {}"));
         assert!(!fn_after_qualifiers("function_like: u32,"));
         assert!(!fn_after_qualifiers(""));
+    }
+
+    /// A fixture `frame.rs` for the banner split: Q795b's declaration line, one
+    /// member the move leaves above the first banner, a group of three members
+    /// under a banner with the comment under it -- including an associated
+    /// `const`, which is a member like any other -- and a second banner whose
+    /// run no fixture row names.
+    const FIXTURE_BANNER_FRAME: &str = r#"// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+mod scene_open;
+mod scene_state;
+
+impl Scene {
+    fn kept_before(&self) -> u64 {
+        self.first_moved()
+    }
+
+    // ── The Q111 first group ──────────────────────────────────────────────
+    //
+    // The comment under the banner moves with the group.
+
+    /// The first member's own doc.
+    fn first_moved(&self) -> u64 {
+        1
+    }
+
+    const SECOND: u64 = 2;
+
+    fn second_moved(&self) -> u64 {
+        Self::SECOND
+    }
+
+    // ── The Q222 second group ─────────────────────────────────────────────
+    //
+    // A run whose members a row does not name is refused, not moved.
+
+    fn stranger(&self) -> u64 {
+        3
+    }
+}
+"#;
+
+    /// The fixture's one area: the Q111 group's three members in file order.
+    const FIXTURE_BANNER_AREAS: [BannerArea; 1] = [BannerArea {
+        name: "scene_first",
+        file: "crates/ferroan-scene/src/frame/scene_first.rs",
+        banner: "The Q111 first group",
+        doc: &["The fixture's first group."],
+        members: &["first_moved", "SECOND", "second_moved"],
+        whole_run: true,
+    }];
+
+    #[test]
+    fn the_banner_split_moves_a_group_verbatim_and_widens_only_its_members() {
+        let fx = Fixture::with_frame("banner-move", FIXTURE_BANNER_FRAME);
+        let plan = compute_banner_split(fx.root(), &FIXTURE_BANNER_AREAS, &["scene_first"], false)
+            .expect("the split");
+        assert!(
+            plan.warnings.is_empty(),
+            "the fixture carries no relative path to warn on: {:?}",
+            plan.warnings
+        );
+        assert_eq!(plan.children.len(), 1);
+        assert_eq!(
+            plan.children[0].0,
+            "crates/ferroan-scene/src/frame/scene_first.rs"
+        );
+        let child = &plan.children[0].1;
+        // The header, the doc and the glob every child carries, then the `impl
+        // Scene` the group moves into.
+        assert!(
+            child.starts_with("// Copyright (c) 2026 Ferroan contributors\n// SPDX-License-Identifier: MIT\n\n//! The fixture's first group.\n//!\n"),
+            "{child}"
+        );
+        assert!(child.contains("use super::*;\n\nimpl Scene {\n"), "{child}");
+        // The banner and the comment under it came with the group byte for byte,
+        // and so did the first member's own doc.
+        assert!(child.contains("    // ── The Q111 first group"), "{child}");
+        assert!(
+            child.contains("    //\n    // The comment under the banner moves with the group.\n"),
+            "{child}"
+        );
+        assert!(
+            child.contains("    /// The first member's own doc.\n    pub(super) fn first_moved(&self) -> u64 {\n        1\n    }\n"),
+            "{child}"
+        );
+        // An associated `const` is widened like a method, and nothing else in the
+        // run carries the prefix: the bodies are byte for byte what they were.
+        assert!(
+            child.contains("    pub(super) const SECOND: u64 = 2;\n"),
+            "{child}"
+        );
+        assert!(
+            child.contains(
+                "    pub(super) fn second_moved(&self) -> u64 {\n        Self::SECOND\n    }\n"
+            ),
+            "{child}"
+        );
+        // Three members, three prefixes. The doc's own mention of the visibility
+        // is not one of them: a module doc line carries no member indent.
+        assert_eq!(child.matches("    pub(super) ").count(), 3, "{child}");
+        // The run ends at its last named member, so the second banner and
+        // everything under it stayed.
+        assert!(!child.contains("Q222"), "{child}");
+        assert!(!child.contains("stranger"), "{child}");
+        assert!(child.ends_with("    }\n}\n"), "{child}");
+
+        // The frame keeps every line the move did not cut, the one blank the cut
+        // leaves behind between the member above and the banner below, and the
+        // declaration.
+        let frame = &plan.frame_out;
+        assert!(
+            frame.contains("    fn kept_before(&self) -> u64 {\n        self.first_moved()\n    }\n\n    // ── The Q222 second group"),
+            "{frame}"
+        );
+        assert!(!frame.contains("first_moved(&self)"), "{frame}");
+        assert!(!frame.contains("Q111"), "{frame}");
+        assert!(frame.contains("mod scene_state;\n\n// Q795c:"), "{frame}");
+        assert!(frame.contains("mod scene_first;\n"), "{frame}");
+        // A member needs no `use` at either end -- an associated item is reached
+        // through the type, not through the module's namespace -- so the
+        // declaration is the only addition the frame takes.
+        assert!(!frame.contains("use scene_first::"), "{frame}");
+        assert!(
+            plan.report
+                .iter()
+                .any(|line| line.contains("scene_first") && line.contains("3 members")),
+            "{:?}",
+            plan.report
+        );
+    }
+
+    #[test]
+    fn the_banner_split_refuses_a_run_holding_a_member_its_row_does_not_name() {
+        let fx = Fixture::with_frame("banner-stranger", FIXTURE_BANNER_FRAME);
+        let areas = [BannerArea {
+            name: "scene_first",
+            file: "crates/ferroan-scene/src/frame/scene_first.rs",
+            banner: "The Q111 first group",
+            doc: &["The fixture's first group."],
+            whole_run: true,
+            // The associated `const` is left out, so the run reaches past it and
+            // holds a member the row does not name.
+            members: &["first_moved", "second_moved"],
+        }];
+        let problem = refusal(compute_banner_split(
+            fx.root(),
+            &areas,
+            &["scene_first"],
+            false,
+        ));
+        assert!(
+            problem.contains("holds 3 member(s) [first_moved, SECOND, second_moved] but its row names 2 [first_moved, second_moved]"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn the_banner_split_refuses_a_row_that_names_a_member_the_block_does_not_hold() {
+        let fx = Fixture::with_frame("banner-ghost", FIXTURE_BANNER_FRAME);
+        let areas = [BannerArea {
+            name: "scene_first",
+            file: "crates/ferroan-scene/src/frame/scene_first.rs",
+            banner: "The Q111 first group",
+            doc: &["The fixture's first group."],
+            whole_run: true,
+            members: &["first_moved", "ghost_member"],
+        }];
+        let problem = refusal(compute_banner_split(
+            fx.root(),
+            &areas,
+            &["scene_first"],
+            false,
+        ));
+        assert!(
+            problem
+                .contains("`ghost_member`, which `impl Scene` does not declare after the banner"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn the_banner_split_refuses_an_unknown_banner_and_an_already_split_file() {
+        // An area whose banner no banner of `impl Scene` carries.
+        let fx = Fixture::with_frame("banner-nowhere", FIXTURE_BANNER_FRAME);
+        let areas = [BannerArea {
+            name: "scene_first",
+            file: "crates/ferroan-scene/src/frame/scene_first.rs",
+            banner: "The Q999 nowhere group",
+            doc: &["The fixture's first group."],
+            whole_run: true,
+            members: &["first_moved"],
+        }];
+        let problem = refusal(compute_banner_split(
+            fx.root(),
+            &areas,
+            &["scene_first"],
+            false,
+        ));
+        assert!(
+            problem.contains("which `impl Scene`'s 2 banners do not carry"),
+            "{problem}"
+        );
+
+        // The split image: the file already declares the module, so it holds
+        // none of the runs left to cut and the command refuses it by name.
+        let fx = Fixture::with_frame("banner-already", FIXTURE_BANNER_FRAME);
+        let declared = fx
+            .read_frame()
+            .replace("mod scene_state;\n", "mod scene_state;\nmod scene_first;\n");
+        fx.write_frame(&declared);
+        let problem = refusal(compute_banner_split(
+            fx.root(),
+            &FIXTURE_BANNER_AREAS,
+            &["scene_first"],
+            false,
+        ));
+        assert!(
+            problem.contains("already declares `mod scene_first;`"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn the_banner_split_refuses_a_whole_run_row_that_stops_short_of_its_banner() {
+        // The row names only the first member, and the fixture's run is clean:
+        // the associated `const` and the second method follow inside the span up
+        // to the next banner. A row that stops short would leave them in
+        // `frame.rs` and split one feature across two files, so the command
+        // refuses it by name rather than writing the partial move.
+        let fx = Fixture::with_frame("banner-short", FIXTURE_BANNER_FRAME);
+        let areas = [BannerArea {
+            name: "scene_first",
+            file: "crates/ferroan-scene/src/frame/scene_first.rs",
+            banner: "The Q111 first group",
+            doc: &["The fixture's first group."],
+            members: &["first_moved"],
+            whole_run: true,
+        }];
+        let problem = refusal(compute_banner_split(
+            fx.root(),
+            &areas,
+            &["scene_first"],
+            false,
+        ));
+        assert!(problem.contains("but `SECOND` is declared at"), "{problem}");
+        assert!(
+            problem.contains("a whole-run row names every member between the banner and it"),
+            "{problem}"
+        );
+
+        // The same row is not refused once it says the run is not whole, which is
+        // the shape a run holding members another feature added takes.
+        let areas = [BannerArea {
+            whole_run: false,
+            ..areas[0]
+        }];
+        let plan = compute_banner_split(fx.root(), &areas, &["scene_first"], false)
+            .expect("a row that stops short and says so is a move");
+        assert!(
+            plan.children[0].1.contains("pub(super) fn first_moved"),
+            "{}",
+            plan.children[0].1
+        );
+        assert!(
+            !plan.children[0].1.contains("SECOND"),
+            "the run stopped at the row's last member: {}",
+            plan.children[0].1
+        );
+    }
+
+    #[test]
+    fn a_member_declaration_is_read_off_the_text_at_the_impl_body_indent() {
+        let name = member_name;
+        assert_eq!(
+            name("    fn run(&self) -> u64 {"),
+            Some(("fn", "run".to_string()))
+        );
+        assert_eq!(name("    pub fn run() {}"), Some(("fn", "run".to_string())));
+        assert_eq!(
+            name("    pub(crate) async fn run() {}"),
+            Some(("fn", "run".to_string()))
+        );
+        assert_eq!(
+            name("    pub(super) const FOO: u64 = 1;"),
+            Some(("const", "FOO".to_string()))
+        );
+        assert_eq!(
+            name("    const FOO: u64 = 1;"),
+            Some(("const", "FOO".to_string()))
+        );
+        assert_eq!(
+            name("    static FOO: u64 = 1;"),
+            Some(("static", "FOO".to_string()))
+        );
+        // `const fn` is a method and a bare `const` is an associated item.
+        assert_eq!(
+            name("    const fn twice() -> u64 { 2 }"),
+            Some(("fn", "twice".to_string()))
+        );
+        // A line deeper indented, a comment, and a declaration the walk does not
+        // know are not members.
+        assert_eq!(name("        fn inner() {}"), None);
+        assert_eq!(name("    // fn not_a_member() {}"), None);
+        assert_eq!(name("    struct NotAMember;"), None);
+        assert_eq!(name("    type Alias = u64;"), None);
+        assert_eq!(name("    impl Other {"), None);
+        assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn a_member_end_is_its_closing_brace_or_its_semicolon() {
+        let text = concat!(
+            "impl Scene {\n",
+            "    fn a() {\n",
+            "        if x {\n",
+            "        }\n",
+            "    }\n",
+            "\n",
+            "    const B: u64 = 1;\n",
+            "\n",
+            "    fn c() -> u64 {\n",
+            "        let s = \"} {\";\n",
+            "        3\n",
+            "    }\n",
+            "}\n",
+        );
+        let code = neutralised_lines(text).expect("the fixture neutralises");
+        // The nested block does not end the member; the member's own closing
+        // brace does.
+        assert_eq!(member_end(&code, 2).expect("a ends"), 5);
+        // An associated item ends at its semicolon, on its own line.
+        assert_eq!(member_end(&code, 7).expect("B ends"), 7);
+        // A brace inside a literal moves no boundary, and the body's last
+        // statement's `;` does not end the member either.
+        assert_eq!(member_end(&code, 9).expect("c ends"), 12);
+        assert!(
+            member_end(&code, 99).is_err(),
+            "a member declared past the file is an error, not a hang"
+        );
+    }
+
+    /// Every member one file's `impl Scene` declares, in file order: the line
+    /// and the name. The guard reads a row's members out of the child the move
+    /// wrote and out of the frame that is left, so a member is matched by the
+    /// declaration the file holds and not by a substring of the file.
+    fn scene_members(path: &str, text: &str) -> Result<Vec<(usize, String)>, String> {
+        let orig: Vec<&str> = text.split('\n').collect();
+        let code = neutralised_lines(text)?;
+        let (open, close) = impl_block_span(&orig, path)?;
+        members_after(&orig, &code, open, close)
+    }
+
+    #[test]
+    fn the_shipped_banner_rows_match_the_shipped_frame_in_both_states() {
+        // The committed guard on the rows against the tree, and it holds in both
+        // states the command can meet. It runs the command's own computation over
+        // the shipped `frame.rs` for every area that has not moved here yet, so a
+        // row that stopped short of its run, named a member the block does not
+        // hold, or matched no banner reddens the suite instead of shipping a
+        // partial move; and for every area that has, the child module must exist
+        // and declare exactly the members its row names, in the row's order,
+        // while `frame.rs` holds neither that banner nor those members, carrying
+        // only the `mod` declaration. It asserts no historical count, so it holds
+        // before the move lands and after, and a merge resolution that moved a
+        // member into or out of a run reddens it instead of moving the run under
+        // the wrong banner.
+        //
+        // The shipped state reads the two files' member declarations rather than
+        // searching them for the row's names: a substring search passes a row
+        // truncated to drop a member the child still holds, and passes a member
+        // a merge resolution left standing in `frame.rs` beside its child, which
+        // are the two ways a partial move reaches the tree without reddening
+        // anything. Both were measured against this tree before the reading was
+        // tightened, and both passed it.
+        let root = repo_root();
+        let text = std::fs::read_to_string(root.join(FRAME)).expect("the shipped frame");
+        let orig: Vec<&str> = text.split('\n').collect();
+        let (open, close) = impl_scene_span(&orig).expect("the shipped `impl Scene`");
+        let banners: Vec<usize> = (open + 1..close)
+            .filter(|&ln| orig[ln - 1].starts_with(BANNER_PREFIX))
+            .collect();
+        // Non-empty first: an empty banner list would pass every check below
+        // vacuously, which is the guard proving nothing.
+        assert!(
+            !banners.is_empty(),
+            "the shipped `impl Scene` at {open}-{close} holds no banner"
+        );
+        // Read once: every area is checked against the same two declarations.
+        let frame_members: Vec<String> = scene_members(FRAME, &text)
+            .expect("the shipped `impl Scene` reads as members")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        let mut unsplit: Vec<&'static str> = Vec::new();
+        for area in &BANNER_AREAS {
+            assert!(
+                !area.members.is_empty(),
+                "the `{}` area names no member",
+                area.name
+            );
+            let decl = format!("mod {};", area.name);
+            if orig.contains(&decl.as_str()) {
+                // The move has landed on this tree.
+                let held: Vec<usize> = banners
+                    .iter()
+                    .copied()
+                    .filter(|&b| orig[b - 1].contains(area.banner))
+                    .collect();
+                assert!(
+                    held.is_empty(),
+                    "the shipped file declares `{decl}` and still holds its banner at {held:?}"
+                );
+                let child = std::fs::read_to_string(root.join(area.file))
+                    .unwrap_or_else(|error| panic!("cannot read {}: {error}", area.file));
+                assert!(
+                    child.contains("use super::*;\n\nimpl Scene {\n"),
+                    "{} holds no `impl Scene` of its own",
+                    area.file
+                );
+                assert!(
+                    child.contains(area.banner),
+                    "{} does not hold the banner it was cut for",
+                    area.file
+                );
+                assert!(
+                    !child.contains(&decl),
+                    "{} declares the module itself",
+                    area.file
+                );
+                let declared: Vec<String> = scene_members(area.file, &child)
+                    .unwrap_or_else(|error| panic!("cannot read {}: {error}", area.file))
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect();
+                let expected: Vec<String> = area
+                    .members
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect();
+                assert_eq!(
+                    declared, expected,
+                    "{} declares a different member set, or a different order, than its row names",
+                    area.file
+                );
+                let still: Vec<&str> = frame_members
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| area.members.contains(name))
+                    .collect();
+                assert!(
+                    still.is_empty(),
+                    "the shipped file still declares {:?} alongside {}",
+                    still,
+                    area.file
+                );
+            } else {
+                unsplit.push(area.name);
+            }
+        }
+        if !unsplit.is_empty() {
+            // The command's own computation, over the shipped file: every row's
+            // banner, every member and every whole-run span must agree with what
+            // the tree holds, or the run fails here and not after a write.
+            let plan = compute_banner_split(&root, &BANNER_AREAS, &unsplit, false)
+                .expect("the shipped tree computes every unsplit area's run");
+            assert_eq!(
+                plan.children.len(),
+                unsplit.len(),
+                "the {} unsplit areas wrote {} child module(s)",
+                unsplit.len(),
+                plan.children.len()
+            );
+        }
     }
 }

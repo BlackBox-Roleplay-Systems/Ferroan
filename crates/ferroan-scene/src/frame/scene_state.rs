@@ -81,15 +81,30 @@ pub(super) struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     pub(super) money: crate::money::MoneyModule,
-    /// The `OnLandBuy` delegate list (`EventManager.cs` 1152), which
-    /// `TriggerLandBuy` (2317-2337) runs before every `OnLandBuyTransfer`
-    /// handler, so a handler that charges has recorded the payment before the
-    /// transfer handler reads it (`LandManagementModule.cs` 1802-1804).
-    /// Production keeps it empty until P5.38 subscribes the shipped money
-    /// module's `processLandBuy` (`SampleMoneyModule.cs` 720-728): with no
-    /// handler `economyValidated` and `amountDebited` keep their initial
-    /// values and no buy transfers, price 0 included. The frame's tests stand
-    /// in for the module through this list.
+    /// The `OnValidateLandBuy` handlers the region appended after the money
+    /// module's (`EventManager.cs` 1141), which `TriggerValidateLandBuy`
+    /// (2339-2359) runs before the buy phase. The land module's own validator is
+    /// not in it: it is the core module's handler and
+    /// [`crate::parcels::buy::process_parcel_buy`] calls it directly. The
+    /// shipped money module's `ValidateLandBuy` (`SampleMoneyModule.cs`
+    /// 708-718) is not in it either — [`Self::apply_parcel_buy`] puts it first
+    /// behind `AddRegion`'s `if (m_enabled)` guard (132), so a test frame cannot
+    /// hold an enabled module with its handlers unsubscribed. Production leaves
+    /// this empty; the frame's tests append stand-ins.
+    pub(super) land_validate_listeners: Vec<crate::parcels::buy::LandBuyListener>,
+    /// The `OnLandBuy` handlers the region appended after the money module's
+    /// (`EventManager.cs` 1152), which `TriggerLandBuy` (2317-2337) runs before
+    /// every `OnLandBuyTransfer` handler, so a handler that charges has recorded
+    /// the payment before the transfer handler reads it
+    /// (`LandManagementModule.cs` 1802-1804). The shipped money module's
+    /// `processLandBuy` (720-728) runs first, put there by
+    /// [`Self::apply_parcel_buy`] behind `AddRegion`'s `if (m_enabled)` guard
+    /// (132), so a region that registered the module validates and debits every
+    /// buy and the transfer gate (1808) has something to read. A region that
+    /// named another module subscribed neither handler: `economyValidated` and
+    /// `amountDebited` keep their initial values and no buy transfers, price 0
+    /// included. Production leaves this empty; the frame's tests append
+    /// stand-ins to both lists.
     pub(super) land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
     /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
     /// region's config resolved the `[Dwell]` section's `DwellModule` key.
@@ -402,6 +417,31 @@ pub(super) struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     pub(super) remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The HTTP-request door the `llHTTPRequest` handler and the frame's
+    /// response pump reach the region's HTTP request module through (Q372).
+    /// `None` is the pin's null-module case —
+    /// `World.RequestModuleInterface<IHttpRequestModule>()` answers null and
+    /// the body returns the all-zeros key text with no sleep
+    /// (`LSLSystemAPI.cs` 15053-15054 at Pin10). The region's door installs
+    /// one once the transport row mounts the module and its wire
+    /// (`docs/found/Q372.md`).
+    pub(super) http_request: Option<Arc<dyn HttpRequestDoor>>,
+    /// `[Network] shard`, default "OpenSim" (Q372): the pin's
+    /// `AddSimulatorHeaders` reads it once per call from the resolved config
+    /// (`LSLSystemAPI.cs` 15317 at Pin10, `Configs["Network"].GetString`),
+    /// and Ferroan resolves it once per scene open like every other config
+    /// value here. `Config::get` answers `Some("")` for a present-empty
+    /// value and `None` for an absent one; the pin's Nini `GetString` with a
+    /// default answers the default only for an absent key, so an empty value
+    /// stays empty.
+    pub(super) http_shard: String,
+    /// `[InWorldz.Phlox] HttpInFlightThrottle`, default true (Q372): the
+    /// back-pressure `llHTTPRequest` runs under — the queue-pressure sleep,
+    /// the caps' 80 ms and the throttle refusal's 80 ms all sit behind it
+    /// (`LSLSystemAPI.cs` 15056-15057, 15065, 15179;
+    /// `PhloxEngine.cs` 311). The script thread's engine state has no third
+    /// switch, so the frame holds this reading itself.
+    pub(super) http_in_flight_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
@@ -410,6 +450,17 @@ pub(super) struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     pub(super) instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
+    /// `llMapDestination` handlers reach the region's dialog module and the
+    /// avatar circuits through (Q367). `None` is the pin's null-module case
+    /// for the two module calls — `RequestModuleInterface<IDialogModule>`
+    /// answers null (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10) —
+    /// and the pin's absent-client case for the two direct sends, whose
+    /// presence gate still passes and whose sleeps still ride. Nothing
+    /// installs one until a row mounts the module and the viewer packets
+    /// (P4.F3.4a leaves them pending, and `docs/found/Q367.md` records the
+    /// deferral).
+    pub(super) dialog_door: Option<Arc<dyn DialogDoor>>,
     /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
     /// chat they computed to (Q364). `None` is the pin's null-delivery case:
     /// the cut line is computed and dropped, as `HostSimChat` drops a chat the
@@ -546,12 +597,31 @@ pub(super) struct Scene {
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
-    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
-    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
-    pub(super) notecard_chat_throttle: bool,
+    /// `[InWorldz.Phlox] ChatThrottle` (Q375, Q372): the 15 ms gate the
+    /// `ChatSleep` runs under — the notecard miss shouts' and the
+    /// `llHTTPRequest` refusals' `ScriptShoutError` alike. One engine value,
+    /// one reading; the field carried the notecard row's name until Q372's
+    /// handler met the same key.
+    pub(super) chat_throttle: bool,
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     pub(super) notecard_cache: NotecardCache,
+    /// The reply channel of the scene call the frame is answering (Q376). The
+    /// frame's [`Request::ScriptScene`] arm sets it before the call and takes
+    /// it back after, answering with whatever the call returned; the one
+    /// handler that defers its answer — a synchronous notecard read whose card
+    /// the cache does not hold — takes it out and hands it to the fetch job,
+    /// so the script thread's wait ends when the fetch lands instead of when
+    /// the call returns. `None` outside a scene call, and `None` again after a
+    /// handler took it, which is how the arm knows not to answer.
+    pub(super) scene_reply_slot: Option<Sender<SceneAnswer>>,
+    /// The reply of the one synchronous notecard read whose fetch is in flight
+    /// (Q376), with the asker's part and the asker's item it belongs to. At
+    /// most one entry: the script thread blocks for a deferred answer, so a
+    /// second synchronous read cannot start while the first waits, and the
+    /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
+    /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
+    pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
@@ -581,6 +651,19 @@ pub(super) struct Scene {
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
     /// ini value.
     pub(super) sound_max_distance: f32,
+    /// `SoundModule.Enabled`, the `[Sounds] Module` gate
+    /// (`SoundModule.cs` 75–78: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name). A module whose name does not match never
+    /// registers — `RegionLoaded` 89–98 returns before the interface
+    /// registration and the `OnNewClient` subscription — so the module's own
+    /// doors here answer the pin's null-module case and do nothing; the gain
+    /// change is the pin's one exception — `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+    /// module check — and rides past a closed gate (docs/found/Q613.md F7).
+    /// True until the region installs the ini's answer, the shipped file's
+    /// name matching (`RegionServerDefaults.ini` 2957–2962). (Q613)
+    pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
@@ -620,12 +703,27 @@ pub(super) struct Scene {
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's
     /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
-    /// pin them while the body is Q613's. The same [`Arc`] the frame's
-    /// handle holds, as `wall_override` is shared. Tests only: the
-    /// production build carries no field and no write, so nothing bounds
-    /// the sink from outside — its bound is the test's own post count.
+    /// pin them — the record is the call site's proof for `position`, which
+    /// the ported body never reads and the wire never carries (Q613). The
+    /// same [`Arc`] the frame's handle holds, as `wall_override` is shared.
+    /// Tests only: the production build carries no field and no write, so
+    /// nothing bounds the sink from outside — its bound is the test's own
+    /// post count.
     #[cfg(test)]
     pub(super) attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
+    /// The land-sale seam's record sink (Q713's first-pass review, check 4):
+    /// the ordered [`SaleSeamRecord`]s the three test-only writes push —
+    /// [`Self::buy_sell_object`]'s entry, the overlay chunks
+    /// [`Self::send_parcel_overlay`] sends and the parcel elements
+    /// [`Self::emit_parcel`] sends — so the sale's arguments and the sends'
+    /// positions ride one channel a test can read, the frame side of the one
+    /// the rig records the pin's on. A test installs it through the record
+    /// sink it holds; `None` carries nothing, and the production build
+    /// carries neither the field nor a write. As with `attached_seam`,
+    /// nothing bounds the record from outside — its bound is the test's own
+    /// post count.
+    #[cfg(test)]
+    pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,

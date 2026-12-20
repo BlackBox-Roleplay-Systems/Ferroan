@@ -153,6 +153,19 @@ pub(super) enum Inbound {
         east: i32,
         north: i32,
     },
+    /// `ParcelJoin` (Q650): merge every parcel the selection samples into the
+    /// largest of them. The four bounds are whole metres, as `HandleParcelJoin`
+    /// (LLClientView.cs 10892-10899) rounds them. The frame stores the union
+    /// on the master and sends the master's properties to the avatars over the
+    /// result and the overlay to every client
+    /// (`LandManagementModule.cs` 1412-1413).
+    ParcelJoin {
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -186,6 +199,14 @@ pub(super) enum Inbound {
         transaction_id: Uuid,
         local_id: i32,
         entries: Vec<(Uuid, i32)>,
+    },
+    /// `ParcelBuyPass` (Q712): the parcel's local id, as
+    /// `ClientParcelBuyPass` (LandManagementModule.cs 556-669) reads it. One
+    /// post, no answer: the handler's alerts ride the buyer's own feed, and
+    /// the grant stores through the parcel map.
+    ParcelBuyPass {
+        agent: Uuid,
+        local_id: i32,
     },
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
     /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
@@ -347,6 +368,22 @@ pub(super) enum Inbound {
     /// gain change `llAdjustSoundVolume` and `osAdjustSoundVolume` reach
     /// (P4.S10 and P4.S20).
     AdjustSoundGain(crate::sound::GainChange),
+    /// `ISoundModule.PreloadSound` (`SoundModule.cs` 275–293 and 295–313).
+    /// The script rows that call it are P4.S10 and P4.S20 (`llPreloadSound`,
+    /// `osPreloadSound`). One inbound slot, no answer. (Q613)
+    PreloadSound(crate::sound::PreloadSound),
+    /// `ISoundModule.StopSound` (`SoundModule.cs` 260–264, the id overload
+    /// over the part overload at 266–273). The script rows that call it are
+    /// P4.G10.1 (Q487), P4.S10 (`llStopSound`) and P4.S20 (`osStopSound`).
+    /// One inbound slot, no answer. (Q613)
+    StopSound(Uuid),
+    /// `ISoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460). The script
+    /// rows that call it are P4.S10 (`llSetSoundQueueing`) and P4.S20. One
+    /// inbound slot, no answer. (Q613)
+    SetSoundQueueing {
+        object_id: Uuid,
+        queueing: bool,
+    },
     /// The (260) `refreshmapvisibility` estate command (Q740):
     /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
     /// past the estate gate the region's dispatch closure runs. The frame
@@ -505,6 +542,14 @@ pub(super) struct Avatar {
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
     /// never stores it — and it leaves with the presence.
     pub(super) overrides: AnimationOverrides,
+    /// `ScenePresence`'s taken-controls state (Q475, P4.G9.1): the
+    /// `scriptedcontrols` dictionary, `IgnoredControls` (305) and
+    /// `LastCommands` (306), under the pin's one lock the frame thread owns
+    /// alone (D39). Runtime presence state like the overrides: the pin never
+    /// stores it, a crossing carries the registrations in the agent's data
+    /// (`CopyTo`/`CopyFrom Controllers`, a later row's), and it leaves with
+    /// the presence.
+    pub(super) controls: ControlState,
     /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
     /// 598 and 1316. The heal tick reads it every frame and the door writes it.
     pub(super) health: AvatarHealth,
@@ -595,10 +640,37 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             }
         }
         Inbound::Agent { agent, update } => {
+            // The pin's call-site order, which the significance gate and the
+            // control-event send both hang on (Q475's call-site round).
+            // `LLClientView.HandleAgentUpdate` (8833-8844) returns with no
+            // scene call for a child, an agent in transit, or a sequence that
+            // is not newer, and its movement significance
+            // (`CheckAgentMovementUpdateSignificance` 8784-8790 — the 20 ms
+            // held-key rule and the stored-word comparison, stored raw at
+            // 8872) reads the raw `ControlFlags`. `OnAgentUpdate` runs only
+            // when that movement half is significant (8867-8880); a
+            // camera-only update runs `OnAgentCameraUpdate` (8884-8893)
+            // alone. `ScenePresence.HandleAgentUpdate` then reads STAND_UP
+            // and SIT_ON_GROUND off the raw word (2833, 2844), filters with
+            // `RemoveIgnoredControls` for the flags the movement half reads
+            // (2847-2848), and sends the raw word to the scripts at both its
+            // exits (2859, 3027). So the raw update goes to `apply`, the
+            // ignore word rides beside it for the movement half's reads, and
+            // the send is gated on the movement half having run. Gating the
+            // send while the filter sat in front of the significance gate
+            // would drop the events of a script that took the only held
+            // direction bit: the filtered word stops changing, the raw
+            // held-key rule keeps the half running, and the pin posts on
+            // every such call (6722-6733).
+            let ignored = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.controls.ignored_controls)
+                .unwrap_or(0);
             let applied = scene
                 .presences
                 .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
+                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -607,7 +679,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // after `apply`, whose drop and movement-significance gates decide
             // whether the branch ran at all. A ground sitter, a dropped
             // update and a standing avatar all match the seat state, and the
-            // reconciliation does nothing for them.
+            // reconciliation does nothing for them. The seat release the pin's
+            // `StandUp` runs beside it (3344-3357: `UnRegisterSeatControls`
+            // and `RemoveScriptsPermissions`) is the core-release lifecycle's,
+            // a later row's (docs/found/Q475.md).
             if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
                 scene.release_object_seat_after_stand(agent);
             }
@@ -618,6 +693,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // handler for a child or an agent in transit.
             if applied.is_some_and(|applied| applied.movement || applied.camera) {
                 scene.check_camera_collision(agent);
+            }
+            // `SendControlsToScripts((uint)allFlags)` at both exits (2859
+            // and 3027): the raw word, and only for an update whose movement
+            // half ran — `OnAgentUpdate` is invoked under `if (movement)`
+            // (8867), so a dropped child, in-transit or old-sequence packet,
+            // or a camera-only update, reaches neither exit and moves no
+            // `LastCommands`.
+            if applied.is_some_and(|applied| applied.movement) {
+                scene.send_controls_to_scripts(&agent, update.control_flags);
             }
         }
         Inbound::Animations { agent, changes } => {
@@ -697,6 +781,13 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             east,
             north,
         } => scene.apply_parcel_divide(agent, west, south, east, north),
+        Inbound::ParcelJoin {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        } => scene.apply_parcel_join(agent, west, south, east, north),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -714,6 +805,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
+        Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {
@@ -751,6 +843,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
+        Inbound::PreloadSound(sound) => scene.preload_sound(&sound),
+        Inbound::StopSound(object_id) => scene.stop_sound(object_id),
+        Inbound::SetSoundQueueing {
+            object_id,
+            queueing,
+        } => scene.set_sound_queueing(object_id, queueing),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
@@ -852,6 +950,7 @@ impl Avatar {
             body,
             pose,
             overrides: AnimationOverrides::default(),
+            controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
             // `FrameTime` as `Scene.FrameTime` (1047–1048).
             health: AvatarHealth::new(FRAME_TIME),

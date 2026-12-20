@@ -132,6 +132,7 @@ jobs:
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask parcel-divide verify
+          cargo xtask parcel-join verify
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
@@ -153,6 +154,7 @@ jobs:
           cargo xtask terrain-image verify
           cargo xtask terrain-terragen verify
           cargo xtask llraw verify
+          cargo xtask terrain-formats verify
           cargo xtask object-media verify
           cargo xtask wind verify
           cargo xtask region-write verify
@@ -208,6 +210,7 @@ jobs:
           cargo xtask http verify
           cargo xtask http status-verify
           cargo xtask http auth-verify
+          cargo xtask http estate-verify
           cargo xtask avatar appearance-verify
           cargo xtask avatar bakes-verify
           cargo xtask asset verify

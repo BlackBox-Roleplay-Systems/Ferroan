@@ -94,6 +94,50 @@ pub(crate) fn charge_ok(entries: u64, text: u64, depth: u64) -> bool {
     true
 }
 
+/// The answer-side charge over one batch of answers a frame-side walk
+/// appended, run with the encoder's own accounting (Q501's review round):
+/// one element per item, every text and key element its bytes, a nested
+/// list's children at the depth the encoder would recurse them, and a
+/// refusal reported on the limit that tripped — the same [`charge_ok`]
+/// [`encode_items`] runs per item as it encodes. A frame's answer walk
+/// charges what it appends through this before it appends more, so an
+/// answer past the budget is refused before the frame builds it, on the
+/// id and the numbers the encoder's charge would have used; the prim-params
+/// getter walk is the first to run it. `false` means a refusal was reported
+/// and the walk must stop.
+pub fn charge_answer_items(
+    items: &[ListValue],
+    entries: &mut u64,
+    text: &mut u64,
+    depth: u64,
+) -> bool {
+    for item in items {
+        *entries = entries.saturating_add(1);
+        if !charge_ok(*entries, *text, depth) {
+            return false;
+        }
+        match item {
+            ListValue::List(children) => {
+                if !charge_answer_items(children, entries, text, depth + 1) {
+                    return false;
+                }
+            }
+            ListValue::Text(bytes) | ListValue::Key(bytes) => {
+                *text = (*text).saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                if !charge_ok(*entries, *text, depth) {
+                    return false;
+                }
+            }
+            ListValue::Null
+            | ListValue::Int(_)
+            | ListValue::Float(_)
+            | ListValue::Vector(_)
+            | ListValue::Rotation(_) => {}
+        }
+    }
+    true
+}
+
 /// The part a script belongs to, as the scene call names it. A region-start
 /// session knows its part by UUID (`StartRouting.object`); a rezzed script
 /// knows it by the part's local id (`RezRouting.object`, the `LocalId` the
@@ -588,6 +632,16 @@ pub(crate) fn with_scene_context<T>(
         context.item,
         context.bridge,
     ))
+}
+
+/// Whether the calling thread runs under a region drive's context — the
+/// presence [`with_scene_context`] reports `None` without. Q475's
+/// reconciliation reads it through the host-presence export in `executor.rs`:
+/// the region start's two reconciled slots answer from the frame when the
+/// thread has the host and from the session's own record when it does not
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+pub(crate) fn scene_context_present() -> bool {
+    CONTEXT.with(|cell| cell.borrow().is_some())
 }
 
 // ── The thread's accounting runtime (Q772) ────────────────────────────────
