@@ -141,7 +141,7 @@
 //!   (`ScenePresence.cs` 1211) and Ferroan's frame carries no source for. A
 //!   parcel with the access-list flag off answers not restricted here.
 //! - The forced set is a per-presence flag, not the module's `HashSet<UUID>`
-//!   (343): a stale entry outlives its avatar in the pin and would answer on
+//!   (104): a stale entry outlives its avatar in the pin and would answer on
 //!   the relogin's fresh presence. Ferroan's flag leaves with the presence.
 //! - The tick's split puts this pass before
 //!   `note_parcel_crossings`, which owns the parcel stamp, the entry's
@@ -578,8 +578,8 @@ impl Scene {
     /// enforced.
     ///
     /// The forced set is the per-presence flag the module doc records: the
-    /// pin's `forcedPosition` (343) keyed by UUID, read at 387, 397 and 426
-    /// and written at 389, 414 and 446.
+    /// pin's `forcedPosition` (104) keyed by UUID, read at 387 and 397 and
+    /// written at 365, 389, 414, 428 and 446.
     ///
     /// The teleport-home leg (412-416) is not ported: its `pos is null` test
     /// never holds at the pin (the module doc's first divergence, TB401), so

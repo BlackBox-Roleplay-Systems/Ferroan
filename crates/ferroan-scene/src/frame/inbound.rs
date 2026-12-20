@@ -554,7 +554,7 @@ pub(super) struct Avatar {
     /// so a fresh presence starts at the zero position, as the pin's does.
     /// Q653.
     pub(super) last_known_allowed: [f32; 3],
-    /// `LandManagementModule.forcedPosition`'s (343) membership for this
+    /// `LandManagementModule.forcedPosition`'s (104) membership for this
     /// avatar: the pin's module-level `HashSet<UUID>` read at 386, 401 and
     /// 426 and written at 393, 414 and 446. A per-presence flag leaves with
     /// the presence; the pin's set outlives it and would answer on a relogin's
