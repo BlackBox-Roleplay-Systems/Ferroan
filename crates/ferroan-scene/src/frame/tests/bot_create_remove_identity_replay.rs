@@ -633,6 +633,24 @@ fn bot_cri_frame(section: &BotCriSection) -> TerrainFrame {
         },
         _ => crate::npc::NpcModuleConfig::default(),
     };
+    // The recorded stance is the run's and not a spelling the parser drops: the
+    // one section whose `npc-module` line says `no` is the one that runs the
+    // disabled config and the other ten say `yes` and run an enabled one, so a
+    // recording that flipped a line fails here instead of replaying green on the
+    // config its section name happens to pick. The cap is not the stance and is
+    // not compared: `create-refused` records `yes` and runs the enabled config
+    // at the cap of 1 that section's refusal needs.
+    let recorded = if section.npc_module { "yes" } else { "no" };
+    let held = if config.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    assert_eq!(
+        section.npc_module, config.enabled,
+        "section {} records `npc-module {recorded}` and the frame holds a {held} module",
+        section.name,
+    );
     frame
         .set_npc_config(config)
         .expect("the frame is running")
