@@ -1056,10 +1056,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
-    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    // `SoundModule` values the frame does not own.
+    // `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    // Module` gate, the `SoundModule` values the frame does not own (Q613).
     frame
-        .set_sound(config.sound_max_distance, config.handle())
+        .set_sound(
+            config.sound_max_distance,
+            config.handle(),
+            config.sound_enabled,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1995,6 +1999,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::agent_alert(self.viewer, &text, false),
                     ));
                 }
+                // `SendAgentAlertMessage` with the pin's own modal flag
+                // (Q712): the same builder, the flag as the module passed it.
+                ferroan_scene::AvatarPacket::AgentAlertModal(text, modal) => {
+                    out.push(ferroan_client::AvatarPacket::AgentAlert(
+                        ferroan_client::agent_alert(self.viewer, &text, modal),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
@@ -2093,6 +2104,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
                         ferroan_client::attached_sound_gain_change(&change),
+                    ));
+                }
+                // `SendPlayAttachedSound` (Q613): the same task-category,
+                // reliable, non-zero-coded packet the gain change rides.
+                ferroan_scene::AvatarPacket::AttachedSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSound(
+                        ferroan_client::attached_sound(&sound),
+                    ));
+                }
+                // `SendPreLoadSound` (Q613): the sender sets
+                // `Header.Zerocoded` (3302), so the circuit asks for the zero
+                // coding and `build_raw` clears the flag when it does not
+                // help, as `SendPacketData` does (774–792).
+                ferroan_scene::AvatarPacket::PreloadSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::PreloadSound(
+                        ferroan_client::preload_sound(&sound),
                     ));
                 }
 
@@ -5134,6 +5161,275 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The (260) `simulatormessage`'s production routing (Q664): a blue-box
+    /// packet on an admitted circuit that may issue estate commands reaches
+    /// the frame through the login-scene closure `dispatch_circuits`
+    /// installs, and every root client in the region — the sender included —
+    /// gets the text on its own socket as a non-modal `AgentAlertMessage`,
+    /// the walk `SendNotificationToUsersInRegion` reaches
+    /// (`DialogModule.cs` 189-195) carrying `SendAgentAlertMessage`'s text
+    /// rules (`LLClientView.cs` 3232-3244): the "/" the method prepends, the
+    /// receiving viewer's own agent id, and the field the pin's recording
+    /// carries (`fixtures/alert-bytes`' `StringToBytes256` rule — content
+    /// plus the terminator).
+    ///
+    /// The stranger's half runs first, before any alert exists on either
+    /// socket: the reliable alert retransmits every 100 ms until acknowledged,
+    /// and a quiet window after the fan-out would count the retransmissions
+    /// instead of the refusal. A stranger's packet reaches the same closure
+    /// and alerts no one — the silent return at 11166, and the same at 11176
+    /// for the estate message — and the owner hears nothing of either, which
+    /// is the fan-out's other half: the walk runs or it does not, per gate.
+    #[tokio::test]
+    async fn a_260_simulatormessage_packet_alerts_every_root_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        // The second root: it holds no estate command, and the walk reaches
+        // it anyway — `ForEachRootClient` reads no permission.
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.agent_data.agent_id = other.agent_id;
+        message.agent_data.session_id = other.session_id;
+
+        // The stranger first: its refusal must leave both sockets without a
+        // single alert, and nothing has been sent yet to retransmit. Both
+        // cases gate the same way — 11166 for the simulator message, 11176
+        // for the estate message — so both are refused, and the owner hears
+        // nothing of either: the walk runs or it does not, per gate.
+        message.method_data.method = b"simulatormessage".to_vec();
+        for parameter in [
+            "ignored",
+            "ignored",
+            "00000000-0000-0000-0000-00000000002b\0",
+            "Stranger\0",
+            "The estate meeting starts\0",
+        ] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&other_socket, &message, 3).await;
+        message.method_data.method = b"instantmessage".to_vec();
+        message.param_list.clear();
+        for parameter in ["Stranger\0", "The estate meeting starts\0"] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&other_socket, &message, 4).await;
+        assert_eq!(
+            alert_datagrams_quiet(&socket).await,
+            0,
+            "the owner hears nothing of the stranger's blue-boxes"
+        );
+        assert_eq!(
+            alert_datagrams_quiet(&other_socket).await,
+            0,
+            "the stranger hears nothing of its own"
+        );
+
+        // The owner's packet: the walk to both roots.
+        message.param_list.clear();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.method_data.method = b"simulatormessage".to_vec();
+        for parameter in [
+            "ignored",
+            "ignored",
+            "00000000-0000-0000-0000-00000000002b\0",
+            "Region Owner\0",
+            "The estate meeting starts\0",
+        ] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&socket, &message, 5).await;
+
+        let expected = b"/The estate meeting starts\0".to_vec();
+        for (expect, sock) in [(owner, &socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(sock, 1).await;
+            assert_eq!(alerts.len(), 1, "one alert to each root");
+            assert_eq!(
+                alerts[0].agent_data.agent_id, expect.agent_id,
+                "the receiving viewer's own id (3240)"
+            );
+            assert!(
+                !alerts[0].alert_data.modal,
+                "SendAgentAlertMessage(message, false)"
+            );
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "3237-3241: the slash, the text and the terminator — the \
+                 recording's rule for the field"
+            );
+        }
+        harness.finish().await.unwrap();
+    }
+
+    /// The (260) `instantmessage`'s production routing (Q664): the raise
+    /// reaches the estate handler's local half — `TriggerEstateMessage`
+    /// (`EstateManagementModule.cs` 1627-1631, 2407-2410) fires
+    /// `OnEstateMessage`, whose one subscriber is `on_estate_message` (Q663)
+    /// — and the delivery is the same root walk, the same bytes as
+    /// `simulatormessage`'s. The short form is the one the viewer's estate
+    /// floater sends: two blocks, the name and the text, the sender the
+    /// circuit's own agent (11187), which the delivery drops as the pin's
+    /// `SendNotificationToUsersInRegion` drops both from-fields.
+    #[tokio::test]
+    async fn a_260_instantmessage_packet_raises_the_estate_message_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"instantmessage".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        for parameter in ["Region Owner\0", "The estate meeting starts\0"] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&socket, &message, 4).await;
+
+        let expected = b"/The estate meeting starts\0".to_vec();
+        for (expect, sock) in [(owner, &socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(sock, 1).await;
+            assert_eq!(alerts.len(), 1, "the raise alerts every root");
+            assert_eq!(alerts[0].agent_data.agent_id, expect.agent_id);
+            assert!(!alerts[0].alert_data.modal);
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "the message alone: the walk drops the two from-fields"
+            );
+        }
+        harness.finish().await.unwrap();
+    }
+
+    /// The estate module off (Q664): `[Estates]` naming another handler
+    /// leaves the pin's `m_enabled` false, `RegionLoaded` never subscribes
+    /// the local half (`EstateModule.cs` 117-127) and the `instantmessage`
+    /// raise meets an empty delegate chain — silence, while the gate still
+    /// passes, so the difference is the subscription and not the staff
+    /// state. The `simulatormessage` path does not run through the event:
+    /// `EstateManagementModule` is a core module, its two subscriptions
+    /// (2347-2348) are unconditional, and its alert still goes out. The
+    /// asymmetry is the pin's own and this test is its witness.
+    ///
+    /// The quiet half runs before any alert exists on the socket, for the
+    /// retransmission reason the `simulatormessage` routing test records.
+    #[tokio::test]
+    async fn the_estate_module_off_silences_the_raise_and_not_the_simulator_message() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+            "EstateCommunicationsHandler=Some Other Handler\n".to_owned(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"instantmessage".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        for parameter in ["Region Owner\0", "The estate meeting starts\0"] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&socket, &message, 4).await;
+        assert_eq!(
+            alert_datagrams_quiet(&socket).await,
+            0,
+            "the raise's event has no subscriber: RegionLoaded never ran the \
+             subscription (EstateModule.cs 117-127)"
+        );
+
+        // The core module's path is untouched by the section.
+        message.method_data.method = b"simulatormessage".to_vec();
+        message.param_list.clear();
+        for parameter in [
+            "ignored",
+            "ignored",
+            "00000000-0000-0000-0000-00000000002b\0",
+            "Region Owner\0",
+            "The estate meeting starts\0",
+        ] {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+        }
+        send(&socket, &message, 5).await;
+        let alerts = alert_datagrams(&socket, 1).await;
+        assert_eq!(alerts.len(), 1, "the core module's alert still goes out");
+        assert_eq!(
+            alerts[0].alert_data.message,
+            b"/The estate meeting starts\0".to_vec()
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The (260) delta helper: the gate's silent return, and the queue into
     /// the frame. A refused agent answers its `Applied` and queues nothing;
     /// the owner's delta queues the `setaccess` reply on the owner's feed,
@@ -6288,6 +6584,106 @@ mod tests {
             squashed.matches("frame:terrain.clone()").count(),
             1,
             "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` binds the experience write caps' two handles (Q669's review
+    /// round's FIX): the acquire gate in `stage_estate`, after the estate load
+    /// and the sibling gate, the way `region_info_gate` is bound, and the
+    /// frame-thread metadata scene in `stage_workers`, where the media
+    /// capability binds its own scene.
+    ///
+    /// No unit test can see these two binds: the cap replay binds its own
+    /// stand-ins and the frame-binding test binds `FrameMetadataScene` itself,
+    /// and the harness never runs `serve`. What no test could see is that the
+    /// shipped startup performs the binds — a stage that drops one ships the
+    /// region the review round named: the fourteen names granted and the two
+    /// inputs they need never supplied, so the POST creates nothing and
+    /// `GetMetadata` answers the absent-part document for every request. A
+    /// source-structure witness in the shape of the two `serve_installs_*`
+    /// tests above: the called stages' own text in the driver's call order, so
+    /// a marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_binds_the_experience_handles() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slices the assertions read are the two stages' own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = ["stage_workers", "stage_estate"]
+            .iter()
+            .map(|stage| {
+                let at = driver
+                    .find(&format!("{stage}("))
+                    .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+                (at, *stage)
+            })
+            .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+
+        let (_, workers) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_workers")
+            .expect("stage_workers");
+        let media_at = workers
+            .find("media.bind_scene(")
+            .expect("the media capability binds its scene");
+        let metadata_at = workers
+            .find("experience.bind_metadata_scene(")
+            .expect("stage_workers binds the metadata scene");
+        assert!(
+            media_at < metadata_at,
+            "the metadata bind must sit where the media capability binds its \
+             scene, over the same frame"
+        );
+        assert!(
+            workers[metadata_at..].contains("FrameMetadataScene::new(Arc::clone(frame))"),
+            "the bound read is the frame-thread inventory read over the region's \
+             own frame, not a stand-in"
+        );
+
+        let (_, estate) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_estate")
+            .expect("stage_estate");
+        let gate_at = estate
+            .find("region_info_gate.set(")
+            .expect("the sibling gate binds");
+        let acquire_at = estate
+            .find("experience.bind_acquire(")
+            .expect("stage_estate binds the acquire gate");
+        assert!(
+            gate_at < acquire_at,
+            "the acquire gate must bind after the estate load and the sibling \
+             gate, the way the FIX asks: the gate reads the estate identities \
+             the store loaded"
+        );
+        let acquire = &estate[acquire_at..];
+        assert!(
+            acquire.contains("AcquireContext::new("),
+            "the bound context is `Initialise` 61's read over the staff gate"
+        );
+        assert!(
+            acquire.contains("&config.server"),
+            "the policy string is the region config's own `[Experience] \
+             ExperienceCreators` read"
+        );
+        assert!(
+            acquire.contains("simulation.staff_gate()"),
+            "the gate is the simulation's staff gate, the estate identities the \
+             store loaded"
         );
     }
 
@@ -9640,6 +10036,18 @@ mod tests {
             // open and never drained. The routing test reads it.
             let (region_writes, region_inbox) =
                 mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
+            // Q664: the estate handler the (260) `instantmessage` raise
+            // delivers through. The harness serves no `/estate` route, but
+            // the `[Estates]` section is present with no other handler named,
+            // so the module is on and the raise has its subscriber, exactly
+            // as the pin's `RegionLoaded` (EstateModule.cs 117–127) leaves
+            // it. The hub is the handler's teleport leg's, which no dispatch
+            // path calls.
+            let estate_handler = ferroan_region::estate::handler(
+                &config,
+                scene.as_ref(),
+                &ferroan_client::ServerTeleportHub::new(),
+            );
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
                 config,
@@ -9651,6 +10059,7 @@ mod tests {
                 state.staff_gate(),
                 region_writes,
                 caps.clone(),
+                estate_handler,
             ));
             let tasks = vec![
                 mock.abort_handle(),
@@ -10067,6 +10476,58 @@ mod tests {
             match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
                 Ok(Ok(len)) => {
                     if parse_packet(&bytes[..len]).unwrap().id == EstateOwnerMessage::ID {
+                        count += 1;
+                    }
+                }
+                Ok(Err(error)) => panic!("the refused agent's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        count
+    }
+
+    /// Every `AgentAlertMessage` datagram on a socket until `count` have been
+    /// seen, in wire order (Q664). The blue-box alerts ride the task outbox
+    /// behind the circuit's throttle like the floater reply does, so the
+    /// window is `floater_datagrams`' and every other packet an arrival sends
+    /// is read and dropped.
+    async fn alert_datagrams(
+        socket: &tokio::net::UdpSocket,
+        count: usize,
+    ) -> Vec<ferroan_protocol::msgs::AgentAlertMessage> {
+        use ferroan_protocol::msgs::AgentAlertMessage;
+        let mut found = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while found.len() < count {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != AgentAlertMessage::ID {
+                    continue;
+                }
+                found.push(packet.decode::<AgentAlertMessage>().unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
+    /// How many `AgentAlertMessage` datagrams reach a socket in three seconds
+    /// (Q664). The negative halves of the routing tests: a refused agent's
+    /// blue-box sends nothing, and the estate module off leaves the
+    /// `instantmessage` raise without its subscriber, so this counts what
+    /// must not arrive, and the window is the one the floater's stranger row
+    /// uses.
+    async fn alert_datagrams_quiet(socket: &tokio::net::UdpSocket) -> usize {
+        use ferroan_protocol::msgs::AgentAlertMessage;
+        let mut count = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    if parse_packet(&bytes[..len]).unwrap().id == AgentAlertMessage::ID {
                         count += 1;
                     }
                 }
@@ -14457,6 +14918,135 @@ mod tests {
             "the frame carries RegionInfo.RegionHandle, not 0"
         );
         assert_eq!(packet.position, part.group_position);
+    }
+
+    /// The `[Sounds] Module` answer's only production path: the reader's gate
+    /// rides `load_terrain`'s `set_sound` call as its third argument, and a
+    /// Module key naming another assembly closes every door. The same trigger
+    /// at the same distance that the sibling test (no Module key, gate open)
+    /// serves one presence inside 42.5 m posts nothing here — so dropping the
+    /// argument or hardcoding it open reddens this test, and the sibling
+    /// reddens if the gate closes who should not be. (Q613)
+    #[tokio::test]
+    async fn load_terrain_silences_the_sound_doors_when_the_module_key_names_another_module() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound-gate");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9110\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        server.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9110\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the distance still reads beside the Module key"
+        );
+        assert!(
+            !config.sound_enabled,
+            "the ini's Module key naming another assembly disables the gate"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer 20 m out — inside the configured 42.5 m, where the open
+        // gate serves the packet.
+        let agent = Uuid::from_u128(0x713);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Gated".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [at[0] + 20.0, at[1], at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x611),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served — or refused — by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::TriggeredSound(_)))
+            .collect();
+        assert!(
+            heard.is_empty(),
+            "the closed gate posts nothing at the distance the open gate serves, got {heard:?}"
+        );
     }
 
     /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
