@@ -49,7 +49,7 @@
 //       308, posLastSignificantMove 506, the constructor's three position
 //       writes 1226, MovingToTarget 444, the AbsolutePosition setter
 //       819-848, the Velocity setter 890-905, CheckForSignificantMovement
-//       4736-4756, the currentParcelUUID setter 210-227)
+//       4736-4756, the currentParcelUUID setter 203-230)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendAlertMessage 3186-3192)
 //   UtopiaSkye.OpenMetaverse 1.2.9 ParcelManager.cs (ParcelResult 74-82,
@@ -128,7 +128,7 @@
 //! Four divergences from the pin are recorded in
 //! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here:
 //!
-//! - The teleport-home leg at 413-415 is unreachable at the pin. Its test is
+//! - The teleport-home leg at 412-416 is unreachable at the pin. Its test is
 //!   `pos is null` over a `Vector3?` assigned from `GetNearestAllowedPosition`,
 //!   which returns a non-nullable `Vector3` (`Scene.cs` 6156 and 6161, the
 //!   tree's only two definitions), so the null leg never runs and the forced
@@ -581,7 +581,7 @@ impl Scene {
     /// pin's `forcedPosition` (343) keyed by UUID, read at 387, 397 and 426
     /// and written at 389, 414 and 446.
     ///
-    /// The teleport-home leg (413-415) is not ported: its `pos is null` test
+    /// The teleport-home leg (412-416) is not ported: its `pos is null` test
     /// never holds at the pin (the module doc's first divergence, TB401), so
     /// the walk's answer is always what [`Scene::force_avatar_to_position`]
     /// takes.
@@ -666,7 +666,7 @@ impl Scene {
             .unwrap_or([0.0; 3]);
         if parcels.contains_point(parcel.local_id, last[0] as i32, last[1] as i32) {
             // 408-419: the last allowed position is inside this parcel, so
-            // the walk answers. The pin's `pos is null` leg (413-415) never
+            // the walk answers. The pin's `pos is null` leg (412-416) never
             // runs (TB401), and the forced position takes the walk's answer.
             let pos = self.get_nearest_allowed_position(agent, map);
             self.force_avatar_to_position(agent, pos);
@@ -707,8 +707,8 @@ impl Scene {
         let Some(avatar) = self.presences.get_mut(&agent) else {
             return;
         };
-        // 439-440: `MovingToTarget` (439) and `ResetMoveToTarget`
-        // (3311-3328).
+        // 439-440: `MovingToTarget` (ScenePresence.cs 444) and
+        // `ResetMoveToTarget` (3311-3328).
         if avatar.body.move_to().is_some() {
             let now = clock_ms(Instant::now());
             avatar.body.reset_move_to_target(now);

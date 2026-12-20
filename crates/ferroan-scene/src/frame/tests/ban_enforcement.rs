@@ -785,7 +785,7 @@ fn the_exemptions_answer_before_the_lists() {
 /// (6289-6302): the 128 m avatar at 50 m goes to the far horizontal edge at
 /// the same height, 0.5 m inside it.
 ///
-/// The pin's `pos is null` leg (413-415) — the teleport home the row names —
+/// The pin's `pos is null` leg (412-416) — the teleport home the row names —
 /// never runs: `Scene.GetNearestAllowedPosition` returns a non-nullable
 /// `Vector3` at both of its definitions, so the walk always answers.
 /// docs/found/Q653.md and the bug entry record it.
