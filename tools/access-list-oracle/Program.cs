@@ -11,6 +11,7 @@ using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.OptionalModules.World.MoneyModule;
 using OpenSim.Services.Interfaces;
 
 namespace Ferroan.AccessListOracle;
@@ -585,6 +586,307 @@ static class Program
             [new("agentA", 0, 1), new("agentB", 0, 1), new("agentC", 0, 1), new("agentD", 0, 1)]),
     ];
 
+    /// <summary>One <c>ClientParcelBuyPass</c> (LandManagementModule.cs
+    /// 556-669) input. The target is always the sender: <c>HandleParcelBuyPass</c>
+    /// (LLClientView.cs 8946-8956) invokes the event with the circuit's own
+    /// <c>m_agentId</c>, never the packet's <c>AgentData.AgentID</c>, so the
+    /// actor is both the sender and the target. <see cref="PassHours"/> and
+    /// <see cref="PassPrice"/> leave the LandData default (0, 0) when null;
+    /// <see cref="SeedFlags"/> leaves LandData's own default flags.
+    /// <see cref="Money"/> names the region's money module: <c>"none"</c>
+    /// registers nothing, <c>"shipped"</c> registers the pin's own
+    /// <c>SampleMoneyModule</c> behind the recorder, <c>"not-covered"</c> and
+    /// <c>"move-failed"</c> register a recorder that answers false where the
+    /// shipped module always answers true (an input the shipped module never
+    /// gives, which the pin's code must still handle), and
+    /// <c>"disabled-module"</c> initialises the shipped module with an
+    /// <c>[Economy]</c> section naming another module and runs its
+    /// <c>AddRegion</c>, which registers nothing (SampleMoneyModule.cs
+    /// 248-263, 130-132).</summary>
+    record PassCase(
+        string Id,
+        string Actor = "stranger",
+        float? PassHours = null,
+        int? PassPrice = null,
+        uint? SeedFlags = null,
+        bool GroupOwned = false,
+        string OwnerId = null,
+        bool TaxFree = false,
+        List<Seed> Seed = null,
+        string Money = "none",
+        int? LandLocalId = null);
+
+    /// <summary>The pass cases. The flags of every granting case carry
+    /// <c>ParcelFlags.UsePassList</c> (2048) over the base, so the unset-flag
+    /// refusal has its complement; the seed offsets read from the instant the
+    /// handler's own <c>Util.UnixTimeSinceEpoch()</c> (599) takes, which the
+    /// run pins to one second per attempt (see <c>ObservePass</c>).</summary>
+    static readonly PassCase[] PassCases =
+    [
+        // ---- the silent refusals (564-588): no alert, no event, no entry ----
+        // PassHours 0 (571-572) before anything else that could speak.
+        new("pass-hours-zero",
+            PassHours: 0f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        // The owner buying the parcel's own pass (574-575).
+        new("owner-refused",
+            Actor: "owner", PassHours: 2f,
+            SeedFlags: BaseFlags | 2048),
+        // The estate's TaxFree (577-578).
+        new("tax-free-refused",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            TaxFree: true,
+            Money: "shipped"),
+        // UsePassList unset (587-588): the base flags carry no 2048 bit.
+        new("use-pass-list-unset",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags,
+            Money: "shipped"),
+        // A missing parcel answers nothing (564-565), with no warning: the
+        // update path's 726-729 log belongs to the update.
+        new("unknown-parcel",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            LandLocalId: 999),
+        // The check order the silent refusals fix: the owner runs before the
+        // group-owned alert (574 before 581), and TaxFree before it too
+        // (577 before 581).
+        new("owner-group-owned-silent",
+            Actor: "owner", GroupOwned: true,
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        new("tax-free-group-owned-silent",
+            GroupOwned: true,
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            TaxFree: true,
+            Money: "shipped"),
+        // TaxFree before the already-allowed alert (577 before 604): the
+        // never-expiring row stays and nothing speaks.
+        new("tax-free-already-silent",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            TaxFree: true,
+            Seed: [new("stranger", null, 1)],
+            Money: "shipped"),
+
+        // ---- the alert refusals ----
+        // The group-owned alert (581-585), spelling and all, asked with the
+        // Use bit unset so the case also fixes the order (581 before 587).
+        new("group-owned-alert",
+            GroupOwned: true,
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags,
+            Money: "shipped"),
+        // The never-expiring row (604-608): absolute 0, not an offset.
+        new("already-has-access",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", null, 1)],
+            Money: "shipped"),
+        // The quarter rule (610-623) in its three forms. The thresholds:
+        // PassHours 1 -> expires 3600, threshold (int)(0.25*3600+0.5) = 900;
+        // PassHours 3 -> expires 10800, threshold 2700; PassHours 0.05 ->
+        // expires 180, threshold 45.
+        new("quarter-hours",
+            PassHours: 3f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 9000, 1)],
+            Money: "shipped"),
+        new("quarter-hours-repeating",
+            PassHours: 2f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 4800, 1)],
+            Money: "shipped"),
+        new("quarter-minutes",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 1800, 1)],
+            Money: "shipped"),
+        new("quarter-minutes-boundary-over",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 901, 1)],
+            Money: "shipped"),
+        new("quarter-seconds",
+            PassHours: 0.05f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 50, 1)],
+            Money: "shipped"),
+        // currenttime == threshold is not ">": the pass buys and the row's
+        // remainder joins the new expiry (611, 632-633).
+        new("quarter-boundary-equal-grants",
+            PassHours: 1f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 900, 1)],
+            Money: "shipped"),
+        // The FindIndex predicate is flags equality with Access (592-598): a
+        // Both row (3) and a Ban row (2) of the target are not matches, so
+        // the purchase adds a second row for the target and keeps the stored
+        // order of the others.
+        new("both-row-not-access",
+            PassHours: 1f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 3600, 3), new("agentB", 86400, 1)],
+            Money: "shipped"),
+        new("ban-row-not-access",
+            PassHours: 1f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 3600, 2)],
+            Money: "shipped"),
+
+        // ---- the grants ----
+        // Price 0 grants without asking the module (635: cost != 0 fails).
+        new("price-zero-grants",
+            PassHours: 2f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        new("price-zero-no-module",
+            PassHours: 2f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048),
+        // Fractional hours: (int)(3600.0*0.5+0.5) = 1800 (600).
+        new("fractional-pass-hours-expires",
+            PassHours: 0.5f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        // The section 5 grant: priced, no module registered (663-668).
+        new("priced-no-module-grants",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048),
+        // The disabled module registers nothing, so the priced pass takes the
+        // same grant (AddRegion's m_enabled guard, 130-132).
+        new("disabled-module-grants",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Money: "disabled-module"),
+        // The shipped module: AmountCovered true, MoveMoney true with the
+        // LandPassSale type and the description's spelling, the entry stores,
+        // and GetBalance stays 0 (634-661, SampleMoneyModule.cs 780-795,
+        // 864-871).
+        new("priced-shipped-moves-money",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        new("priced-shipped-fractional-description",
+            PassHours: 1.5f, PassPrice: 100,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        // A PassHours exactly on the description's rounding tie: 0.0625 is
+        // binary-exact, so "0.###" must round it, and the two runtimes do
+        // not always round the same way. The pin's answer, measured here,
+        // is what the port reproduces.
+        new("description-tie",
+            PassHours: 0.0625f, PassPrice: 100,
+            SeedFlags: BaseFlags | 2048,
+            Money: "shipped"),
+        // The remainder joins the expiry and the replaced row moves to the
+        // end (656-658): the seed holds the target's row first and another
+        // agent's after it.
+        new("accumulate-remaining",
+            PassHours: 1f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 300, 1), new("agentB", 86400, 1)],
+            Money: "shipped"),
+        // A past expiry is not "> 0": no remainder joins (632-633), and the
+        // old row still goes (656-657).
+        new("expired-row-no-accumulate",
+            PassHours: 1f, PassPrice: 0,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", -600, 1), new("agentB", 86400, 1)],
+            Money: "shipped"),
+        // The two money-path alerts (642-654): both modal, both store nothing.
+        new("not-covered-alert",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Seed: [new("stranger", 300, 1)],
+            Money: "not-covered"),
+        new("move-failed-alert",
+            PassHours: 1f, PassPrice: 500,
+            SeedFlags: BaseFlags | 2048,
+            Money: "move-failed"),
+    ];
+
+    /// <summary>The recording stand-in for the region's <c>IMoneyModule</c>.
+    /// In shipped mode every answer delegates to the pin's own
+    /// <c>SampleMoneyModule</c> instance, so the recorded answers are the
+    /// module's (AmountCovered true, MoveMoney true, GetBalance 0); the
+    /// failure modes answer false themselves, which the shipped module never
+    /// does. The calls the handler makes are recorded with their arguments;
+    /// nothing else the interface declares is reached by 556-669, and a call
+    /// to one of those throws.</summary>
+    sealed class MoneyProbe : IMoneyModule
+    {
+        readonly SampleMoneyModule shipped;
+        readonly bool coveredAnswer;
+        readonly bool moveAnswer;
+
+        public MoneyProbe(bool shippedMode, bool covered, bool moved)
+        {
+            // The shipped module's stubs read no configuration (780-795,
+            // 864-871), so the instance is never initialised; the failure
+            // modes answer without a delegate at all.
+            shipped = shippedMode ? new SampleMoneyModule() : null;
+            coveredAnswer = covered;
+            moveAnswer = moved;
+        }
+
+        public List<object> Calls { get; } = [];
+
+        public bool AmountCovered(UUID agentID, int amount)
+        {
+            Calls.Add(new
+            {
+                method = "amount_covered",
+                agent = NameOf(agentID),
+                amount = amount,
+            });
+            return shipped is not null ? shipped.AmountCovered(agentID, amount) : coveredAnswer;
+        }
+
+        public bool MoveMoney(UUID fromUser, UUID toUser, int amount, MoneyTransactionType type, string text)
+        {
+            Calls.Add(new
+            {
+                method = "move_money",
+                agent = NameOf(fromUser),
+                to = NameOf(toUser),
+                amount = amount,
+                type = (int)type,
+                text = text,
+            });
+            return shipped is not null ? shipped.MoveMoney(fromUser, toUser, amount, type, text) : moveAnswer;
+        }
+
+        public int GetBalance(UUID agentID) => shipped is not null ? shipped.GetBalance(agentID) : 0;
+
+        public bool ObjectGiveMoney(UUID objectID, UUID fromID, UUID toID, int amount, UUID txn, out string reason)
+            => throw Unexpected(nameof(ObjectGiveMoney));
+
+        public bool UploadCovered(UUID agentID, int amount) => throw Unexpected(nameof(UploadCovered));
+
+        public void ApplyCharge(UUID agentID, int amount, MoneyTransactionType type, string extraData = "")
+            => throw Unexpected(nameof(ApplyCharge));
+
+        public void ApplyUploadCharge(UUID agentID, int amount, string text)
+            => throw Unexpected(nameof(ApplyUploadCharge));
+
+        public void MoveMoney(UUID fromUser, UUID toUser, int amount, string text)
+            => throw Unexpected(nameof(MoveMoney));
+
+        public int UploadCharge => shipped?.UploadCharge ?? 0;
+
+        public int GroupCreationCharge => shipped?.GroupCreationCharge ?? 0;
+
+        public event ObjectPaid OnObjectPaid
+        {
+            add { }
+            remove { }
+        }
+    }
+
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
     {
         protected override IConfigSource GetConfig() => config;
@@ -759,6 +1061,184 @@ static class Program
         };
     }
 
+    /// <summary>One observation of <c>ClientParcelBuyPass</c> (556-669). The
+    /// scene, the module and the parcel are built the way <c>Observe</c>
+    /// builds them, minus the permissions module the handler never asks for.
+    /// The seed offsets and every recorded expiry read from the instant the
+    /// handler's own <c>Util.UnixTimeSinceEpoch()</c> (599) takes: the run
+    /// reads <c>t1</c> immediately before the call and again immediately
+    /// after, and retries the case while the two differ, so <c>t1</c> is the
+    /// handler's reading exactly and the recording carries no
+    /// second-boundary drift. The money path's thread-pool delegate (637-661)
+    /// runs on the calling thread through the pin's own
+    /// <c>FireAndForgetMethod.RegressionTest</c> (Util.cs 3379-3388,
+    /// 3435-3437), which Main sets, so the recorded state is the state after
+    /// the delegate ran.</summary>
+    static object ObservePass(PassCase c)
+    {
+        UUID actor = ActorId(c.Actor);
+        var info = new RegionInfo
+        {
+            RegionName = "Fixture",
+            ScopeID = Scope,
+            RegionSizeX = RegionSize,
+            RegionSizeY = RegionSize,
+        };
+        info.EstateSettings.TaxFree = c.TaxFree;
+
+        var config = new Settings().Config();
+        var scene = new FixtureScene(info, config);
+
+        // The console the module's RegisterCommands (2698+) writes to.
+        var commands = new RecordingCommands();
+        MainConsole.Instance = InputProxy.For<ICommandConsole>((m, a) => m switch
+        {
+            "get_Commands" => commands,
+            _ => throw Unexpected(m),
+        });
+
+        var land = new LandData
+        {
+            GlobalID = Id("d1"),
+            LocalID = 1,
+            Name = "Your Parcel",
+            Description = "",
+            OwnerID = c.OwnerId is null ? ParcelOwner : new UUID(c.OwnerId),
+            GroupID = UUID.Zero,
+            IsGroupOwned = c.GroupOwned,
+            Flags = c.SeedFlags ?? BaseFlags,
+            PassHours = c.PassHours ?? 0f,
+            PassPrice = c.PassPrice ?? 0,
+        };
+
+        var parcel = new LandObject(land, scene) { LandBitmap = Bitmap("all") };
+        var landModule = new LandManagementModule();
+        landModule.Initialise(config);
+        landModule.AddRegion(scene);
+        landModule.RegionLoaded(scene);
+        ILandObject added = landModule.AddLandObject(parcel);
+        if (added is null)
+            throw new InvalidOperationException("AddLandObject refused the parcel");
+        int localId = added.LandData.LocalID;
+
+        // The grant's TriggerLandObjectUpdated (659, 668) is the added event
+        // (EventManager.cs 2057-2060), counted here past AddLandObject's own.
+        int events = 0;
+        scene.EventManager.OnLandObjectAdded += _ => events++;
+
+        MoneyProbe money = null;
+        switch (c.Money)
+        {
+            case "none":
+                break;
+            case "shipped":
+                money = new MoneyProbe(shippedMode: true, covered: true, moved: true);
+                scene.RegisterModuleInterface<IMoneyModule>(money);
+                break;
+            case "not-covered":
+                money = new MoneyProbe(shippedMode: false, covered: false, moved: true);
+                scene.RegisterModuleInterface<IMoneyModule>(money);
+                break;
+            case "move-failed":
+                money = new MoneyProbe(shippedMode: false, covered: true, moved: false);
+                scene.RegisterModuleInterface<IMoneyModule>(money);
+                break;
+            case "disabled-module":
+                // The shipped module under a section naming another module:
+                // ReadConfigAndPopulate (248-263) disables it and AddRegion's
+                // guard (130-132) registers nothing, so the handler's
+                // RequestModuleInterface (634) finds no module.
+                var disabled = new SampleMoneyModule();
+                disabled.Initialise(DisabledMoneyConfig());
+                disabled.AddRegion(scene);
+                break;
+            default:
+                throw new InvalidOperationException($"unknown money mode {c.Money}");
+        }
+        bool moduleRegistered = scene.RequestModuleInterface<IMoneyModule>() is not null;
+
+        var alerts = new List<(string Text, bool Modal)>();
+        var client = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "SendAgentAlertMessage" => RecordAlert(alerts, a),
+            "get_AgentId" => actor,
+            _ => throw Unexpected(m),
+        });
+
+        // Retry until the call stays inside one second, so the handler's own
+        // reading (599) equals the instant the seeds and the record read from.
+        // The seeds go through the LandObject's own LandData: its constructor
+        // copied the one handed in (LandObject.cs 325), and the handler's
+        // lookup reads the copy.
+        int t1;
+        for (int attempt = 0;; attempt++)
+        {
+            if (attempt > 100)
+                throw new InvalidOperationException("the call never stayed inside one second");
+            parcel.LandData.ParcelAccessList.Clear();
+            money?.Calls.Clear();
+            alerts.Clear();
+            events = 0;
+            t1 = Util.UnixTimeSinceEpoch();
+            foreach (Seed s in c.Seed ?? [])
+            {
+                parcel.LandData.ParcelAccessList.Add(new LandAccessEntry
+                {
+                    AgentID = User(s.Agent),
+                    Expires = s.ExpiresOffset is { } offset
+                        ? unchecked(t1 + offset)
+                        : 0,
+                    Flags = (AccessList)s.Flags,
+                });
+            }
+            landModule.ClientParcelBuyPass(client, actor, c.LandLocalId ?? localId);
+            if (Util.UnixTimeSinceEpoch() == t1)
+                break;
+        }
+
+        LandData stored = parcel.LandData;
+        return new
+        {
+            id = c.Id,
+            localId,
+            alerts = alerts
+                .Select(a => new { text = a.Text, modal = a.Modal })
+                .ToArray(),
+            money = money?.Calls.ToArray(),
+            module_registered = moduleRegistered,
+            balance_after = money is null ? (int?)null : money.GetBalance(actor),
+            access = stored.ParcelAccessList
+                .Select(e => new
+                {
+                    agent = NameOf(e.AgentID),
+                    expiresOffset = e.Expires == 0
+                        ? (int?)null
+                        : unchecked(e.Expires - t1),
+                    flags = (uint)e.Flags,
+                })
+                .ToArray(),
+            land_object_updated_events = events,
+        };
+    }
+
+    /// <summary>An <c>[Economy]</c> section naming another module, the shape
+    /// the shipped config uses to disable it (Q614's <c>None</c> row).</summary>
+    static IConfigSource DisabledMoneyConfig()
+    {
+        var config = new IniConfigSource();
+        config.AddConfig("Economy").Set("EconomyModule", "None");
+        return config;
+    }
+
+    /// <summary>The recording stand-in for the alert call the handler makes
+    /// (583, 606, 614-621, 644, 652): <c>SendAgentAlertMessage</c> takes the
+    /// text and the modal flag and returns nothing.</summary>
+    static object RecordAlert(List<(string Text, bool Modal)> alerts, object[] a)
+    {
+        alerts.Add(((string)a[0], (bool)a[1]));
+        return null;
+    }
+
     /// <summary>The recording stand-in for the one call
     /// <c>SendAccessList</c> makes on the client (1100, 1104, 1108, 1112):
     /// it takes the entries, the bucket's flag and the local id, and returns
@@ -902,6 +1382,11 @@ static class Program
         }
         Culture.SetCurrentCulture();
         Culture.SetDefaultCurrentCulture();
+        // The pin's own regression-test scheduling (Util.cs 94-107): the
+        // money path's thread-pool delegate (LandManagementModule.cs 637)
+        // runs on the calling thread, so every case's recorded state is the
+        // state after the delegate ran. The delegate body is untouched.
+        Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
         string path = Path.GetFullPath(Path.Combine(args[1], "observations.json"));
         string json;
         int count;
@@ -909,6 +1394,7 @@ static class Program
         {
             var rows = Cases.Select(input => new { input, observed = Observe(input) }).ToArray();
             var wires = WireCases.Select(ObserveWire).ToArray();
+            var passes = PassCases.Select(input => new { input, observed = ObservePass(input) }).ToArray();
             count = rows.Length;
             var fixture = new
             {
@@ -917,6 +1403,7 @@ static class Program
                 users = Users.ToDictionary(u => u.Name, u => u.Id.ToString()),
                 cases = rows,
                 wire = wires,
+                buy_pass = passes,
             };
             var options = new JsonSerializerOptions
             {
@@ -950,7 +1437,7 @@ static class Program
                 return 1;
             }
         }
-        Console.WriteLine($"access-list: {count} cases and {WireCases.Length} wire packets {args[0]} passed");
+        Console.WriteLine($"access-list: {count} cases, {PassCases.Length} pass cases and {WireCases.Length} wire packets {args[0]} passed");
         return 0;
     }
 }

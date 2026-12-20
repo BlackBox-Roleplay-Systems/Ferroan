@@ -276,6 +276,7 @@ impl TerrainFrame {
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
@@ -484,6 +485,8 @@ impl TerrainFrame {
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
+            response_tx,
+            response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
             notecard_waiting,
