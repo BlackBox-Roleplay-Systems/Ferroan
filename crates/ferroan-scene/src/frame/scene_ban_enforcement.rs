@@ -466,12 +466,7 @@ impl Scene {
     /// `AbsolutePosition` (541) is the value `CheckForSignificantMovement`
     /// read at 4738 with nothing between the two, so this pass hands that one
     /// value down rather than reading a second time.
-    fn on_client_movement(
-        &mut self,
-        agent: Uuid,
-        map: Option<&Heightmap>,
-        position: [f32; 3],
-    ) {
+    fn on_client_movement(&mut self, agent: Uuid, map: Option<&Heightmap>, position: [f32; 3]) {
         if !significant_move_ban(self.last_move_of(agent), position) {
             return;
         }
@@ -512,10 +507,7 @@ impl Scene {
         // The handler's re-check (459-460) is the whole of the trigger's two
         // clauses: `over != newover` opens the door, and the handler answers
         // on the stamp alone. The stamp is still the pre-entry value here.
-        let stamped = self
-            .presences
-            .get(&agent)
-            .and_then(|avatar| avatar.parcel);
+        let stamped = self.presences.get(&agent).and_then(|avatar| avatar.parcel);
         if stamped == Some(newover.1) {
             return;
         }
@@ -628,7 +620,10 @@ impl Scene {
                 // 384-392: forceful bans off and not restricted. The alert is
                 // the forced set's, the set is cleared and nothing runs.
                 if self.is_forced(agent) {
-                    self.send(&agent, AvatarPacket::Alert(BAN_LEAVE_OWN_WILL_ALERT.to_owned()));
+                    self.send(
+                        &agent,
+                        AvatarPacket::Alert(BAN_LEAVE_OWN_WILL_ALERT.to_owned()),
+                    );
                 }
                 self.set_forced(agent, false);
                 self.set_last_known_allowed(agent, agentpos);
@@ -782,11 +777,7 @@ impl Scene {
                 return;
             }
             if is_restricted_from_land(&parcels, parcel, agent, now, &facts) {
-                self.send_ban_line_properties(
-                    agent,
-                    parcel.local_id,
-                    COLLISION_NOT_ON_ACCESS_LIST,
-                );
+                self.send_ban_line_properties(agent, parcel.local_id, COLLISION_NOT_ON_ACCESS_LIST);
                 return;
             }
         }
@@ -1103,7 +1094,11 @@ impl Scene {
     /// the test is [`ParcelMap::at_cell`], the same predicate
     /// `ContainsPoint` (399-409) makes. A cell outside the grid answers
     /// nothing here where the pin's index would throw; the AABB tests bound
-    /// the walk inside the parcel either way.
+    /// the walk inside the parcel either way. The box the clip reads is the
+    /// one [`ParcelMap::update_geometry`] stores at region open
+    /// (`scene_open.rs` 136), the metre pair `LandObject.cs` 1295-1322
+    /// computes over the same cell grid, so the march reads the stored box
+    /// rather than computing a second one of it.
     fn nearest_point_along_direction(
         &self,
         parcels: &ParcelMap,

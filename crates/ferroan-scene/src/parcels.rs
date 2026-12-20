@@ -335,10 +335,7 @@ impl ParcelMap {
         if self.width == 0 {
             return (0, 0);
         }
-        (
-            self.width as i32,
-            (self.cells.len() / self.width) as i32,
-        )
+        (self.width as i32, (self.cells.len() / self.width) as i32)
     }
 
     /// Parcel at a four-metre cell, with (0, 0) in the southwest.

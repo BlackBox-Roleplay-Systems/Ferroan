@@ -32,14 +32,14 @@
 
 use super::*;
 use crate::frame::scene_ban_enforcement::{
-    BANNED_ALERT, BAN_LEAVE_OWN_WILL_ALERT, COLLISION_BANNED, COLLISION_NOT_ON_ACCESS_LIST,
+    BAN_LEAVE_OWN_WILL_ALERT, BANNED_ALERT, COLLISION_BANNED, COLLISION_NOT_ON_ACCESS_LIST,
     NO_ACCESS_ALERT, PresenceFacts, is_banned_from_land, is_banned_from_land_inner,
     is_in_land_access_list, is_restricted_from_land, is_restricted_from_land_inner,
 };
 use crate::npc::{NpcRecord, PresenceType};
+use crate::parcels::LandAccess;
 use crate::parcels::access::{ACCESS, BAN};
 use crate::parcels::edit::flags::{USE_ACCESS_LIST, USE_BAN_LIST};
-use crate::parcels::LandAccess;
 use std::sync::{Arc, Mutex};
 
 /// The estate owner, the estate manager, the stranger, an NPC's owner and
@@ -57,18 +57,29 @@ const REF: i64 = 1_700_000_000;
 /// One parcel covering a 256 m region with `flags`, the estate owner installed
 /// and `access` seeded. The builder's own estate row is what
 /// [`crate::parcels::ParcelMap::exempts`] reads, so a stranger is exempt in
-/// none of these cases and the estate owner is exempt in all of them.
+/// none of these cases and the estate owner is exempt in all of them. The box
+/// is stored the way [`two_bands`] stores it.
 fn one_parcel(flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::ParcelMap> {
     let map = crate::parcels::test_parcel_cover(OWNER, flags);
     let mut parcel = map.parcels()[0].clone();
     parcel.access = access;
-    let next = map.replaced(parcel.local_id, parcel).expect("the seeded parcel");
+    let mut next = map
+        .replaced(parcel.local_id, parcel)
+        .expect("the seeded parcel");
+    next.update_geometry(None);
     Arc::new(next)
 }
 
 /// Two bands over a 256 m region, the west one carrying `west_flags` and the
 /// east nothing, with `access` seeded on the west. The band builder marks the
 /// cells by metre, so the west covers x < 128 and the east x >= 128.
+///
+/// The box is stored the way region open stores it: `scene_open.rs` 136 hands
+/// `update_geometry` the heightmap, and `None` stands in here because these
+/// cases carry no terrain. The band builder marks cells and leaves
+/// `aabb_min`/`aabb_max` at zero, the march's clip (205-206, 231-232) reads
+/// the stored pair, and a case that reaches the walk needs the sample a
+/// loaded region carries.
 fn two_bands(west_flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::ParcelMap> {
     let bands = [
         crate::parcels::ParcelBand {
@@ -91,7 +102,9 @@ fn two_bands(west_flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::Pa
     let map = crate::parcels::test_parcel_bands(&bands);
     let mut west = map.parcels()[0].clone();
     west.access = access;
-    Arc::new(map.replaced(west.local_id, west).expect("the west band"))
+    let mut next = map.replaced(west.local_id, west).expect("the west band");
+    next.update_geometry(None);
+    Arc::new(next)
 }
 
 /// The scene the enforcement runs against: the parcels above, the wall seam
@@ -282,7 +295,11 @@ fn the_banned_parcel_alerts_with_forceful_bans_on() {
 
     scene.ban_enforcement_movement(None);
 
-    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "382's sentence");
+    assert_eq!(
+        alert_texts(&feed),
+        [BANNED_ALERT.to_owned()],
+        "382's sentence"
+    );
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(avatar.pose.position, [128.0, 128.0, 104.0]);
     assert!(avatar.forced);
@@ -293,17 +310,18 @@ fn the_banned_parcel_alerts_with_forceful_bans_on() {
 /// that reaches the viewer and the alert is sent once (397-399).
 #[test]
 fn the_ban_reason_overwrites_the_restricted_reason() {
-    let parcels = one_parcel(
-        USE_BAN_LIST | USE_ACCESS_LIST,
-        vec![live(STRANGER, BAN)],
-    );
+    let parcels = one_parcel(USE_BAN_LIST | USE_ACCESS_LIST, vec![live(STRANGER, BAN)]);
     let (mut scene, sent) = ban_scene(&parcels);
     let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
     first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
 
     scene.ban_enforcement_movement(None);
 
-    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "372 then 379");
+    assert_eq!(
+        alert_texts(&feed),
+        [BANNED_ALERT.to_owned()],
+        "372 then 379"
+    );
 }
 
 /// Forceful bans off (384-392): a banned-and-not-restricted avatar who is
@@ -618,23 +636,13 @@ fn the_owned_npc_is_judged_by_its_owner() {
     // 974 with the owner on the list: allowed.
     let listed_owner = parcel_of(USE_ACCESS_LIST, vec![live(NPC_OWNER, ACCESS)]);
     assert!(
-        !is_restricted_from_land_inner(
-            &listed_owner,
-            NPC,
-            now,
-            &npc_facts(Some(NPC_OWNER))
-        ),
+        !is_restricted_from_land_inner(&listed_owner, NPC, now, &npc_facts(Some(NPC_OWNER))),
         "974 with the owner on the list"
     );
     // 952: the NPC itself on the list allows, ahead of the owner's branch.
     let listed_npc = parcel_of(USE_ACCESS_LIST, vec![live(NPC, ACCESS)]);
     assert!(
-        !is_restricted_from_land_inner(
-            &listed_npc,
-            NPC,
-            now,
-            &npc_facts(Some(NPC_OWNER))
-        ),
+        !is_restricted_from_land_inner(&listed_npc, NPC, now, &npc_facts(Some(NPC_OWNER))),
         "952: the NPC itself on the list"
     );
     // 949-950: group access allows ahead of both.
@@ -760,7 +768,10 @@ fn the_exemptions_answer_before_the_lists() {
         is_restricted_from_land_inner(&parcel, STRANGER, now, &stranger_facts()),
         "the stranger is restricted off the list"
     );
-    assert!(is_banned_from_land_inner(&parcel, STRANGER, now), "and banned");
+    assert!(
+        is_banned_from_land_inner(&parcel, STRANGER, now),
+        "and banned"
+    );
     // The parcel owner is exempt (915-916 / 884-885).
     assert!(
         !is_restricted_from_land(&map, &parcel, OWNER, now, &stranger_facts()),
@@ -780,13 +791,7 @@ fn the_exemptions_answer_before_the_lists() {
     );
     map.set_managers(vec![ESTATE_MANAGER]);
     assert!(
-        !is_restricted_from_land(
-            &map,
-            &foreign,
-            ESTATE_MANAGER,
-            now,
-            &stranger_facts()
-        ),
+        !is_restricted_from_land(&map, &foreign, ESTATE_MANAGER, now, &stranger_facts()),
         "an estate manager is exempt"
     );
     assert!(
@@ -829,7 +834,11 @@ fn the_deep_ban_forces_to_the_region_edge_when_no_parcel_is_allowed() {
     let (mut scene, sent) = ban_scene(&parcels);
     let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 50.0]);
     first_leg(&mut scene, STRANGER, [128.0, 128.0, 50.0]);
-    scene.presences.get_mut(&STRANGER).unwrap().last_known_allowed = [128.0, 128.0, 50.0];
+    scene
+        .presences
+        .get_mut(&STRANGER)
+        .unwrap()
+        .last_known_allowed = [128.0, 128.0, 50.0];
 
     scene.ban_enforcement_movement(None);
 
@@ -861,7 +870,11 @@ fn the_deep_ban_outside_the_parcel_forces_back_to_the_last_allowed() {
     let (mut scene, sent) = ban_scene(&map);
     let feed = landed(&mut scene, &sent, STRANGER, [50.0, 128.0, 50.0]);
     first_leg(&mut scene, STRANGER, [50.0, 128.0, 50.0]);
-    scene.presences.get_mut(&STRANGER).unwrap().last_known_allowed = [200.0, 128.0, 50.0];
+    scene
+        .presences
+        .get_mut(&STRANGER)
+        .unwrap()
+        .last_known_allowed = [200.0, 128.0, 50.0];
 
     scene.ban_enforcement_movement(None);
 
@@ -880,6 +893,47 @@ fn the_deep_ban_outside_the_parcel_forces_back_to_the_last_allowed() {
     assert!(
         !avatar.forced,
         "430-431: the entry leg's enforcement on the clean east parcel clears \
+         the set, as the pin's second EnforceBans does"
+    );
+}
+
+/// The walk the other branch never reaches. With the last allowed position
+/// inside the banned parcel, 408-409 passes and `EnforceBans` asks
+/// `GetNearestAllowedPosition` (411) instead of forcing straight back (422):
+/// the nearest allowed parcel is the clean east band, the avatar stands in
+/// neither, and the march over the east band's own cells (256-268) answers
+/// its first cell, snapped on the dominant axis (270-317) to `[128.5, 128.5]`.
+/// With the box left at the zero the band builder writes, the clip (209-254)
+/// answers null on every path and the walk falls to the ultimate backup
+/// (6184-6191) — the avatar's own position, the answer 422 gives by another
+/// route and wrong by the pin's.
+#[test]
+fn the_walk_answers_the_nearest_point_of_the_allowed_parcel() {
+    let map = two_bands(USE_BAN_LIST, vec![live(STRANGER, BAN)]);
+    let (mut scene, sent) = ban_scene(&map);
+    let feed = landed(&mut scene, &sent, STRANGER, [50.0, 128.0, 50.0]);
+    first_leg(&mut scene, STRANGER, [50.0, 128.0, 50.0]);
+    // 408-409: the last allowed position is inside the banned west band, so
+    // the walk runs rather than the 420-423 branch.
+    scene
+        .presences
+        .get_mut(&STRANGER)
+        .unwrap()
+        .last_known_allowed = [50.0, 128.0, 50.0];
+
+    scene.ban_enforcement_movement(None);
+
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()]);
+    assert_eq!(
+        avatar.pose.position,
+        [128.5, 128.5, 50.0],
+        "417-418 into 6174-6181: the first cell of the east band, at the \
+         avatar's own height because 50 m is above the ground point"
+    );
+    assert!(
+        !avatar.forced,
+        "428-429: the entry leg's enforcement on the clean east band clears \
          the set, as the pin's second EnforceBans does"
     );
 }
