@@ -448,9 +448,12 @@ fn a_god_is_exempt_and_neither_alerted_nor_moved() {
 /// The ban-line packet (469-489, 522-529): a root that is not an NPC, past
 /// the 16 m squared anchor, with the show flag on and the estate not
 /// `TaxFree`, receives one properties element at the banned parcel's
-/// [`COLLISION_BANNED`] status. The element carries that status in
-/// `RequestResult` (521-525) and, because a non-snap send stores its own
-/// sequence (510-519), in `SequenceID` too; the snap is 480's `false`.
+/// [`COLLISION_BANNED`] status. 480 passes the status as the `sequence_id`
+/// argument, so the element carries it at `SequenceID` — a non-snap send
+/// stores its own sequence (510-519) and the field is `LLClientView.cs` 6828
+/// — while `RequestResult` stays `ParcelResult.Single`, the fixed zero at
+/// 6824 that the merged builder writes as an empty integer. The snap is 480's
+/// `false`.
 ///
 /// The avatar stands at 128 m, above the 100 m safe height, so the first leg
 /// clears it (364-368) and the only send is the line's.
@@ -471,10 +474,9 @@ fn the_ban_line_packet_carries_the_collision_status() {
     assert_eq!(sent.len(), 1, "481: only send one");
     let element = String::from_utf8_lossy(&sent[0]).into_owned();
     assert!(
-        element.contains(&format!(
-            "<key>RequestResult</key><integer>{COLLISION_BANNED}</integer>"
-        )),
-        "the status the line send passes (480): {element}"
+        element.contains("<key>RequestResult</key><integer />"),
+        "480's `(int)ParcelResult.Single` is the fixed zero, not the status: \
+         {element}"
     );
     assert!(
         element.contains(&format!(
@@ -493,9 +495,10 @@ fn the_ban_line_packet_carries_the_collision_status() {
 }
 
 /// The restricted line's packet (483-487): an access-list parcel the avatar
-/// is not on answers [`COLLISION_NOT_ON_ACCESS_LIST`]. The ban test runs
-/// first within one parcel (478-482 before 483-487); this parcel carries no
-/// ban row, so the restricted status is the one that fires.
+/// is not on answers [`COLLISION_NOT_ON_ACCESS_LIST`], at the same
+/// `sequence_id` argument and the same fixed `RequestResult`. The ban test
+/// runs first within one parcel (478-482 before 483-487); this parcel carries
+/// no ban row, so the restricted status is the one that fires.
 #[test]
 fn the_restricted_line_packet_carries_its_status() {
     let parcels = one_parcel(USE_ACCESS_LIST, Vec::new());
@@ -510,9 +513,13 @@ fn the_restricted_line_packet_carries_its_status() {
     let element = String::from_utf8_lossy(&sent[0]).into_owned();
     assert!(
         element.contains(&format!(
-            "<key>RequestResult</key><integer>{COLLISION_NOT_ON_ACCESS_LIST}</integer>"
+            "<key>SequenceID</key><integer>{COLLISION_NOT_ON_ACCESS_LIST}</integer>"
         )),
-        "the status the restricted line send passes (485): {element}"
+        "485's status at the sequence argument: {element}"
+    );
+    assert!(
+        element.contains("<key>RequestResult</key><integer />"),
+        "485's `(int)ParcelResult.Single` is the fixed zero: {element}"
     );
 }
 

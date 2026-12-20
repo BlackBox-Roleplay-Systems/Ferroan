@@ -52,8 +52,11 @@
 //       4736-4756, the currentParcelUUID setter 203-230)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendAlertMessage 3186-3192)
-//   UtopiaSkye.OpenMetaverse 1.2.9 ParcelManager.cs (ParcelResult 74-82,
-//     ParcelPropertiesStatus 103-117, ParcelFlags 208-234)
+//   ParcelFlags, ParcelResult and ParcelPropertiesStatus follow OpenMetaverse
+//     at libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b (NuGet
+//     UtopiaSkye.OpenMetaverse 1.2.9), the way the parcels edit table does;
+//     the two collision statuses' values are the ones the oracle records out
+//     of the assembly the pin links
 //   OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
@@ -170,12 +173,13 @@ pub(super) const NO_ACCESS_ALERT: &str = "You do not have access to the parcel";
 /// 379: the banned parcel's reason, forceful bans on.
 pub(super) const BANNED_ALERT: &str = "You are banned from parcel";
 
-/// `ParcelPropertiesStatus.CollisionBanned`, the status the pin passes as
-/// `request_result` for a banned parcel's line send (480). The OpenMetaverse
-/// enum's value (`ParcelManager.cs` 111), read off the pin's own assembly.
+/// `ParcelPropertiesStatus.CollisionBanned`, the value the pin passes as the
+/// `sequence_id` argument of a banned parcel's line send — 480 into
+/// `SendLandProperties`'s own parameter name at 490. The OpenMetaverse enum's
+/// value, the one the oracle's recording carries out of the assembly the pin
+/// links.
 pub(super) const COLLISION_BANNED: i32 = -30_000;
-/// `ParcelPropertiesStatus.CollisionNotOnAccessList` (485, `ParcelManager.cs`
-/// 114).
+/// `ParcelPropertiesStatus.CollisionNotOnAccessList` (485), the same argument.
 pub(super) const COLLISION_NOT_ON_ACCESS_LIST: i32 = -40_000;
 /// `Constants.LandUnit`: the cell grid's side in metres.
 const LAND_UNIT: f32 = 4.0;
@@ -788,44 +792,25 @@ impl Scene {
     }
 
     /// The one properties packet the row closes on: `LandObject.SendLandProperties`
-    /// (490-527) at the status the line send passes, `false` snap and
-    /// `LAND_RESULT_SINGLE` (469-489's `(int)ParcelResult.Single`, 0). The
-    /// sequence fold is [`Scene::land_sequence`]: a non-snap send stores its
-    /// own sequence (510-519), so the status value becomes the parcel's last
-    /// sequence and the element carries it (521-525).
+    /// (490-527) at the collision status the line send passes, `false` snap
+    /// and `LAND_RESULT_SINGLE` left where the merged builder keeps it
+    /// (469-489's `(int)ParcelResult.Single`, 0). The status is the
+    /// `sequence_id` argument — 490's own parameter name for it — so the
+    /// sequence fold ([`Scene::land_sequence`], a non-snap send storing its
+    /// own sequence at 510-519) makes the status the parcel's last sequence
+    /// and the element carries it at `SequenceID` (521-525, `LLClientView.cs`
+    /// 6828), the field the viewer reads. `RequestResult` stays 0 (6824), as
+    /// every other land send's does.
     ///
     /// The pin's `Invulnerable` write beside the send (492-495) is not here:
     /// no land walk writes it in Ferroan, as frame.rs 13815-13826 records,
     /// and this row opens no gap of its own.
     fn send_ban_line_properties(&mut self, agent: Uuid, local_id: i32, status: i32) {
         let sequence = self.land_sequence(local_id, status, false);
-        let Some(element) = self.parcel_element_with_status(local_id, sequence, false, status)
-        else {
+        let Some(element) = self.parcel_element_with(local_id, sequence, false) else {
             return;
         };
         self.emit_parcel(agent, &element);
-    }
-
-    /// frame.rs's `parcel_element_with` (14949-14961) with the status carried
-    /// in `RequestResult` instead of the fixed `LAND_RESULT_SINGLE`: the
-    /// element the line send writes (521-525), every other field the parcel's
-    /// own.
-    fn parcel_element_with_status(
-        &self,
-        local_id: i32,
-        sequence: i32,
-        snap: bool,
-        status: i32,
-    ) -> Option<Vec<u8>> {
-        let parcels = Arc::clone(self.parcels.as_ref()?);
-        let parcel_id = parcels.by_local_id(local_id)?.id;
-        let counts = self.prim_tally();
-        let prims = counts.get(&parcel_id).copied().unwrap_or_default();
-        let mut send = self.parcel_region.element(prims);
-        send.sequence_id = sequence;
-        send.snap_selection = snap;
-        send.request_result = status;
-        parcels.parcel_properties(local_id, &send)
     }
 
     /// `LandManagementModule.ParcelsNearPoint` (335-355): the 5×5 samples at
