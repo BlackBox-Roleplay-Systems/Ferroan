@@ -1784,14 +1784,14 @@ impl State {
                 AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
                 // `SendGenericMessage` (Q569d) hand-builds the packet: the
                 // header is the static `GenericMessageHeader`
-                // (`LLClientView.cs` 1258-1264, reliable only — "not doing
+                // (`LLClientView.cs` 1258-1263, reliable only — "not doing
                 // spec zeroencode on this"), so the template's zero coding for
                 // 261 does not apply, as with `InstantMessage` and `BlueBox`
                 // above. `AgentData` is the pin's `m_agentId` and
-                // `m_sessionId` (1345-1346) — the circuit's own viewer pair —
-                // and the transaction id is the pin's `UUID.Zero` (1347). The
+                // `m_sessionId` (1344-1345) — the circuit's own viewer pair —
+                // and the transaction id is the pin's `UUID.Zero` (1346). The
                 // pin's category is `Task`, which the task outbox models, and
-                // the parameter cut at 255 (1358, 1385-1386) is the `var1`
+                // the parameter cut at 255 (1377-1378) is the `var1`
                 // writer's own.
                 AvatarPacket::GenericMessage(packet) => {
                     let mut stamped = (**packet).clone();

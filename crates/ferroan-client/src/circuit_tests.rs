@@ -1612,14 +1612,14 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
 /// `UseCircuitCode` path with the circuit's own viewer pair and the pin's
 /// hand-built header.
 ///
-/// `SendGenericMessage` (LLClientView.cs 1335-1407) writes the static
-/// `GenericMessageHeader` (1258-1264): `MSG_RELIABLE` only — "not doing spec
+/// `SendGenericMessage` (LLClientView.cs 1335-1408) writes the static
+/// `GenericMessageHeader` (1258-1263): `MSG_RELIABLE` only — "not doing spec
 /// zeroencode on this" — and the low-frequency 261 id, so the template's zero
 /// coding does not apply and the arm forces plain, as the `InstantMessage`
 /// and `BlueBox` arms do. `AgentData` is `m_agentId` and `m_sessionId`
-/// (1345-1346), both the client's own and both nil from the frame's side
+/// (1344-1345), both the client's own and both nil from the frame's side
 /// because the scene holds no session; the circuit's arm puts the seated pair
-/// back. The transaction id is the pin's `UUID.Zero` (1347). The pin's own
+/// back. The transaction id is the pin's `UUID.Zero` (1346). The pin's own
 /// recorded bytes are the oracle's; this pins the circuit's side of the arm —
 /// delete the stamp or the coding override and the suite stays green while
 /// every viewer receives a nil pair or a zero-coded 261.
@@ -1700,7 +1700,7 @@ async fn the_generic_message_packet_carries_the_circuits_own_viewer_pair() {
     assert_eq!(
         decoded.agent_data.transaction_id,
         Uuid::nil(),
-        "the pin's UUID.Zero at 1347"
+        "the pin's UUID.Zero at 1346"
     );
     assert_eq!(decoded.method_data.method, b"Windlight".to_vec());
     assert_eq!(decoded.method_data.invoice, invoice);

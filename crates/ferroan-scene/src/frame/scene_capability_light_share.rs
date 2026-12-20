@@ -210,8 +210,8 @@ impl Scene {
     /// `SendLightShare` (908-914): the block, or `WindlightReset` with an
     /// empty list for the null or empty parameter list. The invoice is the
     /// pin's `UUID.Random()` per send (911, 913); the agent and session ids
-    /// the pin writes at 1345-1346 are the circuit's own to stamp, and the
-    /// transaction id stays the pin's `UUID.Zero` (1347).
+    /// the pin writes at 1344-1345 are the circuit's own to stamp, and the
+    /// transaction id stays the pin's `UUID.Zero` (1346).
     fn send_light_share(&self, agent: Uuid, spec: &RefreshSpec, report: &mut RefreshReport) {
         let block = spec.light_share.as_deref().unwrap_or_default();
         let (method, parameters): (&str, Vec<ParamList>) = if block.is_empty() {
