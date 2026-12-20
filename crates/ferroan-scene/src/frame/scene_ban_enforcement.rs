@@ -38,7 +38,7 @@
 //       IsBannedFromLand 873-888, IsBannedFromLand_inner 890-902,
 //       IsRestrictedFromLand 904-919, IsRestrictedFromLand_inner 921-975,
 //       IsInLandAccessList 977-986, the UpdateGeometryValues centre average
-//       1202-1278)
+//       1203-1278)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //     (GetNearestAllowedPosition 6156-6201, GetNearestAllowedParcel
 //       6216-6248, GetNearestRegionEdgePosition 6259-6287,
@@ -123,7 +123,7 @@
 //! region edge when no parcel is allowed (6259-6287). The march is
 //! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-320) over the
 //! cell grid, and the centre it walks toward is [`Scene::centre_point`], the
-//! same running average `UpdateGeometryValues` (1202-1278) stores.
+//! same running average `UpdateGeometryValues` (1203-1278) stores.
 //!
 //! Four divergences from the pin are recorded in
 //! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here:
@@ -363,13 +363,13 @@ impl Scene {
     /// `LandObject.HasGroupAccess` (832-871) as the enforcement reads it: the
     /// parcel's group set and the `UseAccessGroup` flag (833), then the
     /// agent's membership. The pin asks the presence's client
-    /// (`IsGroupMember`, 843) and falls back to the groups module for an id
-    /// with no presence (851-868), caching the answer for
-    /// `GROUPMEMBERCACHETIMEOUT` (841, 856). Ferroan's viewer carries the
+    /// (`IsGroupMember`, 841) and falls back to the groups module for an id
+    /// with no presence (851-866), caching the answer for
+    /// `GROUPMEMBERCACHETIMEOUT` (836, 842). Ferroan's viewer carries the
     /// login membership map the region installs at attach
     /// ([`DeleteRights::groups`], frame.rs 1517-1518), which is that
     /// client's own list; an agent with no viewer — an NPC — has no map here
-    /// and answers false, the module-null answer the pin gives at 853-854.
+    /// and answers false, the module-null answer the pin gives at 854.
     /// docs/found/Q653.md records the leg.
     fn has_group_access(&self, parcel: &Parcel, agent: Uuid) -> bool {
         if parcel.group.is_nil() || parcel.flags & USE_ACCESS_GROUP == 0 {
@@ -1030,9 +1030,9 @@ impl Scene {
     }
 
     /// `LandObject.CenterPoint` (164-170) over the pin's
-    /// `UpdateGeometryValues` average (1202-1278): the running average of the
-    /// parcel's cells, x outer and y inner in the pin's loop order (1222),
-    /// the first cell seeding it (1233-1238) and every later one folding
+    /// `UpdateGeometryValues` average (1203-1278): the running average of the
+    /// parcel's cells, x outer and y inner in the pin's loop order (1221),
+    /// the first cell seeding it (1234-1241) and every later one folding
     /// `(avg * count + cell) / (count + 1)` (1244-1246), then
     /// `average * LandUnit + 2` (1276-1278). An empty parcel answers zero
     /// (1257-1260). The pin stores the average on the land object at load;
@@ -1042,7 +1042,7 @@ impl Scene {
         let (width, height) = parcels.extents();
         let mut avg_x = 0.0f32;
         let mut avg_y = 0.0f32;
-        // 1213: `tempArea`, the pin's `int`, carried as the float the two
+        // 1209: `tempArea`, the pin's `int`, carried as the float the two
         // products (1245-1246) and the divisor (1246) make of it.
         let mut count = 0.0f32;
         let mut first = true;
@@ -1264,7 +1264,7 @@ fn ground_height(map: Option<&Heightmap>, position: [f32; 3]) -> f32 {
 }
 
 /// The parcel's own bitmap test at one cell, `LandBitmap[(int)x, (int)y]`
-/// (193, 252): a cell outside the grid holds nothing, as the pin's index
+/// (197, 256): a cell outside the grid holds nothing, as the pin's index
 /// would throw, and the walk's bounds tests keep it inside the parcel.
 fn cell_holds(parcels: &ParcelMap, x: f32, y: f32, local_id: i32) -> bool {
     if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 {

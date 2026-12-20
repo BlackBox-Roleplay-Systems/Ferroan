@@ -329,7 +329,7 @@ impl ParcelMap {
     }
 
     /// The cell grid's side and height, the two `LandBitmap.GetLength` bounds
-    /// the geometry walks read (`LandObject.cs` 1222-1224's loop and 193's
+    /// the geometry walks read (`LandObject.cs` 1219-1223's loop and 197's
     /// index). An empty map answers (0, 0).
     pub fn extents(&self) -> (i32, i32) {
         if self.width == 0 {
