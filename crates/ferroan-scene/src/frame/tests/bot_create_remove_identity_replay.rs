@@ -65,6 +65,12 @@
 //! `NullReferenceException` on `m_host.OwnerID` and Ferroan with the zero caller,
 //! as every scene read and write does since Q432c (`docs/found/Q549.md`).
 //!
+//! One more is driven beside them for a reason of stance rather than of
+//! divergence: the recording's own config turns the engine's chat throttle off,
+//! so its `change-owner` section carries the refusal's shout and no wake, and
+//! `the_change_owner_refusal_pauses_with_the_chat_throttle` drives the same call
+//! over all three switch states the pin's pair of pause tests takes.
+//!
 //! `bot-create-remove-identity-*.lsl` are the eleven scripts the recording is of;
 //! each section's `script` line ties it to its file by hash, and
 //! `bot-create-remove-identity.sha256` covers the recording.
@@ -83,26 +89,33 @@ const BOT_CRI_TICK: Duration = Duration::from_millis(2);
 /// so a wake reads as a number past it.
 const BOT_CRI_T0: u64 = 5_000;
 
-/// The ini every section runs on: the shipped stance, plus the `[OSSL]` ceiling
-/// the one section that drives `osOwnerSaveAppearance` — the outfit the
-/// `create-outfit` section's script then asks the create to take — needs. No
-/// `bot*` body calls `OsslCheck` (`LSLSystemAPI.cs` 18558-22470), so the ceiling
-/// changes nothing the recording carries.
-const BOT_CRI_INI: &str =
-    "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+/// The ini every section runs on: the stance the recording's own config runs,
+/// which is the shipped one with `[InWorldz.Phlox] ChatThrottle = false` — the
+/// switch the oracle's config turns off and every section's `chat-throttle off`
+/// line records. The replay has to run the same stance: `botChangeOwner`'s
+/// `ChatSleep` (`LSLSystemAPI.cs` 258-261) leaves 15 ms under the throttle and
+/// nothing without it, and the recording's `change-owner` section carries no
+/// wake. `FormatStringThrottle` is not in the section and stays at the pin's
+/// default (`throttles.rs` 79-88).
+///
+/// The `[OSSL]` ceiling is the one section that drives `osOwnerSaveAppearance`
+/// needs — the outfit the `create-outfit` section's script then asks the create
+/// to take. No `bot*` body calls `OsslCheck` (`LSLSystemAPI.cs` 18558-22470), so
+/// the ceiling changes nothing the recording carries.
+const BOT_CRI_INI: &str = "[Startup]\nphysics = Jolt\n\
+    [InWorldz.Phlox]\nChatThrottle = false\n\
+    [OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
 
 /// The part the replay drives, on this row's own id block. The recording names
 /// the part's *owner* and never its uuid, so the uuid is this side's.
 const BOT_CRI_PART: u128 = 0x549_0001;
 
 /// The ids the recording's sections name (`Sets/BotCreateRemoveIdentity.cs`):
-/// the three seeds in insertion order, the key nothing holds, the prim owner
-/// every create and remove section runs as, and the second avatar the two
-/// refusing sections run as.
+/// the three seeds in insertion order, the prim owner every create and remove
+/// section runs as, and the second avatar the two refusing sections run as.
 const BOT_CRI_SEED_A: &str = "00000000-0000-0000-0000-000005490a01";
 const BOT_CRI_SEED_B: &str = "00000000-0000-0000-0000-000005490a02";
 const BOT_CRI_SEED_C: &str = "00000000-0000-0000-0000-000005490a03";
-const BOT_CRI_ABSENT: &str = "00000000-0000-0000-0000-000005490a04";
 const BOT_CRI_OWNER: &str = "00000000-0000-0000-0000-000005490b01";
 const BOT_CRI_OTHER: &str = "00000000-0000-0000-0000-000005490b02";
 
@@ -115,18 +128,15 @@ const BOT_CRI_SEED_KEYS: [&str; 3] = [BOT_CRI_SEED_A, BOT_CRI_SEED_B, BOT_CRI_SE
 /// session does not hold (`BotManager.cs` 590-594).
 const BOT_CRI_NULL_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
-/// The exact-text renderer's spelling of the seat position every seed stands at
-/// and of the zero vector, as the recording's `pos=` lines carry it.
-const BOT_CRI_AT_TEXT: &str = "<+8421376p-16,+8470528p-16,+15728640p-19>";
-const BOT_CRI_ZERO_TEXT: &str = "<+0,+0,+0>";
-
-/// The three pin reasons the recording's shout lines carry, verbatim:
-/// `BotManager.cs` 438, 537 and `LSLSystemAPI.cs` 18637 over 278, each behind
-/// `ShoutError`'s `"Script error: "` prefix (658-663).
-const BOT_CRI_MODULE_OFF: &str = "Script error: NPC module not available";
+/// The create's one failure reason, verbatim: `BotManager.cs` 535-539 is the
+/// reason the body shouts for every non-null `reason`
+/// (`LSLSystemAPI.cs` 18575), behind `ShoutError`'s `"Script error: "` prefix
+/// (658-663). The recording carries it in the `create-refused` section's shout
+/// line, and the bound test below asserts it for the refusal Ferroan's own bound
+/// adds. The other two shout texts the recording carries are asserted there too,
+/// hex for hex, so no constant stands for them here.
 const BOT_CRI_CAP_REFUSAL: &str =
     "Script error: Failed to create NPC (max NPC limit may be reached)";
-const BOT_CRI_NOT_IMPLEMENTED: &str = "Script error: Command not implemented: botChangeOwner";
 
 /// The recording's sections, in the order the tool runs them.
 const BOT_CRI_SECTIONS: [&str; 11] = [
@@ -755,15 +765,6 @@ impl BotCriRun {
             std::thread::sleep(BOT_CRI_TICK);
         }
     }
-
-    /// The says on one channel, in order.
-    fn says_on(&self, channel: i32) -> Vec<&[u8]> {
-        self.says
-            .iter()
-            .filter(|(c, _)| *c == channel)
-            .map(|(_, bytes)| bytes.as_slice())
-            .collect()
-    }
 }
 
 /// Start one section's script on the thread's frozen clock and answer the
@@ -1267,6 +1268,49 @@ fn bot_cri_list_ids(answer: &SceneAnswer, name: &str) -> Vec<Uuid> {
     }
 }
 
+/// Three seeds whose insertion order is not their sorted order, and the only
+/// three the frame holds.
+///
+/// [`TerrainFrame::create_bot`] draws the key — the door carries no agent id,
+/// where the pin's `RespawnBot` takes one — so three draws come out ascending
+/// one time in six, and a draw that does would leave the section below asserting
+/// an inequality between two equal orders and proving nothing about the sort. An
+/// ascending set is drawn again through the session's own remove door
+/// ([`TerrainFrame::remove_bot`], the pin's `BotManager.RemoveBot` 558-574), so
+/// the frame holds exactly the three the answer returns: the section asserts the
+/// region list holds three bots and the owner's two, and a helper that left the
+/// rejected draws behind would fail both for a reason this row's handler does not
+/// own. Eight draws all ascending is one run in 6^8, and no draw nears the
+/// shipped cap of 40 NPCs per scene (`crate::npc::DEFAULT_MAX_NPCS_PER_SCENE`).
+fn bot_cri_three_out_of_order(frame: &TerrainFrame) -> (Uuid, Uuid, Uuid) {
+    for _ in 0..8 {
+        let third = bot_cri_seed(frame, uuid(BOT_CRI_OTHER), "Other", "Bot", BOT_CRI_AT_C);
+        let first = bot_cri_seed(frame, uuid(BOT_CRI_OWNER), "Test", "Bot", BOT_CRI_AT);
+        let second = bot_cri_seed(frame, uuid(BOT_CRI_OWNER), "Walk", "Bot", BOT_CRI_AT_B);
+        let mut sorted = vec![third, first, second];
+        sorted.sort();
+        if sorted != vec![third, first, second] {
+            return (third, first, second);
+        }
+        for (bot, owner) in [
+            (third, uuid(BOT_CRI_OTHER)),
+            (first, uuid(BOT_CRI_OWNER)),
+            (second, uuid(BOT_CRI_OWNER)),
+        ] {
+            let removed = frame
+                .remove_bot(bot, owner)
+                .expect("the frame is running")
+                .blocking_wait()
+                .expect("the frame answered the remove");
+            assert!(removed, "the session refused to remove the bot it holds");
+        }
+    }
+    panic!(
+        "eight draws of three drawn keys all came out ascending, which is one run in {}",
+        6u64.pow(8)
+    );
+}
+
 /// The divergence the recording cannot carry: the pin's two list bodies answer
 /// the session's dictionary enumeration, insertion order while nothing is
 /// removed, and Ferroan's session is a hash map whose handler answers the ids
@@ -1311,9 +1355,7 @@ fn the_lists_answer_sorted_where_the_pin_answers_insertion_order() {
     // sorted order differ: a session that answered its map's order would answer
     // these three in this order, and the sorted answer is the one this row's
     // handler gives.
-    let third = bot_cri_seed(&frame, uuid(BOT_CRI_OTHER), "Other", "Bot", BOT_CRI_AT_C);
-    let first = bot_cri_seed(&frame, uuid(BOT_CRI_OWNER), "Test", "Bot", BOT_CRI_AT);
-    let second = bot_cri_seed(&frame, uuid(BOT_CRI_OWNER), "Walk", "Bot", BOT_CRI_AT_B);
+    let (third, first, second) = bot_cri_three_out_of_order(&frame);
     let owner = SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART));
     let item = Uuid::from_u128(0x549_0011);
 
@@ -1586,4 +1628,115 @@ fn a_gone_host_answers_the_zero_caller() {
             .is_none(),
         "the removed bot still holds a record"
     );
+}
+
+/// One frame over `[InWorldz.Phlox]`'s `ChatThrottle` at the given state, the
+/// three readings Q558's pause test takes
+/// (`frame/tests/iw_search_replay.rs`'s `iws_chat_frame`): no `[InWorldz.Phlox]`
+/// section at all and the key at `true` are two readings of one default and must
+/// agree (`crates/ferroan-scripting/src/throttles.rs` 64-67, 79-88), and only
+/// `false` drops the pause.
+fn bot_cri_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
+    let mut text = String::from("[Startup]\nphysics = Jolt\n");
+    if let Some(on) = chat_throttle {
+        text.push_str("\n[InWorldz.Phlox]\nChatThrottle = ");
+        text.push_str(if on { "true" } else { "false" });
+        text.push('\n');
+    }
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(BOT_CRI_PART);
+    part.owner_id = uuid(BOT_CRI_OWNER);
+    part.name = "BotCri".to_owned();
+    part.group_position = BOT_CRI_AT;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(0x549_0012);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    part.items.push(row);
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(&text).expect("the region ini parses"),
+    )
+    .expect("the frame opens");
+    frame
+        .set_npc_config(crate::npc::NpcModuleConfig::default())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the config installed");
+    frame
+}
+
+/// The one refusal among the nine whose pause the pin's wrapper decides, and the
+/// one the recording carries in a single stance: `NotImplemented("botChangeOwner")`
+/// (18637) is a `ScriptShoutError` (278 over 269-273), and its `ChatSleep`
+/// (258-261) leaves the engine's 15 ms under `ChatThrottle` and nothing without
+/// it. The recording's own config turns the throttle off, so its `change-owner`
+/// section carries no wake and the replay above runs that stance; this drives the
+/// same call through the bridge over all three switch states and holds Ferroan's
+/// side against the pin's pair — `AnErrorHalcyonPausedOnPauses15Ms`
+/// (`ErrorPauseTests.cs` 245-251) with it on and
+/// `WithChatThrottleOffAnErrorDoesNotPause` (255-261) with it off — which is the
+/// witness Q558's pause test is for the inventory refusals. The create's own
+/// pause is the body's `SysReturn` delay (18560, 2000 ms) and its refusal runs
+/// through the plain `ShoutError` (18575), so neither reads this switch.
+///
+/// The shout text is written out rather than built with the frame's own
+/// `script_error_shout`, so `ShoutError`'s `Script error: ` prefix (658-663) is
+/// pinned here and not copied into the test from the code under test.
+#[test]
+fn the_change_owner_refusal_pauses_with_the_chat_throttle() {
+    const REFUSAL: &str = "Script error: Command not implemented: botChangeOwner";
+    for (chat_throttle, want_sleep) in [
+        (Option::<bool>::None, 15u32),
+        (Some(true), 15),
+        (Some(false), 0),
+    ] {
+        let frame = bot_cri_chat_frame(chat_throttle);
+        let answer = bot_cri_scene_call(
+            &frame,
+            ferroan_scripting::scene_ids::SCENE_BOT_CHANGE_OWNER,
+            SceneOwner::Part(Uuid::from_u128(BOT_CRI_PART)),
+            SceneArgs {
+                texts: vec![
+                    BOT_CRI_NULL_KEY.as_bytes().to_vec(),
+                    uuid(BOT_CRI_OTHER).to_string().into_bytes(),
+                ],
+                ..SceneArgs::default()
+            },
+            Uuid::from_u128(0x549_0012),
+        );
+        match answer {
+            SceneAnswer::ValueDelayed {
+                value,
+                sleep_ms,
+                shout,
+            } => {
+                assert!(
+                    matches!(value, SceneValue::Void),
+                    "with ChatThrottle at {chat_throttle:?} the refusal answered {value:?}, not nothing"
+                );
+                assert_eq!(
+                    sleep_ms, want_sleep,
+                    "with ChatThrottle at {chat_throttle:?} the refusal left {sleep_ms} ms, and the pin's ChatSleep (258-261) leaves {want_sleep}"
+                );
+                assert_eq!(
+                    shout.as_deref(),
+                    Some(REFUSAL),
+                    "with ChatThrottle at {chat_throttle:?} the refusal is not the pin's `NotImplemented` text"
+                );
+            }
+            other => panic!("with ChatThrottle at {chat_throttle:?} the refusal answered {other:?}"),
+        }
+    }
 }

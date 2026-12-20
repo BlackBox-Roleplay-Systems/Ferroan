@@ -17,10 +17,12 @@
 // and the refusal is the same text the shim's unported placeholder speaks for
 // an unbound name (executor.cpp's `ossl_unported`): the binding makes it the
 // frame's answer rather than the placeholder's, on the pin's `ShoutError`
-// path, with the pin's own cut. The 15 ms `ChatSleep` is not carried: the
-// scene handlers' shout refusals carry no pause, as Q365's region-say
-// refusal and Q515's save-appearance shouts carry none, and the throttle's
-// implementation is P4.23's; docs/found/Q549.md records the divergence.
+// path, with the pin's own cut. The 15 ms `ChatSleep` is the frame handler's to
+// carry, as `notecard_chat_throttle` reads it: the pin's wrapper is a
+// `ScriptShoutError` (278 over 269-273), and the handlers whose pin wrapper is
+// that one carry the pause while the plain `ShoutError` ones carry none. The
+// recording's config turns the throttle off, as the oracle's own does, so its
+// `change-owner` section carries no wake.
 //
 // Both keys cross through the scene key reader into this trampoline's own
 // buffers, alive through the call: a key object answers its text — the

@@ -36,11 +36,15 @@
 //! [docs/found/Q549.md](../../../../docs/found/Q549.md) records the choice.
 //!
 //! `botChangeOwner` is the pin's one-line `NotImplemented("botChangeOwner")`
-//! (18637): the refusal shout and nothing else. The 15 ms `ChatSleep` behind
-//! `ScriptShoutError` (269-273 over 258-261) is not carried: the scene
-//! handlers' shout refusals carry no pause, as Q365's region-say refusal and
-//! Q515's save-appearance shouts carry none, and the throttle's implementation
-//! is P4.23's; the found doc records the divergence.
+//! (18637): the refusal shout, then the `ChatSleep` (258-261) behind
+//! `ScriptShoutError` (269-273 over 278) — the engine's chat throttle's 15 ms,
+//! which this handler carries as `notecard_chat_throttle` reads it. The pin's
+//! two wrappers divide on that pause and so do these handlers': a
+//! `ScriptShoutError` carries it (`llGetInventoryCreator`'s miss, 5469) and the
+//! plain `ShoutError` does not (`llGetInventoryDesc`'s and
+//! `llGetInventoryAcquireTime`'s, 5478 and 5492). The create's two refusals are
+//! the only other shout among the nine, both through the body's plain
+//! `ShoutError(reason)` (18575), so no other body here carries the `ChatSleep`.
 //!
 //! A gone host — the part the script belongs to no longer stored — is the
 //! pin's `NullReferenceException` on `m_host.OwnerID` (the bodies read it
@@ -304,18 +308,24 @@ impl Scene {
     /// `PhloxEngine.cs` 185). Neither argument is read and no `SysReturn`
     /// follows: the call answers void.
     ///
-    /// The 15 ms is not carried: the scene handlers' shout refusals carry no
-    /// pause, as Q365's region-say refusal (`frame.rs`'s
-    /// `scene_region_say`, the same `ScriptShoutError` shape) and Q515's
-    /// save-appearance shouts carry none, and the throttle's implementation
-    /// is P4.23's; the found doc records the divergence. The two keys cross
-    /// the bridge and the handler reads neither, as the body does.
+    /// The 15 ms is carried as the engine's chat throttle leaves it, the reading
+    /// `llGetInventoryCreator`'s miss carries behind the pin's
+    /// `ScriptShoutError` (5469, `scene_inventory_getters.rs`'s
+    /// `scene_get_inventory_creator`) and `llGetInventoryDesc`'s and
+    /// `llGetInventoryAcquireTime`'s misses carry none behind (their plain
+    /// `ShoutError`, 5478 and 5492). The recording's config turns the throttle
+    /// off, as the oracle's own does, so its `change-owner` section carries no
+    /// wake and the replay runs the same stance. The two keys cross the bridge
+    /// and the handler reads neither, as the body does.
     pub(super) fn scene_bot_change_owner(&self, call: &SceneCall) -> SceneAnswer {
         // The count check passed (two texts); the body reads neither (18637).
         let _ = call.args.texts.len();
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
-            sleep_ms: 0,
+            // `NotImplemented` (278) is a `ScriptShoutError` (269-273), and its
+            // `ChatSleep` (258-261) is the engine's 15 ms under `ChatThrottle`
+            // and nothing without it.
+            sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
             shout: Some(script_error_shout(
                 "Command not implemented: botChangeOwner",
             )),
