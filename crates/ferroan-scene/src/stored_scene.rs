@@ -169,6 +169,23 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .map(|item| (item.perms_granter, item.perms_mask))
 }
 
+/// The ids of one inventory's `AssetType.LSLText` rows, in the inventory's own
+/// order — the filter the pin's `DrainPrimLane` posts under (Q440's fan-out
+/// walk): `kvp.Value.Type == (int)AssetType.LSLText`, with the redundant
+/// `|| kvp.Value.Type == 10` disjunct the same figure spelled twice
+/// (`PhloxEngine.cs` 2036-2044 at Pin10, the clone-and-walk the row's limit
+/// line cites). The read takes the id and nothing else: where the pin's lane
+/// clones the part's whole task inventory per prim before filtering it, this
+/// helper copies no row, so the walk's per-event figure is the ids it holds
+/// and not the inventory it reads.
+fn lsl_item_ids(items: &[InventoryItem]) -> Vec<Uuid> {
+    items
+        .iter()
+        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| item.item_id)
+        .collect()
+}
+
 /// The OSSL gate's item facts off the row the given item id names (Q533's
 /// review round): the four `TaskInventoryItem` fields the pin's
 /// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
@@ -3477,6 +3494,43 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some((*part).clone())
+    }
+
+    /// The ids of the addressed part's script items, in the inventory's own
+    /// order (Q440's fan-out walk): the rows the pin's `DrainPrimLane` posts
+    /// to, its `AssetType.LSLText` filter (`PhloxEngine.cs` 2036-2044 at
+    /// Pin10, the clone-and-walk the row's limit line cites). The read
+    /// resolves with [`Self::script_part`]'s order — runtime first, then the
+    /// posed overlay over the admitted snapshot, then the snapshot — and
+    /// clones neither the part nor its inventory: the walk runs on the frame
+    /// thread once per `linkset_data` post over a group of up to
+    /// `region.linkset-prims` parts, and where the pin's own lane clones the
+    /// part's whole task inventory per prim, this read takes only the id of
+    /// each row it offers, so the per-event work stays inside the group's
+    /// stored inventory the two factor bounds name — `region.linkset-prims`
+    /// parts and `object.task-items` items per part — with the ids the event
+    /// holds bounded by the fan-out's own count. `None` when the part is
+    /// hidden or unknown, as [`Self::script_part`] answers for it; `Some`
+    /// empty when the part holds no script row.
+    pub(crate) fn script_item_ids(&self, local_id: u32) -> Option<Vec<Uuid>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(lsl_item_ids(&prim.part.items));
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some(lsl_item_ids(&posed.part.items));
+            }
+        }
+        Some(lsl_item_ids(&entry.snapshot.items))
     }
 
     /// The grant one script item of the addressed part carries (Q476): the
@@ -12194,6 +12248,96 @@ mod link_runtime_tests {
         assert_eq!(scene.linkset_count_keys(Some(child_id)), 1);
         assert_eq!(scene.linkset_read(Some(child_id), "alpha"), "one");
         assert!(scene.linkset_available(Some(child_id)) < linkset_store::LINKSETDATA_MAX);
+    }
+
+    /// The Q440 fan-out walk's read source: [`StoredScene::script_item_ids`]
+    /// answers the ids of the part's `AssetType.LSLText` rows in the
+    /// inventory's own order — the pin's `DrainPrimLane` filter
+    /// (`PhloxEngine.cs` 2036-2044 at Pin10, the clone-and-walk the row's
+    /// limit line cites) — and `None` for the two shapes `script_part` does
+    /// not resolve either, the hidden mark and the unknown id, so the walk
+    /// skips them exactly as the clone it replaced skipped them. The mixed
+    /// inventory is the point of the read: a non-script row is invisible to
+    /// the fan-out, and the walk's per-event figure is the ids the rows cost,
+    /// not the inventory a clone would carry.
+    #[test]
+    fn the_fanout_read_takes_the_script_ids_and_nothing_else() {
+        let script = |id: u128| {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(id);
+            row.inv_type = crate::region_start::INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.running = true;
+            row
+        };
+        let filler = |id: u128| {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(id);
+            // The blank row's asset type stays 0: not a script row, whatever
+            // the inventory-type column beside it holds.
+            row
+        };
+        let mut mixed = crate::xml::blank_part();
+        mixed.uuid = Uuid::from_u128(0x4400_00A0);
+        mixed.items.push(filler(0x4400_00A1));
+        mixed.items.push(script(0x4400_00A2));
+        mixed.items.push(filler(0x4400_00A3));
+        mixed.items.push(script(0x4400_00A4));
+        let mut bare = crate::xml::blank_part();
+        bare.uuid = Uuid::from_u128(0x4400_00A5);
+        bare.items.push(filler(0x4400_00A6));
+        let mut next = 40u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![mixed, bare],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let mixed_id = scene.groups[0].parts[0].local_id;
+        let bare_id = scene.groups[0].parts[1].local_id;
+
+        // The filter and the order: the two script rows' ids in the
+        // inventory's own order, the non-script rows invisible.
+        assert_eq!(
+            scene.script_item_ids(mixed_id),
+            Some(vec![
+                Uuid::from_u128(0x4400_00A2),
+                Uuid::from_u128(0x4400_00A4)
+            ]),
+            "the read is not the part's LSLText rows in inventory order"
+        );
+        // A part that holds no script row answers `Some` and empty, so the
+        // walk visits it and offers nothing from it rather than reading it
+        // as a part the store does not resolve.
+        assert_eq!(
+            scene.script_item_ids(bare_id),
+            Some(Vec::new()),
+            "a script-less part is not the absent part"
+        );
+        // The hidden mark: the `None` `script_part` answers for the part, so
+        // the walk skips it and posts nothing for its rows.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(mixed_id);
+        assert_eq!(
+            scene.script_item_ids(mixed_id),
+            None,
+            "the hidden part still read its ids"
+        );
+        // An id the store holds no part for: the same `None`.
+        assert_eq!(scene.script_item_ids(9999), None, "an unknown id resolved");
     }
 
     /// The point byte a seated runtime root carries, and the lift that clears

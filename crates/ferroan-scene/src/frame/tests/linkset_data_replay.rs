@@ -1397,3 +1397,131 @@ fn a_linkset_exactly_as_wide_as_the_fanout_bound_is_posted_to_in_full() {
 
     assert_witness_quiet(&witness);
 }
+
+/// The wide-group witness's shape: the prims' count, the filler rows each
+/// filler prim holds and the filler items' id base. The count is a stand-in
+/// for the review's figure — the group the walk may reach is
+/// `region.linkset-prims`'s 10,000 — wide enough that a walk which stopped
+/// at the first script-less prim, or skipped a prim whose rows were none of
+/// them scripts, would never reach the listener and redden here.
+const WIDE_FANOUT_PARTS: usize = 64;
+const WIDE_FANOUT_FILLER_ROWS: usize = 2;
+const WIDE_FANOUT_FILLER_ITEM: u128 = 0x4400_1200;
+
+/// The review's shape end to end: a wide group whose prims mostly hold no
+/// script — the root's writer, `WIDE_FANOUT_PARTS - 2` filler-only prims and
+/// the listener's prim last — posts in full. The walk visits every part,
+/// offers nothing from the filler prims and reaches the listener in the last
+/// one, the 4,096 cap never in reach and no part cloned along the way: the
+/// fan-out reads each part's script-item ids through `StoredScene::script_item_ids`,
+/// the read the first pass's fix replaced the per-part clone with, so the
+/// per-event work stays inside the group's stored inventory the two factor
+/// bounds name. The listener is offered the event with the store's action and
+/// the write's own texts, as the exactly-as-wide witness holds, and no
+/// readout on the fan-out's id lands: a wide group of few scripts is not a
+/// refusal.
+#[test]
+fn a_wide_group_with_few_scripts_posts_to_its_last_part() {
+    let _limits = crate::parcels::limits_lock();
+    let before = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+
+    let root = Uuid::from_u128(LINKSET_FANOUT_ROOT);
+    let child = Uuid::from_u128(LINKSET_FANOUT_ROOT + 1);
+    let mut parts = vec![linkset_part(root, 1, &[LINKSET_FANOUT_WRITER])];
+    let mut filler_item = WIDE_FANOUT_FILLER_ITEM;
+    for i in 1..WIDE_FANOUT_PARTS - 1 {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(LINKSET_FANOUT_ROOT + 0x10 + i as u128);
+        part.link_num = i as i32 + 1;
+        for _ in 0..WIDE_FANOUT_FILLER_ROWS {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(filler_item);
+            filler_item += 1;
+            // The blank row's asset type stays 0: not a script row.
+            part.items.push(row);
+        }
+        parts.push(part);
+    }
+    parts.push(linkset_part(
+        child,
+        WIDE_FANOUT_PARTS as i32,
+        &[LINKSET_FANOUT_LISTENER],
+    ));
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }]),
+        None,
+    )
+    .unwrap();
+
+    // The listener first, as the oracle rezzes it: every receiver is loaded
+    // before the writer's entry posts, the rule the bound witnesses follow.
+    let (listener_start, listener_rx) = start_linkset_script(
+        &frame,
+        child,
+        LINKSET_FANOUT_LISTENER,
+        FANOUT_LISTENER_SOURCE,
+    );
+    assert!(
+        matches!(listener_start, RegionScriptOutcome::Started { .. }),
+        "the listener did not start: {listener_start:?}"
+    );
+    let (writer_start, writer_rx) =
+        start_linkset_script(&frame, root, LINKSET_FANOUT_WRITER, FANOUT_WRITER_SOURCE);
+    assert!(
+        matches!(writer_start, RegionScriptOutcome::Started { .. }),
+        "the writer did not start: {writer_start:?}"
+    );
+
+    let thread = linkset_thread(&frame);
+    drain_thread(&thread);
+    let writer_run = LinksetScriptRun::from_notes(&drain_notes(&writer_rx));
+    let listener_run = LinksetScriptRun::from_notes(&drain_notes(&listener_rx));
+    assert!(
+        writer_run.faults.is_empty() && listener_run.faults.is_empty(),
+        "a script faulted: {:?} {:?}",
+        writer_run.faults,
+        listener_run.faults
+    );
+    assert_eq!(
+        writer_run.says,
+        vec![b"writer entry".to_vec(), b"writer w 0".to_vec()],
+        "the writer's lines are not its entry and the store's answer to its write"
+    );
+    assert_eq!(
+        writer_run.trace(),
+        vec!["STATE_ENTRY ran".to_owned()],
+        "the writer ran more than its state entry"
+    );
+    assert_eq!(
+        listener_run.says,
+        vec![
+            b"listener entry".to_vec(),
+            b"listener got 1 alpha one".to_vec(),
+        ],
+        "the listener's lines are not its entry and the write's event"
+    );
+    assert_eq!(
+        listener_run.trace(),
+        vec!["STATE_ENTRY ran".to_owned(), "LINKSET_DATA ran".to_owned()],
+        "the listener's trace is not its state entry and the wide group's event"
+    );
+
+    let after = crate::parcels::limit_hits(ferroan_diag::SCRIPT_LINKSET_DATA_FANOUT, "refuse");
+    assert_eq!(
+        after, before,
+        "a wide group of few scripts is not a refusal"
+    );
+
+    assert_witness_quiet(&FanoutWitness {
+        thread,
+        writer: writer_run,
+        listener: listener_run,
+        writer_rx,
+        listener_rx,
+    });
+}

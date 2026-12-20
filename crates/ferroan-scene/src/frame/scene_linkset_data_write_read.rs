@@ -78,9 +78,9 @@ use super::*;
 /// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10) — so a walk past it offers
 /// the event to a region that cannot hold the offers: the command channel takes
 /// 64 (`script.command-queue`) and refuses the rest, one readout per refusal
-/// and one line for the whole event carrying the count of them, and every part
-/// of the group is cloned to read its inventory however many of its items are
-/// refused. The pin caps no count
+/// and one line for the whole event carrying the count of them, and the walk
+/// reads every part's script-item ids — cloning neither the part nor its
+/// inventory — however many of its items are refused. The pin caps no count
 /// (`PhloxEngine.cs` 2070-2088 walks `group.Parts` and posts to every LSL item
 /// of each), so this is Ferroan's own bound, reported on
 /// `script.linkset-data-fanout`, and the event is dropped rather than cut —
@@ -223,17 +223,23 @@ impl Scene {
         // the event's texts uncopied and no script of the linkset holding a
         // post. The order is the group's own — the parts in the group's order,
         // root first, the items in each part's inventory order — which is the
-        // order the posts below take.
+        // order the posts below take. Each part is read through
+        // `StoredScene::script_item_ids`, which takes the ids of the part's
+        // `AssetType.LSLText` rows without cloning the part or its inventory:
+        // the walk runs once per write over a group of up to
+        // `region.linkset-prims` parts, and the pin's own lane clones the
+        // part's whole task inventory per prim (`PhloxEngine.cs` 2036-2044 at
+        // Pin10), so a read of the ids and nothing else is what keeps the
+        // frame thread's per-event work inside the group's stored inventory —
+        // bounded by `region.linkset-prims` parts and `object.task-items`
+        // items per part, each a reported bound at its own enforcement point
+        // — with the ids the event holds bounded by the 4,096 above.
         let mut reached: Vec<Uuid> = Vec::new();
         for id in ids {
-            let Some(part) = self.objects.script_part(id) else {
+            let Some(item_ids) = self.objects.script_item_ids(id) else {
                 continue;
             };
-            for item in part
-                .items
-                .iter()
-                .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
-            {
+            for item_id in item_ids {
                 if reached.len() >= LINKSET_DATA_FANOUT {
                     let cap = u64::try_from(LINKSET_DATA_FANOUT).unwrap_or(u64::MAX);
                     refuse(
@@ -248,7 +254,7 @@ impl Scene {
                     );
                     return;
                 }
-                reached.push(item.item_id);
+                reached.push(item_id);
             }
         }
         // The texts are shared, not copied per item: the fan-out holds each
