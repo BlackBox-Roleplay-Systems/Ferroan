@@ -205,12 +205,12 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
-    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, LinkMessagePost,
-    LinksetDataPost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
-    POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
-    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
-    PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam,
-    SessionPost,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
+    LinkMessagePost, LinksetDataPost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
@@ -226,6 +226,9 @@ pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
 };
+// Q372: the value side of the `llHTTPRequest` option lists spells a float
+// with .NET's shortest round-trip (`LSLList.ToString` → `float.ToString`),
+// and the frame's handler runs that spelling out of this crate.
 pub use lane::{
     ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
@@ -238,6 +241,7 @@ pub use listens::{
     DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
     ListenLimits, ListenManager, ListenRouter, ListenSink,
 };
+pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
@@ -249,7 +253,7 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
-pub use runtime::{ScriptTotals, SharedRuntime};
+pub use runtime::{HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
     charge_answer_items,

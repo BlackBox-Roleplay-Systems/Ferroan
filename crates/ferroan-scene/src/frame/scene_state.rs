@@ -417,6 +417,31 @@ pub(super) struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     pub(super) remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The HTTP-request door the `llHTTPRequest` handler and the frame's
+    /// response pump reach the region's HTTP request module through (Q372).
+    /// `None` is the pin's null-module case —
+    /// `World.RequestModuleInterface<IHttpRequestModule>()` answers null and
+    /// the body returns the all-zeros key text with no sleep
+    /// (`LSLSystemAPI.cs` 15053-15054 at Pin10). The region's door installs
+    /// one once the transport row mounts the module and its wire
+    /// (`docs/found/Q372.md`).
+    pub(super) http_request: Option<Arc<dyn HttpRequestDoor>>,
+    /// `[Network] shard`, default "OpenSim" (Q372): the pin's
+    /// `AddSimulatorHeaders` reads it once per call from the resolved config
+    /// (`LSLSystemAPI.cs` 15317 at Pin10, `Configs["Network"].GetString`),
+    /// and Ferroan resolves it once per scene open like every other config
+    /// value here. `Config::get` answers `Some("")` for a present-empty
+    /// value and `None` for an absent one; the pin's Nini `GetString` with a
+    /// default answers the default only for an absent key, so an empty value
+    /// stays empty.
+    pub(super) http_shard: String,
+    /// `[InWorldz.Phlox] HttpInFlightThrottle`, default true (Q372): the
+    /// back-pressure `llHTTPRequest` runs under — the queue-pressure sleep,
+    /// the caps' 80 ms and the throttle refusal's 80 ms all sit behind it
+    /// (`LSLSystemAPI.cs` 15056-15057, 15065, 15179;
+    /// `PhloxEngine.cs` 311). The script thread's engine state has no third
+    /// switch, so the frame holds this reading itself.
+    pub(super) http_in_flight_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
@@ -572,9 +597,12 @@ pub(super) struct Scene {
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     pub(super) notecard_cfg: NotecardConfig,
-    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
-    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
-    pub(super) notecard_chat_throttle: bool,
+    /// `[InWorldz.Phlox] ChatThrottle` (Q375, Q372): the 15 ms gate the
+    /// `ChatSleep` runs under — the notecard miss shouts' and the
+    /// `llHTTPRequest` refusals' `ScriptShoutError` alike. One engine value,
+    /// one reading; the field carried the notecard row's name until Q372's
+    /// handler met the same key.
+    pub(super) chat_throttle: bool,
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     pub(super) notecard_cache: NotecardCache,

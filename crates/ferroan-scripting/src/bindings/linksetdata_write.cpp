@@ -20,7 +20,7 @@
 //     posts `linkset_data` UPDATE (action 1, `LSL_Constants.cs` 1148) with
 //     the written value and sets `HasGroupChanged`.
 // The post fans out to every script of the linkset
-// (`PostLinksetData` 17147-17154 → `PhloxEngine.cs` 2070-2092 → the prim
+// (`PostLinksetData` 17147-17154 → `PhloxEngine.cs` 2070-2088 → the prim
 // lane drains to every LSLText item of every part of the group).
 //
 // The frame thread answers this call (D39): the handler in
