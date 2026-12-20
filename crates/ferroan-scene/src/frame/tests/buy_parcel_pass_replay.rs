@@ -309,7 +309,9 @@ async fn the_alert_rides_the_buyers_own_feed() {
     assert_eq!(
         buyer_feed.take_avatar_packets(usize::MAX),
         vec![AvatarPacket::AgentAlertModal(
-            crate::parcels::buy_pass::GROUP_OWNED_ALERT.to_owned(),
+            // The fixture's `group-owned-alert` row records this exact text;
+            // the literal, not the module's constant, pins the spelling.
+            "pass to group owned parcel not suported".to_owned(),
             false
         )],
         "the buyer hears the pin's own spelling, modal false"
@@ -358,7 +360,9 @@ fn the_frames_post_carries_the_call_to_the_scene_and_the_feed() {
     assert_eq!(
         feed.take_avatar_packets(usize::MAX),
         vec![AvatarPacket::AgentAlertModal(
-            crate::parcels::buy_pass::GROUP_OWNED_ALERT.to_owned(),
+            // The fixture's `group-owned-alert` row records this exact text;
+            // the literal, not the module's constant, pins the spelling.
+            "pass to group owned parcel not suported".to_owned(),
             false
         )],
         "the post reaches the scene and the alert rides the caller's feed"

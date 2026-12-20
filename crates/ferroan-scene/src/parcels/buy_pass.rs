@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(
             buy_pass_step(&case, true),
             PassStep::Alert {
-                text: GROUP_OWNED_ALERT.to_owned(),
+                text: "pass to group owned parcel not suported".to_owned(),
                 modal: false
             }
         );
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(
             buy_pass_step(&input(target, &access), false),
             PassStep::Alert {
-                text: ALREADY_ALLOWED_ALERT.to_owned(),
+                text: "You already have access to parcel".to_owned(),
                 modal: false
             }
         );
@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(
             money_step_outcome("Fixture", true, false),
             MoneyOutcome::Alert {
-                text: PAYMENT_FAILED_ALERT.to_owned(),
+                text: "Sorry pass payment processing failed, please try again later".to_owned(),
                 modal: true
             }
         );
