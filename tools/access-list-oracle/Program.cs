@@ -12,6 +12,7 @@ using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
+using OpenSim.Tests.Common;
 
 namespace Ferroan.AccessListOracle;
 
@@ -61,6 +62,11 @@ static class Program
     static readonly UUID AgentH = Id("c8");
     static readonly UUID Banned = Id("b2");
     static readonly UUID Session = Id("5e1");
+    // The ban rows' NPC and its owner (Q653). Declared beside the other fixed
+    // ids because `Users`' initialiser reads them, and static field
+    // initialisers run in declaration order.
+    static readonly UUID NpcOwner = Id("e3");
+    static readonly UUID Npc = Id("e4");
 
     const int RegionSize = 256;
 
@@ -89,6 +95,8 @@ static class Program
         ("agentG", AgentG),
         ("agentH", AgentH),
         ("banned", Banned),
+        ("npcOwner", NpcOwner),
+        ("npc", Npc),
         ("zero", UUID.Zero),
     ];
 
@@ -108,6 +116,8 @@ static class Program
         "agentG" => AgentG,
         "agentH" => AgentH,
         "banned" => Banned,
+        "npcOwner" => NpcOwner,
+        "npc" => Npc,
         "zero" => UUID.Zero,
         _ => throw new InvalidOperationException($"unknown user {name}"),
     };
@@ -585,6 +595,524 @@ static class Program
             [new("agentA", 0, 1), new("agentB", 0, 1), new("agentC", 0, 1), new("agentD", 0, 1)]),
     ];
 
+    // ---- the ban enforcement rows (Q653, P5.4c) ----
+
+    /// <summary>
+    /// The fixture region's flat ground, in metres. Every enforcement world
+    /// installs it as <c>Scene.Heightmap</c> — a public field on <c>SceneBase</c>
+    /// (150), overwritten after <c>SceneHelpers.SetupScene</c>'s own
+    /// <c>LoadWorldMap</c> (Scene.cs 2320-2382) has generated a PinHead island —
+    /// so <c>GetGroundHeight</c> (Scene.cs 6128-6131) answers this at every
+    /// sample and the enforcement ceiling <c>h</c> at 361 is
+    /// <c>TerrainHeight + BanLineSafeHeight</c>, 120 at the default safe height.
+    /// The height is deliberately not zero: a row recorded against a nonzero
+    /// ground cannot be answered by a walk that assumed zero, which is the one
+    /// thing the height gate's own numbers would otherwise hide.
+    /// </summary>
+    const float TerrainHeight = 20f;
+
+    /// <summary>The two <c>ParcelFlags</c> Use bits the judgements read
+    /// (LandObject.cs 892 and 923), and the group bit <c>HasGroupAccess</c>
+    /// (833) reads. <see cref="BaseFlags"/> carries none of the three.</summary>
+    const uint UseAccessGroup = 256;
+    const uint UseAccessList = 512;
+    const uint UseBanList = 1024;
+
+    /// <summary>
+    /// One ban-enforcement input (Q653, P5.4c): the parcel or two bands, the
+    /// estate and the permissions world, the three <c>[LandManagement]</c> keys
+    /// <c>LandManagementModule.Initialise</c> reads (143-148), the acting agent
+    /// and the presence it lands, and the pin entry points the case drives in
+    /// order.
+    /// </summary>
+    /// <remarks>
+    /// <c>Drive</c> names each entry point by its own sentence:
+    /// <c>enforce</c> is <c>EnforceBans</c> (358) over the parcel under the
+    /// avatar, <c>judge</c> reads the three public judgements (786, 873, 904)
+    /// without moving anyone, <c>line</c> is <c>SendOutNearestBanLine</c> (469)
+    /// over a recording <c>IClientAPI</c>, <c>movement</c> and <c>significant</c>
+    /// are the two handlers <c>CheckForSignificantMovement</c> fires
+    /// (ScenePresence.cs 4736-4756), <c>entry</c> is
+    /// <c>EventManagerOnAvatarEnteringNewParcel</c> (449) and <c>tick</c> is the
+    /// pair in that order, which is what the tick does from the one position it
+    /// read. The handlers are called directly rather than through
+    /// <c>EventManager</c>'s triggers, which swallow an exception into a log
+    /// line (EventManager.cs 1233-1250) and would let a harness fault read as a
+    /// quiet answer.
+    /// </remarks>
+    record BanCase(
+        string Id,
+        /// <summary>The acting agent, one of <see cref="Users"/>' names.</summary>
+        string Agent = "stranger",
+        // The west band: its flags and seeded rows.
+        uint? SeedFlags = null,
+        List<Seed> Seed = null,
+        string ParcelOwner = null,
+        /// <summary>The parcel's group id, a <see cref="Users"/> name. Set with
+        /// the <c>UseAccessGroup</c> bit it is what <c>HasGroupAccess</c>
+        /// (LandObject.cs 832-871) asks the presence's client about.</summary>
+        string GroupId = null,
+        // The east band, x >= 128 m, for the two-parcel rows. Null flags leave
+        // the region's east half unowned, which is no parcel at all.
+        uint? EastFlags = null,
+        List<Seed> EastSeed = null,
+        string EastOwner = null,
+        // The estate and the permissions world.
+        bool TaxFree = false,
+        bool EstateManagers = false,
+        int UserLevel = 0,
+        // The [LandManagement] keys (143-148). DisableParcelBans also forces
+        // the show flag off through the fold at 147-148, which is Q704's.
+        bool DisableParcelBans = false,
+        bool ShowParcelBansLines = true,
+        float BanLineSafeHeight = 100f,
+        // The avatar: where it stands, what it carries and what the forced set
+        // and `lastKnownAllowedPosition` hold before the drive.
+        double X = 128,
+        double Y = 128,
+        double Z = 118,
+        double[] Velocity = null,
+        bool Forced = false,
+        double[] LastAllowed = null,
+        // The presence's kind. `NpcClientNull` drops the presence's
+        // `ControllingClient` after the login, the null the NPC branch at 962
+        // answers. `GroupMember` swaps the client for one that answers
+        // `IsGroupMember`, which `TestClient` answers false and cannot
+        // override. `ChildAgent` leaves the presence a child, which both
+        // movement handlers answer at 524 and 537.
+        bool Npc = false,
+        string NpcOwner = null,
+        bool NpcClientNull = false,
+        bool GroupMember = false,
+        bool ChildAgent = false,
+        /// <summary>True leaves the scene with no presence at all, the
+        /// `TryGetScenePresence` miss 957-958 answers.</summary>
+        bool NoPresence = false,
+        string[] Drive = null);
+
+    static readonly BanCase[] BanCases =
+    [
+        // ---- the enforcement branches (358-432) ----
+        // 372-376 and 400-406: a stranger over an access-list parcel they are
+        // not on, two metres below the 120 m ceiling, is answered
+        // `You do not have access to the parcel` (374) and lifted to h + 4
+        // (404-405), the forced set taking it (446) and
+        // `lastKnownAllowedPosition` following the lift (441-442). One
+        // enforcement and no properties packet: the alert is the whole of what
+        // this leg sends.
+        new("restricted-alerts-and-lifts",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            Drive: ["enforce"]),
+        // 378-384 and 400-406: the ban side with forceful bans on. The parcel
+        // carries no access-list bit, so 921-923 answers the restricted
+        // judgement false and 382's sentence is the one that fires.
+        new("banned-alerts-with-forceful-bans-on",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Drive: ["enforce"]),
+        // Both bits and the avatar on the ban list as well: 374's reason is
+        // written first and 382's overwrites it, so the ban's sentence is the
+        // one that reaches the viewer and 397-398 sends it once.
+        new("ban-reason-overwrites-restricted",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Drive: ["enforce"]),
+        // 385-395: forceful bans off and the avatar not restricted. The alert
+        // is the forced set's (387-388), the set is cleared (389), the position
+        // is taken as it stands (390) and nothing is enforced (395). The set is
+        // seeded the way an earlier enforcement leaves it (446).
+        new("forceful-off-alerts-the-forced-and-leaves-them",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Forced: true,
+            DisableParcelBans: true,
+            Drive: ["enforce"]),
+        // The same avatar with the set clear takes no alert and is not enforced
+        // either: 387's test is the whole of the alert's trigger, and 395 still
+        // takes the position as it stands.
+        new("forceful-off-without-the-forced-set-enforces-nothing",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            DisableParcelBans: true,
+            Drive: ["enforce"]),
+        // 361-368: above the ceiling the avatar is clear however the lists
+        // stand. The forced set is removed (365), the position is taken as it
+        // stands (366) and nothing is enforced (367). The avatar is already in
+        // the set here, so the removal is observable.
+        new("above-the-safe-height-is-cleared-and-not-enforced",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            Forced: true,
+            Drive: ["enforce"]),
+        // The ceiling is the config's, not a constant: `BanLineSafeHeight = 40`
+        // through the ini read at 146 makes h 60, so an avatar at 58 is within
+        // the 4 m the lift branch covers and goes to 64. The same avatar at the
+        // default 100 would be deep below the ceiling and take the walk instead.
+        new("the-ceiling-is-the-configs-safe-height",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 58,
+            BanLineSafeHeight: 40f,
+            Drive: ["enforce"]),
+
+        // ---- the exemptions (873-885, 904-916), each before any list is read ----
+        // `Scene.Permissions.IsGod` (883-895) and `IsAdministrator` (911-923)
+        // are one fold over `OnIsAdministrator`, and `LandObject`'s
+        // `m_scenePermissions` is that same instance (327, 350), so the
+        // administrator the two exemptions read is the god 436 would refuse to
+        // move. A grid level of 200 makes the stranger both, and the row's
+        // judgement is recorded beside the enforcement so the exemption is
+        // witnessed as the god's and not as a missing list.
+        new("a-god-is-exempt-and-neither-alerted-nor-moved",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Forced: true,
+            UserLevel: 200,
+            Drive: ["judge", "enforce"]),
+        // The parcel owner (881-882, 913-914). The parcel is someone else's in
+        // the cases below, so this is the only exemption the owner's own
+        // ownership gives.
+        new("the-parcel-owner-is-exempt",
+            Agent: "parcelOwner",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("parcelOwner", null, 2)],
+            Z: 118,
+            Forced: true,
+            Drive: ["judge", "enforce"]),
+        // The estate owner (879-880, 911-912), on a parcel somebody else owns.
+        new("the-estate-owner-is-exempt",
+            Agent: "estateOwner",
+            ParcelOwner: "stranger",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("estateOwner", null, 2)],
+            Z: 118,
+            Forced: true,
+            Drive: ["judge", "enforce"]),
+        // An estate manager (879-880, 911-912) through
+        // `EstateSettings.IsEstateManagerOrOwner`.
+        new("the-estate-manager-is-exempt",
+            Agent: "manager",
+            ParcelOwner: "stranger",
+            EstateManagers: true,
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("manager", null, 2)],
+            Z: 118,
+            Forced: true,
+            Drive: ["judge", "enforce"]),
+        // `TaxFree` (875-876, 906-907) answers the whole region's access
+        // control, so everyone is exempt and the lists are never read.
+        new("tax-free-exempts-everyone",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Forced: true,
+            TaxFree: true,
+            Drive: ["judge", "enforce"]),
+
+        // ---- the expiry (897-898, 982-983) ----
+        // An access row whose expiry is in the past does not keep the avatar:
+        // 983's `Expires > now` refuses it, so the parcel is restricted and the
+        // enforcement runs.
+        new("an-expired-access-row-still-restricts",
+            SeedFlags: BaseFlags | UseAccessList,
+            Seed: [new("stranger", -3600, 1)],
+            Z: 118,
+            Drive: ["judge", "enforce"]),
+        // A live one allows: no alert, no move, and the set cleared at 428.
+        new("a-live-access-row-allows",
+            SeedFlags: BaseFlags | UseAccessList,
+            Seed: [new("stranger", 86400, 1)],
+            Z: 118,
+            Drive: ["judge", "enforce"]),
+        // An expired ban row does not ban (898).
+        new("an-expired-ban-row-does-not-ban",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", -3600, 2)],
+            Z: 118,
+            Drive: ["judge", "enforce"]),
+        // `Expires == 0` never expires, on both sides (898, 983). The absolute
+        // zero the fixture stores as a null offset.
+        new("a-never-expiring-row-bans",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Drive: ["judge", "enforce"]),
+        // 979-981 returns inside the loop on the first row for the agent, so an
+        // expired row ahead of a live one answers as the expired one. The same
+        // shape on the ban side at 895-897.
+        new("the-first-access-row-decides",
+            SeedFlags: BaseFlags | UseAccessList,
+            Seed: [new("stranger", -3600, 1), new("stranger", 86400, 1)],
+            Z: 118,
+            Drive: ["judge"]),
+        new("the-first-ban-row-decides",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", -3600, 2), new("stranger", 86400, 2)],
+            Z: 118,
+            Drive: ["judge"]),
+
+        // ---- the owned-NPC judgement Q798 moved onto this row (955-974) ----
+        // Each of these drives `judge` alone over an owned NPC presence: the
+        // branch sits behind group access (947) and the NPC's own membership
+        // (952), and the four answers the row names are the zero owner (968),
+        // the parcel owner's own entry (971) and the owner's membership (974).
+        new("npc-with-a-zero-owner-is-restricted",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            Npc: true,
+            NpcOwner: "zero",
+            Drive: ["judge"]),
+        // 962-964: the pin's null NPC client answers restricted. The presence's
+        // `ControllingClient` is dropped after the login, so the cast at 962 is
+        // over a null and 964 answers before the owner is read.
+        new("npc-with-a-null-client-is-restricted",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            NpcClientNull: true,
+            Drive: ["judge"]),
+        // 971-972: the parcel owner's own NPC is allowed.
+        new("the-parcel-owners-own-npc-is-allowed",
+            Agent: "npc",
+            SeedFlags: BaseFlags | UseAccessList,
+            ParcelOwner: "parcelOwner",
+            Z: 118,
+            Npc: true,
+            NpcOwner: "parcelOwner",
+            Drive: ["judge"]),
+        // 974 with the owner off the list: restricted.
+        new("an-owned-npc-off-the-list-is-restricted",
+            Agent: "npc",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            Drive: ["judge"]),
+        // 974 with the owner on the list: allowed. The row is the owner's, not
+        // the NPC's, which is the whole of what Q798 moved here.
+        new("an-owned-npc-on-the-list-is-allowed",
+            Agent: "npc",
+            SeedFlags: BaseFlags | UseAccessList,
+            Seed: [new("npcOwner", null, 1)],
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            Drive: ["judge"]),
+        // 952: the NPC itself on the list allows, ahead of the owner's branch.
+        new("the-npc-itself-on-the-list-is-allowed",
+            Agent: "npc",
+            SeedFlags: BaseFlags | UseAccessList,
+            Seed: [new("npc", null, 1)],
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            Drive: ["judge"]),
+        // 947: group access allows ahead of both. The parcel carries the group
+        // and the `UseAccessGroup` bit, and the presence's client answers the
+        // membership.
+        new("group-access-allows-ahead-of-the-npc-branch",
+            Agent: "npc",
+            SeedFlags: BaseFlags | UseAccessList | UseAccessGroup,
+            GroupId: "parcelGroup",
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            GroupMember: true,
+            Drive: ["judge"]),
+        // 959-960: a presence that is not an NPC is restricted off the list.
+        new("a-non-npc-off-the-list-is-restricted",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            Drive: ["judge"]),
+        // 957-958: no presence at all answers restricted.
+        new("a-missing-presence-is-restricted",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 118,
+            NoPresence: true,
+            Drive: ["judge"]),
+        // 921-923: with the access-list bit off the parcel answers not
+        // restricted whatever the presence is, which is why a ban-only parcel
+        // never fires 374's sentence. The ban row is here so the two judgements
+        // differ on the same parcel.
+        new("no-access-list-flag-answers-not-restricted",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            Drive: ["judge"]),
+
+        // ---- the deep ban's forced position (408-423) ----
+        // 408-419: an avatar more than 4 m below the ceiling whose last allowed
+        // position is inside the banned parcel takes the walk's answer. With
+        // the region's only parcel banned the walk finds no allowed parcel and
+        // answers the region edge (6196-6200, 6279-6286), at avatar height or
+        // ground height and never below the avatar's own Z (6289-6302). The
+        // row's teleport-home arm (412-416) is dead — `GetNearestAllowedPosition`
+        // returns a non-nullable `Vector3` at both of its definitions (6156,
+        // 6161) — so the forced position is always the walk's, and TB401 records
+        // the arm.
+        new("deep-ban-with-no-allowed-parcel-goes-to-the-region-edge",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            X: 128, Y: 128, Z: 70,
+            LastAllowed: [128, 128, 70],
+            Drive: ["enforce"]),
+        // The same avatar with a clean parcel to the east: the walk ranks the
+        // parcels that are neither banned nor restricted (6216-6248) by centre
+        // distance and marches to the nearest point of it (185-320), so the
+        // answer is inside the east band and not the region edge. Driven as the
+        // movement leg and not `EnforceBans` alone because the answer lands the
+        // avatar in another parcel, and the leg's own re-check (459-464) then
+        // runs the entry handler on it — which the port's first leg does too, so
+        // the row records the pair and not half of it.
+        new("deep-ban-walks-to-the-nearest-allowed-parcel",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            EastFlags: 0,
+            X: 100, Y: 128, Z: 70,
+            LastAllowed: [100, 128, 70],
+            Drive: ["movement"]),
+        // 420-423: `ContainsPoint` (399-409) answers false for the west parcel
+        // when the last allowed position is in the east, so the avatar is forced
+        // back to that position rather than to the walk. The entry leg then
+        // enforces on the clean east parcel it entered and clears the set at
+        // 428, which the position field still witnesses as the last allowed one.
+        new("deep-ban-outside-the-parcel-forces-back-to-the-last-allowed",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            EastFlags: 0,
+            X: 100, Y: 128, Z: 70,
+            LastAllowed: [200, 128, 70],
+            Drive: ["movement"]),
+        // 6168-6176: a velocity over 1 m long sends the walk along its reverse
+        // instead of toward the centre. The bands are turned round here — the
+        // east is the banned one and the west clean — so the avatar stands at
+        // 200 m moving east and the reverse points west into the clean band,
+        // which the march (185-320) clips to that band's AABB at 201-250 and
+        // answers inside it. The case above takes the centre branch at 6178 with
+        // a zero velocity, so the two answer through different branches.
+        new("deep-ban-walks-along-the-reverse-velocity",
+            SeedFlags: 0,
+            EastFlags: BaseFlags | UseBanList,
+            EastSeed: [new("stranger", null, 2)],
+            X: 200, Y: 128, Z: 70,
+            Velocity: [8, 0, 0],
+            LastAllowed: [200, 128, 70],
+            Drive: ["movement"]),
+
+        // ---- the one line properties packet (469-489) ----
+        // 478-482: the first banned parcel near the avatar's position answers
+        // at `ParcelPropertiesStatus.CollisionBanned` (OpenMetaverse 1.2.9,
+        // -30000) with a false snap and `ParcelResult.Single`, and the send
+        // returns after one packet ("Only send one", 481). The sequence and the
+        // snap are what `LandObject.SendLandProperties` (490-525) passes on: a
+        // non-snap send stores its own sequence (510-519), so the status value
+        // becomes the parcel's last sequence too.
+        new("ban-line-packet-carries-collision-banned",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            Drive: ["line"]),
+        // 483-487: the first restricted parcel answers at
+        // `CollisionNotOnAccessList` (-40000). The ban test runs first within
+        // one parcel, so this parcel carries no ban row.
+        new("restricted-line-packet-carries-not-on-access-list",
+            SeedFlags: BaseFlags | UseAccessList,
+            Z: 150,
+            Drive: ["line"]),
+        // Both bands banned: `ParcelsNearPoint` (335-355) samples -8 m to 8 m
+        // at 4 m and keeps distinct parcels in sample order, and the walk
+        // returns after the first answer, so one packet leaves and it names the
+        // parcel the samples reach first.
+        new("the-line-send-stops-after-one-packet",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            EastFlags: BaseFlags | UseBanList,
+            EastSeed: [new("stranger", null, 2)],
+            X: 128, Y: 128, Z: 150,
+            Drive: ["line"]),
+        // 472-474: no presence for the client's id answers before the walk.
+        new("the-line-send-with-no-presence-sends-nothing",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            NoPresence: true,
+            Drive: ["line"]),
+
+        // ---- the lines stay off (522-529) ----
+        // 528: `m_showBansLines && !m_scene.RegionInfo.EstateSettings.TaxFree`
+        // answers the walk before it runs, so neither sends a packet however
+        // the lists stand. The show flag is off through the ini key at 145.
+        new("tax-free-sends-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            TaxFree: true,
+            Drive: ["significant"]),
+        new("the-show-flag-off-sends-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            ShowParcelBansLines: false,
+            Drive: ["significant"]),
+        // The same avatar with both on does send, so the two rows above are the
+        // gates' and not the walk's.
+        new("the-line-send-runs-with-both-gates-open",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            Drive: ["significant"]),
+
+        // ---- the two movement legs and the entry (522-529, 536-554, 449-465) ----
+        // 536-554 into 449-465, and the pin's own quirk the pair lands on. The
+        // west band bans the avatar and the east is clean. The login left the
+        // stamp naming the parcel under `TestClient.StartPos` — (128, 128, 2),
+        // the east band — so the stamp disagrees with the parcel under the
+        // avatar at 100 m and the leg's re-check (459-464) opens the entry
+        // handler on the parcel the avatar is already in. The first enforcement
+        // lifts it to h + 4, which is 4 m **above** the ceiling, so the entry
+        // leg's own `EnforceBans` reads that position above the gate at 363 and
+        // clears the forced set at 365 while keeping the lift 404-405 wrote. The
+        // alert is sent once, at 398, and `presenceSends` carries the
+        // `SendLandUpdate` the handler raises on the way (461).
+        new("the-entry-leg-enforces-again-on-the-parcel-the-stamp-names",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            EastFlags: 0,
+            X: 100, Y: 128, Z: 118,
+            Drive: ["movement"]),
+        // 524-525 is the **second** leg's gate: an NPC is answered there, so it
+        // never receives a line packet, while the first leg still runs for it —
+        // `EventManagerOnClientMovement` (537) checks the child flag alone. The
+        // NPC lands below the ceiling over a parcel that bans it, so the first
+        // leg lifts it and the second sends nothing. Its alert reaches no
+        // recording: an NPC's own client is what 388 and 398 write to, and this
+        // case reads the position and the set instead.
+        new("an-npc-is-enforced-but-gets-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("npc", null, 2)],
+            Agent: "npc",
+            Z: 118,
+            Npc: true,
+            NpcOwner: "npcOwner",
+            Drive: ["tick"]),
+        // 537 and 524: a child agent is answered by both handlers, so neither
+        // leg runs and the lists are never read.
+        new("a-child-agent-is-enforced-by-neither-leg",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            ChildAgent: true,
+            Drive: ["tick"]),
+    ];
+
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
     {
         protected override IConfigSource GetConfig() => config;
@@ -812,6 +1340,12 @@ static class Program
                 bitmap[x, y] = cells switch
                 {
                     "all" => true,
+                    // The enforcement rows' two bands: the west covers x < 128 m
+                    // and the east x >= 128 m, the split `ContainsPoint`
+                    // (LandObject.cs 399-409) and `GetLandObject` read through
+                    // the 64-cell bitmap.
+                    "west" => x < side / 2,
+                    "east" => x >= side / 2,
                     _ => throw new InvalidOperationException($"unknown cells {cells}"),
                 };
         return bitmap;
@@ -875,6 +1409,508 @@ static class Program
         };
     }
 
+    // ---- the ban enforcement world (Q653, P5.4c) ----
+
+    /// <summary>
+    /// The pin's own test harness, built once for every enforcement case: its
+    /// constructor starts the six local service connectors, the physics scene
+    /// and the simulation data service that each <c>SetupScene</c> call below
+    /// registers on the new scene. Building it per case would start sixty-odd
+    /// service connectors to answer one parcel.
+    /// </summary>
+    static SceneHelpers banHelpers;
+
+    static SceneHelpers BanHelpers => banHelpers ??= new SceneHelpers();
+
+    /// <summary><c>LandManagementModule.forcedPosition</c> (104), the pin's
+    /// forced set. It is private and the row's cases read it as observable
+    /// state — 365, 387, 389, 397, 414, 428 and 446 all act on it — so the
+    /// reflection reaches the field the pin's own code writes and reads no
+    /// state the oracle keeps.</summary>
+    static readonly FieldInfo ForcedPositions =
+        typeof(LandManagementModule).GetField("forcedPosition", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("LandManagementModule.forcedPosition is gone");
+
+    /// <summary><c>m_showBansLines</c> (93), which has no public getter. Read
+    /// beside <c>AllowedForcefulBans</c> so a row records the two flags the
+    /// gates answer after the ini read (144-148) and its fold, not only the
+    /// keys the case asked for.</summary>
+    static readonly FieldInfo ShowBansLines =
+        typeof(LandManagementModule).GetField("m_showBansLines", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("LandManagementModule.m_showBansLines is gone");
+
+    static HashSet<UUID> ForcedSet(LandManagementModule module) =>
+        (HashSet<UUID>)ForcedPositions.GetValue(module);
+
+    /// <summary>
+    /// The region's flat ground at <see cref="TerrainHeight"/>, the pin's own
+    /// <c>TerrainChannel</c> over a <c>TerrainData</c> every cell of which is
+    /// set to that height, so <c>TerrainData.GetHeight</c> (122-190)
+    /// interpolates a constant at every sample and clamps the same way outside
+    /// the grid.
+    /// </summary>
+    static ITerrainChannel FlatTerrain()
+    {
+        var channel = new TerrainChannel(RegionSize, RegionSize);
+        for (int x = 0; x < channel.Width; x++)
+            for (int y = 0; y < channel.Height; y++)
+                channel[x, y] = TerrainHeight;
+        return channel;
+    }
+
+    /// <summary>
+    /// A presence client that is also the pin's <c>INPC</c>: the NPC branch at
+    /// 962 casts <c>sp.ControllingClient</c> to it and reads <c>Owner</c> at
+    /// 966. <c>TestClient</c> is the pin's own harness client and does not
+    /// implement the interface, so the case's owner rides on this subclass and
+    /// nothing else about the login changes.
+    /// </summary>
+    sealed class NpcClient : TestClient, INPC
+    {
+        public NpcClient(AgentCircuitData data, Scene scene, UUID owner)
+            : base(data, scene)
+        {
+            Owner = owner;
+        }
+
+        public bool SenseAsAgent => true;
+        public UUID Owner { get; }
+        // `ActiveGroupId` comes from `TestClient` (409), which already carries
+        // the property `INPC` declares.
+        public string profileAbout { get; set; }
+        public UUID profileImage { get; set; }
+        public string Born { get; set; }
+    }
+
+    /// <summary>One band, added through the module's own <c>AddLandObject</c>
+    /// (739-828) over the pin's <c>LandObject</c>. The band is built clean —
+    /// <see cref="BaseFlags"/>, no rows — because the presence lands on it
+    /// before the case's own flags and rows are applied; see
+    /// <see cref="SeedBand"/>.</summary>
+    static LandObject AddBand(
+        LandManagementModule module,
+        Scene scene,
+        string ownerName,
+        string groupName,
+        string cells,
+        UUID globalId)
+    {
+        var land = new LandData
+        {
+            GlobalID = globalId,
+            LocalID = 0,
+            Name = "Your Parcel",
+            Description = "",
+            OwnerID = ownerName is null ? ParcelOwner : User(ownerName),
+            GroupID = groupName is null ? UUID.Zero : User(groupName),
+            IsGroupOwned = groupName is not null,
+            Flags = BaseFlags,
+        };
+        var parcel = new LandObject(land, scene) { LandBitmap = Bitmap(cells) };
+        if (module.AddLandObject(parcel) is null)
+            throw new InvalidOperationException($"AddLandObject refused the {cells} band");
+        return parcel;
+    }
+
+    /// <summary>The case's own flags and rows, written onto the band the
+    /// presence already landed on.
+    /// <para>
+    /// The split exists because <c>Scene.NewUserConnection</c> runs
+    /// <c>TestLandRestrictions</c> (Scene.cs 4593-4638) before it adds the
+    /// presence, and that refuses a login over a parcel that bans or restricts
+    /// the avatar when no other parcel is allowed — so a case whose own parcel
+    /// bans its own avatar could never land it through the harness. Applying
+    /// the rows afterwards is the pin's own story anyway: the avatar is in the
+    /// region and the ban or the access list is written under them, which is
+    /// the state <c>EnforceBans</c> (358) then answers.
+    /// </para>
+    /// <para>
+    /// The seed instant every offset reads from is the caller's, taken once for
+    /// both bands. The judgements take their own reading at the call (897, 982);
+    /// the case's offsets keep the two readings' answers identical, as the
+    /// request rows' do.
+    /// </para></summary>
+    static void SeedBand(
+        LandObject parcel,
+        uint? flags,
+        List<Seed> seed,
+        string ownerName,
+        string groupName,
+        int seedNow)
+    {
+        parcel.LandData.Flags = flags ?? BaseFlags;
+        if (ownerName is not null)
+            parcel.LandData.OwnerID = User(ownerName);
+        if (groupName is not null)
+            parcel.LandData.GroupID = User(groupName);
+        foreach (Seed s in seed ?? [])
+        {
+            parcel.LandData.ParcelAccessList.Add(new LandAccessEntry
+            {
+                AgentID = User(s.Agent),
+                Expires = s.ExpiresOffset is { } offset ? unchecked(seedNow + offset) : 0,
+                Flags = (AccessList)s.Flags,
+            });
+        }
+    }
+
+    static object Vec(Vector3 v) => new[] { v.X, v.Y, v.Z };
+
+    /// <summary>One band as the pin stores it. The expiry is recorded as an
+    /// offset from the case's seed instant and not as the absolute stamp, the
+    /// convention the request rows use: the stamp is <c>Util.UnixTimeSinceEpoch()</c>
+    /// at the seed and a second run would write a different number for the same
+    /// row, which <c>verify</c> compares byte for byte. The absolute 0 — the
+    /// never-expiring row 898 and 983 keep — is the null offset.</summary>
+    static object BandRecord(LandObject parcel, int seedNow) => parcel is null
+        ? null
+        : new
+        {
+            localId = parcel.LandData.LocalID,
+            globalId = parcel.LandData.GlobalID.ToString(),
+            owner = parcel.LandData.OwnerID.ToString(),
+            group = parcel.LandData.GroupID.ToString(),
+            flags = parcel.LandData.Flags,
+            access = parcel.LandData.ParcelAccessList
+                .Select(e => new
+                {
+                    agent = NameOf(e.AgentID),
+                    expiresOffset = e.Expires == 0
+                        ? (int?)null
+                        : unchecked(e.Expires - seedNow),
+                    entryFlags = (uint)e.Flags,
+                })
+                .ToArray(),
+        };
+
+    /// <summary>The eight arguments one <c>SendLandProperties</c>
+    /// (LandObject.cs 490-525) hands the client at 480 and 485, recorded off the
+    /// call the pin makes and not rebuilt here. The pin's <c>Invulnerable</c>
+    /// write beside the send (492-495) is not recorded: no land walk writes it
+    /// in Ferroan, as the port records, and a field nothing replays would be
+    /// weight in the file.</summary>
+    static object RecordProperties(List<object> properties, object[] a)
+    {
+        ILandObject land = (ILandObject)a[3];
+        properties.Add(new
+        {
+            sequenceId = (int)a[0],
+            snapSelection = (bool)a[1],
+            requestResult = (int)a[2],
+            landLocalId = land.LandData.LocalID,
+            landGlobalId = land.LandData.GlobalID.ToString(),
+            objectBonus = (float)a[4],
+            parcelObjectCapacity = (int)a[5],
+            simulatorObjectCapacity = (int)a[6],
+            regionFlags = (uint)a[7],
+        });
+        return null;
+    }
+
+    static object ObserveBan(BanCase c, int index)
+    {
+        UUID agent = User(c.Agent);
+        // Every case builds its own scene, and the harness's grid service is
+        // one per `SceneHelpers` — shared by every `SetupScene` call — so two
+        // regions at the same coordinates answer "Region overlaps another
+        // region", and two scenes of one name answer "Duplicate region name"
+        // (both Scene.cs 2425). The case's slot in the array is its name and
+        // its coordinate: 300 m apart in x, a row per twenty, and clear of the
+        // origin `RegisterRegionWithGrid` reserves for HG links.
+        var scene = BanHelpers.SetupScene(
+            $"BanFixture{index}",
+            UUID.Random(),
+            (uint)(1000 + 300 * (index % 20)),
+            (uint)(1000 + 300 * (index / 20)));
+        scene.RegionInfo.EstateSettings.EstateOwner = EstateOwner;
+        if (c.EstateManagers)
+            scene.RegionInfo.EstateSettings.AddEstateManager(Manager);
+        scene.RegionInfo.EstateSettings.TaxFree = c.TaxFree;
+
+        // The flat ground, over the PinHead island `LoadWorldMap` (2320-2382)
+        // generated for the region. `Scene.Heightmap` is a public field on
+        // `SceneBase` (150), so this is an assignment and not a subclass hook.
+        scene.Heightmap = FlatTerrain();
+
+        // The account service the permissions fold and the presence's own
+        // constructor read (ScenePresence.cs 1204-1216): the case's grid level
+        // for the acting agent and zero for everyone else, so an NPC is never a
+        // god by accident and a god is the case's, not the harness's.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) =>
+            m == "GetUserAccount" && (UUID)a[1] == agent
+                ? new UserAccount { UserLevel = c.UserLevel }
+                : new UserAccount { UserLevel = 0 }));
+
+        // The module's three [LandManagement] keys, read through the pin's own
+        // ini read (143-148) and not through reflection: `DisableParcelBans`
+        // also forces the show flag off through the fold at 147-148.
+        var config = new Settings().Config();
+        var landConfig = config.AddConfig("LandManagement");
+        landConfig.Set("DisableParcelBans", c.DisableParcelBans);
+        landConfig.Set("ShowParcelBansLines", c.ShowParcelBansLines);
+        landConfig.Set(
+            "BanLineSafeHeight",
+            c.BanLineSafeHeight.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        var permissions = new DefaultPermissionsModule();
+        permissions.Initialise(config);
+        permissions.AddRegion(scene);
+        if (scene.RequestModuleInterface<IPermissionsModule>() is not DefaultPermissionsModule)
+            throw new InvalidOperationException("DefaultPermissionsModule did not register");
+
+        var module = new LandManagementModule();
+        module.Initialise(config);
+        module.AddRegion(scene);
+        module.RegionLoaded(scene);
+
+        // The bands are built clean — `BaseFlags`, no rows — and the case's own
+        // flags and rows are written onto them after the presence lands
+        // (`SeedBand`), because `Scene.NewUserConnection` runs
+        // `TestLandRestrictions` (Scene.cs 4593-4638) before it adds the
+        // presence and refuses a login over a parcel that bans or restricts the
+        // avatar with no allowed parcel to move them to. A single-band case
+        // covers the whole region; a two-band case splits it at x = 128 m, the
+        // split the 64-cell bitmap carries.
+        bool twoBands = c.EastFlags is not null;
+        LandObject west = AddBand(
+            module, scene, c.ParcelOwner, c.GroupId, twoBands ? "west" : "all", Id("d5"));
+        LandObject east = twoBands
+            ? AddBand(module, scene, c.EastOwner, null, "east", Id("d6"))
+            : null;
+
+        var alerts = new List<string>();
+        var properties = new List<object>();
+        var presenceSends = new List<object>();
+        ScenePresence avatar = null;
+        if (!c.NoPresence)
+        {
+            var acd = SceneHelpers.GenerateAgentData(agent);
+            if (c.Npc)
+            {
+                // NPCModule.CreateNPC's presence sequence with the pin's own
+                // TestClient as the IClientAPI: the circuit is added first, then
+                // the agent under `PresenceType.Npc`, which is what sets the
+                // presence's `IsNPC` (ScenePresence.cs 137).
+                scene.AuthenticateHandler.AddNewCircuit(acd);
+                var npc = new NpcClient(acd, scene, c.NpcOwner is null ? UUID.Zero : User(c.NpcOwner));
+                scene.AddNewAgent(npc, PresenceType.Npc);
+                avatar = scene.GetScenePresence(agent);
+                if (avatar is null)
+                    throw new InvalidOperationException($"case {c.Id}: the NPC presence was not added");
+                avatar.CompleteMovement(npc, false);
+                RecordAlerts(npc, alerts);
+                RecordPresenceSends(npc, presenceSends);
+            }
+            else
+            {
+                var client = new TestClient(acd, scene);
+                avatar = SceneHelpers.AddScenePresence(scene, client, acd);
+                if (avatar is null)
+                    throw new InvalidOperationException($"case {c.Id}: the presence was not added");
+                RecordAlerts(client, alerts);
+                RecordPresenceSends(client, presenceSends);
+            }
+
+            avatar.AbsolutePosition = new Vector3((float)c.X, (float)c.Y, (float)c.Z);
+            if (c.Velocity is { Length: 3 } velocity)
+                avatar.Velocity = new Vector3((float)velocity[0], (float)velocity[1], (float)velocity[2]);
+            if (c.LastAllowed is { Length: 3 } last)
+                avatar.lastKnownAllowedPosition = new Vector3((float)last[0], (float)last[1], (float)last[2]);
+            if (c.Forced)
+                ForcedSet(module).Add(agent);
+            // The god level `IsGridAdministrator` reads for an agent with a
+            // presence (PermissionsModule.cs 640-660): `sp.GodController.UserLevel >= 200`.
+            // The constructor takes it from the account service (ScenePresence.cs
+            // 1204-1216), and writing the level the service would have answered is
+            // the same input reached the same way — the case's own grid level, not
+            // the harness's.
+            if (c.UserLevel != 0)
+                avatar.GodController.UserLevel = c.UserLevel;
+            if (c.ChildAgent)
+                avatar.IsChildAgent = true;
+            // 962-964: the pin's null NPC client. `ControllingClient` is
+            // settable, so the cast at 962 is over a null and 964 answers
+            // before the owner is read.
+            if (c.NpcClientNull)
+                avatar.ControllingClient = null;
+            if (c.GroupMember)
+            {
+                // `HasGroupAccess` (843) asks the presence's client
+                // `IsGroupMember`, which `TestClient` answers false and cannot
+                // override (it is not virtual). The swap answers the parcel's
+                // own group, the way a real `LLClientView` would.
+                UUID group = c.GroupId is { } name ? User(name) : UUID.Zero;
+                avatar.ControllingClient = InputProxy.For<IClientAPI>((m, a) => m switch
+                {
+                    "get_AgentId" => agent,
+                    "get_SceneAgent" => avatar,
+                    "IsGroupMember" => group.Equals((UUID)a[0]),
+                    _ => throw Unexpected(m),
+                });
+            }
+        }
+
+        // The case's own flags and rows, now that the presence is in. One seed
+        // instant for both bands, so the offsets the record reads back are the
+        // offsets the case wrote.
+        int seedNow = Util.UnixTimeSinceEpoch();
+        SeedBand(west, c.SeedFlags, c.Seed, c.ParcelOwner, c.GroupId, seedNow);
+        if (east is not null)
+            SeedBand(east, c.EastFlags, c.EastSeed, c.EastOwner, null, seedNow);
+
+        object State() => avatar is null
+            ? null
+            : new
+            {
+                position = Vec(avatar.AbsolutePosition),
+                velocity = Vec(avatar.Velocity),
+                lastAllowed = Vec(avatar.lastKnownAllowedPosition),
+                forced = ForcedSet(module).Contains(agent),
+                parcel = avatar.currentParcelUUID.ToString(),
+            };
+
+        LandObject Judged()
+        {
+            if (west is not null && west.ContainsPoint((int)c.X, (int)c.Y))
+                return west;
+            if (east is not null && east.ContainsPoint((int)c.X, (int)c.Y))
+                return east;
+            return null;
+        }
+
+        var steps = new List<object>();
+        foreach (string drive in c.Drive ?? [])
+        {
+            object before = State();
+            alerts.Clear();
+            properties.Clear();
+            presenceSends.Clear();
+            object enforced = null;
+            object judgements = null;
+            LandObject judged = Judged();
+            switch (drive)
+            {
+                case "enforce":
+                    // 536-543: the parcel under the avatar, through the
+                    // module's own lookup, is what `EnforceBans` judges.
+                    enforced = module.EnforceBans(
+                        module.GetLandObject((float)c.X, (float)c.Y), avatar);
+                    break;
+                case "judge":
+                    if (judged is null)
+                        throw new InvalidOperationException($"case {c.Id}: no parcel under {(c.X, c.Y)}");
+                    judgements = new
+                    {
+                        banned = judged.IsBannedFromLand(agent),
+                        restricted = judged.IsRestrictedFromLand(agent),
+                        either = judged.IsEitherBannedOrRestricted(agent),
+                    };
+                    break;
+                case "line":
+                    module.SendOutNearestBanLine(LineClient(avatar, agent, properties));
+                    break;
+                case "movement":
+                    module.EventManagerOnClientMovement(avatar);
+                    break;
+                case "significant":
+                    module.EventManagerOnSignificantClientMovement(avatar);
+                    break;
+                // The entry handler (449-465) has no drive of its own: every
+                // recorded row reaches it through the movement leg's own
+                // trigger (548-551), and a row that drove the handler alone
+                // would be one no replay can reproduce.
+                case "tick":
+                    // The pair `CheckForSignificantMovement` fires from the one
+                    // position it read (ScenePresence.cs 4736-4756), in that
+                    // order and with nothing between them.
+                    module.EventManagerOnClientMovement(avatar);
+                    module.EventManagerOnSignificantClientMovement(avatar);
+                    break;
+                default:
+                    throw new InvalidOperationException($"case {c.Id}: unknown drive {drive}");
+            }
+            steps.Add(new
+            {
+                drive,
+                enforced,
+                judgements,
+                alerts = alerts.ToArray(),
+                properties = properties.ToArray(),
+                presenceSends = presenceSends.ToArray(),
+                // The state the drive started from, so a row with more than one
+                // step is a chain the replay can walk step by step instead of
+                // having to reproduce the case's own setup between them.
+                before,
+                after = State(),
+            });
+        }
+
+        return new
+        {
+            id = c.Id,
+            agent = c.Agent,
+            agentId = agent.ToString(),
+            npc = c.Npc,
+            npcOwner = c.NpcOwner,
+            terrain = TerrainHeight,
+            safeHeight = module.BanLineSafeHeight,
+            forcefulBans = module.AllowedForcefulBans,
+            showLines = (bool)ShowBansLines.GetValue(module),
+            god = scene.Permissions.IsGod(agent),
+            administrator = scene.Permissions.IsAdministrator(agent),
+            // The level `IsGridAdministrator` reads for an agent with a presence
+            // (PermissionsModule.cs 655-657), recorded beside the two answers so a
+            // row that is not exempt says which fold said so.
+            godLevel = avatar?.GodController?.UserLevel ?? 0,
+            taxFree = scene.RegionInfo.EstateSettings.TaxFree,
+            parcels = new[] { BandRecord(west, seedNow), BandRecord(east, seedNow) },
+            before = State(),
+            steps = steps.ToArray(),
+        };
+    }
+
+    /// <summary>The alerts one presence's client received.
+    /// <c>TestClient.SendAlertMessage</c> (916-919) raises
+    /// <c>OnReceivedAlertMessage</c> and nothing else, so the subscription is
+    /// the recording and no decision is rebuilt.</summary>
+    static void RecordAlerts(TestClient client, List<string> alerts) =>
+        client.OnReceivedAlertMessage += alerts.Add;
+
+    /// <summary>
+    /// The properties sends the presence's <em>own</em> client received, which
+    /// is a second channel and not a duplicate of <c>properties</c>: the two
+    /// movement handlers reach <c>SendOutNearestBanLine(avatar.ControllingClient)</c>
+    /// (528) and the entry leg's <c>SendLandUpdate</c> reaches
+    /// <c>SendLandUpdateToClient(avatar.ControllingClient)</c>, so those sends
+    /// land on the harness client and not on the recording proxy the
+    /// <c>line</c> drive is handed. <c>TestClient.SendLandProperties</c> (1186-1189)
+    /// raises <c>OnSentLandProperties</c> with the sequence and the land object
+    /// only, so this channel carries two of the eight arguments and the
+    /// <c>line</c> rows' record carries all eight.
+    /// </summary>
+    static void RecordPresenceSends(TestClient client, List<object> sends) =>
+        client.OnSentLandProperties +=
+            (sequenceId, land) => sends.Add(new
+            {
+                sequenceId,
+                landLocalId = land.LandData.LocalID,
+                landGlobalId = land.LandData.GlobalID.ToString(),
+            });
+
+    /// <summary>The recording <c>IClientAPI</c> <c>SendOutNearestBanLine</c>
+    /// (469-489) is driven with: it reads the presence's id at 471 and its
+    /// <c>SceneAgent</c> at 492-495 inside <c>SendLandProperties</c>, and hands
+    /// every properties send to the record. The presence itself is the scene's,
+    /// so the send reads a real agent and not a reconstruction.</summary>
+    static IClientAPI LineClient(ScenePresence avatar, UUID agent, List<object> properties) =>
+        InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => agent,
+            "get_SceneAgent" => avatar,
+            "SendLandProperties" => RecordProperties(properties, a),
+            _ => throw Unexpected(m),
+        });
+
     /// <summary>The console stand-in behind <c>MainConsole.Instance</c>: the
     /// module's <c>RegisterCommands</c> (2698+) only adds commands.</summary>
     sealed class RecordingCommands : ICommands
@@ -903,13 +1939,27 @@ static class Program
         Culture.SetCurrentCulture();
         Culture.SetDefaultCurrentCulture();
         string path = Path.GetFullPath(Path.Combine(args[1], "observations.json"));
+        // The ban rows' world is built by the pin's own `SceneHelpers`
+        // (Tests.Common), whose constructor loads six service connectors
+        // through `ServerUtils.LoadPlugin` — and that hands `Assembly.LoadFrom`
+        // a bare file name, which .NET resolves against the current directory
+        // (ServerUtils.cs 240). A connector it cannot find answers null and the
+        // constructor throws. The server proper runs from its own directory, so
+        // the tool does too from here on. The fixture path above is already
+        // absolute, so nothing else this tool reads moves with it.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
         string json;
         int count;
+        int banCount;
         try
         {
             var rows = Cases.Select(input => new { input, observed = Observe(input) }).ToArray();
             var wires = WireCases.Select(ObserveWire).ToArray();
+            var bans = BanCases
+                .Select((input, index) => new { input, observed = ObserveBan(input, index) })
+                .ToArray();
             count = rows.Length;
+            banCount = bans.Length;
             var fixture = new
             {
                 revision = args[3],
@@ -917,6 +1967,7 @@ static class Program
                 users = Users.ToDictionary(u => u.Name, u => u.Id.ToString()),
                 cases = rows,
                 wire = wires,
+                enforcement = bans,
             };
             var options = new JsonSerializerOptions
             {
@@ -950,7 +2001,9 @@ static class Program
                 return 1;
             }
         }
-        Console.WriteLine($"access-list: {count} cases and {WireCases.Length} wire packets {args[0]} passed");
+        Console.WriteLine(
+            $"access-list: {count} cases, {banCount} enforcement rows and " +
+            $"{WireCases.Length} wire packets {args[0]} passed");
         return 0;
     }
 }
