@@ -1056,10 +1056,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
-    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    // `SoundModule` values the frame does not own.
+    // `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    // Module` gate, the `SoundModule` values the frame does not own (Q613).
     frame
-        .set_sound(config.sound_max_distance, config.handle())
+        .set_sound(
+            config.sound_max_distance,
+            config.handle(),
+            config.sound_enabled,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2093,6 +2097,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
                         ferroan_client::attached_sound_gain_change(&change),
+                    ));
+                }
+                // `SendPlayAttachedSound` (Q613): the same task-category,
+                // reliable, non-zero-coded packet the gain change rides.
+                ferroan_scene::AvatarPacket::AttachedSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSound(
+                        ferroan_client::attached_sound(&sound),
+                    ));
+                }
+                // `SendPreLoadSound` (Q613): the sender sets
+                // `Header.Zerocoded` (3302), so the circuit asks for the zero
+                // coding and `build_raw` clears the flag when it does not
+                // help, as `SendPacketData` does (774–792).
+                ferroan_scene::AvatarPacket::PreloadSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::PreloadSound(
+                        ferroan_client::preload_sound(&sound),
                     ));
                 }
 
@@ -14551,6 +14571,135 @@ mod tests {
             "the frame carries RegionInfo.RegionHandle, not 0"
         );
         assert_eq!(packet.position, part.group_position);
+    }
+
+    /// The `[Sounds] Module` answer's only production path: the reader's gate
+    /// rides `load_terrain`'s `set_sound` call as its third argument, and a
+    /// Module key naming another assembly closes every door. The same trigger
+    /// at the same distance that the sibling test (no Module key, gate open)
+    /// serves one presence inside 42.5 m posts nothing here — so dropping the
+    /// argument or hardcoding it open reddens this test, and the sibling
+    /// reddens if the gate closes who should not be. (Q613)
+    #[tokio::test]
+    async fn load_terrain_silences_the_sound_doors_when_the_module_key_names_another_module() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound-gate");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9110\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        server.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9110\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the distance still reads beside the Module key"
+        );
+        assert!(
+            !config.sound_enabled,
+            "the ini's Module key naming another assembly disables the gate"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer 20 m out — inside the configured 42.5 m, where the open
+        // gate serves the packet.
+        let agent = Uuid::from_u128(0x713);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Gated".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [at[0] + 20.0, at[1], at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x611),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served — or refused — by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::TriggeredSound(_)))
+            .collect();
+        assert!(
+            heard.is_empty(),
+            "the closed gate posts nothing at the distance the open gate serves, got {heard:?}"
+        );
     }
 
     /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes

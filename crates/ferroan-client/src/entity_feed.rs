@@ -240,6 +240,20 @@ pub enum AvatarPacket {
     /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
     /// not zero-coded.
     AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+    /// `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613): `OutPacket`
+    /// on the task category, and the method sets no header field, so the
+    /// generated packet's defaults are the wire's. The template marks packet
+    /// 13 `Medium 13 Trusted Unencoded`: reliable, two-byte number, not
+    /// zero-coded, as the capture's flag byte 64 records.
+    AttachedSound(ferroan_protocol::msgs::AttachedSound),
+    /// `SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): `OutPacket` on
+    /// the task category, and the one header field of the four sound senders
+    /// it touches — `Header.Zerocoded = true` (3302). The send path keeps the
+    /// zero coding only when it is not longer (`LLUDPServer.cs` 774–792) and
+    /// clears the flag otherwise, which is the capture's flag byte 64 on a
+    /// UUID payload; the circuit asks for the zero coding and lets
+    /// `build_raw` decide, as the `ForceObjectSelect` arm does.
+    PreloadSound(ferroan_protocol::msgs::PreloadSound),
     /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
     /// floater's reply to this client — the `estateupdateinfo` packet or one
     /// `setaccess` list, built by the scene's `estate_floater`. C# writes both
@@ -286,6 +300,44 @@ pub fn attached_sound_gain_change(
     packet.data_block.object_id = change.object_id;
     packet.data_block.gain = change.gain;
     packet
+}
+
+/// `LLClientView.SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613):
+/// the five fields into `DataBlock`, in the packet's own order — the method's
+/// parameters arrive as `(soundID, objectID, ownerID, gain, flags)`, and
+/// `SoundModule.PlayAttachedSound` 147–148 and 158–159 pass the part's owner
+/// and uuid in that order. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound(
+    sound: &ferroan_scene::avatars::AttachedSound,
+) -> ferroan_protocol::msgs::AttachedSound {
+    let mut packet = ferroan_protocol::msgs::AttachedSound::default();
+    packet.data_block.sound_id = sound.sound_id;
+    packet.data_block.object_id = sound.object_id;
+    packet.data_block.owner_id = sound.owner_id;
+    packet.data_block.gain = sound.gain;
+    packet.data_block.flags = sound.flags;
+    packet
+}
+
+/// `LLClientView.SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): the
+/// three fields into the one `DataBlock`, in the packet's own order —
+/// `ObjectID`, `OwnerID`, `SoundID` — as the sender's one-element block array
+/// (3296–3301) holds them. The sender's `Header.Zerocoded = true` (3302) is
+/// not a packet field this builder carries: the circuit's arm asks for the
+/// zero coding and `build_raw` keeps it only when it is not longer, as
+/// `SendPacketData` does (`LLUDPServer.cs` 774–792).
+pub fn preload_sound(
+    sound: &ferroan_scene::avatars::PreloadSound,
+) -> ferroan_protocol::msgs::PreloadSound {
+    ferroan_protocol::msgs::PreloadSound {
+        data_block: vec![ferroan_protocol::msgs::preload_sound::DataBlock {
+            object_id: sound.object_id,
+            owner_id: sound.owner_id,
+            sound_id: sound.sound_id,
+        }],
+        ..Default::default()
+    }
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven

@@ -724,8 +724,24 @@ struct RuntimeObjects {
     /// `SoundRadius` written onto an admitted part by `SoundModule.TriggerSound`
     /// when the part held 0 (`SoundModule.cs` 192–196). No column carries it,
     /// so a restored part is 0 again, and XML2 and the compressed sound block
-    /// read what a trigger left here.
+    /// read what a trigger left here. `PlayAttachedSound` 128–129 and
+    /// `PreloadSound` 281–285 write the same field the same way (Q613).
     sound_radius: HashMap<u32, f64>,
+    /// `SoundFlags` written onto an admitted part by
+    /// `SoundModule.PlayAttachedSound` 130 — `part.SoundFlags = 0;`, the one
+    /// plain field write of the four sound methods that clears rather than
+    /// sets (`StopSound` 269's write rides the scheduled path, which rebuilds
+    /// the block). No column carries it, as `sound_radius` carries none, and
+    /// it retires with the part's runtime state at every site that drops one
+    /// (Q613).
+    sound_flags: HashMap<u32, u8>,
+    /// `SoundQueueing` written onto an admitted part by
+    /// `SoundModule.SetSoundQueueing` 458–459, the pin's only writer of the
+    /// flag the object XML carries. No column carries it, so a restored part
+    /// answers what its archive held until a script row calls it, and
+    /// `LoopSound`'s and `PlayAttachedSound`'s queue bit read what sits here
+    /// (Q613).
+    sound_queueing: HashMap<u32, bool>,
     /// The look-at a script has running on a root (Q467): the pin's APID
     /// fields, which only the root is ever armed — a child's `RotLookAt`
     /// delegates through the group (3339-3343), and a child's own fields
@@ -3853,6 +3869,8 @@ impl StoredScene {
             runtime.sale.remove(id);
             runtime.keyframe.remove(id);
             runtime.sound_radius.remove(id);
+            runtime.sound_flags.remove(id);
+            runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             runtime.anims.remove(id);
@@ -3910,6 +3928,8 @@ impl StoredScene {
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
         runtime.sound_radius.remove(&id);
+        runtime.sound_flags.remove(&id);
+        runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
@@ -4653,6 +4673,54 @@ impl StoredScene {
             return false;
         }
         runtime.sound_radius.insert(local_id, radius);
+        true
+    }
+
+    /// `part.SoundFlags = flags`, the plain field write
+    /// `SoundModule.PlayAttachedSound` 130 makes — `0` from every caller it
+    /// has — with the same shape as [`Self::set_sound_radius`]: a runtime part
+    /// takes it directly, an admitted part keeps it in the overlay
+    /// [`Self::with_edits`] applies, and a removed or hidden part refuses.
+    /// Nothing is scheduled and no update is offered, because the pin's method
+    /// calls neither `ScheduleFullUpdate` nor `SendFullUpdateToAllClients`.
+    /// (Q613)
+    pub(crate) fn set_sound_flags(&self, local_id: u32, flags: u8) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_flags = flags;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_flags.insert(local_id, flags);
+        true
+    }
+
+    /// `part.SoundQueueing = queueing`, the write
+    /// `SoundModule.SetSoundQueueing` 458–459 makes and the pin's only writer
+    /// of the flag, with the same shape as [`Self::set_sound_radius`]. The
+    /// property is a plain auto-property (`SceneObjectPart.cs` 278) — no
+    /// group mark, no schedule and no update ride the pin's write, and none
+    /// ride this one. (Q613)
+    pub(crate) fn set_sound_queueing(&self, local_id: u32, queueing: bool) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_queueing = queueing;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_queueing.insert(local_id, queueing);
         true
     }
 
@@ -5488,6 +5556,21 @@ impl StoredScene {
             );
         } else {
             return ScriptWriteEffect::none();
+        }
+        // A `Sound` edit rewrites the fields it carries, so the part it
+        // commits becomes the single store for them: the direct-write overlay
+        // entries those fields held were consumed by the fold above and drop
+        // here, the way a link commit bakes them into the live part and drops
+        // the entries (Q71, Q710). Left standing, a stale entry shadows the
+        // committed word on every later read — a `PlayAttachedSound` 130
+        // write-back would answer 0 after a `LoopSound` or `StopSound`
+        // replaced it. The queue flag rides no `Sound` edit and its entry
+        // stands. (Q613)
+        if let ScriptFieldEdit::Sound { radius, .. } = edit {
+            runtime.sound_flags.remove(&local_id);
+            if radius.is_some() {
+                runtime.sound_radius.remove(&local_id);
+            }
         }
         self.stamp_changed(&mut runtime, root, window);
         ScriptWriteEffect {
@@ -6722,6 +6805,8 @@ impl StoredScene {
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
                     runtime.sound_radius.remove(id);
+                    runtime.sound_flags.remove(id);
+                    runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
@@ -8029,13 +8114,21 @@ impl StoredScene {
     /// The part with the admitted-part overlays applied: the name, the
     /// description and the sale, and a `SoundRadius` a trigger wrote back. A
     /// link commit bakes the overlays into the live part and drops the entries
-    /// (Q71, Q710).
+    /// (Q71, Q710), and a `Sound` script edit consumes the flags and radius
+    /// entries it rewrites, so neither store shadows the other (Q613).
     pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
         let text = runtime.text.get(&part.local_id);
         let sale = runtime.sale.get(&part.local_id);
         let radius = runtime.sound_radius.get(&part.local_id).copied();
-        if text.is_none() && sale.is_none() && radius.is_none() {
+        let flags = runtime.sound_flags.get(&part.local_id).copied();
+        let queueing = runtime.sound_queueing.get(&part.local_id).copied();
+        if text.is_none()
+            && sale.is_none()
+            && radius.is_none()
+            && flags.is_none()
+            && queueing.is_none()
+        {
             return part;
         }
         let mut owned = (*part).clone();
@@ -8053,6 +8146,12 @@ impl StoredScene {
         }
         if let Some(radius) = radius {
             owned.sound_radius = radius;
+        }
+        if let Some(flags) = flags {
+            owned.sound_flags = flags;
+        }
+        if let Some(queueing) = queueing {
+            owned.sound_queueing = queueing;
         }
         Arc::new(owned)
     }
