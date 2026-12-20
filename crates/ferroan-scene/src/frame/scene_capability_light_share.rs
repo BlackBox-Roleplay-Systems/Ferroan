@@ -32,11 +32,13 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (GetViewerCaps 13746-13786, the word the branches read; SendGenericMessage
 //       1335-1407, the packet SendLightShare rides)
-//   Source/OpenSim.Region.CoreModules/World/Estates/EstateManagementModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (HandleRegionInfoRequest 1894-1920, the estate call this row records as
 //       pending under P5.13b)
-//   Source/OpenSim.Framework/LandObject.cs (SendLandUpdateToClient 509-519,
-//       what the forced form's land update runs)
+//   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs
+//     (SendLandUpdateToClient 989-992, what the forced form's land update
+//       runs: it calls SendLandProperties(0, false, 0, client) at 991, whose
+//       sequence fold is 509-519)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -60,10 +62,10 @@
 //! walk; `!client.IsActive` is [`is_open`](Scene::is_open), the circuit the
 //! `UseCircuitCode` opened.
 //!
-//! The three branches (271-287, 300-315):
+//! The three branches (274-286, 301-315):
 //!
 //! - `0x8000` (`ViewerFlags.AdvEnv`): the walk calls the estate's
-//!   `HandleRegionInfoRequest` when `forRegion` (272-274) and the forced form
+//!   `HandleRegionInfoRequest` when `forRegion` (274-277) and the forced form
 //!   calls it unconditionally (307) — after that parcel's land update, which
 //!   the forced form sends first when the parcel at the presence's position
 //!   carries an environment (301-306). Ferroan has no `IEstateModule`: the row
@@ -74,7 +76,7 @@
 //!   at load and a cell the pin could not parse left it null, which is the
 //!   same answer the per-lookup parse gives (the module doc records the fold).
 //! - `0x4000` (`ViewerFlags.WLEnv`): `m_eventQueue.WindlightRefreshEvent`
-//!   (286, 312), which the spec's sink carries — the entry
+//!   (280, 310), which the spec's sink carries — the entry
 //!   `ferroan_client::windlight_refresh_event` builds at
 //!   `EventQueueGetHandlers.cs` 453-458 and the region enqueues on the
 //!   viewer's own queue.
@@ -271,9 +273,10 @@ impl Scene {
         if environment.is_none() {
             return;
         }
-        // `lo.SendLandUpdateToClient(client)` (305) — `SendLandProperties(0,
-        // false, 0)` (LandObject.cs 509-519), which is
-        // [`deliver_notify`](Scene::deliver_notify)'s sequence-zero element.
+        // `lo.SendLandUpdateToClient(client)` (305) — LandObject.cs 989-992,
+        // which calls `SendLandProperties(0, false, 0, client)` at 991 and is
+        // therefore [`deliver_notify`](Scene::deliver_notify)'s sequence-zero
+        // element.
         self.deliver_notify(agent, local_id, parcel_id);
         report.land_updates += 1;
     }

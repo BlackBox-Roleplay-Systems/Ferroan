@@ -887,9 +887,9 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
         // (`LLClientView.cs` 13767-13770) and the environment module's
         // `WindlightRefresh` branches on it (259-288). The names' cap
         // handlers — `processEnv` and `processExtEnv`, registered by
-        // `OnRegisterCaps` 352-369 — are P5.80f's: the bits are set from the
-        // names the viewer asked for and not from what the server
-        // registered, so no handler needs to exist for them here.
+        // `OnRegisterCaps` (EnvironmentModule.cs 352-369) — are P5.80f's: the
+        // bits are set from the names the viewer asked for and not from what
+        // the server registered, so no handler needs to exist for them here.
         if text == "EnvironmentSettings" {
             state.wl_env.store(true, Ordering::Release);
         }

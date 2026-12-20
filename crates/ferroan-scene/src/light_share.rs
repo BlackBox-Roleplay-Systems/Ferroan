@@ -26,7 +26,7 @@
 
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/ViewerEnvironment.cs
-//     (RegionLightShareData 35-74, FromLightShare 212-268, ToLightShare 270-330)
+//     (RegionLightShareData 35-74, FromLightShare 212-268, ToLightShare 270-329)
 //   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
 //     (MakeLightShareData 857-906, the 249-byte block writer here)
 //   Source/OpenSim.Framework/IClientAPI.cs
@@ -52,7 +52,7 @@
 //!
 //! The conversions are `ViewerEnvironment`'s, in this file's `impl` block:
 //! `FromLightShare` 212-268 builds the `LightshareWater` and `LightshareSky`
-//! frames and the `Lightshare` cycle, and `ToLightShare` 270-330 reads the
+//! frames and the `Lightshare` cycle, and `ToLightShare` 270-329 reads the
 //! first track entry of each track back. Two of the pin's members are not
 //! ported and why: `InvalidateCaches` (267) discards cached bytes the cell
 //! does not carry, as [`ViewerEnvironment::from_wlosd`] records for its own
@@ -60,7 +60,7 @@
 //! (EnvironmentModule.cs 330-348) has nothing to catch here — the port's
 //! conversion is total, where the pin's could throw from the angle reads.
 //!
-//! `(ushort)sky.max_y` (329) is the one cast the two languages answer
+//! `(ushort)sky.max_y` (313) is the one cast the two languages answer
 //! differently: the CLR converts the float to an `int32` first — NaN to 0 and
 //! everything past the range saturating — then keeps the unchecked low 16
 //! bits, which is `(value as i32) as u16` in Rust's saturating casts, and the
@@ -123,7 +123,7 @@ pub struct ViewerCapsBits {
 
 /// One viewer's caps registration as the word builder reads it. `caps` is the
 /// pin's `m_scene.CapsModule.GetCapsForUser(CircuitCode)` answer: `None` is
-/// the null cap (no registration, or the module absent), and 13754-13781's
+/// the null cap (no registration, or the module absent), and 13755-13781's
 /// ORs all skip. `sent_tpbr` is the pin's `ViewerFlags` property bit (352,
 /// 982, preserved at 13783): `SendRegionHandshake` latches it when it sends
 /// the PBR terrain set, and Ferroan's caps registry latches the same moment
@@ -143,7 +143,7 @@ impl ViewerCapsState {
 }
 
 /// `LLClientView.GetViewerCaps` 13746-13786, the OR half: the handshake base
-/// 13749-13752, the six caps bits 13754-13781 and the `SentTPBR` preservation
+/// 13750-13753, the six caps bits 13760-13780 and the `SentTPBR` preservation
 /// at 13783. `handshake_flags` is `m_viewerHandShakeFlags` (9309, set by
 /// `HandlerRegionHandshakeReply` 9311-9323) and `viewer_cache` is
 /// `m_supportViewerCache` (558, the server-wide `SupportViewerObjectsCache`):
@@ -231,7 +231,7 @@ pub struct RegionLightShareData {
 }
 
 impl Default for RegionLightShareData {
-    /// The field initialisers at ViewerEnvironment.cs 38-74, values and all:
+    /// The field initialisers at ViewerEnvironment.cs 37-73, values and all:
     /// the pin's `new RegionLightShareData()`, which `ToLightShare` answers
     /// for a disabled module (EnvironmentModule.cs 332-333) and for a
     /// conversion that threw (344-347).
@@ -288,11 +288,11 @@ impl Default for RegionLightShareData {
 /// [`ViewerEnvironment::from_wlosd`] records for its own call.
 impl ViewerEnvironment {
     /// 212-268. The water frame is the field-initialised `WaterData` with the
-    /// twelve named fields assigned (214-231); note the pin's swap at 226-227
+    /// thirteen named fields assigned (214-230); note the pin's swap at 226-227
     /// — `wave1Dir` is the word's **little** wave and `wave2Dir` its **big**
     /// one — and the sky's twelve angle-derived fields, `sunlight_color` the
-    /// pin's `Vector4 * 3.0f` at 235 and the `glow` remap at 253. The locks
-    /// zero their scroll component after the pair is assigned (255-258).
+    /// pin's `Vector4 * 3.0f` at 234 and the `glow` remap at 249. The locks
+    /// zero their scroll component after the pair is assigned (250-254).
     pub fn from_light_share(&mut self, ls: &RegionLightShareData) {
         let water = WaterData {
             water_fog_color: [
@@ -393,13 +393,13 @@ impl ViewerEnvironment {
         self.cycle = cycle;
     }
 
-    /// `ViewerEnvironment.ToLightShare` 270-330: the first track entry of each
+    /// `ViewerEnvironment.ToLightShare` 270-329: the first track entry of each
     /// track names the frame the word reads back, and every field the pin
     /// assigns here is assigned in the same order. The angles come back
     /// through `convertToAngles` (174-210, ported in
     /// [`crate::viewer_environment`]) with the `0.5f / MathF.PI` scale at
-    /// 303-304 — `lightnorm`, the pin's third `out`, has no reader — and the
-    /// locks are the pin's `== 0f` tests at 325-326.
+    /// 302-303 — `lightnorm`, the pin's third `out`, has no reader — and the
+    /// locks are the pin's `== 0f` tests at 323-324.
     pub fn to_light_share(&self) -> RegionLightShareData {
         let mut ls = RegionLightShareData::default();
 
@@ -499,7 +499,7 @@ impl ViewerEnvironment {
     }
 }
 
-/// C#'s `(ushort)` cast of a float (329): the CLR converts to an `int32`
+/// C#'s `(ushort)` cast of a float (313): the CLR converts to an `int32`
 /// first — NaN to 0, everything past the range saturating — then keeps the
 /// unchecked low 16 bits. Rust's saturating `as` pair is the same two steps;
 /// the tests carry the measured CLR answers.
@@ -507,8 +507,8 @@ fn csharp_ushort(value: f32) -> u16 {
     value as i32 as u16
 }
 
-/// The light-share block's length: `MakeLightShareData` 861's
-/// `new Byte[249]`, the sum of the thirty-seven writes at 864-902.
+/// The light-share block's length: `MakeLightShareData` 863's
+/// `new Byte[249]`, the sum of the thirty-seven writes at 866-902.
 pub const LIGHT_SHARE_BLOCK_LEN: usize = 249;
 
 /// `Utils.FloatToBytes`'s writes: little-endian floats at the walk's offset.
@@ -524,7 +524,7 @@ fn floats(block: &mut [u8; LIGHT_SHARE_BLOCK_LEN], pos: &mut usize, values: &[f3
 /// not the declaration order (the `maxAltitude` u16 and the three lock bytes
 /// ride at the end, 897-902). The writer mirrors the pin's `pos` walk:
 /// floats little-endian (`Utils.FloatToBytes`), vectors as their components,
-/// the UUID's bytes (93's `normalMapTexture.ToBytes`), the u16 little-endian
+/// the UUID's bytes (877's `normalMapTexture.ToBytes`), the u16 little-endian
 /// (`Utils.UInt16ToBytes`) and `Convert.ToByte`'s 0/1 for the three bools.
 pub fn light_share_block(ls: &RegionLightShareData) -> [u8; LIGHT_SHARE_BLOCK_LEN] {
     let mut block = [0u8; LIGHT_SHARE_BLOCK_LEN];
@@ -849,7 +849,7 @@ mod tests {
     /// measured values: the sky frames store no W for the four `Vector4`
     /// words, so those come back as 1 (305, 307, 308, 322); the glow remap
     /// `(2 - g) * 20` and `(2 - glow) / 20` moves `sunGlowSize` by exactly
-    /// −1.9 per pass (253 against 323-324); and the angles survive only at
+    /// −1.9 per pass (249 against 323-324); and the angles survive only at
     /// their fixed points — `0.25` and `0` come back exact, while the default
     /// `0.317` would not (it answers `0.183` with an east angle of `0.5`).
     /// The recorded fixture carries the pin's own richer round trip and the
@@ -883,12 +883,12 @@ mod tests {
         expected.horizon[3] = 1.0;
         expected.blue_density[3] = 1.0;
         expected.cloud_color[3] = 1.0;
-        // The glow remap's −1.9 (253 against 323-324): `g - 1.9` in exact
+        // The glow remap's −1.9 (249 against 323-324): `g - 1.9` in exact
         // f32 arithmetic for this word's value, measured.
         expected.sun_glow_size = -0.15;
         assert_eq!(back, expected, "the round trip differs");
         // The angles at their fixed point: `0.25` and `0` come back exact,
-        // not merely close (303-304's `0.5f / MathF.PI` scale and the
+        // not merely close (302-303's `0.5f / MathF.PI` scale and the
         // `convertFromAngles`/`convertToAngles` pair).
         assert_eq!(back.sun_moon_position.to_bits(), 0.25f32.to_bits());
         assert_eq!(back.east_angle.to_bits(), 0.0f32.to_bits());

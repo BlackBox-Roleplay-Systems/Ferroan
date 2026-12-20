@@ -499,7 +499,7 @@ impl EnvironmentModule {
     /// Daycycle` with its two frames and the two track entries at 0 — the
     /// pin reassigns one `TrackEntry` between the two adds, and the struct's
     /// value copy makes them separate; any other type is the pin's null
-    /// (843). The bytes are produced here and bounded where they are served:
+    /// (841). The bytes are produced here and bounded where they are served:
     /// the asset client's `asset.remote-body` (16 MiB), the bound under which
     /// P5.80b and P5.80c fetch the default day asset, and the serving path is
     /// P5.80f's with the inventory caps.
@@ -1732,7 +1732,7 @@ mod tests {
         assert_eq!(parsed.get("type").as_str(), "daycycle");
         let frames = parsed.get("frames").as_map().expect("the frames");
         assert_eq!(frames.len(), 2, "DefaultWater and DefaultSky");
-        // 3 and the types below zero: the pin's null (843).
+        // 3 and the types below zero: the pin's null (841).
         assert!(module.get_default_asset_data(3).is_none());
         assert!(module.get_default_asset_data(-1).is_none());
         // 846-855: the three UUIDs and the zero.

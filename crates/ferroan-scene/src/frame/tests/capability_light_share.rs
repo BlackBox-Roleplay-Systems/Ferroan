@@ -123,7 +123,7 @@ fn generic_messages(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::GenericMes
         .collect()
 }
 
-/// The walk's three branches (271-287): `0x4000` to the sink, the else to the
+/// The walk's three branches (274-286): `0x4000` to the sink, the else to the
 /// block on the feed, `0x8000` to the pending estate call with nothing on any
 /// wire. The WLEnv viewer's packet feed stays empty — the event rides the
 /// queue, not the feed — and the AdvEnv viewer's does too.
@@ -219,7 +219,7 @@ fn the_legacy_branch_answers_windlight_reset_for_a_null_environment() {
 }
 
 /// The walk's `0x8000` branch reaches the estate call only for the region
-/// (272-274): `forRegion` false leaves the AdvEnv viewer nothing, and the
+/// (274-277): `forRegion` false leaves the AdvEnv viewer nothing, and the
 /// other two branches still run.
 #[test]
 fn the_advenv_walk_branch_needs_for_region() {
@@ -251,7 +251,7 @@ fn the_advenv_walk_branch_needs_for_region() {
 }
 
 /// The walk's skips, structurally: a closed circuit is the delegate's
-/// `!client.IsActive` (267-269), a child presence is
+/// `!client.IsActive` (269-270), a child presence is
 /// `ForEachRootScenePresence`'s own filter (SceneGraph.cs 1449-1466), and a
 /// presence with no viewer has no client for the pin to throw on and none for
 /// the walk to reach. None is walked, none is served.
@@ -296,7 +296,7 @@ fn the_walk_skips_closed_child_and_viewerless_presences() {
 /// The forced form (290-316): one presence, the `0x8000` branch's land update
 /// first (301-306) when the parcel at its position carries an environment,
 /// then the estate call — unconditional here, the walk's `forRegion` gate
-/// (272-274) having no counterpart in this form. The land update is the
+/// (274-277) having no counterpart in this form. The land update is the
 /// parcel's sequence-zero element on the parcel door, and the guard is the
 /// cell's parse: the pin's `LandData.Environment` is null for a cell its load
 /// could not parse, and so is the per-lookup `None` here.
