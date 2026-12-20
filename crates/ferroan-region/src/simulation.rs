@@ -283,8 +283,12 @@ pub struct SimulationState {
     /// migration, the clock reset, and the lookups and getters the 2.5 s
     /// delivery (Q5.80e), the cap handlers (Q5.80f) and the stage-2 sun rows
     /// (Q461) read. Shared by every clone; the mutex guards the state, and
-    /// the stores that will write it at runtime are Q5.80f's.
-    environment: Arc<Mutex<ferroan_scene::EnvironmentModule>>,
+    /// the stores that will write it at runtime are Q5.80f's. The guard is
+    /// tokio's and not std's: the runtime stores await the row write under
+    /// it — Q5.80d's push does, for the reset and `FromLightShare`
+    /// completions — and a std guard held across an await is neither `Send`
+    /// nor await-safe.
+    environment: Arc<tokio::sync::Mutex<ferroan_scene::EnvironmentModule>>,
     /// The UDP listener, once `serve` has bound it. Accept reserves the
     /// circuit code there, before the group and avatar lookups.
     circuit: Arc<OnceLock<CircuitServer>>,
@@ -678,10 +682,9 @@ impl SimulationState {
             admissions: Arc::new(Mutex::new(HashMap::new())),
             features: Default::default(),
             scene: None,
-            environment: Arc::new(Mutex::new(ferroan_scene::EnvironmentModule::new(
-                config.id,
-                config.name.clone(),
-            ))),
+            environment: Arc::new(tokio::sync::Mutex::new(
+                ferroan_scene::EnvironmentModule::new(config.id, config.name.clone()),
+            )),
             circuit: Arc::new(OnceLock::new()),
             login_connect_wait: config.login_connect_wait,
         }
@@ -913,12 +916,12 @@ impl SimulationState {
     /// Install the environment module `Initialise` and `RegionLoaded`
     /// produced. Call this before the state is cloned onto another task.
     pub fn set_environment(&mut self, environment: ferroan_scene::EnvironmentModule) {
-        self.environment = Arc::new(Mutex::new(environment));
+        self.environment = Arc::new(tokio::sync::Mutex::new(environment));
     }
 
     /// The environment module shared by every clone. The lock guards the
     /// state; nothing writes it at runtime until Q5.80f's cap handlers.
-    pub fn environment(&self) -> Arc<Mutex<ferroan_scene::EnvironmentModule>> {
+    pub fn environment(&self) -> Arc<tokio::sync::Mutex<ferroan_scene::EnvironmentModule>> {
         Arc::clone(&self.environment)
     }
 
