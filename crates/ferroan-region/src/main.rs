@@ -6285,6 +6285,106 @@ mod tests {
         );
     }
 
+    /// `serve` binds the experience write caps' two handles (Q669's review
+    /// round's FIX): the acquire gate in `stage_estate`, after the estate load
+    /// and the sibling gate, the way `region_info_gate` is bound, and the
+    /// frame-thread metadata scene in `stage_workers`, where the media
+    /// capability binds its own scene.
+    ///
+    /// No unit test can see these two binds: the cap replay binds its own
+    /// stand-ins and the frame-binding test binds `FrameMetadataScene` itself,
+    /// and the harness never runs `serve`. What no test could see is that the
+    /// shipped startup performs the binds — a stage that drops one ships the
+    /// region the review round named: the fourteen names granted and the two
+    /// inputs they need never supplied, so the POST creates nothing and
+    /// `GetMetadata` answers the absent-part document for every request. A
+    /// source-structure witness in the shape of the two `serve_installs_*`
+    /// tests above: the called stages' own text in the driver's call order, so
+    /// a marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_binds_the_experience_handles() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slices the assertions read are the two stages' own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = ["stage_workers", "stage_estate"]
+            .iter()
+            .map(|stage| {
+                let at = driver
+                    .find(&format!("{stage}("))
+                    .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+                (at, *stage)
+            })
+            .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+
+        let (_, workers) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_workers")
+            .expect("stage_workers");
+        let media_at = workers
+            .find("media.bind_scene(")
+            .expect("the media capability binds its scene");
+        let metadata_at = workers
+            .find("experience.bind_metadata_scene(")
+            .expect("stage_workers binds the metadata scene");
+        assert!(
+            media_at < metadata_at,
+            "the metadata bind must sit where the media capability binds its \
+             scene, over the same frame"
+        );
+        assert!(
+            workers[metadata_at..].contains("FrameMetadataScene::new(Arc::clone(frame))"),
+            "the bound read is the frame-thread inventory read over the region's \
+             own frame, not a stand-in"
+        );
+
+        let (_, estate) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_estate")
+            .expect("stage_estate");
+        let gate_at = estate
+            .find("region_info_gate.set(")
+            .expect("the sibling gate binds");
+        let acquire_at = estate
+            .find("experience.bind_acquire(")
+            .expect("stage_estate binds the acquire gate");
+        assert!(
+            gate_at < acquire_at,
+            "the acquire gate must bind after the estate load and the sibling \
+             gate, the way the FIX asks: the gate reads the estate identities \
+             the store loaded"
+        );
+        let acquire = &estate[acquire_at..];
+        assert!(
+            acquire.contains("AcquireContext::new("),
+            "the bound context is `Initialise` 61's read over the staff gate"
+        );
+        assert!(
+            acquire.contains("&config.server"),
+            "the policy string is the region config's own `[Experience] \
+             ExperienceCreators` read"
+        );
+        assert!(
+            acquire.contains("simulation.staff_gate()"),
+            "the gate is the simulation's staff gate, the estate identities the \
+             store loaded"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`

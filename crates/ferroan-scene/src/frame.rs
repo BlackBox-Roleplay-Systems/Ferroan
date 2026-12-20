@@ -2315,6 +2315,18 @@ pub(crate) enum Request {
         invulnerable: bool,
         reply: oneshot::Sender<()>,
     },
+    /// The `ExperienceID` of one task-inventory item, for the `GetMetadata`
+    /// capability (Q669): what `GetMetadataPostHandler` 996-1010 reads —
+    /// `GetSceneObjectPart(object_id)` and then
+    /// `Inventory.GetInventoryItem(item_id)`. `None` is the pin's undef for a
+    /// part or an item the scene does not hold. The read runs on the frame
+    /// thread, so it sees a runtime prim and every edit the frame has
+    /// applied (D6), as [`TerrainFrame::object_media`]'s does.
+    ItemExperience {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
     },
@@ -4769,6 +4781,27 @@ impl TerrainFrame {
     pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetMetadataPostHandler` 996-1010 reads from one part and its
+    /// inventory (Q669): the task-inventory item's `ExperienceID`, or `None`
+    /// for a part the scene does not hold or an item the part does not hold —
+    /// the pin's two undef cases. The read runs on the frame thread, so it
+    /// sees a runtime prim and every edit the frame has applied (D6), as
+    /// [`Self::object_media`]'s does; the `GetMetadata` capability binds it
+    /// through `experience_caps::FrameMetadataScene`.
+    pub fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ItemExperience {
+            object,
+            item,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -7429,6 +7462,12 @@ fn answer(
         Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
         _ => None,
     };
+    let item_experience = match &request {
+        Request::ItemExperience { object, item, .. } => {
+            scene.objects.item_experience(*object, *item)
+        }
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::AddNpc { agent, pose, reply } => {
@@ -8022,6 +8061,9 @@ fn answer(
                 avatar.health.set_invulnerable(invulnerable);
             }
             let _ = reply.send(());
+        }
+        Request::ItemExperience { reply, .. } => {
+            let _ = reply.send(item_experience);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -71741,6 +71783,152 @@ mod tests {
             whitelist_enable: false,
             width_pixels: 0,
         }
+    }
+
+    /// The `GetMetadata` capability's frame read (Q669): what
+    /// `GetMetadataPostHandler` 996-1010 asks — a part by uuid, then an item
+    /// in that part's inventory — over the frame thread, from the admitted
+    /// snapshot the region start places. The placed row answers the
+    /// `ExperienceID` it carries, including the zero id, which is the row's
+    /// and not the capability's empty map; every id the scene does not hold
+    /// answers `None`, the pin's undef for the part or the item (998, 1002).
+    #[test]
+    fn the_item_experience_read_answers_the_placed_row_and_the_undef() {
+        let owner = Uuid::from_u128(102);
+        let object = Uuid::from_u128(0x669_0001);
+        let item = Uuid::from_u128(0x669_0002);
+        let carried = Uuid::from_u128(0x666_0003);
+        let bare = Uuid::from_u128(0x669_0004);
+        let mut part = link_part(58, owner, [120.0, 128.0, 30.0]);
+        part.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        part.items.push(row);
+        let mut bare_row = crate::xml::blank_item(0);
+        bare_row.item_id = bare;
+        part.items.push(bare_row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let read = |object: Uuid, item: Uuid| {
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        assert_eq!(read(object, item), Some(carried), "the placed row");
+        assert_eq!(
+            read(object, bare),
+            Some(Uuid::nil()),
+            "a placed row whose id is the zero UUID answers the zero id: \
+             the empty map is the capability's, not the read's"
+        );
+        assert_eq!(
+            read(Uuid::from_u128(0x669_0005), item),
+            None,
+            "an object the scene does not hold"
+        );
+        assert_eq!(
+            read(object, Uuid::from_u128(0x669_0006)),
+            None,
+            "an item the part does not hold"
+        );
+        assert_eq!(
+            read(Uuid::nil(), Uuid::nil()),
+            None,
+            "the nil pair the two absent keys coerce to"
+        );
+    }
+
+    /// The same read over the runtime layer: a duplicated part's row answers
+    /// from the runtime set, the layer `local_of_uuid` scans when the admitted
+    /// index does not hold the uuid — a prim the frame has rezzed or copied is
+    /// visible to `GetMetadata` (D6), as the media get's copy is. The
+    /// duplicate keeps the row's `ExperienceID` and resets its item id, as
+    /// `ResetInventoryIDs` does (`link.rs`'s `reset_item_ids`), so the read
+    /// answers from the copy's uuid and the row's fresh id — and the source's
+    /// id is not the copy's row, which the read says `None` for.
+    #[test]
+    fn the_item_experience_read_sees_a_runtime_part() {
+        let owner = Uuid::from_u128(103);
+        let object = Uuid::from_u128(0x669_0011);
+        let item = Uuid::from_u128(0x669_0012);
+        let carried = Uuid::from_u128(0x666_0013);
+        let mut source = link_part(59, owner, [120.0, 128.0, 30.0]);
+        source.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        source.items.push(row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, object, "the copy is its own part");
+        let row = copy.items.first().expect("the duplicate kept the row");
+        assert_eq!(
+            row.experience_id, carried,
+            "the duplicate kept the row's experience id"
+        );
+        assert_ne!(
+            row.item_id, item,
+            "the duplicate reset the row's id, as `ResetInventoryIDs` does"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, row.item_id)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the runtime layer's row answers over the frame with its fresh id"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            None,
+            "the source's id is not the copy's row"
+        );
+        assert_eq!(
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the admitted source still answers beside it"
+        );
     }
 
     /// The frame a media write runs on: one part of the owner's, the owner
