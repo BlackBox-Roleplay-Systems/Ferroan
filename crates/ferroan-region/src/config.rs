@@ -345,6 +345,14 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `[Estates]`: the estate handler's registration (Q663). The default is
+    /// the shipped region — `RegionServerDefaults.ini` carries no `[Estates]`
+    /// section — so the module is on with the port and token the absent
+    /// section leaves. A `Port` that is not a signed 32-bit integer stops
+    /// startup, as the pin's `GetInt` throwing `FormatException` out of
+    /// `Initialise` does (measured on the pin's own Nini 0.9.2.16: an empty
+    /// value throws too, and `+7` and padded ` 5 ` parse).
+    pub estates: EstatesSettings,
     /// The region's economy URL (Q709): `economy` read from `[Economy]`, then
     /// from `[GridInfo]`, the later section overwriting the earlier one
     /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
@@ -418,9 +426,27 @@ pub struct RegionConfig {
     /// the section branch defaults the key to 100.0f at 78) and the shipped
     /// value (`RegionServerDefaults.ini` 2957–2962). A radius of 0 on a part
     /// becomes this and is written back onto the part
-    /// (`SoundModule.cs` 192–196). The section's `Module` key is not read
-    /// here: whether a disabled module registers is P5.73a.
+    /// (`SoundModule.cs` 192–196). The section's `Module` key is read beside
+    /// it, as [`Self::sound_enabled`] carries (Q613).
     pub sound_max_distance: f32,
+    /// The `[Sounds] Module` gate, the comparison `SoundModule.Initialise`
+    /// (75–78) makes: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name. A section that is absent, or present without
+    /// the key, leaves the module on — the default **is** the compared name;
+    /// another module's name turns it off while its own `MaxDistance` still
+    /// reads, and `RegionLoaded` 89–98 then never registers the module, so
+    /// the module's own doors in the frame answer the pin's null-module case
+    /// while the gain change — the pin's one exception, `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calling the part's `AdjustSoundGain` with no
+    /// module check — rides past a closed gate (docs/found/Q613.md F7). The
+    /// shipped
+    /// file sets the matching name (`RegionServerDefaults.ini` 2957–2962):
+    /// the module name and the 100 m default match, the row's own words.
+    /// The pin's answers for every shape, including the `Module` key's trim
+    /// spellings Q613 measured, are in `fixtures/sound/geometry.json`
+    /// `max_distance`, and the reader's tests replay them.
+    pub sound_enabled: bool,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
     /// Applied when true; the viewer object cache no longer turns it off
     /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
@@ -494,6 +520,44 @@ pub struct RemoteAdminSettings {
     /// `[RemoteAdmin] region_file_template`, as written. Read per create call
     /// (813) with Nini's `GetString`; absent is `"{0}x{1}-{2}.ini"`.
     pub region_file_template: Option<String>,
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96). Not `Debug`: `token` is the
+/// handler's shared secret.
+#[derive(Clone)]
+pub struct EstatesSettings {
+    /// False when `[Estates]` names any module other than `"EstateModule"`,
+    /// `None` included (`EstateModule.cs` 74–77, where the comparison is
+    /// against `Name`, 143–146). The section absent leaves the module on
+    /// (83–86), and so does the key absent — Nini's `GetString` answers the
+    /// default `"EstateModule"` (measured on the pin's Nini 0.9.2.16: an
+    /// empty stored value answers `""`, which names no module and turns the
+    /// handler off, exactly as the pin's comparison does). A disabled module
+    /// registers no route: `Initialise` returns at 77 before the handler at
+    /// 94–95.
+    pub enabled: bool,
+    /// `[Estates] Port` (`EstateModule.cs` 79), absent or `0` meaning the
+    /// region's own HTTP port (69 and 90–91). Kept as the `int` the pin's
+    /// `GetInt` answers; the pin casts it to `uint` (79), and a negative
+    /// value wraps there into a port no listener binds — Ferroan serves
+    /// `/estate` on the region's HTTP port whatever this says, the port the
+    /// grid's `ServerURI` resolves to and the connector posts to
+    /// (`EstateConnector.cs` 203–205), so the cast has nothing to bind and
+    /// docs/found/Q663.md records the divergence.
+    pub port: i32,
+    /// `[Estates] Token` (`EstateModule.cs` 81). `None` unless the operator
+    /// set the key — Ferroan does not ship the published default the pin
+    /// falls back to (`EstateModule.cs` 51), by section 5 question 16 of
+    /// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+    /// decided by the maintainer on 10 December 2026: a region with no
+    /// configured token refuses every request, and a C# neighbour in a shared
+    /// estate must set `[Estates] Token` to match. An empty stored value is
+    /// `Some("")` — Nini answers the value, not the default, for a key that
+    /// is present but empty (measured) — and a request whose `TOKEN` field
+    /// parses to the empty string matches it, as the pin's ordinal string
+    /// comparison does.
+    pub token: Option<String>,
 }
 
 impl RegionConfig {
@@ -836,6 +900,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            estates: estates_config(server)?,
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
@@ -864,6 +929,7 @@ impl RegionConfig {
             )?
             .max(32.0),
             sound_max_distance: sounds_max_distance(server)?,
+            sound_enabled: sounds_module_enabled(server),
             objects_culling_by_distance: boolean_or(
                 server,
                 "InterestManagement",
@@ -1304,6 +1370,49 @@ fn money_config(
     config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
     config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
     Ok(config)
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96, Q663). The section absent leaves
+/// the module on with the defaults the pin's field initialisers carry (83–86)
+/// — Ferroan's are the on verdict, port 0 (the region's own HTTP port, 69 and
+/// 90–91) and no token, because the published default the pin falls back to
+/// (51) is not shipped (section 5 question 16 of
+/// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+/// decided 10 December 2026). The section present: the handler name decides
+/// (74–77) and a name that is not `"EstateModule"` returns before the `Port`
+/// and `Token` reads, so a disabled section is not validated here either —
+/// the same shape [`remote_admin_settings`] gives a disabled `[RemoteAdmin]`.
+/// Nini's `GetString` answers the stored value for a key that is present but
+/// empty and the default for one that is absent (measured on the pin's own
+/// Nini 0.9.2.16), so an empty `EstateCommunicationsHandler` names no module
+/// and turns the handler off, and an empty `Token` is `Some("")`.
+fn estates_config(server: &Config) -> Result<EstatesSettings, RegionConfigError> {
+    let name = server
+        .get("Estates", "EstateCommunicationsHandler")
+        .unwrap_or(crate::estate::ESTATE_MODULE_NAME);
+    if name != crate::estate::ESTATE_MODULE_NAME {
+        return Ok(EstatesSettings {
+            enabled: false,
+            port: 0,
+            token: None,
+        });
+    }
+    // The pin's read order (79, 81); `GetInt` throws on any text that is not
+    // a signed 32-bit integer — an empty value included (measured) — which
+    // stops startup here as [`RegionConfigError`], as it does the pin's
+    // `Initialise`.
+    let port = match server.get("Estates", "Port") {
+        None => 0,
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value("Estates", "Port", "expected a signed 32-bit integer"))?,
+    };
+    let token = server.get("Estates", "Token").map(str::to_owned);
+    Ok(EstatesSettings {
+        enabled: true,
+        port,
+        token,
+    })
 }
 
 /// Nini `GetInt` over `[Economy]`: absent keeps `default`; the pin's
@@ -2057,20 +2166,30 @@ fn interest_f32(
 /// and the frame's arithmetic is NaN- and infinity-safe the way
 /// `SoundModule`'s is.
 ///
-/// The converse is measured and not matched: the comma-grouped spellings the
-/// pin answers — `1,000` reads 1000 there — are refused here and stop startup.
-/// D243 in `docs/DECISIONS.md` records the measurement and routes the fix.
+/// D243 in `docs/decisions/D243-the-sounds-maxdistance-reader.md` measured
+/// the comma-grouped spellings the pin answers — `1,000` reads 1000 there,
+/// and only a **leading** separator throws — and routed the fix to this row,
+/// which Q613 applies and measures to completion: the fixture's
+/// `max_distance` section carries the whole table now, including the four
+/// spellings the decision left unmeasured (`1,2,3`, a bare `,`, `1,,` and a
+/// comma inside an exponent) plus the two that bound where a separator lives
+/// (`1.5,5` and `1,5e3`), and [`sounds_strip_thousands`] holds the reader to
+/// all of them. D243 routed the trim axis here as well, and the measurement
+/// answered with an asymmetric pair: the leading white set is the ASCII one
+/// ([`sounds_leading_trim`]) while the trailing set is Unicode whitespace
+/// plus NUL ([`sounds_value_trailing_trim`]) — `str::trim()`'s single Unicode
+/// set on both ends was the divergence. `sounds_max_distance_matches_the_measured_nini_answers`
+/// replays every recorded shape.
 ///
-/// The section's `Module` key is not read here. Whether a module whose name
-/// does not match registers at all is P5.73a; the fixture
-/// `fixtures/sound/geometry.json` records the pin's answer for both, and its
-/// fifteen value shapes are the table above, recorded by the oracle and
-/// replayed by `sounds_max_distance_matches_the_measured_nini_answers`.
+/// The section's `Module` key is read beside this one, as
+/// [`sounds_module_enabled`] carries (Q613): the gate leaves `MaxDistance`
+/// reading its own key whatever the module name says, which is the fixture's
+/// `other_module` answer — disabled at 25.0.
 fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
     match server.get("Sounds", "MaxDistance") {
         None => Ok(100.0),
         Some(text) => {
-            let text = text.trim();
+            let text = sounds_value_trailing_trim(sounds_leading_trim(text));
             // Rust parses the bare "inf" spellings the pin's Nini GetFloat
             // throws on (docs/found/Q610.md F8), so they are refused here as
             // the pin refuses them; everything else the parse answers, the pin
@@ -2081,11 +2200,141 @@ fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
             if bare_inf {
                 return Err(value("Sounds", "MaxDistance", "expected a number"));
             }
-            text.parse::<f32>()
+            // D243's direction with the measured domain: a comma is a
+            // thousands grouping of the integer part alone.
+            let numeric = sounds_strip_thousands(text)
+                .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))?;
+            numeric
+                .parse::<f32>()
                 .ok()
                 .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))
         }
     }
+}
+
+/// D243's comma rule with the domain the fixture measured: a comma is a
+/// thousands grouping inside the **integer part** — between the optional sign
+/// and the first `.` or exponent marker — where it may sit anywhere, including
+/// at the integer part's end (`1,` reads 1, `1,,024` reads 1024 and
+/// `10,00,000` reads 1000000, the pin validating neither a separator's
+/// position nor its group size). It may not be the integer part's first
+/// character — `,5` and a bare `,` are the pin's FormatExceptions — and it is
+/// not a digit separator anywhere else: `1.5,5` (after the decimal point) and
+/// `1e1,0` (inside the exponent) throw there while `1,5e3` reads 15000.
+/// `None` is a refused spelling.
+fn sounds_strip_thousands(text: &str) -> Option<String> {
+    let sign_len = usize::from(text.starts_with(['+', '-']));
+    let body = &text[sign_len..];
+    // The leading-separator refusal, after the sign: the pin's parser takes a
+    // sign and then a digit, so `,5` dies there exactly as a bare `,` does.
+    if body.starts_with(',') {
+        return None;
+    }
+    let split = body.find(['.', 'e', 'E']).unwrap_or(body.len());
+    let (integer, rest) = body.split_at(split);
+    // A comma past the integer part is a refused spelling, not a grouping.
+    if rest.contains(',') {
+        return None;
+    }
+    let mut numeric = String::with_capacity(text.len());
+    numeric.push_str(&text[..sign_len]);
+    numeric.extend(integer.chars().filter(|c| *c != ','));
+    numeric.push_str(rest);
+    Some(numeric)
+}
+
+/// The module name `SoundModule.Initialise` (75–78) compares the `[Sounds]
+/// Module` key against: the assembly file name plus the type name, which for
+/// the pinned build is `OpenSim.Region.CoreModules.dll:SoundModule` — the
+/// string the oracle records as `module_name` and the shipped
+/// `RegionServerDefaults.ini` 2957–2962 sets. Ferroan has no assembly of that
+/// name; the constant is the comparison's other side, and the row's
+/// "The shipped module name and the 100 m default match" is this pair plus
+/// [`sounds_max_distance`]'s 100.
+const SOUNDS_MODULE_NAME: &str = "OpenSim.Region.CoreModules.dll:SoundModule";
+
+/// The `[Sounds] Module` gate (Q613): `Initialise` 75–78 takes `Enabled` from
+/// the string comparison, not from the section's presence, so an absent
+/// section **and** an absent key both leave the module on — the key's default
+/// is the compared name — and another module's name turns it off while its
+/// own `MaxDistance` still reads. [`RegionConfig::sound_enabled`] carries the
+/// answer and the module's own doors in the frame gate on it, as
+/// `RegionLoaded` 89–98's unregistered module does; the gain change is the
+/// pin's one exception and carries no gate — `llAdjustSoundVolume`
+/// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+/// module check (docs/found/Q613.md F7).
+///
+/// The trim is the measured one and is **not** the float reader's: the
+/// comparison has no parser behind it, so the trailing set is Unicode
+/// whitespace alone ([`sounds_module_trailing_trim`]) — `module_nbsp_suffix`
+/// and `module_en_space_suffix` compare equal while `module_nul_suffix`, with
+/// the NUL only the float path's parser eats, answers disabled — and the
+/// leading set is the ASCII one both readers share ([`sounds_leading_trim`],
+/// `module_tab_prefix` against `module_nbsp_prefix`). The fixture's
+/// `other_module` shape and the five `module_*` spellings are the recorded
+/// answers, replayed by `the_sounds_module_gate_answers_as_the_pin_did`.
+fn sounds_module_enabled(server: &Config) -> bool {
+    match server.get("Sounds", "Module") {
+        None => true,
+        Some(value) => {
+            sounds_module_trailing_trim(sounds_leading_trim(value)) == SOUNDS_MODULE_NAME
+        }
+    }
+}
+
+/// The leading white set both `[Sounds]` readers trim, measured at the pin:
+/// U+0009 through U+000D and U+0020 — the set D243 recorded for the integer
+/// path and the float path's own spellings confirm (`vt_prefix`, `tab_prefix`
+/// and `leading_space` read 42.5, while `nbsp_prefix`, `nul_prefix`,
+/// `en_space_prefix` and `nel_prefix` all throw FormatException with their
+/// character still in the message). `str::trim()`'s Unicode set is **wider**
+/// than this and was the divergence D243 routed here: a leading NBSP reads
+/// 42.5 under `trim()` and throws at the pin.
+fn sounds_leading_trim(text: &str) -> &str {
+    let start = text
+        .find(|c: char| !matches!(c, '\t'..='\r' | ' '))
+        .unwrap_or(text.len());
+    // The set is ASCII, so `start` is a char boundary.
+    &text[start..]
+}
+
+/// The trailing white set the `MaxDistance` reader trims: Unicode whitespace
+/// plus NUL, both measured. Nini's own value trim answers the Unicode half —
+/// the `module_*` shapes run the `Module` key through a bare `==` with no
+/// parser behind it, and `module_nbsp_suffix` and `module_en_space_suffix`
+/// still compare equal while `module_nul_suffix` does not — and the float
+/// path's parser adds the trailing NUL (`nul_suffix` reads 42.5). The
+/// fixture's `nbsp_suffix`, `en_space_suffix`, `nel_suffix` and `tab_suffix`
+/// hold the reader to the pair.
+fn sounds_value_trailing_trim(text: &str) -> &str {
+    // The walk hands the last out-of-set char's index and its `len_utf8`
+    // together, so the end is a char boundary by construction: no slice can
+    // start mid-char, and the invariant needs no `expect` to state it.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_whitespace() || c == '\0'))
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// The trailing white set the `Module` gate trims: Unicode whitespace and
+/// **not** NUL — the comparison the pin runs has no parser behind it to eat a
+/// trailing NUL, and `module_nul_suffix` records the module off for exactly
+/// that spelling. A gate that trimmed NUL here would answer enabled where the
+/// pin answers disabled.
+fn sounds_module_trailing_trim(text: &str) -> &str {
+    // The same boundary-by-construction walk as
+    // [`sounds_value_trailing_trim`], over the narrower set: whitespace only,
+    // NUL standing.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
 }
 
 /// `UseSceneBackup` defaults true. `UpdateStorageEveryNFrames` defaults to 200.
@@ -2340,6 +2589,92 @@ mod tests {
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
         assert!(read(&server).is_err());
+    }
+
+    /// Q663: the `[Estates]` section as `EstateModule.Initialise` (67–96 at
+    /// Pin10 `7dbaf74dd6`) resolves it, read through the production resolver
+    /// rather than from the section alone.
+    ///
+    /// The section is absent from the shipped defaults, so an absent
+    /// `[Estates]` leaves the module on with the Nini defaults: no port and
+    /// no token (83–86 read through `GetBoolean`/`GetInt`/`GetString`
+    /// defaults). A handler named elsewhere returns at 77 before the port
+    /// and token reads, so a disabled section is not validated and its keys
+    /// do not reach the settings. An unparsable `Port` is `GetInt`'s throw,
+    /// which stops startup here — the empty value included, measured at the
+    /// pin's own Nini.
+    #[test]
+    fn estates_is_on_without_a_section_and_off_when_another_handler_is_named() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the shipped region's state. The module is on
+        // and the token is unset — every request refused until the operator
+        // sets one (the published default is not shipped, section 5 Q16).
+        let absent = read(&server()).expect("the stock region");
+        assert!(absent.estates.enabled);
+        assert_eq!(absent.estates.port, 0);
+        assert_eq!(absent.estates.token, None);
+
+        // The module's own name spelled out: on, with the keys read.
+        let mut named = server();
+        named.set("Estates", "EstateCommunicationsHandler", "EstateModule");
+        named.set("Estates", "Port", "8008");
+        named.set("Estates", "Token", "secret");
+        let resolved = read(&named).expect("the named module");
+        assert!(resolved.estates.enabled);
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some("secret"));
+
+        // Another handler: off, and the port and token reads below the
+        // return at 77 never run — an invalid port does not stop startup.
+        let mut other = server();
+        other.set("Estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        other.set("Estates", "Port", "not-an-int");
+        other.set("Estates", "Token", "secret");
+        let disabled = read(&other).expect("a disabled section still resolves");
+        assert!(!disabled.estates.enabled);
+        assert_eq!(disabled.estates.port, 0);
+        assert_eq!(disabled.estates.token, None);
+
+        // A section spelled `[estates]` is not the one `Configs["Estates"]`
+        // finds (Nini is case-sensitive): the defaults stand, on and
+        // tokenless, whatever the lowercase keys say.
+        let mut lower = server();
+        lower.set("estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        lower.set("estates", "Port", "8008");
+        let missed = read(&lower).expect("the lowercase section is missed");
+        assert!(missed.estates.enabled);
+        assert_eq!(missed.estates.port, 0);
+        assert_eq!(missed.estates.token, None);
+    }
+
+    /// Q663: `Port` is read with Nini's `GetInt` semantics — the value's
+    /// edges trimmed, `+7` and `" 5 "` accepted, anything else a throw that
+    /// stops startup — and `Token` is read with `GetString`'s: absent `None`,
+    /// an empty value `Some("")`, which the handler's ordinal comparison
+    /// then matches an empty `TOKEN=` field against.
+    #[test]
+    fn estates_port_and_token_take_the_nini_reads() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+
+        let mut spaced = server();
+        spaced.set("Estates", "Port", " 8008 ");
+        spaced.set("Estates", "Token", "");
+        let resolved = read(&spaced).expect("the trimmed port");
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some(""));
+
+        let mut plus = server();
+        plus.set("Estates", "Port", "+7");
+        assert_eq!(read(&plus).unwrap().estates.port, 7);
+
+        for bad in ["", "abc", "5.0", "2147483648", "-2147483649"] {
+            let mut server = server();
+            server.set("Estates", "Port", bad);
+            assert!(
+                read(&server).is_err(),
+                "the pin's GetInt throws on {bad:?}, and startup stops"
+            );
+        }
     }
 
     /// Q632: the `[BotPersistence]` section as `BotPersistenceManager.Initialize`
@@ -3956,11 +4291,14 @@ mod tests {
     /// (`SoundModule.cs` 64–80) reads it: an absent section and an absent key
     /// inside it are both the code default 100.0f, a key is read as a `float`,
     /// and a value that is not a finite number stops startup. The section's
-    /// `Module` key changes nothing here — whether a module whose name does not
-    /// match registers at all is P5.73a, and
-    /// `fixtures/sound/geometry.json` records the pin's answer for both.
+    /// `Module` key changes nothing **here**: Q613 reads the gate
+    /// ([`sounds_module_enabled`], carried by `RegionConfig::sound_enabled`),
+    /// and the two keys stay independent — the fixture's `other_module` shape
+    /// records the pin disabling the module at a 25.0 distance that still
+    /// reads. `the_sounds_module_gate_answers_as_the_pin_did` replays the
+    /// gate's own recorded answers.
     #[test]
-    fn sounds_max_distance_defaults_to_a_hundred_and_reads_no_module_gate() {
+    fn sounds_max_distance_defaults_to_a_hundred_and_the_module_key_leaves_it_alone() {
         let read = |server: &Config| RegionConfig::from_configs(server, &regions());
         assert_eq!(read(&server()).unwrap().sound_max_distance, 100.0);
 
@@ -3971,8 +4309,8 @@ mod tests {
         assert_eq!(read(&keyed).unwrap().sound_max_distance, 100.0);
 
         // A section with no key is the code default, and a `Module` naming this
-        // assembly or another changes neither the default nor the read: the gate
-        // is not this reader's.
+        // assembly or another changes neither the default nor the read: the two
+        // keys are independent, as the pin's Initialise answers them.
         let mut named = server();
         named.set(
             "Sounds",
@@ -4002,16 +4340,18 @@ mod tests {
     }
 
     /// The measured table behind `sounds_max_distance`, replayed from the
-    /// fixture (`docs/found/Q610.md` F8): every `max_distance` entry that
-    /// carries a `value` was run through the pin's own
-    /// `SoundModule.Initialise` by `tools/sound-oracle`, and the reader must
-    /// answer exactly what the pin answered — the non-finite float it gave,
-    /// down to the bits, or the refusal for a shape the pin threw on. The one
-    /// difference in kind: the pin answers NaN as the negative quiet NaN
-    /// `ffc00000` and Rust's parser as the positive `7fc00000`, and the sign
-    /// is not observable in the distance arithmetic, where every comparison
-    /// is false against either, so a NaN answer is asserted by kind and not
-    /// by bits.
+    /// fixture (`docs/found/Q610.md` F8 for the fifteen non-finite and junk
+    /// shapes; D243's comma family and trim axis, routed to P5.73a and
+    /// measured to completion by Q613 for the other twenty-six): every
+    /// `max_distance` entry that carries a `value` was run through the pin's
+    /// own `SoundModule.Initialise` by `tools/sound-oracle`, and the reader
+    /// must answer exactly what the pin answered — the non-finite float it
+    /// gave, down to the bits, or the refusal for a shape the pin threw on.
+    /// The one difference in kind: the pin answers NaN as the negative quiet
+    /// NaN `ffc00000` and Rust's parser as the positive `7fc00000`, and the
+    /// sign is not observable in the distance arithmetic, where every
+    /// comparison is false against either, so a NaN answer is asserted by
+    /// kind and not by bits.
     #[test]
     fn sounds_max_distance_matches_the_measured_nini_answers() {
         let document: serde_json::Value =
@@ -4054,7 +4394,48 @@ mod tests {
                 assert_eq!(distance.to_bits(), bits, "{name}: the pin's answer");
             }
         }
-        assert_eq!(seen, 15, "every recorded value shape was replayed");
+        assert_eq!(seen, 41, "every recorded value shape was replayed");
+    }
+
+    /// The `[Sounds] Module` gate (Q613), replayed from the fixture: every
+    /// `max_distance` entry carrying an `enabled` answer also records the
+    /// `Module` key exactly as the ini carried it (`null` where the key is
+    /// absent), and [`sounds_module_enabled`] must answer what the pin's
+    /// `Initialise` 75–78 answered — an absent section and an absent key both
+    /// on, another module's name off with its own `MaxDistance` still reading,
+    /// and the five `module_*` trim spellings holding the reader to the
+    /// measured pair of trim sets: the ASCII leading set against a trailing
+    /// set that strips NBSP and EN SPACE but **not** NUL, because the
+    /// comparison has no float parser behind it to eat one.
+    #[test]
+    fn the_sounds_module_gate_answers_as_the_pin_did() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+                .expect("sound geometry fixture");
+        let sounds = &document["max_distance"];
+        let mut seen = 0;
+        for (name, case) in sounds.as_object().expect("the recorded shapes") {
+            let Some(enabled) = case.get("enabled").and_then(|entry| entry.as_bool()) else {
+                continue;
+            };
+            seen += 1;
+            let mut server = server();
+            match case.get("module_value") {
+                Some(value) if !value.is_null() => server.set(
+                    "Sounds",
+                    "Module",
+                    value.as_str().expect("the recorded module value"),
+                ),
+                _ => {}
+            }
+            let region = RegionConfig::from_configs(&server, &regions())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                region.sound_enabled, enabled,
+                "{name}: the pin's gate answer for the recorded Module key"
+            );
+        }
+        assert_eq!(seen, 36, "every recorded gate shape was replayed");
     }
 
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
