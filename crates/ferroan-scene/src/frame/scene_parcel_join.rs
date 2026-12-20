@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The parcel join's doors (Q650): the region's post into the frame's
+//! inbound queue, and the frame's apply behind it — `TerrainFrame::parcel_join`
+//! and `Scene::apply_parcel_join`.
+//!
+//! This file exists while `frame.rs` is being split (Q795c moves the
+//! `impl Scene` banner groups into `frame/scene_<area>.rs`): the row's new
+//! scene methods land here and `frame.rs` carries only the `mod` line, per
+//! the busy-file rule the dispatcher set for this item. The port of
+//! `LandManagementModule.Join` (1347-1414) itself is
+//! [`crate::parcels::join`]; the frame's part is the fold, the swap and the
+//! pin's two sends.
+
+use super::*;
+
+impl TerrainFrame {
+    /// `ParcelJoin` (Q650). One inbound slot, no answer: the pin's
+    /// `HandleParcelJoin` (LLClientView.cs 10892-10899) sends nothing back on
+    /// a refusal, and different owners or a single parcel return with no
+    /// alert (`LandManagementModule.cs` 1378-1380, 1389-1394).
+    pub fn parcel_join(
+        &self,
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelJoin {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        })
+    }
+}
+
+impl Scene {
+    /// `LandManagementModule.Join` (1347-1414) through
+    /// `ClientOnParcelJoinRequest` (1700-1703), which passes
+    /// `remote_client.AgentId` as `attempting_user_id`.
+    ///
+    /// The pin's sends run after the map is swapped in and in its order: the
+    /// master's properties to the avatars over the result (1412,
+    /// `SendLandUpdateToAvatarsOverMe`), then the overlay to every client
+    /// (1413, `ForEachClient(SendParcelOverlay)`). A selection the pin refuses
+    /// stores nothing and sends nothing, and sends no alert.
+    ///
+    /// The pin's `TriggerParcelPrimCountTainted` (1411) is not fired, for the
+    /// reason `apply_parcel_divide` records: its only subscriber is
+    /// `PrimCountModule`, whose handler sets the flag that distrusts the
+    /// module's own deltas and nothing on the wire reads it, and Ferroan keeps
+    /// no incremental counter — `ParcelMap::joined` recounts every owner's
+    /// total from the stored parcels, which is the answer the flag would have
+    /// forced. docs/found/Q650.md records it.
+    pub(super) fn apply_parcel_join(
+        &mut self,
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    ) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // Key presence is membership, as `apply_parcel_divide` reads it.
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, _estate, _resell) = self.edit_answers(&map, agent);
+        let Some(outcome) = map.joined(
+            west,
+            south,
+            east,
+            north,
+            &crate::parcels::divide::DivideContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_join_divide: self.allow_land_join_divide,
+            },
+        ) else {
+            return;
+        };
+        self.parcels = Some(Arc::new(outcome.map));
+        // 1412: the master's properties to the avatars over the result — the
+        // union is already in the grid, so `ContainsPoint` reads it.
+        self.send_land_update_over(outcome.master.local_id);
+        // 1413: the overlay to every client.
+        for (agent, _local) in self.viewer_order() {
+            self.send_parcel_overlay(agent);
+        }
+    }
+}
