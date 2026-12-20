@@ -768,10 +768,10 @@ fn the_caps_section_matches_the_phlox_recording() {
 /// at 1796-1797 explains — the name rides the full `ObjectProperties` reply
 /// (`LLClientView.cs` 6381, 6384), so a viewer that is not pushed keeps what it
 /// had at its last select — and Ferroan's half of it is the write effect's
-/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5393-5404),
+/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5450-5461),
 /// `offer_script_effect` turns the second element into `offer_properties_all`
-/// (`frame.rs` 19748-19750) and that walks the open viewers' feeds
-/// (19756-19766). This test attaches one and drains it, the shape Q506's
+/// (`frame.rs` 20138-20140) and that walks the open viewers' feeds
+/// (20146-20156). This test attaches one and drains it, the shape Q506's
 /// `text_replay.rs` 1005-1054 gives the touch and sit labels.
 ///
 /// What it witnesses is the push and its addressing: one merged properties block

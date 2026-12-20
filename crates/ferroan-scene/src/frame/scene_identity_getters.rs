@@ -240,8 +240,8 @@ impl Scene {
     /// new owner while `llGetCreator` beside it answers the one that rezzy it.
     ///
     /// P4.12 (Q246) bound this name for the permission session only —
-    /// `executor.cpp` 19037's `ll_get_owner`, installed by `register_perms`
-    /// 19323-19324 and reached from `populate_perms` and from no ordinary
+    /// `executor.cpp` 19122's `ll_get_owner`, installed by `register_perms`
+    /// 19411-19412 and reached from `populate_perms` and from no ordinary
     /// script's populate path — so before this row an ordinary region script
     /// calling `llGetOwner` stopped with the engine's "attempt to call a nil
     /// value". The two carriers answer the pin's one body: the probe's from the
@@ -811,7 +811,7 @@ impl Scene {
     /// of that format for the collision refusal, which takes a seated NPC's
     /// look or an open viewer's. [`Scene::root_look`] is **not** the read: it
     /// refuses a presence whose body is not yet an actor
-    /// (`is_child()` is `child || !actor`, `motion.rs` 556-561), and a frame
+    /// (`is_child()` is `child || !actor`, `motion.rs` 586-591), and a frame
     /// stand-in seated through the viewer pipeline carries no physics actor, so
     /// it would answer nothing for exactly the sitter this row records. The
     /// pin's name is never absent, so a presence that is gone is the frame's own
