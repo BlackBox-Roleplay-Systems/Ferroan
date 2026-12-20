@@ -1059,7 +1059,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
-            | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
+            | SceneCall::EstateInfoRequest { .. }
+            | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -9536,6 +9537,143 @@ async fn estate_owner_message_estate_access_delta_posts_converted_values() {
     );
 }
 
+/// The 260 `estatechangeinfo` packet posts the invoice and the two converted
+/// words (Q716). `HandleEstateOwnerMessage`'s case (`LLClientView.cs`
+/// 11264–11271) gates on `CanIssueEstateCommand` — the region's, where the
+/// staff state lives, and not this circuit's — then converts `ParamList[1]`
+/// and `ParamList[2]` with `Convert.ToUInt32` over `Utils.BytesToString` and
+/// raises `OnEstateChangeInfo` with both, so the circuit carries both even
+/// though nothing on the estate side reads the second. A packet whose
+/// AgentData does not name this circuit is dropped before the handler (the
+/// pin's `NeedValidateIDs` check, `LLUDPServer.cs` 1327–1331), another method
+/// name posts nothing, fewer than three blocks post nothing where the pin
+/// throws `IndexOutOfRangeException` into the job queue, and a word that will
+/// not converts posts nothing where the pin throws `FormatException`.
+#[tokio::test]
+async fn estate_owner_message_estate_change_info_posts_the_invoice_and_words() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let invoice = Uuid::from_u128(0x716);
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"estatechangeinfo".to_vec();
+    message.method_data.invoice = invoice;
+    for parameter in [b"ignored".as_slice(), b"1401979424", b"0"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"setregioninfo".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than three blocks post nothing: 11267–11268 index past the end of
+    // the array and the pin's throw escapes to the job queue.
+    message.method_data.method = b"estatechangeinfo".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The third block goes back, and a word that will not convert posts
+    // nothing: the pin raises `FormatException` and the write does not happen.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"0".to_vec(),
+        });
+    message.param_list[1].parameter = b"abc".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "the four refused packets posted nothing"
+    );
+    // The good packet posts the invoice and both words: `1401979424` is the
+    // recording's `nine-word`, the OR of the nine masks.
+    message.param_list[1].parameter = b"1401979424".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1);
+    let SceneCall::EstateChangeInfo(change) = &seen[0] else {
+        panic!("not an EstateChangeInfo post");
+    };
+    assert_eq!(
+        change.invoice, invoice,
+        "the packet's own invoice, unchanged"
+    );
+    assert_eq!(
+        change.flags, 1_401_979_424,
+        "`Convert.ToUInt32` of parameter 1, the nine masks' word"
+    );
+    assert_eq!(change.parms2, 0, "`Convert.ToUInt32` of parameter 2");
+}
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
 /// AgentData does not name this circuit is dropped: the pin's
 /// `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331) runs on the packet's
