@@ -42,7 +42,7 @@
 //! WindLight-array migration 172-203, and the clock reset at 205),
 //! `StoreOnRegion` 222-248, the store half of `ResetEnvironmentSettings`
 //! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, the
-//! getters 1013-1133 and the light-share members Q569d lands —
+//! getters 1013-1132 and the light-share members Q569d lands —
 //! `FromLightShare` 318-328, `ToLightShare` 330-348, `GetDefaultAssetData`
 //! 809-844, `GetDefaultAsset` 846-855 and `MakeLightShareData` 857-906, the
 //! block writer in [`crate::light_share`].
@@ -491,7 +491,7 @@ impl EnvironmentModule {
     }
 
     /// `GetDefaultAssetData` (809-844): the three default asset bodies in LLSD
-    /// notation with the header — 844's
+    /// notation with the header — 843's
     /// `SerializeLLSDNotationToBytes(osddata, true)`, measured against
     /// `OpenMetaverse.StructuredData` 1.2.9: `true` writes the
     /// `<? llsd/notation ?>` header and `false` the body alone. The type
@@ -1696,12 +1696,12 @@ mod tests {
     }
 
     /// `GetDefaultAssetData` (809-844) and `GetDefaultAsset` (846-855): the
-    /// three bodies in the notation with the header — 844's
+    /// three bodies in the notation with the header — 843's
     /// `SerializeLLSDNotationToBytes(…, true)`, measured against
     /// `OpenMetaverse.StructuredData` 1.2.9 — and the pin's null for any
     /// other type; the three default UUIDs and the zero UUID beside them.
     /// The replay against the pin's own bytes is the fixture's, and the
-    /// water body's missing `name` key is the ported `ToOSD`'s (124-143)
+    /// water body's missing `name` key is the ported `ToOSD`'s (`ViewerWater.cs` 124-143)
     /// answer, which the fixture compares against the pin's.
     #[test]
     fn the_default_asset_branches_build_the_pins_bodies() {

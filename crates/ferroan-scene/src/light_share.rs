@@ -30,7 +30,7 @@
 //   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
 //     (MakeLightShareData 857-906, the 249-byte block writer here)
 //   Source/OpenSim.Framework/IClientAPI.cs
-//     (ViewerFlags 602-613)
+//     (ViewerFlags 602-612)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (GetViewerCaps 13746-13786, the word builder here)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -66,7 +66,7 @@
 //! bits, which is `(value as i32) as u16` in Rust's saturating casts, and the
 //! table in the tests is the measured CLR answer for all sixteen shapes.
 //!
-//! The caps word (IClientAPI.cs 602-613, LLClientView.cs 13746-13786) is the
+//! The caps word (IClientAPI.cs 602-612, LLClientView.cs 13746-13786) is the
 //! pure builder [`viewer_caps_word`]; the frame's walk calls it per viewer
 //! (`frame/scene_capability_light_share.rs`) and the region supplies the bits
 //! from its caps registry. The pin's three side effects on the client object
@@ -94,7 +94,7 @@ use crate::viewer_environment::{
 };
 use crate::water::WaterData;
 
-/// `ViewerFlags` (IClientAPI.cs 602-613): the per-viewer caps word's bits.
+/// `ViewerFlags` (IClientAPI.cs 602-612): the per-viewer caps word's bits.
 pub const VIEWER_SEEDS_SENT: u32 = 0x1000;
 pub const VIEWER_OBJECT_ANIM: u32 = 0x2000;
 pub const VIEWER_WL_ENV: u32 = 0x4000;
@@ -372,7 +372,7 @@ impl ViewerEnvironment {
         sky.star_brightness = ls.star_brightness * 250.0;
         sky.name = "LightshareSky".to_owned();
 
-        // 260-266: the fresh `DayCycle` named `Lightshare`, the two frames
+        // 258-265: the fresh `DayCycle` named `Lightshare`, the two frames
         // under their own names and the two track entries at −1. The pin
         // reassigns one `TrackEntry` variable between the two adds; the
         // struct's value copy makes the two separate.
@@ -522,7 +522,7 @@ fn floats(block: &mut [u8; LIGHT_SHARE_BLOCK_LEN], pos: &mut usize, values: &[f3
 /// `MakeLightShareData` 857-906's block: the word's fields written field by
 /// field at the pin's explicit offsets, in the pin's write order — which is
 /// not the declaration order (the `maxAltitude` u16 and the three lock bytes
-/// ride at the end, 897-902). The writer mirrors the pin's `pos` walk:
+/// ride at the end, 899-902). The writer mirrors the pin's `pos` walk:
 /// floats little-endian (`Utils.FloatToBytes`), vectors as their components,
 /// the UUID's bytes (877's `normalMapTexture.ToBytes`), the u16 little-endian
 /// (`Utils.UInt16ToBytes`) and `Convert.ToByte`'s 0/1 for the three bools.
@@ -660,14 +660,14 @@ pub struct RefreshSpec {
     pub interpolate: i32,
     /// The pin's `forRegion` argument (259): the walk's `0x8000` branch
     /// reaches the estate's `HandleRegionInfoRequest` only when it is true
-    /// (272-274); the forced form calls it unconditionally (307).
+    /// (274-277); the forced form calls it unconditionally (307).
     pub for_region: bool,
     /// The per-viewer caps registration: the region's `CapsRegistry` seed
     /// flags for the agent, or the no-registration state. The walk cannot read
     /// the registry itself — the scene crate does not depend on
     /// `ferroan-client` — so the region closes over it.
     pub caps: Arc<dyn Fn(Uuid) -> ViewerCapsState + Send + Sync>,
-    /// `m_eventQueue.WindlightRefreshEvent(interpolate, agentId)` (286, 312):
+    /// `m_eventQueue.WindlightRefreshEvent(interpolate, agentId)` (280, 310):
     /// the region's closure builds the entry
     /// `ferroan_client::windlight_refresh_event` and enqueues it on the
     /// viewer's own queue. The answer is whether the queue took it — the pin
@@ -847,9 +847,9 @@ mod tests {
     /// and not an involution — the probe of the port answers, and the pin
     /// answers the same, three structural movements that this test pins as
     /// measured values: the sky frames store no W for the four `Vector4`
-    /// words, so those come back as 1 (305, 307, 308, 322); the glow remap
+    /// words, so those come back as 1 (305, 306, 307, 314); the glow remap
     /// `(2 - g) * 20` and `(2 - glow) / 20` moves `sunGlowSize` by exactly
-    /// −1.9 per pass (249 against 323-324); and the angles survive only at
+    /// −1.9 per pass (249 against 319); and the angles survive only at
     /// their fixed points — `0.25` and `0` come back exact, while the default
     /// `0.317` would not (it answers `0.183` with an east angle of `0.5`).
     /// The recorded fixture carries the pin's own richer round trip and the
@@ -878,12 +878,12 @@ mod tests {
 
         let back = environment.to_light_share();
         let mut expected = original.clone();
-        // The W components the sky frames do not store (305, 307, 308, 322).
+        // The W components the sky frames do not store (305, 306, 307, 314).
         expected.ambient[3] = 1.0;
         expected.horizon[3] = 1.0;
         expected.blue_density[3] = 1.0;
         expected.cloud_color[3] = 1.0;
-        // The glow remap's −1.9 (249 against 323-324): `g - 1.9` in exact
+        // The glow remap's −1.9 (249 against 319): `g - 1.9` in exact
         // f32 arithmetic for this word's value, measured.
         expected.sun_glow_size = -0.15;
         assert_eq!(back, expected, "the round trip differs");

@@ -6,7 +6,7 @@
 // default day asset (151-170) and the pin's three default-asset UUIDs
 // (64-69) the head carries, the stored row and its WindLight migration
 // (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257),
-// the lookups (987-1010) and the day-cycle getters (1013-1133), all recorded
+// the lookups (987-1010) and the day-cycle getters (1013-1132), all recorded
 // from the pin's own EnvironmentModule.cs at the revision the fixture header
 // carries. The Rust port (crates/ferroan-scene/src/environment_module.rs)
 // replays fixtures/environment-module/module.json against these observations.
@@ -302,7 +302,7 @@ static class Program
                 new() { X = 5, Y = 0, Cell = CellA },
                 new() { X = 9, Y = 0 },
             ] },
-        // The getters (1013-1133). Deterministic probes answer the same at
+        // The getters (1013-1132). Deterministic probes answer the same at
         // any clock: the clamp's NaN arm (a zero day length), the
         // single-frame and static-track arms, the refusal defaults, and the
         // scalar environment, region and position forms. The blend arm's

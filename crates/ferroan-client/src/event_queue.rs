@@ -72,13 +72,13 @@ pub enum EventQueueError {
 }
 
 /// The `WindLightRefresh` event `EventQueueGetHandlers.WindlightRefreshEvent`
-/// (`EventQueue/EventQueueGetHandlers.cs` 453-458 at Pin10
+/// (`EventQueueGetHandlers.cs` 453-458 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) enqueues: `StartEvent`
 /// (48-56 — the `message` map with its `body` map) plus one `Interpolate`
 /// element, `interpolate > 0 ? 1 : 0`. An `int` `AddElem` writes
 /// `<integer>` (`fixtures/caps/events.response.xml` shows the element kinds a
 /// live capture carries), so the value is `Llsd::Integer`. The environment
-/// module's `WindlightRefresh` (`LLClientView.cs` 259-288) posts this event
+/// module's `WindlightRefresh` (`EnvironmentModule.cs` 259-288) posts this event
 /// for a viewer whose caps word carries `ViewerFlags.WLEnv` (Q569d).
 pub fn windlight_refresh_event(interpolate: i32) -> Llsd {
     let mut body = Llsd::new_map();

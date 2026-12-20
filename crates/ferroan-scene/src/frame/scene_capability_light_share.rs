@@ -31,7 +31,7 @@
 //     (ForEachRootScenePresence 1449-1466)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (GetViewerCaps 13746-13786, the word the branches read; SendGenericMessage
-//       1335-1407, the packet SendLightShare rides)
+//       1335-1408, the packet SendLightShare rides)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (HandleRegionInfoRequest 1894-1920, the estate call this row records as
 //       pending under P5.13b)
@@ -154,7 +154,7 @@ impl Scene {
         report
     }
 
-    /// The three branches (271-287 for the walk, 300-315 for the forced form)
+    /// The three branches (274-286 for the walk, 301-315 for the forced form)
     /// on one viewer's word.
     fn dispatch_viewer(
         &mut self,
@@ -165,9 +165,9 @@ impl Scene {
     ) {
         let word = self.viewer_word(agent, spec);
         if word & VIEWER_ADV_ENV != 0 {
-            // 300-307. The forced form's land update rides first (301-306),
+            // 301-308. The forced form's land update rides first (301-306),
             // and the estate call runs unconditionally there; the walk's runs
-            // only for the region (272-274).
+            // only for the region (274-277).
             if forced {
                 self.forced_land_update(agent, report);
             }
@@ -179,7 +179,7 @@ impl Scene {
                 report.estate_pending += 1;
             }
         } else if word & VIEWER_WL_ENV != 0 {
-            // 285-286 and 311-312: the windlight-refresh event on the
+            // 279-280 and 309-310: the windlight-refresh event on the
             // viewer's own queue. The pin ignores a refused enqueue; the
             // report counts the refusals the sink answers.
             if (spec.event_sink)(agent, spec.interpolate) {

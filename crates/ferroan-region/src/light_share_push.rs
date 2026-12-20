@@ -98,9 +98,9 @@ pub fn note_handshake_pbr(caps: &CapsRegistry, agent: Uuid) {
 }
 
 /// One viewer's registration as the walk's word reads it
-/// (`GetViewerCaps` 13754-13781): the registry's latched seed flags in the
+/// (`GetViewerCaps` 13755-13781): the registry's latched seed flags in the
 /// pin's `CapsFlags` positions (`Caps.cs` 118-131), or the null cap's state
-/// when the viewer has no seed here — 13754's guard, under which every OR
+/// when the viewer has no seed here — 13755's guard, under which every OR
 /// skips.
 pub fn viewer_caps(caps: &CapsRegistry, agent: Uuid) -> ViewerCapsState {
     match caps.seed_flags(agent) {
@@ -119,7 +119,7 @@ pub fn viewer_caps(caps: &CapsRegistry, agent: Uuid) -> ViewerCapsState {
     }
 }
 
-/// `m_eventQueue.WindlightRefreshEvent(interpolate, agentId)` (286, 312): the
+/// `m_eventQueue.WindlightRefreshEvent(interpolate, agentId)` (280, 310): the
 /// entry [`ferroan_client::windlight_refresh_event`] builds — the pin's
 /// `EventQueueGetHandlers.cs` 453-458 — enqueued on the viewer's own queue,
 /// which the `EventQueueGet` poll returns. The answer is whether the queue
@@ -415,7 +415,7 @@ mod tests {
 
     /// The caps source: the registry's flags in the pin's `CapsFlags`
     /// positions, the sent bit from the latch, and the null cap's state for a
-    /// viewer with no registration (13754's guard).
+    /// viewer with no registration (13755's guard).
     #[test]
     fn the_caps_source_maps_the_registry_flags() {
         let caps = registry();
