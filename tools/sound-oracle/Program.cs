@@ -1,18 +1,27 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Records what Q610 (P5.72) compares against, from the pinned Tranquillity
-// sources: the sound geometry `SoundModule.TriggerSound` and
-// `SoundModule.TriggerSoundLimited` decide with, the gain `TriggerSoundLimited`
-// scales, the `[Sounds]` values `SoundModule.Initialise` reads, and the
-// `SoundTrigger` datagram `LLClientView.SendTriggeredSound` writes.
+// Records what Q610 (P5.72), Q612 (P5.73) and Q613 (P5.73a) compare against,
+// from the pinned Tranquillity sources: the sound geometry
+// `SoundModule.TriggerSound` and `SoundModule.TriggerSoundLimited` decide
+// with, the gain `TriggerSoundLimited` scales, the `[Sounds]` values
+// `SoundModule.Initialise` reads, the `SoundTrigger` datagram
+// `LLClientView.SendTriggeredSound` writes, the `AttachedSound` and
+// `PreloadSound` datagrams `LLClientView.SendPlayAttachedSound` and
+// `SendPreLoadSound` write, the `PreloadSound` radius arithmetic, and the
+// null-group throw `PlayAttachedSound` 136 makes.
 //
 //   Source/OpenSim.Region.CoreModules/World/Sound/SoundModule.cs
-//     (Initialise 64-80, TriggerSound 163-209, TriggerSoundLimited 427-454,
-//      gain scale 447 and 452)
+//     (Initialise 64-80, PlayAttachedSound 122-160 with its null-group check
+//      135-137, StopSound 260-273, PreloadSound 275-313 with the
+//      `radius *= 4.0f * radius` at 287 and 307 and the strict less-than at
+//      290 and 310, SetSoundQueueing 456-460, TriggerSound 163-209,
+//      TriggerSoundLimited 427-454, gain scale 447 and 452)
 //   Source/OpenSim.Framework/Util.cs (GetDistanceTo 281-284, IsInsideBox 1622-1626)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (SendTriggeredSound 3327-3339, HandleSoundTrigger 9516-9525)
+//     (SendPreLoadSound 3291-3304, SendPlayAttachedSound 3306-3318,
+//      SendTriggeredSound 3327-3339, HandleSoundTrigger 9516-9525)
+//   Source/OpenSim.Region.Framework/Scenes/EntityBase.cs (IsDeleted 90)
 //   OpenMetaverse/_Packets_.cs (SoundTriggerPacket 82746, its two
 //     ToBytes overloads 82799 and 82863)
 //   OpenMetaverse.Types/Vector3.cs (Distance 717, DistanceSquared 723)
@@ -113,6 +122,10 @@ static class Program
         document["gain_change_packet"] = GainChangePackets();
         document["attachment_points"] = AttachmentPoints();
         document["utils_clamp_overloads"] = UtilsClampOverloads();
+        document["attached_sound_packet"] = AttachedSoundPackets();
+        document["preload_sound_packet"] = PreloadSoundPackets();
+        document["preload_radius"] = PreloadRadius();
+        document["null_group_throw"] = NullGroupThrow();
         return document;
     }
 
@@ -253,16 +266,20 @@ static class Program
     // -----------------------------------------------------------------------
 
     /// <summary>
-    /// <c>SoundModule.Initialise</c> run on six ini shapes. The first is the
-    /// no-section case, where the module is on and <c>MaxDistance</c> is 100;
-    /// the others read the section the way the pin does, including the module
-    /// name it compares against the assembly file name, and the last is the one
-    /// P5.73a ports: another module's name leaves the module off while its own
-    /// <c>MaxDistance</c> still reads. The fifteen value shapes after them are
-    /// the non-finite and junk spellings the round's review measured
-    /// (<c>docs/found/Q610.md</c> F8), each recording the value its ini
+    /// <c>SoundModule.Initialise</c> run on the ini shapes. The first six are
+    /// the section shapes Q610 recorded: the no-section case, where the module
+    /// is on and <c>MaxDistance</c> is 100; the shipped block; a custom
+    /// distance; the block with the distance key removed; the block with no
+    /// <c>Module</c> key at all; and the one P5.73a ports — another module's
+    /// name leaves the module off while its own <c>MaxDistance</c> still
+    /// reads. The fifteen value shapes after them are the non-finite and junk
+    /// spellings the round's review measured (<c>docs/found/Q610.md</c> F8),
+    /// then D243's comma family and trim axis, routed to P5.73a and measured
+    /// here on the pin's own <c>GetFloat</c>, each recording the value its ini
     /// carried so the region's reader replays the whole table from this
-    /// fixture.
+    /// fixture. The last four are the <c>Module</c> key's own trim spellings,
+    /// measured the same way, so the gate Q613 ports trims against the
+    /// measured set and not a reading of Nini's sources.
     /// </summary>
     static JsonObject MaxDistance()
     {
@@ -271,18 +288,35 @@ static class Program
         string scratch = Path.Combine(AppContext.BaseDirectory, "sound-ini");
         Directory.CreateDirectory(scratch);
 
-        document["no_section"] = Initialise(scratch, "no-section.ini", "", module);
-        document["shipped_shape"] = Initialise(scratch, "shipped.ini",
+        // Every entry also records the `Module` key exactly as the ini
+        // carried it — `null` where the key is absent — so the region's gate
+        // reader replays the recorded `enabled` answers off the fixture
+        // instead of off a second copy of these literals.
+        string other = "OpenSim.Region.CoreModules.dll:OtherModule";
+        var noSection = Initialise(scratch, "no-section.ini", "", module);
+        noSection["module_value"] = null;
+        document["no_section"] = noSection;
+        var shipped = Initialise(scratch, "shipped.ini",
             "[Sounds]\n    Module = " + module + "\n    MaxDistance = 100.0\n", module);
-        document["custom_distance"] = Initialise(scratch, "custom.ini",
+        shipped["module_value"] = module;
+        document["shipped_shape"] = shipped;
+        var custom = Initialise(scratch, "custom.ini",
             "[Sounds]\n    Module = " + module + "\n    MaxDistance = 42.5\n", module);
-        document["no_max_distance_key"] = Initialise(scratch, "no-key.ini",
+        custom["module_value"] = module;
+        document["custom_distance"] = custom;
+        var noKey = Initialise(scratch, "no-key.ini",
             "[Sounds]\n    Module = " + module + "\n", module);
-        document["other_module"] = Initialise(scratch, "other.ini",
-            "[Sounds]\n    Module = OpenSim.Region.CoreModules.dll:OtherModule\n    MaxDistance = 25.0\n",
+        noKey["module_value"] = module;
+        document["no_max_distance_key"] = noKey;
+        var otherAnswer = Initialise(scratch, "other.ini",
+            "[Sounds]\n    Module = " + other + "\n    MaxDistance = 25.0\n",
             module);
-        document["default_module_name"] = Initialise(scratch, "default.ini",
+        otherAnswer["module_value"] = other;
+        document["other_module"] = otherAnswer;
+        var defaultName = Initialise(scratch, "default.ini",
             "[Sounds]\n    MaxDistance = 100.0\n", module);
+        defaultName["module_value"] = null;
+        document["default_module_name"] = defaultName;
 
         // What Nini's GetFloat answers versus what it throws on, measured on
         // the pin's own Initialise: the Infinity family, NaN and the
@@ -308,6 +342,53 @@ static class Program
             ("empty", ""),
             ("whitespace", "   "),
             ("double_formatted", "100.0d"),
+            // D243's comma family, routed to P5.73a: the seven spellings the
+            // decision measured, the leading-separator throw, and the four it
+            // left unmeasured (`1,2,3`, a bare `,`, `1,,` and a comma inside
+            // an exponent), so the fixture carries the whole table the
+            // reader must match instead of the eight bounds alone. The last
+            // two bound where a separator is allowed: `1e1,0` throws, so the
+            // question is the domain, and a comma after the decimal point and
+            // one inside the integer part before an exponent say whether the
+            // domain is the integer part alone.
+            ("comma_thousands", "1,000"),
+            ("comma_decimal", "1,000.5"),
+            ("comma_short", "1,5"),
+            ("comma_two_digits", "1,00"),
+            ("comma_double_separator", "1,,024"),
+            ("comma_grouped_large", "10,00,000"),
+            ("comma_trailing", "1,"),
+            ("comma_leading", ",5"),
+            ("comma_repeated", "1,2,3"),
+            ("comma_bare", ","),
+            ("comma_empty_middle", "1,,"),
+            ("comma_in_exponent", "1e1,0"),
+            ("comma_after_decimal", "1.5,5"),
+            ("comma_before_exponent", "1,5e3"),
+            // D243's trim axis, measured here for the float path: the white
+            // set the decision recorded for the integer path is U+0009-U+000D,
+            // U+0020 and trailing NULs, and these spellings around a number
+            // are what the pin's `GetFloat` and the reader's `str::trim()`
+            // each do with them. The en space stands for the Unicode
+            // whitespace `str::trim()` trims and the .NET float parser's
+            // narrower set may not. The first round measured NBSP, NUL, TAB
+            // and EN SPACE on one side each; the second round completes both
+            // edges \u2014 the leading space and vertical tab the decision's set
+            // claims, the NEL both .NET's `IsWhiteSpace` and D243's set
+            // disagree about, and the en space and NEL on the trailing side,
+            // which tells the Nini reader's own trim apart from the parser's.
+            ("nbsp_prefix", "\u00a042.5"),
+            ("nbsp_suffix", "42.5\u00a0"),
+            ("nul_suffix", "42.5\u0000"),
+            ("nul_prefix", "\u000042.5"),
+            ("tab_prefix", "\t42.5"),
+            ("tab_suffix", "42.5\t"),
+            ("en_space_prefix", "\u200242.5"),
+            ("en_space_suffix", "42.5\u2002"),
+            ("leading_space", " 42.5"),
+            ("vt_prefix", "\u000b42.5"),
+            ("nel_prefix", "\u008542.5"),
+            ("nel_suffix", "42.5\u0085"),
         };
         foreach (var (name, value) in values)
         {
@@ -315,8 +396,49 @@ static class Program
                 "[Sounds]\n    Module = " + module + "\n    MaxDistance = " + value + "\n",
                 module);
             answer["value"] = value;
+            // Every value shape carries the shipped module name, so its
+            // `enabled` answer is the gate's `true` beside the distance.
+            answer["module_value"] = module;
             document[name] = answer;
         }
+
+        // Q613's gate: the `Module` key's own trim spellings, measured the
+        // way D243 routed the `MaxDistance` ones. Each records whether the
+        // pin's string comparison still answers enabled, so the gate reader's
+        // trim set is the measured set and not a reading of Nini's sources.
+        // The comparison runs on the reader's own value with no float parser
+        // behind it, so these shapes say what the ini reader trims on its
+        // own: the en space suffix is the one that tells Nini's trailing
+        // trim apart from the parser's, since the `MaxDistance` en space
+        // suffix can be answered by either layer.
+        // Each variant is one string used twice \u2014 in the ini text and in the
+        // recorded `module_value` \u2014 so the recorded input cannot drift from
+        // the input the pin ran.
+        string nbspSuffix = module + "\u00a0";
+        string nulSuffix = module + "\u0000";
+        string tabPrefix = "\t" + module;
+        string nbspPrefix = "\u00a0" + module;
+        string enSpaceSuffix = module + "\u2002";
+        var moduleNbsp = Initialise(scratch, "module-nbsp.ini",
+            "[Sounds]\n    Module = " + nbspSuffix + "\n    MaxDistance = 100.0\n", module);
+        moduleNbsp["module_value"] = nbspSuffix;
+        document["module_nbsp_suffix"] = moduleNbsp;
+        var moduleNul = Initialise(scratch, "module-nul.ini",
+            "[Sounds]\n    Module = " + nulSuffix + "\n    MaxDistance = 100.0\n", module);
+        moduleNul["module_value"] = nulSuffix;
+        document["module_nul_suffix"] = moduleNul;
+        var moduleTab = Initialise(scratch, "module-tab.ini",
+            "[Sounds]\n    Module = " + tabPrefix + "\n    MaxDistance = 100.0\n", module);
+        moduleTab["module_value"] = tabPrefix;
+        document["module_tab_prefix"] = moduleTab;
+        var moduleNbspPre = Initialise(scratch, "module-nbsp-prefix.ini",
+            "[Sounds]\n    Module = " + nbspPrefix + "\n    MaxDistance = 100.0\n", module);
+        moduleNbspPre["module_value"] = nbspPrefix;
+        document["module_nbsp_prefix"] = moduleNbspPre;
+        var moduleEnSpace = Initialise(scratch, "module-en-space.ini",
+            "[Sounds]\n    Module = " + enSpaceSuffix + "\n    MaxDistance = 100.0\n", module);
+        moduleEnSpace["module_value"] = enSpaceSuffix;
+        document["module_en_space_suffix"] = moduleEnSpace;
         return document;
     }
 
@@ -914,6 +1036,429 @@ static class Program
             throw new InvalidOperationException(
                 "the probe bound " + bound.GetType().Name
                 + ", not the Double overload 380 resolves to");
+        }
+        return document;
+    }
+
+    // -----------------------------------------------------------------------
+    // Q613 — P5.73a, attached sound, preload, stop and queue
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The <c>AttachedSoundPacket</c> <c>LLClientView.SendPlayAttachedSound</c>
+    /// (3306–3318) builds: <c>DataBlock.SoundID</c>, <c>ObjectID</c>,
+    /// <c>OwnerID</c>, <c>Gain</c> and <c>Flags</c>, no header field set, so
+    /// the generated packet's own defaults are the wire's. The flags words are
+    /// the ones the two callers can produce: <c>SendSound</c>'s crossed
+    /// <c>bflags</c> (389–395: <c>SYNC_MASTER</c>, <c>SYNC_SLAVE</c>, both or
+    /// neither) with <c>PlayAttachedSound</c>'s queue bit OR-ed in when the
+    /// part queues (132–133) — the eight cases record 0, 2 and 6 unqueued and
+    /// all four queued words, 16, 18, 20 and 22. The gains include the
+    /// three the sender itself does not refuse — a NaN, a negative zero and
+    /// <c>float.MaxValue</c> — because <c>SendPlayAttachedSound</c> clamps
+    /// nothing and the narrowing at 147–148 and 158–159 carries their bits
+    /// into the block; a port that clamped or normalised here lands on
+    /// different bytes. Every id differs per case, so a sender that swaps two
+    /// of them lands on different bytes.
+    /// </summary>
+    static JsonArray AttachedSoundPackets()
+    {
+        var cases = new JsonArray();
+        cases.Add(AttachedSoundCase(
+            "plain",
+            new UUID("11111111-2222-3333-4444-555555555555"),
+            new UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            new UUID("12345678-9abc-def0-1234-56789abcdeff"),
+            0.75f,
+            0));
+        cases.Add(AttachedSoundCase(
+            "master",
+            new UUID("22222222-3333-4444-5555-666666666666"),
+            new UUID("bbbbbbbb-cccc-dddd-eeee-ffffffffffff"),
+            new UUID("23456789-abcd-ef01-2345-6789abcdef01"),
+            0.5f,
+            2));
+        cases.Add(AttachedSoundCase(
+            "slave-queued",
+            new UUID("33333333-4444-5555-6666-777777777777"),
+            new UUID("cccccccc-dddd-eeee-ffff-000000000000"),
+            new UUID("3456789a-bcde-f012-3456-789abcdef012"),
+            1.0f,
+            4 | 16));
+        cases.Add(AttachedSoundCase(
+            "both-queued",
+            new UUID("44444444-5555-6666-7777-888888888888"),
+            new UUID("dddddddd-eeee-ffff-0000-111111111111"),
+            new UUID("456789ab-cdef-0123-4567-89abcdef0123"),
+            0.25f,
+            6 | 16));
+        cases.Add(AttachedSoundCase(
+            "queue-only",
+            new UUID("55555555-6666-7777-8888-999999999999"),
+            new UUID("eeeeeeee-ffff-0000-1111-222222222222"),
+            new UUID("56789abc-def0-1234-5678-9abcdef01234"),
+            0.0f,
+            16));
+        cases.Add(AttachedSoundCase(
+            "nan-gain",
+            new UUID("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+            new UUID("ffffffff-0000-1111-2222-333333333333"),
+            new UUID("6789abcd-f012-3456-789a-bcdef0123456"),
+            float.NaN,
+            0));
+        cases.Add(AttachedSoundCase(
+            "neg-zero-gain",
+            new UUID("77777777-8888-9999-aaaa-bbbbbbbbbbbb"),
+            new UUID("00000000-1111-2222-3333-444444444444"),
+            new UUID("789abcde-0123-4567-89ab-cdef01234567"),
+            -0.0f,
+            2 | 16));
+        cases.Add(AttachedSoundCase(
+            "max-float-gain",
+            new UUID("88888888-9999-aaaa-bbbb-cccccccccccc"),
+            new UUID("11111111-2222-3333-4444-555555555556"),
+            new UUID("89abcdef-1234-5678-9abc-def012345678"),
+            float.MaxValue,
+            6));
+        return cases;
+    }
+
+    static JsonObject AttachedSoundCase(
+        string name,
+        UUID soundId,
+        UUID objectId,
+        UUID ownerId,
+        float gain,
+        byte flags)
+    {
+        var packet = new AttachedSoundPacket();
+        packet.Header.Sequence = 1;
+        // 3311–3315, in the pin's own order.
+        packet.DataBlock.SoundID = soundId;
+        packet.DataBlock.ObjectID = objectId;
+        packet.DataBlock.OwnerID = ownerId;
+        packet.DataBlock.Gain = gain;
+        packet.DataBlock.Flags = flags;
+
+        byte[] bytes = packet.ToBytes();
+        // The header is six bytes. This packet is a Medium message, so the
+        // number is two bytes — `FF` then 13 — and the block is three UUIDs,
+        // a float and a byte: 48 + 4 + 1 = 53, and the datagram is
+        // 6 + 2 + 53 = 61, which is what `fixtures/oracle/packet/AttachedSound.bin`
+        // holds. The method sets no header field, so the packet class's
+        // defaults are recorded as they come.
+        const int header = 6;
+        const int number = 2;
+        if (bytes.Length != header + number + packet.DataBlock.Length)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected datagram length " + bytes.Length
+                + ", expected " + (header + number + packet.DataBlock.Length));
+        }
+        if (bytes[header] != 0xFF || bytes[header + 1] != 13)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected message number "
+                + bytes[header].ToString("X2") + " " + bytes[header + 1].ToString("X2"));
+        }
+        var payload = new byte[bytes.Length - header];
+        Array.Copy(bytes, header, payload, 0, payload.Length);
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["sound_id"] = soundId.ToString(),
+            ["object_id"] = objectId.ToString(),
+            ["owner_id"] = ownerId.ToString(),
+            ["gain"] = gain.ToString("R", CultureInfo.InvariantCulture),
+            ["gain_bits"] = Bits(gain),
+            ["packet_flags"] = flags,
+            ["length"] = bytes.Length,
+            ["flags"] = bytes[0],
+            ["reliable"] = packet.Header.Reliable,
+            ["zerocoded"] = packet.Header.Zerocoded,
+            ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
+        };
+    }
+
+    /// <summary>
+    /// The <c>PreloadSoundPacket</c> <c>LLClientView.SendPreLoadSound</c>
+    /// (3291–3304) builds: one <c>DataBlock</c> holding <c>ObjectID</c>,
+    /// <c>OwnerID</c> and <c>SoundID</c>, and — the one header field this
+    /// sender touches of the four sound senders — <c>Header.Zerocoded =
+    /// true</c> (3302). The packet is a Medium message with a variable block,
+    /// so the datagram is six header bytes, the two-byte number <c>FF 0F</c>,
+    /// the one-byte block count and the 48-byte block: 57, which is what
+    /// <c>fixtures/oracle/packet/PreloadSound.bin</c> holds. What the send
+    /// path then does with the zerocode flag is
+    /// <c>LLUDPServer.SendPacketData</c>'s (774–792): the coded form is kept
+    /// only when it is not longer — <c>testlen &lt;= dataLength</c>, a tie
+    /// kept — and the flag is cleared otherwise. The capture is the cleared
+    /// side: its three UUIDs each start with one isolated zero
+    /// (<c>00112233445566778899aabbccddeeff</c>), and every isolated zero
+    /// costs two coded bytes for the one it replaces, so 57 grows to 60 and
+    /// the flag falls to 64. The two cases recorded here are the other sides:
+    /// the <c>preload</c> case's UUIDs hold no zero at all, so the encoding is
+    /// the identity, the lengths tie and the sender's 192 stands over the raw
+    /// body; the <c>zero-ids</c> case's 47-zero run codes to two bytes and
+    /// the coding clearly helps. The recording keeps the sender's own state,
+    /// flag and payload bytes; the circuit's rule is proved against the
+    /// capture and both fixture cases on the Ferroan side.
+    /// </summary>
+    static JsonArray PreloadSoundPackets()
+    {
+        var cases = new JsonArray();
+        cases.Add(PreloadSoundCase(
+            "preload",
+            new UUID("12345678-9abc-def0-1234-56789abcdeff"),
+            new UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            new UUID("11111111-2222-3333-4444-555555555555")));
+        cases.Add(PreloadSoundCase(
+            "zero-ids",
+            UUID.Zero,
+            UUID.Zero,
+            new UUID("00000000-0000-0000-0000-000000000001")));
+        return cases;
+    }
+
+    static JsonObject PreloadSoundCase(string name, UUID objectId, UUID ownerId, UUID soundId)
+    {
+        var packet = new PreloadSoundPacket();
+        packet.Header.Sequence = 1;
+        // 3296–3301, in the pin's own shape: a one-element block array.
+        packet.DataBlock = new PreloadSoundPacket.DataBlockBlock[1];
+        packet.DataBlock[0] = new PreloadSoundPacket.DataBlockBlock
+        {
+            ObjectID = objectId,
+            OwnerID = ownerId,
+            SoundID = soundId,
+        };
+        // 3302: the sender's one header field.
+        packet.Header.Zerocoded = true;
+
+        byte[] bytes = packet.ToBytes();
+        const int header = 6;
+        const int number = 2;
+        const int count = 1;
+        const int block = 3 * 16;
+        if (bytes.Length != header + number + count + block)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected datagram length " + bytes.Length
+                + ", expected " + (header + number + count + block));
+        }
+        if (bytes[header] != 0xFF || bytes[header + 1] != 15)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected message number "
+                + bytes[header].ToString("X2") + " " + bytes[header + 1].ToString("X2"));
+        }
+        if (bytes[header + number] != 1)
+        {
+            throw new InvalidOperationException(
+                name + ": unexpected block count " + bytes[header + number]);
+        }
+        var payload = new byte[bytes.Length - header];
+        Array.Copy(bytes, header, payload, 0, payload.Length);
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["object_id"] = objectId.ToString(),
+            ["owner_id"] = ownerId.ToString(),
+            ["sound_id"] = soundId.ToString(),
+            ["length"] = bytes.Length,
+            ["flags"] = bytes[0],
+            ["reliable"] = packet.Header.Reliable,
+            ["zerocoded"] = packet.Header.Zerocoded,
+            ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
+        };
+    }
+
+    /// <summary>
+    /// <c>PreloadSound</c> 280–290 and 300–310's arithmetic: the part's
+    /// <c>SoundRadius</c> narrowed to a <c>float</c> (280), a zero replaced by
+    /// <c>MaxDistance</c> and written back widened (281–285), then
+    /// <c>radius *= 4.0f * radius;</c> (287, 307) — the pin's own spelling,
+    /// <c>4.0f * radius</c> first and the product rounded once — which is
+    /// twice the distance squared, and the strict <c>&lt;</c> at 290 and 310.
+    /// Each case records the narrowing's bits, whether the write-back fired
+    /// and its widened <c>double</c>, the limit's bits in the pin's spelling
+    /// and in the two ports a reader is most likely to write (<c>4.0f *
+    /// (radius * radius)</c> and the whole line in <c>double</c>), so the
+    /// recording says which spellings the recorded radii tell apart.
+    /// </summary>
+    static JsonObject PreloadRadius()
+    {
+        (string Name, double PartRadius, float Max)[] cases =
+        {
+            ("zero-becomes-the-limit", 0.0, 100.0f),
+            ("negative-zero-becomes-the-limit", -0.0, 100.0f),
+            ("set-radius", 7.5, 100.0f),
+            ("narrowing-33.3", 33.3, 100.0f),
+            ("narrowing-0.1", 0.1, 100.0f),
+            ("nan-is-not-zero", double.NaN, 100.0f),
+            ("negative-radius", -2.0, 100.0f),
+            ("custom-limit", 0.0, 42.5f),
+            ("fractional-limit", 0.0, 0.1f),
+            ("overflow", 1e20, 100.0f),
+            ("tiny", 1e-20, 100.0f),
+        };
+
+        var recorded = new JsonArray();
+        foreach ((string name, double partRadius, float max) in cases)
+        {
+            // 280–285 with the pin's own types.
+            float radius = (float)partRadius;
+            bool written = radius == 0;
+            if (written)
+            {
+                radius = max;
+            }
+            // 287 as written: `radius *= 4.0f * radius;`.
+            float limit = radius * (4.0f * radius);
+            // The two ports the section exists to rule out.
+            float fourSquared = 4.0f * (radius * radius);
+            double wideRadius = radius;
+            double doubleLimit = wideRadius * (4.0 * wideRadius);
+
+            recorded.Add(new JsonObject
+            {
+                ["name"] = name,
+                ["part_radius"] = partRadius.ToString("R", CultureInfo.InvariantCulture),
+                ["part_radius_bits64"] = Bits64(partRadius),
+                ["max_distance"] = max.ToString("R", CultureInfo.InvariantCulture),
+                ["max_distance_bits"] = Bits(max),
+                ["written"] = written,
+                ["writeback_bits64"] = written
+                    ? Bits64(radius)
+                    : "",
+                ["narrowed_bits"] = Bits(radius),
+                ["limit_bits"] = Bits(limit),
+                ["four_squared_bits"] = Bits(fourSquared),
+                ["double_limit_bits64"] = Bits64(doubleLimit),
+            });
+        }
+
+        // The 290 test is strict: `DistanceSquared(...) < radius`. The five
+        // boundaries are a squared distance exactly at the limit (not served),
+        // one float step inside (served), one float step outside (not served),
+        // a NaN limit (never served, C#'s `<` being false against it) and a
+        // pair at a non-zero position with the squared distance at zero
+        // (served). The distances are real `Vector3` pairs so the squared
+        // values are the pinned library's own.
+        var boundaries = new JsonArray();
+        boundaries.Add(PreloadBoundary("exact-limit",
+            new Vector3(0, 0, 0), new Vector3(100, 0, 0), 50.0f));
+        boundaries.Add(PreloadBoundary("one-step-inside",
+            new Vector3(0, 0, 0), new Vector3(99.99999f, 0, 0), 50.0f));
+        boundaries.Add(PreloadBoundary("one-step-outside",
+            new Vector3(0, 0, 0), new Vector3(100.00001f, 0, 0), 50.0f));
+        boundaries.Add(PreloadBoundary("nan-limit",
+            new Vector3(0, 0, 0), new Vector3(0, 0, 0), float.NaN));
+        boundaries.Add(PreloadBoundary("at-the-origin",
+            new Vector3(12.5f, -3.25f, 7f), new Vector3(12.5f, -3.25f, 7f), 50.0f));
+
+        // The strictness this section exists for needs its witness in the
+        // recording: a boundary must sit exactly at its limit, or a
+        // regenerated array could carry none that puts `<` at 290 against
+        // equality and still verify clean. Only `exact-limit` can match —
+        // the steps miss by one float each, the NaN pair compares unequal
+        // bits, and the origin pair sits far inside its limit.
+        bool exact = false;
+        for (int i = 0; i < boundaries.Count; i++)
+        {
+            JsonObject boundary = (JsonObject)boundaries[i]!;
+            if (boundary["limit_bits"]!.ToString() == boundary["squared_bits"]!.ToString())
+            {
+                exact = true;
+                break;
+            }
+        }
+        if (!exact)
+        {
+            throw new InvalidOperationException(
+                "no boundary sits exactly at its limit; the strict '<' at 290 would be unproved");
+        }
+
+        return new JsonObject
+        {
+            ["cases"] = recorded,
+            ["boundaries"] = boundaries,
+        };
+    }
+
+    static JsonObject PreloadBoundary(string name, Vector3 a, Vector3 b, float radius)
+    {
+        // 287's spelling, so the boundary cases run against the same limit
+        // the cases above record.
+        float limit = radius * (4.0f * radius);
+        float squared = Vector3.DistanceSquared(a, b);
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["a"] = Vector([a.X, a.Y, a.Z]),
+            ["b"] = Vector([b.X, b.Y, b.Z]),
+            ["limit_bits"] = Bits(limit),
+            ["squared_bits"] = Bits(squared),
+            ["served"] = squared < limit,
+        };
+    }
+
+    /// <summary>
+    /// TB223's throw, the one <c>PlayAttachedSound</c> 136 makes and the
+    /// decision of 10 December 2026 (section 5, item 12) routes here:
+    /// <c>if(grp == null | grp.IsDeleted)</c> evaluates both sides of a
+    /// non-short-circuit <c>|</c>, so a null group still evaluates
+    /// <c>grp.IsDeleted</c> — an <c>EntityBase</c> auto-property (90) read off
+    /// a null reference — and throws <c>NullReferenceException</c>. The probe
+    /// runs the pin's own expression against the pin's own type; the control
+    /// half runs the short-circuit <c>||</c>, which never evaluates the right
+    /// side and answers <c>true</c>. The program throws unless the bit-or
+    /// throws the null reference and the short circuit does not, so the
+    /// recording cannot come back as a pair that proves nothing.
+    /// </summary>
+    static JsonObject NullGroupThrow()
+    {
+        OpenSim.Region.Framework.Scenes.SceneObjectGroup grp = null;
+        var document = new JsonObject();
+
+        var bitOr = new JsonObject { ["threw"] = false };
+        try
+        {
+            bitOr["value"] = (grp == null | grp.IsDeleted);
+        }
+        catch (Exception exception)
+        {
+            bitOr["threw"] = true;
+            bitOr["exception"] = exception.GetType().FullName;
+        }
+        document["bit_or"] = bitOr;
+
+        var shortCircuit = new JsonObject { ["threw"] = false };
+        try
+        {
+            shortCircuit["value"] = (grp == null || grp.IsDeleted);
+        }
+        catch (Exception exception)
+        {
+            shortCircuit["threw"] = true;
+            shortCircuit["exception"] = exception.GetType().FullName;
+        }
+        document["bit_or_or"] = shortCircuit;
+
+        if (!bitOr["threw"].GetValue<bool>()
+            || (string)bitOr["exception"] != "System.NullReferenceException")
+        {
+            throw new InvalidOperationException(
+                "PlayAttachedSound 136's non-short-circuit or did not throw the "
+                + "null reference TB223 and section 5 item 12 record");
+        }
+        if (shortCircuit["threw"].GetValue<bool>()
+            || !(bool)shortCircuit["value"]!)
+        {
+            throw new InvalidOperationException(
+                "the short-circuit control threw or did not answer true");
         }
         return document;
     }
