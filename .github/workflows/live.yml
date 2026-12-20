@@ -132,6 +132,7 @@ jobs:
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask parcel-divide verify
+          cargo xtask parcel-join verify
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify

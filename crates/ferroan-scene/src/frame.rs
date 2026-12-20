@@ -276,6 +276,11 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+// Q606's (P5.60b) new scene methods, beside the split's own child modules:
+// the blend arms' decision half and the expiry arm, in their own file while
+// this file is being split, as the split's busy-file rule carries.
+mod scene_dynamic_texture_blend;
+mod scene_estate_flag_write;
 mod scene_state;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
@@ -284,6 +289,11 @@ mod scene_ground_textures_modify_land;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q650: the parcel join's doors — the region's post into the inbound queue
+// and the frame's apply behind it — live in their own file while this file is
+// being split (Q795c), the way the dispatcher's busy-file rule for the row
+// asks; the port of `LandManagementModule.Join` is `parcels::join`.
+mod scene_parcel_join;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -322,6 +332,7 @@ use run::run;
 use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
+use scene_dynamic_texture_blend::AssetDecision;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
 #[cfg(test)]
@@ -2185,6 +2196,18 @@ pub(crate) enum Request {
     /// compares against, and the estate settings' three printed fields.
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
+    },
+    /// One estate flag write (Q716): `HandleEstateChangeInfo`
+    /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
+    /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
+    /// path — the nine settings, the environment clear both guard, and on the
+    /// UDP path alone the `estateupdateinfo` to the requester. `detail` is
+    /// `None` for the cap, which sends no packet. The reply carries what ran;
+    /// the body is `frame::scene_estate_flag_write`, and the nine settings
+    /// themselves are read back through [`TerrainFrame::region_info_state`].
+    EstateFlagWrite {
+        input: crate::estate_flag_write::EstateFlagInput,
+        reply: oneshot::Sender<crate::estate_flag_write::EstateFlagWriteOutcome>,
     },
     /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
     /// (Q715): the estate floater's `estateupdateinfo` packet and the four
@@ -8058,6 +8081,9 @@ fn answer(
                 location: scene.script_clock.location,
                 estate: scene.region_info.estate.clone(),
             });
+        }
+        Request::EstateFlagWrite { input, reply } => {
+            let _ = reply.send(scene.estate_flag_write(input));
         }
         Request::EstateFloater {
             agent,
@@ -27586,11 +27612,15 @@ impl Scene {
     }
 
     /// The pin's `DynamicTextureUpdater.DataReceived` (468-549): the asset
-    /// for the rendered data, cached, and the face write. The blend arms
-    /// (489-514) are Q606's; with blend off and the alpha at 255 — every
-    /// value a Q604 caller can pass — the front bytes are copied as they
-    /// stand (517-521). The `DISP_EXPIRE` expiry of the replaced temporary
-    /// asset (538-546) is Q606's too.
+    /// for the rendered data, cached, and the face write. The blend
+    /// decision half (489-521) and the `DISP_EXPIRE` expiry half (538-545)
+    /// live in `scene_dynamic_texture_blend` (Q606, P5.60b), and this
+    /// function holds the pin's order around them: the decision first,
+    /// then the asset built over its bytes (524-532), cached (534), the
+    /// face write (536), the expiry (538-545) and the return (548). A
+    /// refused decode answers the pin's throw shape (TB390): the zero and
+    /// the operator log line, with nothing stored, no face written and no
+    /// asset expired.
     fn data_received(
         &mut self,
         updater: &crate::dynamic_texture::DynamicTextureUpdater,
@@ -27644,9 +27674,32 @@ impl Scene {
             };
             return (Uuid::nil(), Some(chat));
         }
+        // 489-521: the decision half — which bytes the asset carries, and
+        // the old asset the blend arm resolved for the expiry's `??=` (540).
+        let (asset_data, old_asset) = match self.dynamic_texture_asset_data(&part, updater, &data) {
+            AssetDecision::Throw(where_) => {
+                // TB390's shape: the pin's `SKBitmap.Decode` threw, and the
+                // exception leaves `DataReceived` through `ReturnData` to the
+                // caller — no asset stored, no face written, no asset
+                // expired. Ferroan's answer rides the tuple, so the zero the
+                // null-part arm answers beside the chat it cannot write
+                // stands in, and the log line keeps the operator's readout
+                // the script's error carried on the pin's side.
+                log::error!(
+                    "[DYNAMICTEXTUREMODULE]: The blend's decode refused the {where_:?} image; \
+                     the pin's exception reaches its caller and nothing is stored"
+                );
+                return (Uuid::nil(), None);
+            }
+            AssetDecision::Store { data, old_asset } => (data, old_asset),
+        };
         // 524-532: the asset.
-        let asset =
-            crate::dynamic_texture::build_asset(part.owner_id, &updater.url, data, updater.disp);
+        let asset = crate::dynamic_texture::build_asset(
+            part.owner_id,
+            &updater.url,
+            asset_data,
+            updater.disp,
+        );
         // 534: `iac.Cache(asset)`.
         self.dynamic_assets.cache(asset.clone());
         // 536: `UpdatePart` — the face write and the dirty gate. The pin
@@ -27666,6 +27719,15 @@ impl Scene {
         if written.is_some_and(|update| update.changed) {
             self.offer_textures(local_id);
         }
+        // 538-545: the expiry half — the replaced asset leaves the store
+        // when the flags say expire, the old id is not zero and the asset
+        // was temporary. A permanent one stands retrievable, as the row's
+        // evidence carries both halves.
+        self.dynamic_texture_expire_replaced(
+            old_asset,
+            written.map_or(Uuid::nil(), |update| update.old_id),
+            updater.disp,
+        );
         (asset.id, None)
     }
 
@@ -28889,9 +28951,11 @@ mod tests {
     mod creation_replay;
     mod detected_pose_replay;
     mod dialog_replay;
+    mod dynamic_texture_blend_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod estate_bans;
+    mod estate_flag_write;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_edits_replay;
@@ -28926,6 +28990,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod parcel_experience_entries;
+    mod parcel_join;
     mod position_replay;
     mod prim_params_replay;
     mod probes;

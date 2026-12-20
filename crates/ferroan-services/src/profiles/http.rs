@@ -106,7 +106,11 @@ const SECTION: &str = "UserProfilesService";
 const STORE: &str = "UserProfiles";
 
 /// The connector and its handler table: the eighteen registrations when the
-/// section is enabled, the empty registry when it is not.
+/// section is enabled, the empty registry when it is not. The fields are
+/// shared (`Arc`s and a `Clone` `PoolCloser`), so the clone the process's pool
+/// table holds keeps the store's pool alive while the router serves, the way
+/// `AgentPreferencesHttp` does (Q34f).
+#[derive(Clone)]
 pub struct ProfilesHttp {
     registry: JsonRpcRegistry,
     service: Option<Arc<ProfilesService>>,
@@ -199,6 +203,15 @@ impl ProfilesHttp {
     /// A handle that closes the account pool, when the open opened one.
     pub fn accounts_closer(&self) -> Option<PoolCloser> {
         self.accounts_closer.clone()
+    }
+
+    /// Pool occupancy for the process's diagnostic dump: the store's pool, or
+    /// `(0, 0)` when the section is disabled and no pool was opened.
+    pub fn pool_occupancy(&self) -> (u32, u32) {
+        self.service
+            .as_ref()
+            .map(|service| service.store().pool_occupancy())
+            .unwrap_or((0, 0))
     }
 
     pub fn into_router(self) -> Router {
