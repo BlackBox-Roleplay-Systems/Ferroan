@@ -19,9 +19,18 @@
 //   prim <uuid> owner <id> at <pos> host-group <uuid>
 //                             the run's prim, its owner, its place and the
 //                             group `m_host.GroupID` (5228) reads.
-//   collider <i> <uuid> name <name> owner <id> group <uuid> link <n>
+//   collider <i> <uuid> name <name> owner <id> group <uuid> link <n> rezzer <uuid>
 //                             the collider the collision posts carry, in the
-//                             order the post carries them.
+//                             order the post carries them, with the rezzer the
+//                             pin's own lookup answers for its key: the part
+//                             the scene holds (`GetSceneObjectPart`,
+//                             `SceneGraph.cs` 1316-1336) and its
+//                             `ParentGroup.RezzerID`, the root part's
+//                             (`SceneObjectGroup.cs` 2055-2059), or the zero
+//                             key where the scene holds no such part or the
+//                             part has no group (`LSLSystemAPI.cs` 5271-5274).
+//                             `IdentityRezzerOf` measures the pair off the
+//                             scene, because the post carries no rezzer.
 //   event <TYPE> ran|dropped  the tap's trace.
 //   detect <TYPE> <count>     the array the event was posted with; 0 is the
 //                             engine's empty array and `null` its absence.
