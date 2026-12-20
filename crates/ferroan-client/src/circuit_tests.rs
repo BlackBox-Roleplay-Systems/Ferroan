@@ -1057,7 +1057,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
-            | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
+            | SceneCall::EstateInfoRequest { .. }
+            | SceneCall::SimulatorBlueBox(_)
+            | SceneCall::EstateBlueBox(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -9209,6 +9211,352 @@ async fn estate_info_request_posts_the_invoice() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 2, "a getinfo with no blocks still posts");
     assert!(matches!(seen[1], SceneCall::EstateInfoRequest { .. }));
+}
+
+/// The 260 `simulatormessage` packet posts the three values the case reads
+/// (`LLClientView.cs` 11165–11174, Q664): parameter 2 is the `UUID(string)`
+/// constructor — the spellings the fixture's `uuid260` rows carry — and
+/// parameters 3 and 4 are `Utils.BytesToString` text, the terminated blocks
+/// the viewer writes. Parameters 0 and 1 go by unread, exactly as the pin's
+/// indexed reads leave them. The gate at 11166 is the region's, where the
+/// staff state lives, and not this circuit's.
+///
+/// What posts nothing: a packet whose AgentData does not name this circuit
+/// (the pin's `NeedValidateIDs` check, `LLUDPServer.cs` 1327–1331), another
+/// method name, fewer than five blocks — the case indexes `ParamList[2]`,
+/// `[3]` and `[4]` with no length check of its own, so a short list throws
+/// `IndexOutOfRangeException` into the job queue — and a sender parameter
+/// the constructor throws on.
+#[tokio::test]
+async fn simulator_blue_box_packet_posts_the_converted_sender_and_text() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let sender = Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"simulatormessage\0".to_vec();
+    message.method_data.invoice = Uuid::from_u128(0x664);
+    for parameter in [
+        "ignored",
+        "ignored",
+        "00000000-0000-0000-0000-00000000002b\0",
+        "Region Owner\0",
+        "The estate meeting starts\0",
+    ] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(seen.len(), 1);
+        let SceneCall::SimulatorBlueBox(bluebox) = &seen[0] else {
+            panic!("not a SimulatorBlueBox post");
+        };
+        assert_eq!(bluebox.sender_id, sender);
+        assert_eq!(bluebox.sender_name, "Region Owner");
+        assert_eq!(bluebox.message, "The estate meeting starts");
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"nosuchmethod".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than five blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"simulatormessage".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The sender parameter the constructor throws on posts nothing: the
+    // fixture's `uuid260` rows' one-character-short body, with the fifth
+    // block back so the length is not what refuses it.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"The estate meeting starts\0".to_vec(),
+        });
+    message.param_list[2].parameter = b"00000000-0000-0000-0000-00000000002".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+            == 1,
+        "the mismatched packet, the other name, the four-block list and the \
+         refused sender posted nothing"
+    );
+}
+
+/// The 260 `instantmessage` packet posts under the case's two forms
+/// (`LLClientView.cs` 11175–11201, Q664): two to four blocks are the short
+/// form, whose sender is the circuit's own agent id (11187 — which
+/// `valid_packet_ids` already proved equal to the packet's) and whose name
+/// and text are parameters 0 and 1 (11188–11189), and five or more are the
+/// long form, all three from parameters 2, 3 and 4 (11193–11195) with
+/// parameters 0 and 1 gone by unread. The case's own floor is one block
+/// (11178–11179), and the gate at 11176 is the region's.
+///
+/// What posts nothing: a packet whose AgentData does not name this circuit,
+/// another method name, a list of zero or one blocks, and a long form whose
+/// parameter 2 the constructor throws on. The short form runs no conversion,
+/// so nothing in its blocks can refuse.
+#[tokio::test]
+async fn instant_message_packet_posts_the_short_and_long_forms() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let sender = Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"instantmessage".to_vec();
+    message.method_data.invoice = Uuid::from_u128(0x664);
+    // The short form: two blocks, the case's own floor.
+    for parameter in ["Bob\0", "hi\0"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Four blocks are still the short form: the split is at five (11185).
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"unread".to_vec(),
+        });
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"unread".to_vec(),
+        });
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The long form: five blocks, all three read from 2, 3 and 4.
+    message.param_list.clear();
+    for parameter in [
+        "ignored",
+        "ignored",
+        "00000000-0000-0000-0000-00000000002b\0",
+        "Region Owner\0",
+        "The meeting starts\0",
+    ] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(seen.len(), 3);
+        let SceneCall::EstateBlueBox(short) = &seen[0] else {
+            panic!("not an EstateBlueBox post");
+        };
+        assert_eq!(short.sender_id, expect.agent_id, "11187: the circuit's own");
+        assert_eq!(short.sender_name, "Bob");
+        assert_eq!(short.message, "hi");
+        let SceneCall::EstateBlueBox(four) = &seen[1] else {
+            panic!("not an EstateBlueBox post");
+        };
+        assert_eq!(four.sender_id, expect.agent_id);
+        assert_eq!(four.sender_name, "Bob");
+        assert_eq!(four.message, "hi");
+        let SceneCall::EstateBlueBox(long) = &seen[2] else {
+            panic!("not an EstateBlueBox post");
+        };
+        assert_eq!(long.sender_id, sender);
+        assert_eq!(long.sender_name, "Region Owner");
+        assert_eq!(long.message, "The meeting starts");
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"nosuchmethod".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The case's own floor: one block posts nothing (11178–11179). A four-
+    // block list would not be the floor — two to four blocks are the short
+    // form, and it posts.
+    message.method_data.method = b"instantmessage".to_vec();
+    message.param_list.truncate(1);
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The long form's sender the constructor throws on posts nothing: five
+    // blocks again, parameter 2 one character short.
+    message.param_list.clear();
+    for parameter in [
+        "ignored",
+        "ignored",
+        "00000000-0000-0000-0000-00000000002",
+        "Region Owner",
+        "The meeting starts",
+    ] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+            == 3,
+        "the mismatched packet, the other name, the one-block list and the \
+         refused sender posted nothing"
+    );
 }
 
 /// The 260 `estateaccessdelta` packet posts the three values the case reads
