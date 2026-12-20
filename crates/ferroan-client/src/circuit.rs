@@ -1724,6 +1724,14 @@ impl State {
                 // category (13078), 419 marked `Unencoded` (8978), the packet
                 // class reliable and not zero-coded.
                 AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
+                // `SendTakeControls` (Q475) writes the `ScriptControlChange`
+                // with `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 2948-2964), and the template marks 189
+                // `Unencoded` (`message_template.msg` 4266): reliable and
+                // plain, the two rules `encode_payload` gives from the message
+                // trait. The packet carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -4208,6 +4216,18 @@ impl State {
             }
             ServerTeleportCommand::Resolved(outcome) => {
                 self.teleport_home_resolved(sock, to, expect, outcome).await
+            }
+            // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
+            // is the pin's queue-and-send on the prey's own client
+            // (`EstateRequestHandler.cs` 162 and 196 at Pin10
+            // `7dbaf74dd6`), with no checks of its own — the caller gated the
+            // presence before it queued, and the packet goes out reliable,
+            // the way `HopCommand::Start` sends the transfer's own start.
+            ServerTeleportCommand::PreStart(flags) => {
+                let _sent = self
+                    .send_reliable(sock, &teleport::start_packet(flags))
+                    .await?;
+                Ok(())
             }
         }
     }
