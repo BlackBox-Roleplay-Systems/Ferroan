@@ -3713,12 +3713,15 @@ impl State {
                 // estate delta cases in the pin's switch, and both gate on the
                 // region's `CanIssueEstateCommand` (11166, 11176) — a refusal
                 // there is the pin's silent return, no alert and no event.
-                // `simulatormessage` posts the region's alert walk with no
-                // answer; `instantmessage` raises the estate message event,
-                // whose in-process delivery is the region's, so this one waits
-                // on the circuit's task — `post_scene` would drop the answer's
-                // future before it ran, as the `setregiondebug` case below
-                // says of its own.
+                // The two posts differ in shape because the region's two arms
+                // do: `simulator_blue_box` completes its post before it
+                // returns — the frame thread runs the walk, and the answer is
+                // `Ready` the moment the call is made, so there is no future
+                // for `post_scene` to drop — while `estate_blue_box`'s answer
+                // is the raise itself, a future that must run for the
+                // delivery and its warn log to happen, so `instantmessage`
+                // waits on the circuit's task as the `setregiondebug` case
+                // below says of its own.
                 if let Some(bluebox) = crate::estate_owner_message::simulator_blue_box(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SimulatorBlueBox(bluebox));
                 }
