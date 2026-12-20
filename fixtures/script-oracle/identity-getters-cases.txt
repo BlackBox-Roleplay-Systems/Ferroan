@@ -63,6 +63,7 @@ linkset	ownerkey_child		(string)llGetOwnerKey((key)"00000000-0000-0000-0000-0000
 child	key		(string)llGetKey()
 child	name		llGetObjectName()
 child	desc		llGetObjectDesc()
+child	script		llGetScriptName()
 child	linknumber		(string)llGetLinkNumber()
 child	prims		(string)llGetNumberOfPrims()
 child	linkname_this		llGetLinkName(LINK_THIS)

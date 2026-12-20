@@ -38,10 +38,19 @@
 //           llGetLinkKey answers the zero key for all three (GetLinkParts
 //           selects two prims and GetLinkSitters none).
 //   child   the same linkset with the script in the CHILD, which is what makes
-//           llGetKey, llGetObjectName and llGetLinkNumber prove they read the
-//           calling prim and not the root: the child answers its own UUID, its
-//           own name and link number 2, and its half of the table (9461-9464)
-//           names the root for 0, LINK_ROOT and every negative number.
+//           llGetKey, llGetObjectName, llGetScriptName and llGetLinkNumber
+//           prove they read the calling prim and not the root: the child
+//           answers its own UUID, its own name, link number 2, and its half of
+//           the table (9461-9464) names the root for 0, LINK_ROOT and every
+//           negative number. Its `script` case is the one that proves
+//           llGetScriptName's half of the same leg: GetInventorySelf (527-555)
+//           reads the calling part's own task inventory under the script's item
+//           id, and the root holds no such row, so a handler that resolved the
+//           item through the group answers the empty text here. The solo
+//           section is the only other one that calls the name, and its script
+//           sits in the root, where both resolutions answer `script1`; this is
+//           therefore the only section whose script is not in the root, and
+//           without its case the leg has no witness anywhere in the set.
 //   seated  the two-prim linkset with one avatar seated on the child, through
 //           the scene's own sit request (SeatedAvatarLinkTests.cs 54-59). A
 //           seated avatar takes the link number after the last prim
@@ -224,6 +233,7 @@ internal static partial class Program
         ("key", "", "(string)llGetKey()"),
         ("name", "", "llGetObjectName()"),
         ("desc", "", "llGetObjectDesc()"),
+        ("script", "", "llGetScriptName()"),
         ("linknumber", "", "(string)llGetLinkNumber()"),
         ("prims", "", "(string)llGetNumberOfPrims()"),
         ("linkname_this", "", "llGetLinkName(LINK_THIS)"),

@@ -620,10 +620,18 @@ fn the_linkset_section_matches_the_phlox_recording() {
 }
 
 /// The child section: the same linkset with the script in the child, which is
-/// what makes `llGetKey`, `llGetObjectName` and `llGetLinkNumber` prove they
-/// read the calling prim and not the root — the child answers its own uuid, its
-/// own name and link number 2, and the table's child half names the root for 0,
-/// `LINK_ROOT` and every negative number.
+/// what makes `llGetKey`, `llGetObjectName`, `llGetScriptName` and
+/// `llGetLinkNumber` prove they read the calling prim and not the root — the
+/// child answers its own uuid, its own name, its own link number 2, and the
+/// table's child half names the root for 0, `LINK_ROOT` and every negative
+/// number. Its `script` case is the one that puts `llGetScriptName`'s
+/// calling-part leg on the record: the pin's `GetInventorySelf`
+/// (`LSLSystemAPI.cs` 527-555) reads the calling part's own task inventory
+/// under the script's item id, and this is the only section whose script is
+/// not in the root, so a handler that resolved the item through the group would
+/// answer the empty text here while the pin answers `script1`. The solo section
+/// is the only other one that calls the name, and its script sits in the root,
+/// where both resolutions answer `script1` and neither can tell the two apart.
 #[test]
 fn the_child_section_matches_the_phlox_recording() {
     let sections = identity_recording();

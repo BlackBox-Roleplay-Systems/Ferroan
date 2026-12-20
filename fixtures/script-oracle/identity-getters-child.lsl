@@ -5,6 +5,7 @@ default
         llSay(0, "key " + (string)llGetKey());
         llSay(0, "name " + llGetObjectName());
         llSay(0, "desc " + llGetObjectDesc());
+        llSay(0, "script " + llGetScriptName());
         llSay(0, "linknumber " + (string)llGetLinkNumber());
         llSay(0, "prims " + (string)llGetNumberOfPrims());
         llSay(0, "linkname_this " + llGetLinkName(LINK_THIS));
