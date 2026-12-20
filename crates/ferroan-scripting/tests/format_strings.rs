@@ -255,6 +255,7 @@ fn replay_result_section(source: &[u8], name: &str, recorded: &Section) {
         .set_engine_throttles(EngineThrottles {
             format_string_throttle: false,
             chat_throttle: false,
+            http_in_flight_throttle: true,
         })
         .unwrap();
     let run = worker.run_script_says(source, true).unwrap();
@@ -734,6 +735,7 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         .set_engine_throttles(EngineThrottles {
             format_string_throttle: false,
             chat_throttle: false,
+            http_in_flight_throttle: true,
         })
         .unwrap();
     let start = worker
@@ -824,6 +826,7 @@ fn a_quanta_script_sees_the_format_strings() {
         .set_engine_throttles(EngineThrottles {
             format_string_throttle: false,
             chat_throttle: false,
+            http_in_flight_throttle: true,
         })
         .unwrap();
     let run = worker
@@ -849,6 +852,7 @@ fn a_scheduled_script_sees_the_format_strings() {
         .set_engine_throttles(EngineThrottles {
             format_string_throttle: false,
             chat_throttle: false,
+            http_in_flight_throttle: true,
         })
         .unwrap();
     let mut slice = worker
