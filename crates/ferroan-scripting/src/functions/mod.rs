@@ -235,6 +235,12 @@ pub use net::{float_text, try_parse_double};
 // way Q506's rules reach the two parsers above.
 pub use strings::string_to_bytes_no_term;
 
+// The pin's `String.IndexOf` under `Ordinal` and `OrdinalIgnoreCase` (Q376):
+// the one search the synchronous notecard reads run over a card's lines
+// (`LSLSystemAPI.cs` 5871-5876 at Pin10), reaching the fold Q341 probed
+// against .NET 10 rather than a second copy of it on the scene side.
+pub use strings::ordinal_index_of;
+
 // The pin's UTF-8 encoder's answer for the string the engine holds (Q364):
 // an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD` and a joined pair as
 // its four UTF-8 bytes. The scene's chat path reaches it for `llWhisper` and

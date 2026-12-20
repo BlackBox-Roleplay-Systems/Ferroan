@@ -250,14 +250,16 @@ fn bot_cri_seed_spec(key: &str) -> (&'static str, &'static str, [f32; 3], Uuid) 
 }
 
 fn uuid(text: &str) -> Uuid {
-    Uuid::parse_str(text).unwrap_or_else(|error| panic!("the recording's id is not a uuid: {error}"))
+    Uuid::parse_str(text)
+        .unwrap_or_else(|error| panic!("the recording's id is not a uuid: {error}"))
 }
 
 /// The recording and every tie it holds: the digest over it, the pin, the section
 /// order, and each section's script hash against the file it names.
 fn bot_cri_recording() -> Vec<BotCriSection> {
     let text = include_str!("../../../../../fixtures/script-oracle/bot-create-remove-identity.txt");
-    let digest = include_str!("../../../../../fixtures/script-oracle/bot-create-remove-identity.sha256");
+    let digest =
+        include_str!("../../../../../fixtures/script-oracle/bot-create-remove-identity.sha256");
     assert_eq!(
         bot_cri_sha256(text.as_bytes()),
         digest.trim(),
@@ -312,7 +314,10 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
             }
             Some("chat-throttle") => {
                 let value = words.next().expect("a bare chat-throttle line");
-                assert!(words.next().is_none(), "a chat-throttle line has extra words");
+                assert!(
+                    words.next().is_none(),
+                    "a chat-throttle line has extra words"
+                );
                 assert_eq!(
                     value, "off",
                     "the recording's stance is not the one this replay runs"
@@ -347,13 +352,15 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
             Some("prim-owner") => {
                 let value = words.next().expect("a prim-owner line carries an id");
                 assert!(words.next().is_none(), "a prim-owner line has extra words");
-                current.as_mut().expect("a section line comes first").prim_owner = uuid(value);
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .prim_owner = uuid(value);
             }
             Some("seated") => {
                 let value = words.next().expect("a seated line carries its list");
                 assert!(words.next().is_none(), "a seated line has extra words");
-                current.as_mut().expect("a section line comes first").seated =
-                    bot_cri_ids(value);
+                current.as_mut().expect("a section line comes first").seated = bot_cri_ids(value);
             }
             Some("seeds") => {
                 let value = words.next().expect("a seeds line carries its list");
@@ -407,8 +414,10 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
             Some("session") => {
                 let value = words.next().expect("a session line carries a count");
                 assert!(words.next().is_none(), "a session line has extra words");
-                current.as_mut().expect("a section line comes first").session =
-                    value.parse().expect("a session count is a number");
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .session = value.parse().expect("a session count is a number");
             }
             Some("created") => {
                 let value = words.next().expect("a created line carries yes or no");
@@ -421,26 +430,37 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
                 };
             }
             Some("created-owner") => {
-                let value = words.next().expect("a created-owner line carries an id or none");
-                assert!(words.next().is_none(), "a created-owner line has extra words");
-                current.as_mut().expect("a section line comes first").created_owner =
-                    bot_cri_optional_id(value);
+                let value = words
+                    .next()
+                    .expect("a created-owner line carries an id or none");
+                assert!(
+                    words.next().is_none(),
+                    "a created-owner line has extra words"
+                );
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .created_owner = bot_cri_optional_id(value);
             }
             Some("created-script-item") => {
                 let value = words.next().expect("the line carries an id or none");
                 assert!(words.next().is_none(), "the line has extra words");
-                current.as_mut().expect("a section line comes first").created_script_item =
-                    bot_cri_optional_id(value);
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .created_script_item = bot_cri_optional_id(value);
             }
             Some("created-path-scripts") => {
                 let value = words.next().expect("the line carries a count or none");
                 assert!(words.next().is_none(), "the line has extra words");
-                current.as_mut().expect("a section line comes first").created_path_scripts =
-                    if value == "none" {
-                        None
-                    } else {
-                        Some(value.parse().expect("a path-script count is a number"))
-                    };
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .created_path_scripts = if value == "none" {
+                    None
+                } else {
+                    Some(value.parse().expect("a path-script count is a number"))
+                };
             }
             Some("created-name") => {
                 // The rest of the line and not one word: a bot's name is its
@@ -450,24 +470,28 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
                     .strip_prefix("created-name ")
                     .expect("a created-name line carries its text");
                 assert_ne!(rest, "", "a created-name line carries no text");
-                current.as_mut().expect("a section line comes first").created_name =
-                    if rest == "none" {
-                        None
-                    } else {
-                        Some(rest.to_owned())
-                    };
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .created_name = if rest == "none" {
+                    None
+                } else {
+                    Some(rest.to_owned())
+                };
             }
             Some("created-pos") => {
                 let rest = line
                     .strip_prefix("created-pos ")
                     .expect("a created-pos line carries its text");
                 assert_ne!(rest, "", "a created-pos line carries no text");
-                current.as_mut().expect("a section line comes first").created_pos =
-                    if rest == "none" {
-                        None
-                    } else {
-                        Some(rest.to_owned())
-                    };
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .created_pos = if rest == "none" {
+                    None
+                } else {
+                    Some(rest.to_owned())
+                };
             }
             Some("outfits") => {
                 // The owner and then the rest of the line: an outfit name may
@@ -484,19 +508,32 @@ fn bot_cri_recording() -> Vec<BotCriSection> {
                 } else {
                     names.split(',').map(str::to_owned).collect()
                 };
-                current.as_mut().expect("a section line comes first").outfits =
-                    Some((uuid(owner), list));
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .outfits = Some((uuid(owner), list));
             }
             Some("outfit-key") => {
-                let value = words.next().expect("an outfit-key line carries an id or none");
+                let value = words
+                    .next()
+                    .expect("an outfit-key line carries an id or none");
                 assert!(words.next().is_none(), "an outfit-key line has extra words");
-                current.as_mut().expect("a section line comes first").outfit_key =
-                    if value == "none" { None } else { Some(uuid(value)) };
+                current
+                    .as_mut()
+                    .expect("a section line comes first")
+                    .outfit_key = if value == "none" {
+                    None
+                } else {
+                    Some(uuid(value))
+                };
             }
             // Lines this replay does not compare, and why the file's header says:
             // the pin's own `RuntimeState` dump, the queue the pin's run queue
             // left, and the two presence readings no frame door answers.
-            Some("status") | Some("on-run-queue") | Some("seed-presence") | Some("created-presence") => {}
+            Some("status")
+            | Some("on-run-queue")
+            | Some("seed-presence")
+            | Some("created-presence") => {}
             Some(other) => panic!("unknown header line in bot-create-remove-identity.txt: {other}"),
             None => panic!("the recording holds an empty line"),
         }
@@ -689,7 +726,8 @@ fn bot_cri_scene_call(
             reply: tx,
         })
         .expect("the frame is running");
-    rx.recv_timeout(BOT_CRI_WAIT).expect("the frame did not answer")
+    rx.recv_timeout(BOT_CRI_WAIT)
+        .expect("the frame did not answer")
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────
@@ -873,7 +911,9 @@ fn bot_cri_expected_line(bytes: &[u8], drawn: &[Uuid]) -> Vec<u8> {
         let index = BOT_CRI_SEED_KEYS
             .iter()
             .position(|key| *key == element)
-            .unwrap_or_else(|| panic!("the list line names an id that is not a recorded seed: {element}"));
+            .unwrap_or_else(|| {
+                panic!("the list line names an id that is not a recorded seed: {element}")
+            });
         ids.push(drawn[index].to_string());
     }
     ids.sort();
@@ -882,7 +922,12 @@ fn bot_cri_expected_line(bytes: &[u8], drawn: &[Uuid]) -> Vec<u8> {
 
 /// One section's whole comparison: the pause the call left, every line the
 /// session said, and the session's own state after the run.
-fn bot_cri_compare(section: &BotCriSection, drawn: &[Uuid], outcome: &RegionScriptOutcome, run: &mut BotCriRun) {
+fn bot_cri_compare(
+    section: &BotCriSection,
+    drawn: &[Uuid],
+    outcome: &RegionScriptOutcome,
+    run: &mut BotCriRun,
+) {
     let name = section.name.as_str();
 
     // The start's answer: the section ran, and it left the pause the pin's
@@ -995,7 +1040,8 @@ fn bot_cri_session(
             .expect("the frame answered the record");
         if section.created {
             held += 1;
-            let record = record.unwrap_or_else(|| panic!("{name}: the created bot holds no record"));
+            let record =
+                record.unwrap_or_else(|| panic!("{name}: the created bot holds no record"));
             assert_eq!(
                 Some(record.owner),
                 section.created_owner,
@@ -1066,7 +1112,9 @@ fn bot_cri_session(
                     })
                     .parse()
                     .unwrap_or_else(|error| {
-                        panic!("{name}: the recorded position {recorded} is not three numbers: {error}")
+                        panic!(
+                            "{name}: the recorded position {recorded} is not three numbers: {error}"
+                        )
                     });
                 assert_eq!(
                     *component, want,
@@ -1143,8 +1191,7 @@ fn the_recording_ties_to_its_files_and_to_the_pin() {
                 section.name
             );
             assert_ne!(
-                at,
-                [0.0; 3],
+                at, [0.0; 3],
                 "the {} section seeds {seed} at the origin",
                 section.name
             );
@@ -1178,7 +1225,11 @@ fn the_recording_ties_to_its_files_and_to_the_pin() {
     let mut unique_items = items.clone();
     unique_items.sort();
     unique_items.dedup();
-    assert_eq!(unique_items.len(), items.len(), "two sections share one item key");
+    assert_eq!(
+        unique_items.len(),
+        items.len(),
+        "two sections share one item key"
+    );
 }
 
 /// All eleven sections, run and compared.
@@ -1258,9 +1309,7 @@ fn bot_cri_list_ids(answer: &SceneAnswer, name: &str) -> Vec<Uuid> {
         SceneAnswer::Value(SceneValue::List(items)) => items
             .iter()
             .map(|item| match item {
-                ferroan_scripting::ListValue::Text(bytes) => {
-                    uuid(&String::from_utf8_lossy(bytes))
-                }
+                ferroan_scripting::ListValue::Text(bytes) => uuid(&String::from_utf8_lossy(bytes)),
                 other => panic!("{name}: the list carries {other:?}, not a text id"),
             })
             .collect(),
@@ -1421,12 +1470,19 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
     // The bound, as the row documents it: 255 bytes, and the name is charged in
     // bytes and not in characters.
     let bound = crate::bot::OUTFIT_NAME_BYTES;
-    assert_eq!(bound, 255, "the bound is not the number the LIMITS row documents");
+    assert_eq!(
+        bound, 255,
+        "the bound is not the number the LIMITS row documents"
+    );
     let at_bound = "a".repeat(bound);
     // Two-byte characters, so the name is over the bound in bytes and well under
     // it in characters: a bound charged in characters would admit this one.
     let over_bound = "é".repeat(bound / 2 + 1);
-    assert_eq!(over_bound.len(), bound + 1, "the over-bound name is not one byte over");
+    assert_eq!(
+        over_bound.len(),
+        bound + 1,
+        "the over-bound name is not one byte over"
+    );
     assert!(
         over_bound.chars().count() < bound,
         "the test's own name is not under the bound in characters"
@@ -1450,7 +1506,9 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
         plain.item,
     );
     match at {
-        SceneAnswer::ValueDelayed { value, sleep_ms, .. } => {
+        SceneAnswer::ValueDelayed {
+            value, sleep_ms, ..
+        } => {
             assert!(
                 matches!(&value, SceneValue::Key(key)
                     if !key.is_empty() && key.as_slice() != BOT_CRI_NULL_KEY.as_bytes()),
@@ -1469,7 +1527,11 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
         plain.item,
     );
     match over {
-        SceneAnswer::ValueDelayed { value, sleep_ms, shout } => {
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout,
+        } => {
             assert!(
                 matches!(&value, SceneValue::Key(key) if key == BOT_CRI_NULL_KEY.as_bytes()),
                 "the over-bound name answered {value:?}, not the all-zeros key text"
@@ -1738,7 +1800,9 @@ fn the_change_owner_refusal_pauses_with_the_chat_throttle() {
                     "with ChatThrottle at {chat_throttle:?} the refusal is not the pin's `NotImplemented` text"
                 );
             }
-            other => panic!("with ChatThrottle at {chat_throttle:?} the refusal answered {other:?}"),
+            other => {
+                panic!("with ChatThrottle at {chat_throttle:?} the refusal answered {other:?}")
+            }
         }
     }
 }
