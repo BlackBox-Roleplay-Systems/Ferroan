@@ -1056,10 +1056,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
-    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    // `SoundModule` values the frame does not own.
+    // `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    // Module` gate, the `SoundModule` values the frame does not own (Q613).
     frame
-        .set_sound(config.sound_max_distance, config.handle())
+        .set_sound(
+            config.sound_max_distance,
+            config.handle(),
+            config.sound_enabled,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1710,9 +1714,10 @@ fn estate_access_delta(
         delta.access_type,
         delta.user,
         |send| {
-            if send.alert.is_none() && send.managers.is_none() {
-                // The pin's drop: the outer gate, the owner drop, or no manager
-                // bit. No alert, no list, no change.
+            if send.is_drop() {
+                // The pin's drop: the outer gate, the owner drop, or no bit
+                // this region routes (Q618 added the ban bits to the routed
+                // set). No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2094,6 +2099,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::attached_sound_gain_change(&change),
                     ));
                 }
+                // `SendPlayAttachedSound` (Q613): the same task-category,
+                // reliable, non-zero-coded packet the gain change rides.
+                ferroan_scene::AvatarPacket::AttachedSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSound(
+                        ferroan_client::attached_sound(&sound),
+                    ));
+                }
+                // `SendPreLoadSound` (Q613): the sender sets
+                // `Header.Zerocoded` (3302), so the circuit asks for the zero
+                // coding and `build_raw` clears the flag when it does not
+                // help, as `SendPacketData` does (774–792).
+                ferroan_scene::AvatarPacket::PreloadSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::PreloadSound(
+                        ferroan_client::preload_sound(&sound),
+                    ));
+                }
 
                 ferroan_scene::AvatarPacket::ForceObjectSelect {
                     reset_list,
@@ -2110,6 +2131,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // and into none of the `estateupdateinfo` one.
                 ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
+                }
+                // The frame built the `ScriptControlChange` whole from the
+                // script's `llTakeControls` (Q475): the controls word and the
+                // two flags. It carries no `AgentData`, so as with the parcel
+                // media packets above there is no session for the circuit to
+                // stamp.
+                ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
             }
         }
@@ -6273,6 +6302,106 @@ mod tests {
             squashed.matches("frame:terrain.clone()").count(),
             1,
             "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` binds the experience write caps' two handles (Q669's review
+    /// round's FIX): the acquire gate in `stage_estate`, after the estate load
+    /// and the sibling gate, the way `region_info_gate` is bound, and the
+    /// frame-thread metadata scene in `stage_workers`, where the media
+    /// capability binds its own scene.
+    ///
+    /// No unit test can see these two binds: the cap replay binds its own
+    /// stand-ins and the frame-binding test binds `FrameMetadataScene` itself,
+    /// and the harness never runs `serve`. What no test could see is that the
+    /// shipped startup performs the binds — a stage that drops one ships the
+    /// region the review round named: the fourteen names granted and the two
+    /// inputs they need never supplied, so the POST creates nothing and
+    /// `GetMetadata` answers the absent-part document for every request. A
+    /// source-structure witness in the shape of the two `serve_installs_*`
+    /// tests above: the called stages' own text in the driver's call order, so
+    /// a marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_binds_the_experience_handles() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slices the assertions read are the two stages' own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = ["stage_workers", "stage_estate"]
+            .iter()
+            .map(|stage| {
+                let at = driver
+                    .find(&format!("{stage}("))
+                    .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+                (at, *stage)
+            })
+            .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+
+        let (_, workers) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_workers")
+            .expect("stage_workers");
+        let media_at = workers
+            .find("media.bind_scene(")
+            .expect("the media capability binds its scene");
+        let metadata_at = workers
+            .find("experience.bind_metadata_scene(")
+            .expect("stage_workers binds the metadata scene");
+        assert!(
+            media_at < metadata_at,
+            "the metadata bind must sit where the media capability binds its \
+             scene, over the same frame"
+        );
+        assert!(
+            workers[metadata_at..].contains("FrameMetadataScene::new(Arc::clone(frame))"),
+            "the bound read is the frame-thread inventory read over the region's \
+             own frame, not a stand-in"
+        );
+
+        let (_, estate) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_estate")
+            .expect("stage_estate");
+        let gate_at = estate
+            .find("region_info_gate.set(")
+            .expect("the sibling gate binds");
+        let acquire_at = estate
+            .find("experience.bind_acquire(")
+            .expect("stage_estate binds the acquire gate");
+        assert!(
+            gate_at < acquire_at,
+            "the acquire gate must bind after the estate load and the sibling \
+             gate, the way the FIX asks: the gate reads the estate identities \
+             the store loaded"
+        );
+        let acquire = &estate[acquire_at..];
+        assert!(
+            acquire.contains("AcquireContext::new("),
+            "the bound context is `Initialise` 61's read over the staff gate"
+        );
+        assert!(
+            acquire.contains("&config.server"),
+            "the policy string is the region config's own `[Experience] \
+             ExperienceCreators` read"
+        );
+        assert!(
+            acquire.contains("simulation.staff_gate()"),
+            "the gate is the simulation's staff gate, the estate identities the \
+             store loaded"
         );
     }
 
@@ -14442,6 +14571,135 @@ mod tests {
             "the frame carries RegionInfo.RegionHandle, not 0"
         );
         assert_eq!(packet.position, part.group_position);
+    }
+
+    /// The `[Sounds] Module` answer's only production path: the reader's gate
+    /// rides `load_terrain`'s `set_sound` call as its third argument, and a
+    /// Module key naming another assembly closes every door. The same trigger
+    /// at the same distance that the sibling test (no Module key, gate open)
+    /// serves one presence inside 42.5 m posts nothing here — so dropping the
+    /// argument or hardcoding it open reddens this test, and the sibling
+    /// reddens if the gate closes who should not be. (Q613)
+    #[tokio::test]
+    async fn load_terrain_silences_the_sound_doors_when_the_module_key_names_another_module() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound-gate");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9110\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        server.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9110\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the distance still reads beside the Module key"
+        );
+        assert!(
+            !config.sound_enabled,
+            "the ini's Module key naming another assembly disables the gate"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer 20 m out — inside the configured 42.5 m, where the open
+        // gate serves the packet.
+        let agent = Uuid::from_u128(0x713);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Gated".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [at[0] + 20.0, at[1], at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x611),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served — or refused — by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::TriggeredSound(_)))
+            .collect();
+        assert!(
+            heard.is_empty(),
+            "the closed gate posts nothing at the distance the open gate serves, got {heard:?}"
+        );
     }
 
     /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes

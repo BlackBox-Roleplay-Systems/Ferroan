@@ -92,6 +92,9 @@ pub mod landing {
 /// The region's answers to the pin's two permission questions on this path.
 ///
 /// Every field is a named C# call; the doc on each names it and its line.
+/// `Join` (Q650) asks the same two questions through the same two gates —
+/// `JoinDivideAllowed` (1349) and `CanEditParcelProperties` (1384) — so
+/// `ParcelMap::joined` in [`join`](super::join) carries this context too.
 pub struct DivideContext<'a> {
     /// `remote_client.AgentId`, which `ClientOnParcelDivideRequest` (1697)
     /// passes as `attempting_user_id`.
@@ -423,7 +426,7 @@ impl ParcelMap {
 /// The circuit never carries a nil agent, so neither nil term is observable on
 /// this path. Under bypass and with no module registered the administrator
 /// term answers true and the gate admits every caller either way.
-fn join_divide_allowed(ctx: &DivideContext<'_>) -> bool {
+pub(super) fn join_divide_allowed(ctx: &DivideContext<'_>) -> bool {
     if ctx.allow_land_join_divide {
         return true;
     }
@@ -447,7 +450,7 @@ fn shape(map: &ParcelMap) -> Option<(i64, i64)> {
 /// Inside the region's bounds in metres, then the four-metre cell. The pin's
 /// bounds test comes first (`LandObject.ContainsPoint` 401, `GetLandObject`
 /// 1031) and a point outside it is not this parcel's, whatever the grid holds.
-fn cell_of(map: &ParcelMap, x: i32, y: i32) -> Option<usize> {
+pub(super) fn cell_of(map: &ParcelMap, x: i32, y: i32) -> Option<usize> {
     let (size_x, size_y) = shape(map)?;
     if i64::from(x) < 0 || i64::from(y) < 0 || i64::from(x) >= size_x || i64::from(y) >= size_y {
         return None;
@@ -546,7 +549,7 @@ fn contains_after_split(
 
 /// `UpdateGeometryValues` (1203-1331) over the moved grid: every parcel's
 /// area is its own cells times sixteen square metres.
-fn recount_areas(grid: &[u32], parcels: &mut [Parcel]) {
+pub(super) fn recount_areas(grid: &[u32], parcels: &mut [Parcel]) {
     for parcel in parcels.iter_mut() {
         parcel.area = 0;
     }
@@ -566,7 +569,7 @@ fn recount_areas(grid: &[u32], parcels: &mut [Parcel]) {
 
 /// `FinalizeLandPrimCountUpdate` (1157-1193) over the areas: each parcel's
 /// `SimwideArea` is the sum of its owner's parcel areas.
-fn recount_simwide_areas(parcels: &mut [Parcel]) {
+pub(super) fn recount_simwide_areas(parcels: &mut [Parcel]) {
     let mut owned: HashMap<Uuid, i32> = HashMap::new();
     for parcel in parcels.iter() {
         let total = owned.entry(parcel.owner).or_insert(0);

@@ -213,7 +213,13 @@ pub(super) async fn get_avatar_picks(
             Err(error) => return Err(error),
         };
         let bytes = pick_uuid.len() + name.len();
-        guard.keep(bytes, PickRecord { pick_uuid, name })?;
+        guard.keep(
+            bytes,
+            PickRecord {
+                pick_uuid: Some(pick_uuid),
+                name,
+            },
+        )?;
     }
     Ok(guard.into_items())
 }
