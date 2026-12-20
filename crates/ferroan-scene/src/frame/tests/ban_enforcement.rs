@@ -233,6 +233,40 @@ fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
     );
 }
 
+/// The same enforcement through the frame's own tick, the path the frame
+/// thread drives (`run.rs` 297 calls `tick`, and `tick` runs this pass at
+/// 378 beside `note_parcel_crossings` at 381). Deleting the call from `tick`
+/// is the one wiring change no case above would catch, so this one drives the
+/// loop's frame and reads the alert.
+///
+/// The assertion is the alert and not the position: `tick` steps the avatars
+/// first (370), and a step over a region with no heightmap can move the
+/// avatar's Z, which changes which branch of `enforce_bans` answers — the
+/// lift at 400-406 when the avatar stays within 4 m of the safe height, the
+/// deep-ban walk at 408-419 when it does not. Both send the same alert at
+/// 397-399, and the alert is what the row closes on.
+#[test]
+fn the_frame_tick_enforces_the_ban() {
+    let parcels = one_parcel(USE_BAN_LIST, vec![live(STRANGER, BAN)]);
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+
+    let _ = tick(&mut scene, None, 0);
+
+    assert_eq!(
+        alert_texts(&feed),
+        [BANNED_ALERT.to_owned()],
+        "the tick's pass alerted the banned stranger"
+    );
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert!(
+        avatar.forced || avatar.pose.position != [128.0, 128.0, 98.0],
+        "the tick's pass moved the avatar or took it: {:?}",
+        avatar.pose.position
+    );
+}
+
 /// The banned parcel's alert with forceful bans on (378-383, 397-399): a
 /// stranger on the ban list is alerted `You are banned from parcel` and
 /// lifted. The parcel carries no access-list flag, so the restricted
