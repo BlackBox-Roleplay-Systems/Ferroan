@@ -542,6 +542,24 @@ pub(super) struct Avatar {
     pub(super) parcel_hide: bool,
     /// `ScenePresence.posLastMove`. Starts at the pose this avatar was built with.
     pub(super) last_move: [f32; 3],
+    /// `ScenePresence.posLastSignificantMove` (506), the 16 m squared
+    /// significant-movement anchor `CheckForSignificantMovement` (4747-4751)
+    /// reads beside `posLastMove`. Starts with the constructor's three
+    /// position writes (1226), at the pose this avatar was built with. Q653.
+    pub(super) pos_last_significant_move: [f32; 3],
+    /// `ScenePresence.lastKnownAllowedPosition` (308), the position the ban
+    /// enforcement's forced branch reads and writes
+    /// (`LandManagementModule.cs` 366, 390, 408-423, 442). The field carries
+    /// no initialiser and the constructor's chain (1226) does not reach it,
+    /// so a fresh presence starts at the zero position, as the pin's does.
+    /// Q653.
+    pub(super) last_known_allowed: [f32; 3],
+    /// `LandManagementModule.forcedPosition`'s (343) membership for this
+    /// avatar: the pin's module-level `HashSet<UUID>` read at 386, 401 and
+    /// 426 and written at 393, 414 and 446. A per-presence flag leaves with
+    /// the presence; the pin's set outlives it and would answer on a relogin's
+    /// fresh presence, the divergence docs/found/Q653.md records. Q653.
+    pub(super) forced: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -909,6 +927,12 @@ impl Avatar {
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
+            // 1226: `AbsolutePosition = posLastMove = posLastSignificantMove =
+            // CameraPosition =` the spawn pose. `lastKnownAllowedPosition`
+            // (308) is not in that chain and keeps its zero.
+            pos_last_significant_move: pose.position,
+            last_known_allowed: [0.0; 3],
+            forced: false,
             interest,
             owner: Uuid::nil(),
             seat: None,
