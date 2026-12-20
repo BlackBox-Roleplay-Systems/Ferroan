@@ -249,7 +249,7 @@ impl Default for RegionLightShareData {
             big_wave_direction: [1.05, -0.42],
             little_wave_direction: [1.11, -1.16],
             normal_map_texture: Uuid::from_bytes([
-                0x82, 0xde, 0xd4, 0x49, 0x9a, 0x6c, 0xf6, 0x1c, 0xcb, 0x89, 0x6d, 0xf5, 0x4f, 0x42,
+                0x82, 0x2d, 0xed, 0x49, 0x9a, 0x6c, 0xf6, 0x1c, 0xcb, 0x89, 0x6d, 0xf5, 0x4f, 0x42,
                 0xcd, 0xf4,
             ]),
             horizon: [0.25, 0.25, 0.32, 0.32],
@@ -436,11 +436,22 @@ impl ViewerEnvironment {
             let (sun_angle, east_angle, _lightnorm) = convert_to_angles(sky);
             ls.sun_moon_position = sun_angle * (0.5 / std::f32::consts::PI);
             ls.east_angle = east_angle * (0.5 / std::f32::consts::PI);
+            // The pin's `sky.sunlight_color / 3f` (304) is OpenMetaverse's
+            // `Vector4 / float` operator, and that operator multiplies by the
+            // reciprocal instead of dividing component-wise. Measured against
+            // the `OpenMetaverse.dll` the oracle builds: over 300000 random
+            // inputs `v / 3f` equals `v * (1f / 3f)` on all of them and
+            // differs from a component-wise divide on 240008. The recorded
+            // word shows it — W comes out `3DCCCCCE`, where a divide gives
+            // `3DCCCCCD`. The pin's other three colour assignments (305-307)
+            // are scalar divides inside a `new Vector4`, which are plain
+            // division; only this one line uses the operator.
+            let third = 1.0f32 / 3.0;
             ls.sun_moon_color = [
-                sky.sunlight_color[0] / 3.0,
-                sky.sunlight_color[1] / 3.0,
-                sky.sunlight_color[2] / 3.0,
-                sky.sunlight_color[3] / 3.0,
+                sky.sunlight_color[0] * third,
+                sky.sunlight_color[1] * third,
+                sky.sunlight_color[2] * third,
+                sky.sunlight_color[3] * third,
             ];
             ls.ambient = [
                 sky.ambient[0] / 3.0,
@@ -809,11 +820,14 @@ mod tests {
         // The offsets the pin's `pos` walk lands on: `normalMapTexture` at
         // 68 (12+4+4+12+4+4+4+4+4+8+8), `horizon` at 84, `maxAltitude` at
         // 244 and the three `Convert.ToByte` bools at 246-248.
-        assert_eq!(
-            &block[68..84],
-            ls.normal_map_texture.as_bytes(),
-            "normalMapTexture"
-        );
+        // The pin's UUID string (ViewerEnvironment.cs 48), transcribed a
+        // second time here so the Default's byte list above and this cannot
+        // both carry the same slip: the fixture's recorded block is the third
+        // reading, and the replay compares it byte for byte.
+        let normal_map =
+            Uuid::parse_str("822ded49-9a6c-f61c-cb89-6df54f42cdf4").expect("the pin's UUID");
+        assert_eq!(&block[68..84], normal_map.as_bytes(), "normalMapTexture");
+        assert_eq!(ls.normal_map_texture, normal_map, "the Default's own UUID");
         assert_eq!(
             &block[84..100],
             [0.25f32, 0.25, 0.32, 0.32]

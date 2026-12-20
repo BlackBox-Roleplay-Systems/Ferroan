@@ -373,6 +373,73 @@ static class Program
                 new() { Probe = "pos-moondir", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-moonrot", X = 5, Y = 0, Z = 500, Deterministic = true },
             ] },
+        // Q569d's light-share surface (P5.80d): the block
+        // MakeLightShareData (857-906) writes for one fixed environment and
+        // answers null for no row, the two sends SendLightShare (908-914)
+        // makes, the round trip FromLightShare and ToLightShare (318-348)
+        // runs on the pin's own default word, and the default-asset bodies
+        // GetDefaultAssetData (809-844) and GetDefaultAsset (846-855)
+        // answer. The block is recorded as hex and the word field by field,
+        // because the replay compares the port's own bytes and fields
+        // against them and not against a restatement. The send's invoice is
+        // a UUID.Random() per send, so the recording carries the flag that
+        // it is not the zero UUID and not the value.
+        new() { Name = "lightshare-no-row", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "block" },
+                new() { Kind = "send-null" },
+            ] },
+        new() { Name = "lightshare-fresh-row", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "store-fresh" },
+                new() { Kind = "block" },
+                new() { Kind = "send" },
+            ] },
+        new() { Name = "lightshare-cell-row", Stored = SingleFrameCell, PresetFramets = true, LightShare =
+            [
+                new() { Kind = "block" },
+                new() { Kind = "send" },
+            ] },
+        new() { Name = "lightshare-roundtrip", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "roundtrip" },
+            ] },
+        new() { Name = "lightshare-send-empty", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "send-empty" },
+            ] },
+        // The reset's light-share answer: the row the reset removes, so the
+        // block 256's refresh would carry is the null (859-860) and
+        // SendLightShare answers WindlightReset for it.
+        new() { Name = "lightshare-after-reset", PresetFramets = true, Ops =
+            [
+                new() { Kind = "store", DayLength = 111, DayOffset = 222 },
+                new() { Kind = "reset" },
+            ], LightShare =
+            [
+                new() { Kind = "block" },
+            ] },
+        new() { Name = "default-asset-sky", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 0 },
+                new() { Kind = "asset-id", AssetType = 0 },
+            ] },
+        new() { Name = "default-asset-water", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 1 },
+                new() { Kind = "asset-id", AssetType = 1 },
+            ] },
+        new() { Name = "default-asset-day", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 2 },
+                new() { Kind = "asset-id", AssetType = 2 },
+            ] },
+        new() { Name = "default-asset-other", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 3 },
+                new() { Kind = "asset-id", AssetType = 3 },
+                new() { Kind = "asset-id", AssetType = 7 },
+            ] },
     ];
 
     /// <summary>One case's full script: what runs, and what the pin answered.</summary>
@@ -443,6 +510,27 @@ static class Program
                     return Unexpected("ISimulationDataService", m);
             }
         }));
+
+        // The walk's and SendLightShare's client: a dispatch proxy answering
+        // the four members the light-share surface reads. The invoice the
+        // pin's own SendLightShare draws is random, so the recording carries
+        // the non-zero flag and not the value.
+        var clientCalls = new List<string>();
+        IClientAPI client = InputProxy.For<IClientAPI>((m, a) =>
+        {
+            switch (m)
+            {
+                case "get_IsActive":
+                    return true;
+                case "get_AgentId":
+                    return ClientId;
+                case "SendGenericMessage":
+                    clientCalls.Add(SendText(a));
+                    return null;
+                default:
+                    return Unexpected("IClientAPI", m);
+            }
+        });
 
         var module = new EnvironmentModule();
         logs.Clear();
@@ -580,6 +668,13 @@ static class Program
             });
         }
 
+        var lightShare = new JsonArray();
+        foreach (LightShareProbe probe in spec.LightShare)
+        {
+            logs.Clear();
+            lightShare.Add(RunLightShareProbe(module, probe, client, clientCalls));
+        }
+
         return new JsonObject
         {
             ["spec"] = JsonSerializer.SerializeToNode(spec, SerializerOptions),
@@ -591,6 +686,7 @@ static class Program
                 ["ops"] = ops,
                 ["lookups"] = lookups,
                 ["getters"] = getters,
+                ["light_share"] = lightShare,
             },
         };
     }
@@ -867,6 +963,151 @@ static class Program
 
     static Vector3 Position(GetterSpec getter) => new(getter.X, getter.Y, getter.Z);
 
+    // ---- the light-share surface (Q569d) ----
+
+    static readonly UUID ClientId = new("44444444-4444-4444-4444-444444444444");
+
+    /// <summary>
+    /// One light-share probe. The block and the word are recorded as the pin
+    /// wrote them — hex for the bytes, field by field for the word — and the
+    /// sends as the text the fake client's own arguments carried.
+    /// </summary>
+    static JsonObject RunLightShareProbe(
+        EnvironmentModule module, LightShareProbe probe, IClientAPI client, List<string> clientCalls)
+    {
+        switch (probe.Kind)
+        {
+            case "block":
+                return new JsonObject
+                {
+                    ["kind"] = probe.Kind,
+                    ["block"] = Blocks(module.MakeLightShareData()),
+                };
+            case "store-fresh":
+                module.StoreOnRegion(new ViewerEnvironment());
+                return new JsonObject { ["kind"] = probe.Kind, ["stored"] = true };
+            case "send":
+                module.SendLightShare(client, module.MakeLightShareData());
+                return Send(probe, clientCalls);
+            case "send-null":
+                module.SendLightShare(client, null);
+                return Send(probe, clientCalls);
+            case "send-empty":
+                module.SendLightShare(client, new List<byte[]>());
+                return Send(probe, clientCalls);
+            case "roundtrip":
+                {
+                    RegionLightShareData word = new();
+                    module.FromLightShare(word);
+                    RegionLightShareData back = module.ToLightShare();
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["word_in"] = WordJson(word),
+                        ["word_out"] = WordJson(back),
+                        ["block"] = Blocks(module.MakeLightShareData()),
+                    };
+                }
+            case "asset-data":
+                {
+                    byte[] body = module.GetDefaultAssetData(probe.AssetType);
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["type"] = probe.AssetType,
+                        ["body"] = body is null ? null : (JsonNode)Encoding.UTF8.GetString(body),
+                    };
+                }
+            case "asset-id":
+                return new JsonObject
+                {
+                    ["kind"] = probe.Kind,
+                    ["type"] = probe.AssetType,
+                    ["asset"] = module.GetDefaultAsset(probe.AssetType).ToString(),
+                };
+            default:
+                throw new InvalidOperationException($"unknown light-share probe {probe.Kind}");
+        }
+    }
+
+    static JsonNode Blocks(List<byte[]> blocks) =>
+        blocks is null ? null : Arr(blocks.Select(block => (JsonNode)Convert.ToHexString(block)));
+
+    static JsonObject Send(LightShareProbe probe, List<string> clientCalls)
+    {
+        string sent = clientCalls.Count == 0 ? null : clientCalls[^1];
+        clientCalls.Clear();
+        return new JsonObject { ["kind"] = probe.Kind, ["sent"] = sent };
+    }
+
+    static string SendText(object[] a)
+    {
+        string method = (string)a[0];
+        UUID invoice = (UUID)a[1];
+        string payload = a[2] switch
+        {
+            List<byte[]> blocks =>
+                "params=[" + string.Join(",", blocks.Select(block => Convert.ToHexString(block))) + "]",
+            List<string> texts => "texts=[" + string.Join(",", texts) + "]",
+            null => "params=null",
+            object other => "params=" + other.GetType().Name,
+        };
+        return $"{method} invoice_nonzero={invoice != UUID.Zero} {payload}";
+    }
+
+    /// <summary>
+    /// The legacy word field by field, in the pin's declaration order
+    /// (ViewerEnvironment.cs 35-74). The replay compares the port's word
+    /// against this and not against the port's own defaults.
+    /// </summary>
+    static JsonObject WordJson(RegionLightShareData word) => new()
+    {
+        ["water_color"] = Vec3(word.waterColor),
+        ["water_fog_density_exponent"] = Num(word.waterFogDensityExponent),
+        ["underwater_fog_modifier"] = Num(word.underwaterFogModifier),
+        ["reflection_wavelet_scale"] = Vec3(word.reflectionWaveletScale),
+        ["fresnel_scale"] = Num(word.fresnelScale),
+        ["fresnel_offset"] = Num(word.fresnelOffset),
+        ["refract_scale_above"] = Num(word.refractScaleAbove),
+        ["refract_scale_below"] = Num(word.refractScaleBelow),
+        ["blur_multiplier"] = Num(word.blurMultiplier),
+        ["big_wave_direction"] = Vec2(word.bigWaveDirection),
+        ["little_wave_direction"] = Vec2(word.littleWaveDirection),
+        ["normal_map_texture"] = word.normalMapTexture.ToString(),
+        ["horizon"] = Vec4(word.horizon),
+        ["haze_horizon"] = Num(word.hazeHorizon),
+        ["blue_density"] = Vec4(word.blueDensity),
+        ["haze_density"] = Num(word.hazeDensity),
+        ["density_multiplier"] = Num(word.densityMultiplier),
+        ["distance_multiplier"] = Num(word.distanceMultiplier),
+        ["max_altitude"] = (double)word.maxAltitude,
+        ["sun_moon_color"] = Vec4(word.sunMoonColor),
+        ["sun_moon_position"] = Num(word.sunMoonPosition),
+        ["ambient"] = Vec4(word.ambient),
+        ["east_angle"] = Num(word.eastAngle),
+        ["sun_glow_focus"] = Num(word.sunGlowFocus),
+        ["sun_glow_size"] = Num(word.sunGlowSize),
+        ["scene_gamma"] = Num(word.sceneGamma),
+        ["star_brightness"] = Num(word.starBrightness),
+        ["cloud_color"] = Vec4(word.cloudColor),
+        ["cloud_xy_density"] = Vec3(word.cloudXYDensity),
+        ["cloud_coverage"] = Num(word.cloudCoverage),
+        ["cloud_scale"] = Num(word.cloudScale),
+        ["cloud_detail_xy_density"] = Vec3(word.cloudDetailXYDensity),
+        ["cloud_scroll_x"] = Num(word.cloudScrollX),
+        ["cloud_scroll_x_lock"] = word.cloudScrollXLock,
+        ["cloud_scroll_y"] = Num(word.cloudScrollY),
+        ["cloud_scroll_y_lock"] = word.cloudScrollYLock,
+        ["draw_classic_clouds"] = word.drawClassicClouds,
+    };
+
+    static JsonArray Vec2(Vector2 value) => new() { (double)value.X, (double)value.Y };
+
+    static JsonArray Vec3(Vector3 value) => Vec(value);
+
+    static JsonArray Vec4(Vector4 value) =>
+        new() { (double)value.X, (double)value.Y, (double)value.Z, (double)value.W };
+
     // ---- the module's private state ----
 
     static readonly FieldInfo DefaultEnvField = typeof(EnvironmentModule).GetField(
@@ -951,6 +1192,19 @@ static class Program
         public OpSpec[] Ops { get; init; } = [];
         public LookupSpec[] Lookups { get; init; } = [];
         public GetterSpec[] Getters { get; init; } = [];
+        public LightShareProbe[] LightShare { get; init; } = [];
+    }
+
+    /// <summary>
+    /// One light-share probe (Q569d): a call into the module's light-share
+    /// surface and what the pin answered. The kinds are the row's closing
+    /// list — the 249-byte block, the two sends, the round trip and the
+    /// default-asset bodies.
+    /// </summary>
+    sealed class LightShareProbe
+    {
+        public required string Kind { get; init; }
+        public int AssetType { get; init; }
     }
 
     sealed class OpSpec

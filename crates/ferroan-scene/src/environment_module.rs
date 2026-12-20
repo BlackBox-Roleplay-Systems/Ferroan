@@ -1767,6 +1767,7 @@ mod tests {
 #[cfg(test)]
 mod pin_replay {
     use crate::environment::{load_region_environment, store_region_environment};
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::test_store::CopiedStore;
@@ -2894,8 +2895,234 @@ mod pin_replay {
                     }
                 }
             }
+
+            // The light-share surface (Q569d): the block, the two sends,
+            // the round trip and the default-asset bodies, each against the
+            // port's own answer and not against a restatement of the pin's.
+            for (index, probe_spec) in spec["light_share"].as_array().unwrap().iter().enumerate() {
+                let probe = &observed["light_share"][index];
+                let probe_name = format!("{name}: light-share probe {index}");
+                let kind = probe_spec["kind"].as_str().unwrap();
+                match kind {
+                    "store-fresh" => {
+                        let mut environment = ViewerEnvironment::new();
+                        capture_async(module.store_on_region(&pool, Some(&mut environment))).await;
+                    }
+                    "block" => {
+                        let ported = module.make_light_share_data();
+                        match probe["block"].as_array() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a block where the pin's null was"
+                            ),
+                            Some(blocks) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no block")
+                                });
+                                assert_eq!(
+                                    blocks.len(),
+                                    ported.len(),
+                                    "{probe_name}: the parameter list"
+                                );
+                                for (recorded, ported) in blocks.iter().zip(&ported) {
+                                    assert_eq!(
+                                        recorded.as_str().unwrap(),
+                                        hex_upper(ported),
+                                        "{probe_name}: the block is not the pin's bytes"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "send" => {
+                        // 908-914's choice and the bytes it carries: the
+                        // port's block answers `Windlight` and its null
+                        // answers `WindlightReset` with the empty list. The
+                        // invoice is the pin's `UUID.Random()` per send, so
+                        // the recording carries the non-zero flag and the
+                        // port's own invoice is a v4 by construction.
+                        let ported = module.make_light_share_data();
+                        let expected = match &ported {
+                            Some(blocks) => format!(
+                                "Windlight invoice_nonzero=True params=[{}]",
+                                blocks
+                                    .iter()
+                                    .map(|block| hex_upper(block))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                            None => "WindlightReset invoice_nonzero=True params=[]".to_owned(),
+                        };
+                        assert_eq!(probe["sent"].as_str().unwrap(), expected, "{probe_name}");
+                    }
+                    "send-null" | "send-empty" => {
+                        // The null and the empty list are the same arm: the
+                        // reset send with no parameter, whatever the row
+                        // holds.
+                        assert_eq!(
+                            probe["sent"].as_str().unwrap(),
+                            "WindlightReset invoice_nonzero=True params=[]",
+                            "{probe_name}"
+                        );
+                    }
+                    "roundtrip" => {
+                        // 318-328 then 330-348 on the pin's own default
+                        // word: the word in is the field initialisers, the
+                        // word out is the stored row read back through
+                        // `ToLightShare`, and the block is the one the store
+                        // left for 256's refresh to carry.
+                        let default_word = RegionLightShareData::default();
+                        assert_word(
+                            &probe["word_in"],
+                            &default_word,
+                            &format!("{probe_name}: word_in"),
+                        );
+                        capture_async(module.from_light_share(&pool, &default_word)).await;
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
+                    "asset-data" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        let ported = module.get_default_asset_data(kind);
+                        match probe["body"].as_str() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a body where the pin's null was"
+                            ),
+                            Some(body) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no body")
+                                });
+                                assert_eq!(
+                                    String::from_utf8(ported).expect("the notation body is text"),
+                                    body,
+                                    "{probe_name}: the body is not the pin's"
+                                );
+                            }
+                        }
+                    }
+                    "asset-id" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        assert_eq!(
+                            probe["asset"].as_str().unwrap(),
+                            module.get_default_asset(kind).as_hyphenated().to_string(),
+                            "{probe_name}: the asset id"
+                        );
+                    }
+                    other => panic!("{probe_name}: unknown light-share probe {other}"),
+                }
+            }
             pool.close().await;
         }
+    }
+
+    /// The pin's `Convert.ToHexString`: uppercase, no separator.
+    fn hex_upper(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    /// One recorded word against the port's, field by field. Every numeric
+    /// field of the pin's `RegionLightShareData` is a `float`, so a recording
+    /// carries the f64 widening of an f32, and the comparison happens at f32
+    /// width. That is not a tolerance: serde_json's decimal parser is not
+    /// always correctly rounded, and measured against this very fixture it
+    /// parses `0.029999999329447746` — the exact widening of `0.03f` — to
+    /// `0x3F9EB851DFFFFFFF`, one f64 ulp below, where `str::parse` and
+    /// `f64::from(0.03f32)` both give `0x3F9EB851E0000000`. Rounding the
+    /// recorded number back to f32 is lossless for every value the pin can
+    /// produce, so the check stays exact at the width the wire carries, and
+    /// the 249-byte block is still compared byte for byte on its own.
+    fn assert_word(recorded: &Value, word: &RegionLightShareData, name: &str) {
+        let number = |key: &str| -> f32 {
+            let value = recorded[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{name}: {key} is not a number"));
+            value as f32
+        };
+        let vector = |key: &str| -> Vec<f32> {
+            recorded[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: {key} is not an array"))
+                .iter()
+                .map(|value| value.as_f64().unwrap() as f32)
+                .collect()
+        };
+        let scalar = |key: &str, value: f32| {
+            assert_eq!(number(key), value, "{name}: {key}");
+        };
+        let triple = |key: &str, value: [f32; 3]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let pair = |key: &str, value: [f32; 2]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let quad = |key: &str, value: [f32; 4]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let flag = |key: &str, value: bool| {
+            assert_eq!(recorded[key].as_bool(), Some(value), "{name}: {key}");
+        };
+        triple("water_color", word.water_color);
+        scalar(
+            "water_fog_density_exponent",
+            word.water_fog_density_exponent,
+        );
+        scalar("underwater_fog_modifier", word.underwater_fog_modifier);
+        triple("reflection_wavelet_scale", word.reflection_wavelet_scale);
+        scalar("fresnel_scale", word.fresnel_scale);
+        scalar("fresnel_offset", word.fresnel_offset);
+        scalar("refract_scale_above", word.refract_scale_above);
+        scalar("refract_scale_below", word.refract_scale_below);
+        scalar("blur_multiplier", word.blur_multiplier);
+        pair("big_wave_direction", word.big_wave_direction);
+        pair("little_wave_direction", word.little_wave_direction);
+        assert_eq!(
+            recorded["normal_map_texture"].as_str().unwrap(),
+            word.normal_map_texture.as_hyphenated().to_string(),
+            "{name}: normal_map_texture"
+        );
+        quad("horizon", word.horizon);
+        scalar("haze_horizon", word.haze_horizon);
+        quad("blue_density", word.blue_density);
+        scalar("haze_density", word.haze_density);
+        scalar("density_multiplier", word.density_multiplier);
+        scalar("distance_multiplier", word.distance_multiplier);
+        assert_eq!(
+            number("max_altitude") as u16,
+            word.max_altitude,
+            "{name}: max_altitude"
+        );
+        quad("sun_moon_color", word.sun_moon_color);
+        scalar("sun_moon_position", word.sun_moon_position);
+        quad("ambient", word.ambient);
+        scalar("east_angle", word.east_angle);
+        scalar("sun_glow_focus", word.sun_glow_focus);
+        scalar("sun_glow_size", word.sun_glow_size);
+        scalar("scene_gamma", word.scene_gamma);
+        scalar("star_brightness", word.star_brightness);
+        quad("cloud_color", word.cloud_color);
+        triple("cloud_xy_density", word.cloud_xy_density);
+        scalar("cloud_coverage", word.cloud_coverage);
+        scalar("cloud_scale", word.cloud_scale);
+        triple("cloud_detail_xy_density", word.cloud_detail_xy_density);
+        scalar("cloud_scroll_x", word.cloud_scroll_x);
+        flag("cloud_scroll_x_lock", word.cloud_scroll_x_lock);
+        scalar("cloud_scroll_y", word.cloud_scroll_y);
+        flag("cloud_scroll_y_lock", word.cloud_scroll_y_lock);
+        flag("draw_classic_clouds", word.draw_classic_clouds);
     }
 
     /// The recorded geometry against the port's: the pin's writer casts each
