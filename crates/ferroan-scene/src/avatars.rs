@@ -341,6 +341,23 @@ pub enum AvatarPacket {
     /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
     /// as the pin's own packet class does.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `LLClientView.SendGenericMessage` (Q569d, 1335-1407): one viewer's
+    /// `GenericMessage` (261) — the light-share push's `Windlight` and
+    /// `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
+    /// 908-914). The pin hand-writes the packet: the header is the static
+    /// `GenericMessageHeader` (1258-1264, `MSG_RELIABLE` only — "not doing
+    /// spec zeroencode on this"), the agent and session ids are the client's
+    /// own (1345-1346), the transaction id is `UUID.Zero` (1347), the method
+    /// and every parameter carry a one-byte length and a parameter past 255
+    /// bytes is cut to it (1358, 1385-1386), and an empty list writes a zero
+    /// count byte (1359-1366). The generated message's body is the pin's
+    /// layout and its `var1` writer cuts at 255 the same way; the circuit
+    /// stamps the viewer's own agent and session and forces plain coding, as
+    /// the `InstantMessage` and `BlueBox` arms do for the pin's hand-built
+    /// packets. The pin's throttle category is `Task`, which this circuit
+    /// models, so nothing deviates; the `MAXPAYLOAD` split at 1380-1398 is
+    /// unreachable for the light-share block's single 249-byte parameter.
+    GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

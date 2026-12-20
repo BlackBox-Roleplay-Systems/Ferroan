@@ -1603,6 +1603,107 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
     );
 }
 
+/// Q569d: the light-share push's `GenericMessage` leaves through the real
+/// `UseCircuitCode` path with the circuit's own viewer pair and the pin's
+/// hand-built header.
+///
+/// `SendGenericMessage` (LLClientView.cs 1335-1407) writes the static
+/// `GenericMessageHeader` (1258-1264): `MSG_RELIABLE` only — "not doing spec
+/// zeroencode on this" — and the low-frequency 261 id, so the template's zero
+/// coding does not apply and the arm forces plain, as the `InstantMessage`
+/// and `BlueBox` arms do. `AgentData` is `m_agentId` and `m_sessionId`
+/// (1345-1346), both the client's own and both nil from the frame's side
+/// because the scene holds no session; the circuit's arm puts the seated pair
+/// back. The transaction id is the pin's `UUID.Zero` (1347). The pin's own
+/// recorded bytes are the oracle's; this pins the circuit's side of the arm —
+/// delete the stamp or the coding override and the suite stays green while
+/// every viewer receives a nil pair or a zero-coded 261.
+#[tokio::test]
+async fn the_generic_message_packet_carries_the_circuits_own_viewer_pair() {
+    use ferroan_protocol::msgs::{GenericMessage, generic_message::ParamList};
+
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x51));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let recipient = Uuid::from_u128(0x51);
+    let invoice = Uuid::parse_str("569d0000-0000-4000-8000-000000000009").unwrap();
+    let mut message = GenericMessage::default();
+    message.method_data.method = b"Windlight".to_vec();
+    message.method_data.invoice = invoice;
+    message.param_list.push(ParamList {
+        parameter: vec![0xab; 249],
+    });
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::GenericMessage(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == GenericMessage::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one GenericMessage on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(261));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "the hand-built header carries the reliable flag"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "not doing spec zeroencode on this"
+    );
+    let decoded = GenericMessage::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, recipient,
+        "the recipient's own, stamped over the frame's nil"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame left"
+    );
+    assert_eq!(
+        decoded.agent_data.transaction_id,
+        Uuid::nil(),
+        "the pin's UUID.Zero at 1347"
+    );
+    assert_eq!(decoded.method_data.method, b"Windlight".to_vec());
+    assert_eq!(decoded.method_data.invoice, invoice);
+    assert_eq!(decoded.param_list.len(), 1);
+    assert_eq!(decoded.param_list[0].parameter, vec![0xab; 249]);
+    assert_eq!(decoded.omitted_trailing_blocks, 0);
+}
+
 /// Q617: the `setaccess` reply leaves with the circuit's own session, the
 /// same stamp the `RegionInfo` packet above carries. `SendEstateList` writes
 /// `AgentData.SessionID = SessionId` (`LLClientView.cs` 6519) and the frame

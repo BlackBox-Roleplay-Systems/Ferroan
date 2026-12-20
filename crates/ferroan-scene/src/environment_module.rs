@@ -41,16 +41,20 @@
 //! gates recorded, the default day asset 151-170, the stored-row load and the
 //! WindLight-array migration 172-203, and the clock reset at 205),
 //! `StoreOnRegion` 222-248, the store half of `ResetEnvironmentSettings`
-//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, and
-//! the getters 1013-1133.
+//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, the
+//! getters 1013-1133 and the light-share members Q569d lands —
+//! `FromLightShare` 318-328, `ToLightShare` 330-348, `GetDefaultAssetData`
+//! 809-844, `GetDefaultAsset` 846-855 and `MakeLightShareData` 857-906, the
+//! block writer in [`crate::light_share`].
 //!
 //! Not ported, and why: `Close` 94-96 is empty; `ReplaceableInterface`
 //! 103-106 answers null and is a C# reflection concept with no Rust
 //! counterpart; `RemoveRegion` 212-218 does one thing — the `OnRegisterCaps`
 //! removal at 217 — which is Q5.80f's with the attachment at 207;
-//! `WindlightRefresh` 259-288, `WindlightRefreshForced` 290-316,
-//! `FromLightShare` 318-328 and `ToLightShare` 330-340 and the light-share
-//! block 809-915 are Q5.80d's; `UpdateEnvTime` 931-939,
+//! `WindlightRefresh` 259-288 and `WindlightRefreshForced` 290-316 are
+//! Q5.80d's and run in the frame's walk
+//! (`frame/scene_capability_light_share.rs`), not here; `SendLightShare`
+//! 908-914 rides that walk's packet; `UpdateEnvTime` 931-939,
 //! `UpdateClientsSunTime` 941-984 and the parcel-entry handler
 //! `OnAvatarEnteringNewParcel` 916-929 are Q5.80e's, with the `OnFrame` and
 //! `OnAvatarEnteringNewParcel` attachments at 208-209; `OnRegisterCaps` 352
@@ -105,8 +109,11 @@ use crate::environment::{
     EnvironmentError, Osd, deserialize_asset, deserialize_document, load_region_environment,
     osd_to_llsd,
 };
+use crate::light_share::{RegionLightShareData, light_share_block};
 use crate::parcels::ParcelMap;
-use crate::viewer_environment::ViewerEnvironment;
+use crate::sky::SkyData;
+use crate::viewer_environment::{DayCycle, TrackEntry, ViewerEnvironment};
+use crate::water::WaterData;
 
 /// `m_defaultDayAssetID` and `m_defaultDayAssetUUID` (64-65): the default
 /// day cycle, "More Daylight", the 3/1 day-to-night ratio. The commented-out
@@ -440,9 +447,9 @@ impl EnvironmentModule {
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
-    /// the argument's. `WindlightRefresh(0)` at 256 is Q5.80d's and is not
-    /// called here; the refresh it would run has no delivery to reach in this
-    /// part either way.
+    /// the argument's. The `WindlightRefresh(0)` at 256 is Q5.80d's: the region's
+    /// light-share push runs it after this answers, so the reset is completed
+    /// there and not here.
     pub async fn reset_environment_settings(&mut self, pool: &Pool, region_uuid: Uuid) {
         let _ = region_uuid;
         // 252-253.
@@ -450,6 +457,116 @@ impl EnvironmentModule {
             return;
         }
         self.store_on_region(pool, None).await;
+    }
+
+    /// `FromLightShare` (318-328): the legacy word into a fresh environment,
+    /// stored. A disabled module does nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs the refresh after this answers, as it does for
+    /// [`reset_environment_settings`](Self::reset_environment_settings)'s 256.
+    pub async fn from_light_share(&mut self, pool: &Pool, light_share: &RegionLightShareData) {
+        if !self.enabled {
+            return;
+        }
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(light_share);
+        self.store_on_region(pool, Some(&mut environment)).await;
+    }
+
+    /// `ToLightShare` (330-348): the stored environment back to the legacy
+    /// word. A disabled module answers the fresh word (332-333); with no
+    /// stored row the conversion is skipped and the fresh word answers
+    /// anyway (338-341 and 347's `??`) — `m_scene.RegionEnvironment` null
+    /// leaves `ls` null. The pin's `try`/`catch` (336-346) logs a conversion
+    /// that threw and answers the fresh word; the port's conversion is total,
+    /// so nothing catches and the log line has no reader.
+    pub fn to_light_share(&self) -> RegionLightShareData {
+        if !self.enabled {
+            return RegionLightShareData::default();
+        }
+        match self.region_env.as_ref() {
+            Some(environment) => environment.to_light_share(),
+            None => RegionLightShareData::default(),
+        }
+    }
+
+    /// `GetDefaultAssetData` (809-844): the three default asset bodies in LLSD
+    /// notation with the header — 844's
+    /// `SerializeLLSDNotationToBytes(osddata, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9: `true` writes the
+    /// `<? llsd/notation ?>` header and `false` the body alone. The type
+    /// selects: 0 the `DefaultSky`, 1 the `DefaultWater`, 2 the `New
+    /// Daycycle` with its two frames and the two track entries at 0 — the
+    /// pin reassigns one `TrackEntry` between the two adds, and the struct's
+    /// value copy makes them separate; any other type is the pin's null
+    /// (843). The bytes are produced here and bounded where they are served:
+    /// the asset client's `asset.remote-body` (16 MiB), the bound under which
+    /// P5.80b and P5.80c fetch the default day asset, and the serving path is
+    /// P5.80f's with the inventory caps.
+    pub fn get_default_asset_data(&self, kind: i32) -> Option<Vec<u8>> {
+        let osd = match kind {
+            0 => SkyData {
+                name: "DefaultSky".to_owned(),
+                ..Default::default()
+            }
+            .to_osd(),
+            1 => WaterData {
+                name: Some("DefaultWater".to_owned()),
+                ..Default::default()
+            }
+            .to_osd(),
+            2 => {
+                let mut day = DayCycle::new();
+                day.name = Some("New Daycycle".to_owned());
+                let water = WaterData {
+                    name: Some("DefaultWater".to_owned()),
+                    ..Default::default()
+                };
+                day.water_frames.push(("DefaultWater".to_owned(), water));
+                day.water_track.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultWater".to_owned(),
+                });
+                let sky = SkyData {
+                    name: "DefaultSky".to_owned(),
+                    ..Default::default()
+                };
+                day.sky_frames.push(("DefaultSky".to_owned(), sky));
+                day.sky_track0.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultSky".to_owned(),
+                });
+                day.to_osd()
+            }
+            _ => return None,
+        };
+        Some(ferroan_llsd::to_notation_full(&osd).into_bytes())
+    }
+
+    /// `GetDefaultAsset` (846-855): the three default asset UUIDs, or the
+    /// zero UUID for any other type. The constants were ported with the field
+    /// inventory (P5.80c) and pinned against the oracle's head; the caller is
+    /// `InventoryAccessModule.cs` 232, whose serving path is P5.80f's.
+    pub fn get_default_asset(&self, kind: i32) -> Uuid {
+        match kind {
+            0 => DEFAULT_SKY_ASSET,
+            1 => DEFAULT_WATER_ASSET,
+            2 => DEFAULT_DAY_ASSET,
+            _ => Uuid::nil(),
+        }
+    }
+
+    /// `MakeLightShareData` (857-906): the light-share parameter list — one
+    /// 249-byte block — or `None`, the pin's null (859-860), when the region
+    /// environment is null; [`SendLightShare`]'s null arm answers that with
+    /// `WindlightReset` (908-914), which the frame's walk sends. The word the
+    /// block writes is [`to_light_share`](Self::to_light_share)'s, so a
+    /// disabled module's block carries the fresh defaults even with a stored
+    /// row, as 862's `ToLightShare()` does.
+    pub fn make_light_share_data(&self) -> Option<Vec<Vec<u8>>> {
+        self.region_environment()?;
+        let ls = self.to_light_share();
+        Some(vec![light_share_block(&ls).to_vec()])
     }
 
     /// `GetEnvironment` (987-994, 997-1004): the two overloads are one here —
@@ -708,10 +825,13 @@ fn stored_environment(text: &str) -> Result<(ViewerEnvironment, bool), ()> {
 #[cfg(test)]
 mod tests {
     use super::pin_replay::capture_async;
-    use super::{EnvironmentModule, NAME};
+    use super::{
+        DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule, NAME,
+    };
     use crate::environment::{
         deserialize_asset, load_region_environment, store_region_environment,
     };
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::{ParcelMap, open_stored_parcels_at};
     use crate::test_store::CopiedStore;
@@ -1505,6 +1625,121 @@ mod tests {
         assert_eq!(module.get_sun_rot_at(&map, [5.0, 0.0, 500.0], 0.0), None);
         assert_eq!(module.get_moon_dir_at(&map, [5.0, 0.0, 500.0], 0.0), None);
         assert_eq!(module.get_moon_rot_at(&map, [5.0, 0.0, 500.0], 0.0), None);
+    }
+
+    /// The light-share word the module answers (330-348, 857-906): the fresh
+    /// default with no stored row — and `MakeLightShareData`'s null beside
+    /// it, which `SendLightShare`'s null arm answers with `WindlightReset` —
+    /// and the stored row's conversion with one, the block the row's own word
+    /// writes. The stored environment is a `from_light_share` build, so the
+    /// word it answers is the round trip's `ls2` with the module's own
+    /// structure in front.
+    #[tokio::test]
+    async fn to_light_share_answers_the_stored_row_and_the_null_without_one() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let mut module = module();
+        // 338-341 and 347: no row, the fresh word; 859-860: its null block.
+        assert_eq!(module.to_light_share(), RegionLightShareData::default());
+        assert!(module.make_light_share_data().is_none());
+
+        // A stored row: the conversion reads it and the block writes it.
+        let original = RegionLightShareData {
+            sun_moon_position: 0.25,
+            ..RegionLightShareData::default()
+        };
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(&original);
+        module.store_on_region(&pool, Some(&mut environment)).await;
+        assert!(module.region_environment().is_some());
+        let back = module.to_light_share();
+        let mut expected = original;
+        expected.ambient[3] = 1.0;
+        expected.horizon[3] = 1.0;
+        expected.blue_density[3] = 1.0;
+        expected.cloud_color[3] = 1.0;
+        expected.sun_glow_size = -0.15;
+        assert_eq!(back, expected);
+        let data = module.make_light_share_data().expect("the block");
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].len(), 249);
+        assert_eq!(data[0], light_share_block(&back));
+        pool.close().await;
+    }
+
+    /// `FromLightShare` (318-328): the conversion stored, the cell carrying
+    /// it, and the disabled module's nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs it after this answers; the seam's test reads that half.
+    #[tokio::test]
+    async fn from_light_share_stores_the_conversion_and_a_disabled_module_stores_nothing() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let word = RegionLightShareData::default();
+        let mut module = module();
+        module.from_light_share(&pool, &word).await;
+        let environment = module.region_environment().expect("the row stored");
+        assert_eq!(environment.cycle.name.as_deref(), Some("Lightshare"));
+        let cell = load_region_environment(&pool, REGION).await.unwrap();
+        assert!(cell.contains("Lightshare"), "the cell carries the name");
+        let mut disabled = EnvironmentModule::new(REGION, NAME);
+        disabled.initialise(None);
+        disabled.from_light_share(&pool, &word).await;
+        assert!(disabled.region_environment().is_none());
+        pool.close().await;
+    }
+
+    /// `GetDefaultAssetData` (809-844) and `GetDefaultAsset` (846-855): the
+    /// three bodies in the notation with the header — 844's
+    /// `SerializeLLSDNotationToBytes(…, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9 — and the pin's null for any
+    /// other type; the three default UUIDs and the zero UUID beside them.
+    /// The replay against the pin's own bytes is the fixture's, and the
+    /// water body's missing `name` key is the ported `ToOSD`'s (124-143)
+    /// answer, which the fixture compares against the pin's.
+    #[test]
+    fn the_default_asset_branches_build_the_pins_bodies() {
+        let module = module();
+        // 0: the DefaultSky, named.
+        let sky = module.get_default_asset_data(0).expect("type 0");
+        let text = String::from_utf8(sky.clone()).expect("utf8");
+        assert!(
+            text.starts_with("<? llsd/notation ?>"),
+            "the header the measured `true` writes"
+        );
+        let parsed = ferroan_llsd::from_notation(&sky).expect("the sky body");
+        // The ported `ToOSD` (ViewerSky.cs) writes no `name` key — the
+        // initializer's `Name` the record does not carry, as the fixture
+        // replay compares against the pin's own bytes — and the `type` key
+        // is its marker.
+        assert_eq!(parsed.get("type").as_str(), "sky");
+        assert!(parsed.get("name").is_undef());
+        // 1: the DefaultWater. The ported `ToOSD` writes no `name` key; the
+        // `type` key is its marker.
+        let water = module.get_default_asset_data(1).expect("type 1");
+        let parsed = ferroan_llsd::from_notation(&water).expect("the water body");
+        assert_eq!(parsed.get("type").as_str(), "water");
+        // 2: the New Daycycle with its two frames and the two track entries.
+        let day = module.get_default_asset_data(2).expect("type 2");
+        let parsed = ferroan_llsd::from_notation(&day).expect("the day body");
+        assert_eq!(parsed.get("name").as_str(), "New Daycycle");
+        assert_eq!(parsed.get("type").as_str(), "daycycle");
+        let frames = parsed.get("frames").as_map().expect("the frames");
+        assert_eq!(frames.len(), 2, "DefaultWater and DefaultSky");
+        // 3 and the types below zero: the pin's null (843).
+        assert!(module.get_default_asset_data(3).is_none());
+        assert!(module.get_default_asset_data(-1).is_none());
+        // 846-855: the three UUIDs and the zero.
+        assert_eq!(module.get_default_asset(0), DEFAULT_SKY_ASSET);
+        assert_eq!(module.get_default_asset(1), DEFAULT_WATER_ASSET);
+        assert_eq!(module.get_default_asset(2), DEFAULT_DAY_ASSET);
+        assert_eq!(module.get_default_asset(7), Uuid::nil());
     }
 }
 

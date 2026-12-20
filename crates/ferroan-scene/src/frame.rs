@@ -264,6 +264,9 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_state;
+// Q569d: the capability word and the light-share push's frame half, in its
+// own file per the row's busy-file rule, as Q618's is.
+mod scene_capability_light_share;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -2836,6 +2839,14 @@ pub(crate) enum Request {
     WaterHeight {
         height: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
+    /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
+    /// region's push builds — the caps source, the event sink and the
+    /// precomputed light-share block. The reply is the walk's report.
+    WindlightRefresh {
+        spec: crate::light_share::RefreshSpec,
+        reply: oneshot::Sender<crate::light_share::RefreshReport>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
@@ -8788,6 +8799,9 @@ fn answer(
             // is counted there, not answered here.
             scene.water_pending = Some(height);
             let _ = reply.send(());
+        }
+        Request::WindlightRefresh { spec, reply } => {
+            let _ = reply.send(scene.windlight_refresh(&spec));
         }
         Request::WorldMapModule { module, reply } => {
             scene.world_map = module;
@@ -27190,6 +27204,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
@@ -48244,8 +48259,11 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed.
-                | AvatarPacket::ScriptControlChange(_) => None,
+                // straight off the feed. The light-share push (Q569d) falls
+                // on an environment refresh and names the method, not an
+                // agent id, in the packet's own `MethodData`.
+                | AvatarPacket::ScriptControlChange(_)
+                | AvatarPacket::GenericMessage(_) => None,
             })
             .collect()
     }
