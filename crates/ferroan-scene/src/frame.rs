@@ -28914,6 +28914,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod ban_enforcement;
+    mod ban_enforcement_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
