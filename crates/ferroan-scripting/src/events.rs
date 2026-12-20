@@ -624,13 +624,55 @@ pub struct LinkMessagePost {
 /// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 
+/// The values one posted `http_response` event carries beside the script
+/// item it belongs to (Q372, P4.F3.8): the request id, the status and the
+/// body, as the pin's HTTP pump posts them to every script of the prim a
+/// completed request belongs to (`HttpRequest.cs` 76-110 at Pin10
+/// `7dbaf74dd6`, the post's four arguments at 94-100). The fourth argument
+/// the pin builds is the metadata list, and the pin's own comment says
+/// `HTTP_BODY_TRUNCATED` is not implemented, so the list is always empty
+/// (`new object[0]`, 98) — the delivery pushes the empty table and the
+/// payload carries no slot for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponsePost {
+    /// The request id's text: the module's `UUID.Random()` id the script's
+    /// `llHTTPRequest` was answered with (`HttpRequestModule.cs` 352). At
+    /// most [`POST_KEY_BYTES`] bytes, the cap the remote-data ids ride under.
+    pub request_id: Vec<u8>,
+    /// The response's status code (`req.Status`, `HttpRequest.cs` 97), the
+    /// module's own reading — the transport's failure answering 499 with an
+    /// empty body is the module's (`script_http.rs`'s `finish`), as the
+    /// pin's is.
+    pub status: i32,
+    /// The response's body, at most [`POST_HTTP_BODY_BYTES`] bytes: the
+    /// module's `read_body` text, cut at the request's own
+    /// `HTTP_BODY_MAXLENGTH` already.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted `http_response` event's body bytes. Ferroan's own
+/// bound, not the pin's: the pump posts the body whole (`HttpRequest.cs`
+/// 94-100), and the body's own bound is the module's — `read_body` cuts the
+/// response at the request's `HTTP_BODY_MAXLENGTH`, whose value the module
+/// floors at 64 and caps at `HttpBodyMaxLenMAX`, default 16,384
+/// (`HttpRequestModule.cs` 72, 386-393), the same number
+/// [`REQUEST_BYTE_DEFAULT`](ferroan_region) defaults the body length to.
+/// 16,384 is that number reused, the shape [`POST_DATA_BYTES`] takes from
+/// the XML-RPC module's member cap: every body the module's defaults produce
+/// rides through, and a region that configures `HttpBodyMaxLenMAX` above it
+/// meets the refusal here instead — a divergence
+/// `docs/found/Q372.md` records with the transport row that owns the
+/// configured value named in it.
+pub const POST_HTTP_BODY_BYTES: usize = 16_384;
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
-/// (Q243), an `email` event with the mail's five (Q273a), or an `object_rez`
+/// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
+/// event with the request id, status and body (Q372) or an `object_rez`
 /// event with the rezzed root's key (Q450c).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
@@ -678,6 +720,12 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// An `http_response` event, with the values its `http_response()`
+    /// handler reads (Q372): the module's pump posts every completed request
+    /// to the prim it belongs to, the request id, the status and the body,
+    /// and the metadata list the pin always leaves empty
+    /// (`HttpRequest.cs` 76-110 at Pin10).
+    HttpResponse(HttpResponsePost),
     /// An `object_rez` event, with the rezzed object's root key its
     /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
     /// posts one per rezzed group to the calling prim
@@ -712,6 +760,7 @@ impl SessionPost {
             | Self::Control(_)
             | Self::LinkMessage(_)
             | Self::Email(_)
+            | Self::HttpResponse(_)
             | Self::ObjectRez(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
@@ -744,6 +793,9 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// An `http_response` event's three values (Q372); the metadata list is
+    /// the empty table the push writes, and the payload carries no slot.
+    Http(HttpResponsePost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
 }
@@ -770,6 +822,8 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// An `http_response` event, with its three values (Q372).
+    HttpResponse(&'a HttpResponsePost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
 }
@@ -783,9 +837,10 @@ pub enum PostRef<'a> {
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
 /// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
-/// kind's its mask, a `Control` kind's its key and flags (Q432d), an
-/// `Email` kind's the mail's five (Q273a) and an `ObjectRez` kind's the
-/// rezzed root's key (Q450c).
+/// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
+/// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
+/// id, status and body (Q372) and an `ObjectRez` kind's the rezzed root's key
+/// (Q450c).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -832,6 +887,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             None => None,
         }
@@ -869,6 +925,7 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
         };
         self.payloads.push_back(payload);
@@ -889,6 +946,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
         }
     }
@@ -950,6 +1008,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
         })
     }

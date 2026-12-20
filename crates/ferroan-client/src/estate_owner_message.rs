@@ -1136,6 +1136,108 @@ fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
     Uuid::parse_str(&body).ok()
 }
 
+/// One `estatechangeinfo` message with the two words of
+/// LLClientView.cs 11267–11268 already converted, in the order the case reads
+/// them. `flags` is parameter 1, the bit word
+/// `HandleEstateChangeInfo` (`EstateManagementModule.cs` 2216–2277) tests nine
+/// times; `parms2` is parameter 2, which the delegate takes and the handler
+/// never uses (2216's fourth parameter is unnamed past `parms2`). It is
+/// converted anyway and carried anyway, because the pin converts it inside the
+/// same `if` before it raises the event: a word that will not convert throws
+/// and the estate is not written, so it changes what the packet does even
+/// though nothing stores it.
+///
+/// The gate is not here. `LLClientView.cs` 11265 asks
+/// `CanIssueEstateCommand(c.m_agentId, false)` before either conversion, on the
+/// region side where the staff state lives, and a gate failure is silent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateChangeInfoMessage {
+    /// `MethodData.Invoice`, which the reply's `SendDetailedEstateData`
+    /// (2277) echoes back unchanged.
+    pub invoice: Uuid,
+    /// Parameter 1: `Convert.ToUInt32(Utils.BytesToString(...))` (11267), the
+    /// nine flags' bit word.
+    pub flags: u32,
+    /// Parameter 2: the same conversion (11268). The handler ignores it.
+    pub parms2: u32,
+}
+
+/// One `estatechangeinfo` message converted, or `None` when the pin does
+/// nothing: another method name, fewer than three parameter blocks — the case
+/// reads `ParamList[1]` and `ParamList[2]` and a short list throws
+/// `IndexOutOfRangeException` into the job queue — or a conversion that throws
+/// (`Convert.ToUInt32`, `FormatException` or `OverflowException`; see
+/// [`to_u32_plain`]).
+pub fn estate_change_info(message: &msgs::EstateOwnerMessage) -> Option<EstateChangeInfoMessage> {
+    if bytes_to_string(&message.method_data.method) != "estatechangeinfo" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 3 {
+        return None;
+    }
+    Some(EstateChangeInfoMessage {
+        invoice: message.method_data.invoice,
+        flags: to_u32_plain(&params[1].parameter).ok()?,
+        parms2: to_u32_plain(&params[2].parameter).ok()?,
+    })
+}
+
+/// `Convert.ToUInt32(string)` (LLClientView.cs 11267–11268), the single
+/// argument overload, which parses under the thread's current `NumberFormatInfo`
+/// with `NumberStyles.Integer`: the .NET white set the parsers skip, one
+/// optional leading sign, then ASCII digits and nothing else — no group
+/// separator, no exponent, no decimal point.
+///
+/// The grammar is measured, not argued: every `estatechange convert` row of
+/// [fixtures/region-write](../../../fixtures/region-write/cases/estatechange.txt)
+/// is one of these, run through the pin's own
+/// `Convert.ToUInt32(Utils.BytesToString(Utils.StringToBytes(text)))`.
+/// [`is_dotnet_white`] is the set the parser skips — tab, newline, vertical tab,
+/// form feed, carriage return and space, and nothing else: U+0085, U+00A0,
+/// U+2000, U+2003 and U+3000 all answer `FormatException` where [`str::trim`]
+/// would have taken them. One optional sign, then ASCII digits and nothing else:
+/// `1,000`, `1_000`, `0x10`, `5.0`, `1e3`, `(5)`, `5d`, `5f`, `Infinity` and
+/// `NaN` all throw, as do the fullwidth and Arabic-Indic digit runs. A leading
+/// `-` answers `OverflowException` on every magnitude but zero, which is
+/// `-0`'s `0`; the digit run is accumulated in `u64` and then narrowed, so a run
+/// past 2^64 and one past 2^32 − 1 both answer `Overflow`, which is what .NET's
+/// own accumulator answers for both.
+fn to_u32_plain(field: &[u8]) -> Result<u32, ConversionError> {
+    u32_from_text(&bytes_to_string(field))
+}
+
+fn u32_from_text(text: &str) -> Result<u32, ConversionError> {
+    let trimmed = dotnet_trim(text);
+    let (negative, digits) = match trimmed.as_bytes().first() {
+        Some(b'-') => (true, &trimmed[1..]),
+        Some(b'+') => (false, &trimmed[1..]),
+        _ => (false, trimmed),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ConversionError::Format);
+    }
+    let mut value: u64 = 0;
+    for byte in digits.bytes() {
+        value = value
+            .checked_mul(10)
+            .and_then(|accumulated| accumulated.checked_add(u64::from(byte - b'0')))
+            .ok_or(ConversionError::Overflow)?;
+    }
+    if negative {
+        // `-0` is zero and answers `0`, which the `estatechange convert -0` row
+        // measures; every other negative magnitude answers `OverflowException`,
+        // because an unsigned type has no negative value to hold and .NET raises
+        // on the sign rather than on the digits. A magnitude past 2^64 has
+        // already answered `Overflow` in the accumulate above.
+        if !digits.bytes().all(|byte| byte == b'0') {
+            return Err(ConversionError::Overflow);
+        }
+        return Ok(0);
+    }
+    u32::try_from(value).map_err(|_| ConversionError::Overflow)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1145,7 +1247,7 @@ mod tests {
         decimal_en_us, estate_access_delta, estate_covenant_change, estate_info_invoice,
         int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
         set_region_info, set_region_terrain, single_en_us, split_fields, terrain_heights,
-        terrain_textures, to_int16_plain,
+        terrain_textures, to_int16_plain, to_u32_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -3024,5 +3126,100 @@ mod tests {
                 disable_physics: false,
             })
         );
+    }
+
+    /// Every `estatechange convert` row of
+    /// `fixtures/region-write/cases/estatechange.txt` — the pin's
+    /// `Convert.ToUInt32(Utils.BytesToString(Utils.StringToBytes(text)))` over
+    /// forty-seven inputs, generated at Pin10 by `tools/region-write-oracle`.
+    ///
+    /// A row names its input and not its field bytes, and the oracle's label
+    /// escapes the whitespace the grammar rows carry but not the two NULs, so
+    /// the round trip the pin runs inside is modelled here as the one
+    /// [`bytes_to_string`] already models: one trailing NUL dropped. That is
+    /// what makes the two NUL rows differ — `5\0` loses its NUL and answers `5`
+    /// while `\05` keeps a leading one, which is not in the trim set, and
+    /// answers `FormatException` — and it is the identity on the other
+    /// forty-five. [`to_u32_plain`] is what the recognizer's two calls reach,
+    /// so a regenerated fixture carrying a row this grammar does not answer
+    /// reddens here rather than in a citation.
+    #[test]
+    fn every_estatechange_convert_row_answers_as_the_pin_does() {
+        let recorded = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/region-write/cases/estatechange.txt"
+        ))
+        .expect("the region-write fixture");
+        let rows: Vec<&str> = recorded
+            .lines()
+            .filter(|line| line.starts_with("estatechange convert "))
+            .collect();
+        assert_eq!(rows.len(), 47, "one row per input");
+        for row in rows {
+            let (label, answer) = row
+                .strip_prefix("estatechange convert ")
+                .and_then(|rest| rest.split_once(" -> "))
+                .unwrap_or_else(|| panic!("the row carries no answer: {row}"));
+            let text = unlabel(label);
+            let got = to_u32_plain(text.as_bytes());
+            match answer {
+                "EX:FormatException" => assert!(
+                    matches!(got, Err(ConversionError::Format)),
+                    "{label}: the pin answers FormatException and the port answers {got:?}"
+                ),
+                "EX:OverflowException" => assert!(
+                    matches!(got, Err(ConversionError::Overflow)),
+                    "{label}: the pin answers OverflowException and the port answers {got:?}"
+                ),
+                digits => {
+                    let expected = digits.parse::<u32>().unwrap_or_else(|error| {
+                        panic!("{label}: the row's answer `{digits}` is not a u32: {error}")
+                    });
+                    match got {
+                        Ok(value) => assert_eq!(
+                            value, expected,
+                            "{label}: the row answers {digits} and the port answers {value}"
+                        ),
+                        Err(error) => panic!(
+                            "{label}: the row answers {digits} and the port answers {error:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The oracle's label, reversed. `EstateChange.cs`'s `Label` writes `\\` for
+    /// a backslash and `\t`, `\n`, `\r` and `\uXXXX` for the codepoints the
+    /// grammar rows carry, so a row names its input without an invisible
+    /// character in it. A NUL is not escaped and arrives raw.
+    fn unlabel(label: &str) -> String {
+        let mut text = String::with_capacity(label.len());
+        let mut characters = label.chars();
+        while let Some(character) = characters.next() {
+            if character != '\\' {
+                text.push(character);
+                continue;
+            }
+            match characters.next() {
+                Some('\\') => text.push('\\'),
+                Some('t') => text.push('\t'),
+                Some('n') => text.push('\n'),
+                Some('r') => text.push('\r'),
+                Some('u') => {
+                    let code: String = characters.by_ref().take(4).collect();
+                    let value = u32::from_str_radix(&code, 16)
+                        .unwrap_or_else(|error| panic!("{label}: `\\u{code}`: {error}"));
+                    text.push(
+                        std::char::from_u32(value)
+                            .unwrap_or_else(|| panic!("{label}: U+{value:04X} is not a character")),
+                    );
+                }
+                other => {
+                    panic!("{label}: the label carries `\\{other:?}`, which `Label` does not write")
+                }
+            }
+        }
+        text
     }
 }
