@@ -18,22 +18,38 @@
 //!   stance a region without the module runs under, the one
 //!   `can_terraform_land`'s handler-less arm and `is_god`'s `NoModule` arm
 //!   both answer through — and the settings scenes carry the same mode.
-//! - The estate settings have no frame-side read seam: the frame owns the
-//!   scene (D39) and this row's busy-file rule lets it touch `frame.rs` for
-//!   the module line and the dispatch arms alone, so no observation request
-//!   carries `Scene.terrain` out of the frame thread. The recording's
-//!   `settings` and `elevations` lines — the pin's harness reading
-//!   `RegionInfo.RegionSettings` beside the run — are compared here against
-//!   the same `Scene::scene_call` the frame's request loop reaches
+//! - The estate settings are read off the frame the recorded script ran on,
+//!   through its own handshake fan. Each run section's frame carries one
+//!   open-circuit viewer and a stand-in builder installed through
+//!   `TerrainFrame::set_handshake_builder`; the builder records the
+//!   `TerrainSettings` the frame's `send_region_handshake_to_all` hands it
+//!   (`EstateManagementModule.cs` 251-253, 325-327, 710-712 over 205-208) and
+//!   stamps the packet's twelve terrain fields. After each recorded run the
+//!   recording's `settings` and `elevations` line — the pin's harness reading
+//!   `RegionInfo.RegionSettings` beside the run — is compared against that
+//!   model, whole (both texture sets and all eight elevations; the packet
+//!   carries one set of four detail ids and the eight elevations, so the log
+//!   carries what the packet cannot), and against the fanned packet's own
+//!   fields. So the Lua→`SceneArgs` marshalling of the three estate calls — the
+//!   int and key slots of `osSetTerrainTexture`, the list and type of
+//!   `osSetTerrainTextures`, the corner and two `ConvToFloat` heights of
+//!   `osSetTerrainTextureHeight` — is on the compared path, the way the heights
+//!   section's cell reads pin the two height bindings. The frame owns the scene
+//!   (D39) and this row's busy-file rule still lets it touch `frame.rs` for the
+//!   module line and the dispatch arms alone, so the fan — not a new observation
+//!   request — is the seam that carries the model out of the frame thread.
+//! - The settings scenes remain as the per-call cross-check: the same
+//!   `Scene::scene_call` the frame's request loop reaches
 //!   (`Request::ScriptScene` -> `answer` -> `scene_call`, the direct-call path
-//!   the make-notecard replay drives), driven on a scene the test holds and
-//!   read directly after each run. Every call in the recording's script runs
-//!   as the scene call the trampoline makes for it, in order, on one
-//!   accumulating scene, so the settings after run N are the settings run N
-//!   left. The script-observable lines — the says, the shouts, the two kill
-//!   sections — replay through the production region start instead, and the
-//!   two drives cross-check: a call the script makes but the scene drive does
-//!   not moves no slot the recording names.
+//!   the make-notecard replay drives), driven call by call on a scene the test
+//!   holds, where each run's calls answer the pin's silence or its `ShoutError`
+//!   in order and the eight slots accumulate after each. Every call in the
+//!   recording's script runs as the scene call the trampoline makes for it, in
+//!   order, on one accumulating scene, so the settings after run N are the
+//!   settings run N left. The script-observable lines — the says, the shouts,
+//!   the two kill sections — replay through the production region start, and the
+//!   drives cross-check: a call the script makes but the scene drive does not
+//!   moves no slot the recording names.
 //! - The heightmap reads compare against `TerrainFrame::ground`, the frame's
 //!   own cell read: `Heightmap::height_at` at an interior integer coordinate
 //!   is the cell itself (the bilinear weights collapse at `dx = dy = 0`,
@@ -110,6 +126,12 @@ const OSSL_TERRAIN_ITEM_GATE_RESET: u128 = 0x4519_0052;
 /// the write.
 const OSSL_TERRAIN_VIEWER: u128 = 0x4519_0060;
 const OSSL_TERRAIN_STRICT_VIEWER: u128 = 0x4519_0061;
+
+/// The viewer each run section's frame attaches: the recorded runs' frames
+/// carry one open-circuit viewer and the fan log, so the estate writes the
+/// script makes fan to it and the model the fan hands the builder is read off
+/// the frame that ran the script.
+const OSSL_TERRAIN_FAN_VIEWER: u128 = 0x4519_0062;
 
 /// The planted items the name walk finds, and the keys the texture runs
 /// write: the same pinned ids the oracle set declares, so the settings the
@@ -873,6 +895,57 @@ fn attach_terrain_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
     feed
 }
 
+/// The frame's fan model log: the `TerrainSettings` the frame's own
+/// `send_region_handshake_to_all` hands the installed builder, one entry per
+/// fan, in fan order. The recorded runs' estate settings are read off the
+/// frame the script ran on through this — the model the fanned packet's twelve
+/// fields are built from — so the Lua→`SceneArgs` marshalling of the three
+/// estate calls is on the compared path, the way the heights section's cell
+/// reads pin the two height bindings. The packet carries one set of four
+/// detail ids (the production builder stamps the PBR set for a viewer whose
+/// capability chose it and the classic set otherwise), so the log carries the
+/// model whole — both texture sets and all eight elevations — where the packet
+/// alone would carry the classic four.
+struct TerrainFanLog(Arc<Mutex<Vec<TerrainSettings>>>);
+
+impl TerrainFanLog {
+    /// The model the latest fan handed the builder.
+    fn latest(&self) -> Option<TerrainSettings> {
+        self.0
+            .lock()
+            .expect("the fan log is not poisoned")
+            .last()
+            .cloned()
+    }
+}
+
+/// One open-circuit viewer on the frame and the fan log beside it: the builder
+/// installed through the frame's own `set_handshake_builder` and the viewer
+/// through `attach`, both before any run, so every landed estate write the
+/// recorded script makes fans to this feed and its model into this log. The
+/// builder is the recording's stand-in (`handshake_packet_of`) with the log
+/// recorded ahead of the packet, on the frame thread, where the production
+/// builder runs.
+fn attach_frame_fan(frame: &TerrainFrame, agent: Uuid) -> (Arc<ViewerFeed>, TerrainFanLog) {
+    let log = TerrainFanLog(Arc::new(Mutex::new(Vec::new())));
+    let captured = TerrainFanLog(Arc::clone(&log.0));
+    let builder: crate::terrain_handshake::HandshakeBuilder = Arc::new(move |_agent, settings| {
+        captured
+            .0
+            .lock()
+            .expect("the fan log is not poisoned")
+            .push(settings.clone());
+        handshake_packet_of(_agent, settings)
+    });
+    frame
+        .set_handshake_builder(builder)
+        .expect("the builder installs")
+        .blocking_wait()
+        .expect("the builder answers");
+    let (_, feed, _) = attach(frame, agent);
+    (feed, log)
+}
+
 /// The packet's twelve terrain fields against the model the write left on the
 /// scene: the builder was handed the live `TerrainSettings` the tail passed,
 /// not a default, a pre-write copy or another write's model.
@@ -1148,6 +1221,60 @@ fn assert_terrain_elevations(what: &str, want: &[f64; 8], got: &TerrainSettings)
     }
 }
 
+/// The fanned packet's four classic detail ids against the recording's
+/// classic half. The packet carries one set of four — `terrain_detail0` to
+/// `_3`, the stand-in stamping the classic set as the production builder does
+/// for a viewer without the PBR capability — so the PBR half the recording's
+/// `settings` line names is compared on the log's model, which carries both
+/// sets whole.
+fn assert_fan_details(
+    what: &str,
+    packet: &ferroan_protocol::msgs::RegionHandshake,
+    want: &[Uuid; 8],
+) {
+    let info = &packet.region_info;
+    let fanned = [
+        info.terrain_detail0,
+        info.terrain_detail1,
+        info.terrain_detail2,
+        info.terrain_detail3,
+    ];
+    for (index, (want, fanned)) in want.iter().copied().zip(fanned).enumerate() {
+        assert_eq!(
+            want, fanned,
+            "{what}: fanned detail{index} differs — the pin recorded {want}, the frame's fan carried {fanned}"
+        );
+    }
+}
+
+/// The fanned packet's eight elevations against the recording's eight, in the
+/// wire order the stand-in stamps (975-1010): the four start heights then the
+/// four height ranges. The packet carries `F32`, so each is compared as the
+/// recording's double casts to it.
+fn assert_fan_elevations(
+    what: &str,
+    packet: &ferroan_protocol::msgs::RegionHandshake,
+    want: &[f64; 8],
+) {
+    let info = &packet.region_info;
+    let fanned = [
+        info.terrain_start_height00,
+        info.terrain_start_height01,
+        info.terrain_start_height10,
+        info.terrain_start_height11,
+        info.terrain_height_range00,
+        info.terrain_height_range01,
+        info.terrain_height_range10,
+        info.terrain_height_range11,
+    ];
+    for (index, (want, fanned)) in want.iter().copied().zip(fanned).enumerate() {
+        assert_eq!(
+            want as f32, fanned,
+            "{what}: fanned elevation {index} differs — the pin recorded {want}, the frame's fan carried {fanned}"
+        );
+    }
+}
+
 // ── The sections ─────────────────────────────────────────────────────────────
 
 /// The heights section: the run through the production region start — the
@@ -1243,6 +1370,12 @@ fn the_textures_section_matches_the_phlox_recording() {
         ));
     }
     let frame = terrain_frame(section, None, items);
+    // The frame the script runs on carries one open-circuit viewer and the fan
+    // log, so every recorded run's estate writes are read off this frame — the
+    // model the fan hands the builder and the packet it sends — and not only
+    // off the parallel settings scene below. The Lua→`SceneArgs` marshalling of
+    // the three estate calls is on this compared path.
+    let (fan_feed, fan_log) = attach_frame_fan(&frame, Uuid::from_u128(OSSL_TERRAIN_FAN_VIEWER));
     let mut scene = terrain_settings_scene(section);
     let reads = section.reads();
     assert_eq!(
@@ -1363,6 +1496,25 @@ fn the_textures_section_matches_the_phlox_recording() {
             panic!("the {} run is read as settings", run.name);
         };
         assert_terrain_settings(&format!("the {} run", run.name), &want, &scene.terrain);
+        // The frame the script ran on: the model its last fan handed the
+        // builder, against the same recording read the settings scene proved. A
+        // run that lands no estate write (badtext, shouts) fans nothing and the
+        // log's latest entry is the previous run's — the unchanged model this
+        // read names — so the comparison holds there too, and a run that wrongly
+        // lands a write reddens it here, off the frame, where the Lua→
+        // `SceneArgs` marshalling is on the compared path.
+        let model = fan_log
+            .latest()
+            .expect("no estate write on the frame fanned a handshake the log could carry");
+        assert_terrain_settings(
+            &format!("the {} run, read off the frame's fan", run.name),
+            &want,
+            &model,
+        );
+        let fanned = handshakes(&fan_feed);
+        if let Some(packet) = fanned.last() {
+            assert_fan_details(&format!("the {} run's fan", run.name), packet, &want);
+        }
     }
 }
 
@@ -1391,6 +1543,7 @@ fn the_elevations_section_matches_the_phlox_recording() {
         None,
         vec![terrain_script_item(OSSL_TERRAIN_ITEM_ELEVATIONS)],
     );
+    let (fan_feed, fan_log) = attach_frame_fan(&frame, Uuid::from_u128(OSSL_TERRAIN_FAN_VIEWER));
     let mut scene = terrain_settings_scene(section);
     let reads = section.reads();
     let TerrainRead::Elevations(initial) = reads[0].clone() else {
@@ -1433,6 +1586,25 @@ fn the_elevations_section_matches_the_phlox_recording() {
         panic!("the elevations section's last read is not elevations");
     };
     assert_terrain_elevations("the elevations run", &want, &scene.terrain);
+    // The frame the script ran on: the model its last fan handed the builder.
+    // The run lands corners 0 to 3 — four fans — and the corner-4 refusal fans
+    // nothing, so the log's latest entry is corner 3's fan, the full post-run
+    // model, against the recording's final elevations read. This is the read the
+    // first-pass review found missing: the heights the script's own calls
+    // marshalled are now compared off the frame they ran on, so swapping the two
+    // `ConvToFloat` heights in the binding reddens it here.
+    let model = fan_log
+        .latest()
+        .expect("the elevations run fanned no handshake the log could carry");
+    assert_terrain_elevations(
+        "the elevations run, read off the frame's fan",
+        &want,
+        &model,
+    );
+    let fanned = handshakes(&fan_feed);
+    if let Some(packet) = fanned.last() {
+        assert_fan_elevations("the elevations run's fan", packet, &want);
+    }
 }
 
 /// The flush section: the run's three markers and the silence between them —
