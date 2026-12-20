@@ -127,7 +127,9 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_text;
 mod functions;
+mod halcyon;
 mod json;
 mod lane;
 mod link_message;
@@ -177,7 +179,7 @@ pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_
 pub use detect::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
     DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
-    TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
+    RestoredDetectRecord, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
@@ -199,6 +201,7 @@ pub use executor::{
     EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
     RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
@@ -206,15 +209,16 @@ pub use events::{
     ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
     POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
     POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
     ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, dotnet_long_date,
-    dotnet_long_time, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
-    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
-    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, os_format_string,
-    pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text, string_to_bytes_no_term,
+    dotnet_long_time, float_text, iw_format_string_with, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_match_string,
+    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
+    ll_sort_list_strided, ordinal_index_of, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    single_text, strict_utf8_text, string_to_bytes_no_term, try_parse_double,
     try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
@@ -247,6 +251,7 @@ pub use routing::{
 pub use runtime::{ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
+    charge_answer_items,
 };
 /// The scene-call function ids (Q432c), generated from the binding markers
 /// by build.rs from the one scan the pure ids and the shim's enums come

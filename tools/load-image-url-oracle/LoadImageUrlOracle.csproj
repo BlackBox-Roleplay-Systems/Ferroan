@@ -1,0 +1,88 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <RootNamespace>Ferroan.LoadImageUrlOracle</RootNamespace>
+    <AssemblyName>LoadImageUrlOracle</AssemblyName>
+    <Description>The pinned LoadImageURLModule resize ladder, pre-encode bitmap and stored JPEG over the committed URL-image inputs (Q605, P5.60a).</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <!-- The SkiaSharp version the pin builds against: OpenSim.Region.CoreModules.csproj
+         42 names SkiaSharp 4.157.0 at Pin10 7dbaf74dd6. One property feeds both package
+         references and the assembly metadata the recording reads, so the version recorded
+         and the version resolved cannot drift apart; Program.cs cross-checks the managed
+         one against the compiled assembly's own informational version at run time. -->
+    <SkiaSharpVersion>4.157.0</SkiaSharpVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the revision check, as tools/linkset-data-oracle
+         explains: the xtask runner does not pass the operator's root, it checks the pins
+         out under <repo>/.scratch/oracle-sources and passes that prepared clone as
+         -p:FerroanRef, so an equality guard against the pin would refuse the very build
+         the runner sets up. The root is carried into the assembly as metadata and
+         Program.cs binds all three — the metadata root, the pin docs/REFERENCES.md
+         records, and that checkout's own HEAD — so a manual `dotnet run` cannot write a
+         fixture under a pin it was not built at. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>SkiaSharpManagedVersion</_Parameter1>
+      <_Parameter2>$(SkiaSharpVersion)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>SkiaSharpNativePackage</_Parameter1>
+      <_Parameter2>SkiaSharp.NativeAssets.Linux</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>SkiaSharpNativeVersion</_Parameter1>
+      <_Parameter2>$(SkiaSharpVersion)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="Set FerroanRef (or FERROAN_REF) to an absolute path naming the reference checkouts root." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Scripting/LoadImageURL/LoadImageURLModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LoadImageURLModule.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pin's own raster stack, at the version OpenSim.Region.CoreModules.csproj
+         42 names at Pin10 (7dbaf74dd6). HttpRequestReturn's path is SkiaSharp only —
+         SKImage.FromEncodedData, the six-rung ladder at 218-247, SKSurface.Create,
+         SKSamplingOptions.Default and SKEncodedImageFormat.Jpeg — and no
+         LoadImageURLModule code runs during it: the module's own lines are the HTTP
+         request and the texture manager's ReturnData, neither of which this program
+         can reach without a scene, a region and an outbound URL filter. So the csproj
+         names the two packages instead of ProjectReference-ing OpenSim.Region.CoreModules
+         the way tools/vector-render-oracle does, as tools/vector-codestream-oracle
+         explains. Nothing in the pin's project is compiled, so its checkout depth does
+         not matter and Nerdbank.GitVersioning never runs. -->
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
+    <!-- The managed SkiaSharp copies no libSkiaSharp.so beside the build, so every
+         native call would throw DllNotFoundException; the pin's own projects add the
+         same Linux asset for the same reason (OpenSim.Server.RegionServer.csproj 93),
+         and SkiaSharp 4.157.0's net10.0 dependency group names only the macOS and Win32
+         assets, so it has to be named here. The oracle runs on Linux only. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="$(SkiaSharpVersion)" />
+  </ItemGroup>
+</Project>

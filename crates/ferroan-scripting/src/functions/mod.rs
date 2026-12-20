@@ -168,6 +168,11 @@ pub(crate) use ossl_draw::{
     os_draw_image, os_draw_line, os_draw_line_to, os_draw_polygon, os_draw_rectangle, os_draw_text,
     os_move_pen,
 };
+// The three `GetLSLStringItem` text rules. Not binding bodies: Q349's codec
+// binding reads its `extraParams` items through them rather than keeping a
+// second copy of the float rule, which is why `ossl_draw.rs` keeps them
+// crate-visible.
+pub(crate) use ossl_draw::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
 // The three pen-colour bodies, re-exported for the generated dispatch as
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
@@ -194,6 +199,10 @@ pub(crate) use ossl_strings::{
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+// Q349's codec binding entry, re-exported for the generated dispatch as every
+// binding row's body is. The codec itself is `crate::halcyon`; this is the
+// outcome mapping and the host the engine's call answers through.
+pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
@@ -214,10 +223,23 @@ pub use lists::{
 pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
 
+// The two .NET conversions Q501's prim-params walk ports reach from the
+// scene side: `float.ToString()` text, which every list element the pin's
+// `.ToString()` reads carries, and `Convert.ToDouble` over a text element,
+// which the alpha component of PRIM_TEXT parses. Both were measured against
+// the pin's assemblies on this host before the walk took them.
+pub use net::{float_text, try_parse_double};
+
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
 // way Q506's rules reach the two parsers above.
 pub use strings::string_to_bytes_no_term;
+
+// The pin's `String.IndexOf` under `Ordinal` and `OrdinalIgnoreCase` (Q376):
+// the one search the synchronous notecard reads run over a card's lines
+// (`LSLSystemAPI.cs` 5871-5876 at Pin10), reaching the fold Q341 probed
+// against .NET 10 rather than a second copy of it on the scene side.
+pub use strings::ordinal_index_of;
 
 // The pin's UTF-8 encoder's answer for the string the engine holds (Q364):
 // an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD` and a joined pair as

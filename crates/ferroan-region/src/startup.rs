@@ -61,6 +61,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_gate,
         estate_access_context,
         media,
+        experience_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -78,6 +79,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut remote_load_drive,
         mut notecard_drive,
         region_write_drive,
+        teleport_hub,
     ) = stage_workers(
         &config,
         &terrain,
@@ -89,6 +91,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &caps,
         &fetch,
         &media,
+        &experience_caps,
         &meters,
         &object_backup,
     )
@@ -101,6 +104,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &caps,
         &region_info_gate,
         &estate_access_context,
+        &experience_caps,
         region_info_inbox,
         region_write_drive,
     )
@@ -124,6 +128,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         listener,
         metrics_listener,
         remote_admin_listener,
+        &teleport_hub,
     )
     .await?;
     let (grid, terrain, stop_http, stop_metrics, stop_remote_admin) = stage_register(
@@ -436,6 +441,14 @@ async fn stage_listeners(
     // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    // What admin_create_region runs on (P5.75, Q689), built only where a
+    // listener will serve the method.
+    let create_context = match &remote_admin_policy {
+        BindPolicy::Shared | BindPolicy::Listen { .. } => {
+            Some(Arc::new(build_create_context(config).await))
+        }
+        BindPolicy::Off | BindPolicy::Refused(_) => None,
+    };
     // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
     // scene through `m_application.SceneManager`; a Ferroan region process
     // hosts one, so the identity and the frame behind it are attached here.
@@ -446,9 +459,16 @@ async fn stage_listeners(
     };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
-        // goes on that server's root and no socket of its own is bound.
+        // goes on that server's root and no socket of its own is bound. The
+        // attached region's frame is what `XmlRpcResetLand`'s writes go through (P5.76b);
+        // a region whose scene has not loaded leaves the frame `None`, and a reset then iterates
+        // no parcels — `success` true with nothing written, the pin's server
+        // whose scene manager holds none. A started frame that stops later is
+        // the other failure (docs/found/Q696.md records it).
         BindPolicy::Shared => Some(Arc::new(
-            RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region()),
+            RemoteAdmin::new(&config.remote_admin)?
+                .with_create_context(create_context.clone())
+                .with_region(admin_region()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -462,7 +482,11 @@ async fn stage_listeners(
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region())),
+                Arc::new(
+                    RemoteAdmin::new(&config.remote_admin)?
+                        .with_create_context(create_context.clone())
+                        .with_region(admin_region()),
+                ),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -508,6 +532,7 @@ async fn stage_caps(
         Arc<OnceLock<StaffGate>>,
         Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
         Arc<ferroan_region::object_media::ObjectMedia>,
+        Arc<ferroan_region::experience_caps::ExperienceCaps>,
     ),
     RunError,
 > {
@@ -515,11 +540,15 @@ async fn stage_caps(
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest on every agent. It reads the region's parcel map off
-    // the frame, so it holds the same frame the simulation does.
+    // the frame, so it holds the same frame the simulation does, and its
+    // remote branches (Q701c) ask the grid the region registered with, through
+    // the same GridClient and the config's ScopeID.
     let parcel_caps = Arc::new(ferroan_region::parcel_id::ParcelIdCaps::new(
         terrain.clone(),
         config.handle(),
         config.id,
+        config.scope_id,
+        Arc::new(GridClient::new(&config)),
     ));
     // The same handler registers ParcelPropertiesUpdate on every agent
     // (LandManagementModule.cs 2087-2091, Q660): the viewer's About Land
@@ -607,6 +636,7 @@ async fn stage_caps(
         region_info_gate,
         estate_access_context,
         media,
+        experience_caps,
     ))
 }
 
@@ -625,6 +655,7 @@ async fn stage_workers(
     caps: &CapsRegistry,
     fetch: &Arc<FetchCaps>,
     media: &Arc<ferroan_region::object_media::ObjectMedia>,
+    experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     meters: &Arc<RegionMeters>,
     object_backup: &Option<LiveBackup>,
 ) -> Result<
@@ -644,6 +675,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        ServerTeleportHub,
     ),
     RunError,
 > {
@@ -669,8 +701,29 @@ async fn stage_workers(
     let mut remote_load_drive = None;
     let mut notecard_drive = None;
     let region_write_drive = None;
+    // Q482c: the server-initiated teleport. One hub is the door between
+    // the two sides: the frame checks the presence and queues the spec to
+    // the agent's circuit seat (that sender), and the circuit seats each
+    // served agent when its circuit code opens and sends what the queue
+    // answers. Both halves install before logins are enabled, as the
+    // parcel and give sinks do. The home read is the region's —
+    // GridUser's `Home*` fields, then the grid's `GetRegionByUUID` for
+    // the handle — the same two reads the pin's `TeleportHome` runs
+    // (`EntityTransferModule.cs` 1722, 1742). Built here, beside the drives,
+    // because the estate handler's attach below (Q663) shares it: the two
+    // home methods' pre-start packet rides the same seats the door does.
+    let teleport_hub = ServerTeleportHub::new();
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
+        // The `GetMetadata` capability's scene read (Q669): the frame-thread
+        // inventory read behind the trait, bound here where the media
+        // capability binds its own scene, so `GetMetadata` answers what the
+        // scene holds now (D6). A region without a frame keeps none, as the
+        // media capability does, and the cap answers the pin's absent-part
+        // document until the bind lands.
+        experience.bind_metadata_scene(Arc::new(
+            ferroan_region::experience_caps::FrameMetadataScene::new(Arc::clone(frame)),
+        ));
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();
@@ -1092,23 +1145,16 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
-        // Q482c: the server-initiated teleport. One hub is the door between
-        // the two sides: the frame checks the presence and queues the spec to
-        // the agent's circuit seat (that sender), and the circuit seats each
-        // served agent when its circuit code opens and sends what the queue
-        // answers. Both halves install before logins are enabled, as the
-        // parcel and give sinks do. The home read is the region's —
-        // GridUser's `Home*` fields, then the grid's `GetRegionByUUID` for
-        // the handle — the same two reads the pin's `TeleportHome` runs
-        // (`EntityTransferModule.cs` 1722, 1742).
-        let teleport_hub = ServerTeleportHub::new();
+        // Both halves install before logins are enabled, as the parcel and
+        // give sinks do; the hub itself is built beside the drives above, so
+        // the estate handler's attach shares it (Q663).
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
         );
-        let installed = frame.set_server_teleport_sender(Arc::new(move |agent, spec| {
-            teleport_hub.deliver(agent, spec)
-        }));
+        let sink_hub = teleport_hub.clone();
+        let installed = frame
+            .set_server_teleport_sender(Arc::new(move |agent, spec| sink_hub.deliver(agent, spec)));
         match installed {
             Ok(pending) => {
                 if let Err(error) = pending.wait().await {
@@ -1138,6 +1184,7 @@ async fn stage_workers(
         remote_load_drive,
         notecard_drive,
         region_write_drive,
+        teleport_hub,
     ))
 }
 
@@ -1155,6 +1202,7 @@ async fn stage_estate(
     caps: &CapsRegistry,
     region_info_gate: &Arc<OnceLock<StaffGate>>,
     estate_access_context: &Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
+    experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>, RunError> {
@@ -1184,6 +1232,17 @@ async fn stage_estate(
     // and the circuit dispatch take. Until this runs the cap fails closed to
     // 501, and the listener does not serve until after it.
     let _ = region_info_gate.set(simulation.staff_gate());
+    // The acquire gate `CanAcquireExperience` 342-351 asks (Q669): the same
+    // staff gate, bound after the same estate load for the same reason — the
+    // estate owner and the manager list it answers from are what the store
+    // holds — over the policy the region config's `[Experience]
+    // ExperienceCreators` key carries, the read `Initialise` 61 makes. Until
+    // this runs the `AgentExperiences` POST creates nothing and its answer
+    // omits `purchase`, and the listener does not serve until after it.
+    experience.bind_acquire(ferroan_region::experience_caps::AcquireContext::new(
+        &config.server,
+        simulation.staff_gate(),
+    ));
     // The full estate row, which is the estate half of the region's live
     // model (Q616a). The access columns above are the narrower read the parcel
     // ban list and the staff gate use, and stay as they were; this one loads
@@ -1340,8 +1399,8 @@ async fn stage_estate(
     Ok(region_write_drive)
 }
 
-/// The status and console mounts, the currency attach and the
-/// three HTTP servers' tasks.
+/// The status and console mounts, the currency attach, the estate
+/// handler's attach and the three HTTP servers' tasks.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_http(
@@ -1359,6 +1418,7 @@ async fn stage_http(
         TcpListener,
         axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
     )>,
+    teleport_hub: &ServerTeleportHub,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -1424,6 +1484,14 @@ async fn stage_http(
     // (177–190) publishes `currency-base-uri`. Both are the one call, which a
     // test drives (Q709).
     app = ferroan_region::currency::attach(app, &config, &simulation);
+    // `EstateModule.Initialise` (67–96 at Pin10 `7dbaf74dd6`) puts
+    // `/estate` on the default server when the module is on — which the
+    // absent `[Estates]` section leaves it (83–86), the shipped defaults
+    // carrying no such section — and a section naming another handler turns
+    // it off (74–77). The one call takes the scene the region loaded and the
+    // teleport hub the Q482c wiring above installed: the two home methods'
+    // pre-start packet rides the same seats the door does (Q663).
+    app = ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }

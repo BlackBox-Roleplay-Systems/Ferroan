@@ -96,10 +96,12 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+mod controls;
 pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod descendents;
+pub mod dialog;
 mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
@@ -149,6 +151,7 @@ mod payloads;
 mod persist;
 mod prim_appearance;
 mod prim_flags;
+mod prim_params;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -171,6 +174,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 mod terrain_brush;
+pub mod terrain_formats;
 pub mod terrain_handshake;
 pub mod terrain_image;
 pub mod terrain_terragen;
@@ -223,12 +227,16 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    ESTATE_CODE_MANAGERS, EstateAccess, EstateDeltaSend, EstateError, EstateManagersReply,
-    MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_estate, open_estate_on,
-    open_stored_estate_on,
+    ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_MANAGERS, EstateAccess,
+    EstateBanSends, EstateBansDelta, EstateDeltaSend, EstateError, EstateManagersReply,
+    MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_create_pool, open_estate,
+    open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
-pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
+pub use estate_store::{
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
+    load_estate, load_estate_by_id, write_estate,
+};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,

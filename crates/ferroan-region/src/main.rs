@@ -57,6 +57,7 @@ use ferroan_client::{
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
+use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
@@ -474,6 +475,64 @@ async fn dedicated_admin_mount(
         listener,
         RemoteAdmin::router(admin).into_make_service_with_connect_info::<SocketAddr>(),
     ))
+}
+
+/// What `admin_create_region` runs on (P5.75, Q689), built for a bound
+/// listener. The registry starts with the one region this process holds, the
+/// way the pin's `SceneManager` starts with the regions its configuration
+/// loaded. The estate store is opened here and kept for the process, because
+/// every create call writes through it; a store that is not configured, is a
+/// SQLite file that is not there, or will not open leaves the context without
+/// one, and the create flow answers that with the pin's null-service text
+/// (docs/found/Q689.md records the decision).
+async fn build_create_context(config: &RegionConfig) -> CreateContext {
+    let estate = match (config.estate_store.as_deref(), config.estate_kind) {
+        (Some(connection), Some(kind)) => {
+            match ferroan_scene::open_create_pool(connection, kind).await {
+                Ok(Some(pool)) => Some(pool),
+                Ok(None) => {
+                    tracing::warn!(
+                        "ferroan-region: the configured estate store is a SQLite file \
+                         that is not on disk ({connection}); admin_create_region will \
+                         refuse until the file exists"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate store was not opened for remote-admin \
+                         create: {error}; admin_create_region will refuse until one is"
+                    );
+                    None
+                }
+            }
+        }
+        _ => {
+            tracing::warn!(
+                "ferroan-region: no estate store is configured; admin_create_region will \
+                 refuse until one is"
+            );
+            None
+        }
+    };
+    CreateContext::new(
+        SceneRegistry::new(vec![KnownRegion {
+            name: config.name.clone(),
+            id: config.id,
+            loc_x: config.location[0],
+            loc_y: config.location[1],
+            addr: config.udp_bind.ip(),
+            port: config.udp_bind.port(),
+            scope_id: config.scope_id,
+        }]),
+        estate,
+        config.user_account_server_uri.clone(),
+        config.regions_dir.clone(),
+        config.remote_admin.region_limit.clone(),
+        config.remote_admin.create_region_enable_voice.clone(),
+        config.remote_admin.create_region_public.clone(),
+        config.remote_admin.region_file_template.clone(),
+    )
 }
 
 /// The `SimulatorGeo` the region installs for `llGetEnv` and
@@ -997,10 +1056,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
-    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    // `SoundModule` values the frame does not own.
+    // `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    // Module` gate, the `SoundModule` values the frame does not own (Q613).
     frame
-        .set_sound(config.sound_max_distance, config.handle())
+        .set_sound(
+            config.sound_max_distance,
+            config.handle(),
+            config.sound_enabled,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1651,9 +1714,10 @@ fn estate_access_delta(
         delta.access_type,
         delta.user,
         |send| {
-            if send.alert.is_none() && send.managers.is_none() {
-                // The pin's drop: the outer gate, the owner drop, or no manager
-                // bit. No alert, no list, no change.
+            if send.is_drop() {
+                // The pin's drop: the outer gate, the owner drop, or no bit
+                // this region routes (Q618 added the ban bits to the routed
+                // set). No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2035,6 +2099,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::attached_sound_gain_change(&change),
                     ));
                 }
+                // `SendPlayAttachedSound` (Q613): the same task-category,
+                // reliable, non-zero-coded packet the gain change rides.
+                ferroan_scene::AvatarPacket::AttachedSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSound(
+                        ferroan_client::attached_sound(&sound),
+                    ));
+                }
+                // `SendPreLoadSound` (Q613): the sender sets
+                // `Header.Zerocoded` (3302), so the circuit asks for the zero
+                // coding and `build_raw` clears the flag when it does not
+                // help, as `SendPacketData` does (774–792).
+                ferroan_scene::AvatarPacket::PreloadSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::PreloadSound(
+                        ferroan_client::preload_sound(&sound),
+                    ));
+                }
 
                 ferroan_scene::AvatarPacket::ForceObjectSelect {
                     reset_list,
@@ -2051,6 +2131,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // and into none of the `estateupdateinfo` one.
                 ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
+                }
+                // The frame built the `ScriptControlChange` whole from the
+                // script's `llTakeControls` (Q475): the controls word and the
+                // two flags. It carries no `AgentData`, so as with the parcel
+                // media packets above there is no session for the circuit to
+                // stamp.
+                ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
             }
         }
@@ -6109,6 +6197,214 @@ mod tests {
         );
     }
 
+    /// `serve` hands the frame `load_terrain` returned to the remote admin it
+    /// builds, in both bind shapes (Q696's self-review). The admin's reset body
+    /// writes the region's parcels only through that frame: an admin built with
+    /// one writes the map
+    /// (`the_recorded_reset_cases_write_what_the_pin_writes`), and one built
+    /// without answers the identical `success` true reply and writes nothing
+    /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
+    /// reply alone cannot tell the two apart. What no test could see is that
+    /// `serve` passes the frame and not `None`: both behavioural tests build
+    /// their own admin, so replacing `terrain.clone()` with `None` in the
+    /// `admin_region` closure leaves every one of them green while a reset
+    /// silently writes no parcel.
+    /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
+    /// for the same reason: `serve`'s body is the subject, so the argument is
+    /// asserted in it. A test that built an admin from `terrain` and drove a
+    /// reset would pass with `serve`'s argument deleted, which is the mutation
+    /// this one exists to refuse.
+    #[test]
+    fn serve_hands_the_loaded_frame_to_the_remote_admin() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver now: its body runs to the first brace at
+        // column zero, and the stages below it are the moved body, one
+        // function per stage. The slice the assertions read is the called
+        // stages' own text in the driver's call order, so a marker that
+        // leaves the startup path reddens the test.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+            "stage_config",
+            "stage_environment",
+            "stage_listeners",
+            "stage_caps",
+            "stage_workers",
+            "stage_estate",
+            "stage_http",
+            "stage_register",
+            "stage_circuits",
+            "stage_shutdown",
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut body = String::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            body.push_str(&after[..close + 3]);
+            body.push('\n');
+            rest_stages = &after[close..];
+        }
+        // The frame is the one `load_terrain` returned, bound before the admin is
+        // built; asserting the argument name alone would pass on a `terrain`
+        // bound to something else, so the binding is pinned too.
+        assert!(
+            body.contains("let terrain = load_terrain(&config)"),
+            "serve must bind the frame from `load_terrain` before building the admin"
+        );
+        // Whitespace-insensitive: both branches write the chain the same way,
+        // so one squashed needle covers both shapes. Counting constructions
+        // rather than matching a whole call keeps the check honest about a
+        // trailing comma the two shapes differ in. The needle carries the
+        // create-context link Q689's listener builds between the construction
+        // and the region attachment, so it reddens if either link is dropped.
+        let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let total = squashed.matches("RemoteAdmin::new(").count();
+        let framed = squashed
+            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region())")
+            .count();
+        // Two constructions — `BindPolicy::Shared` on the region's own HTTP
+        // server and `BindPolicy::Listen` on a dedicated listener. A count that
+        // drifts from two means a shape was added or dropped, which this test
+        // must see rather than pass over.
+        assert_eq!(
+            total, 2,
+            "serve builds the remote admin twice, for the shared and the dedicated bind"
+        );
+        // Every construction carries both attachments. A construction that
+        // skips `.with_region(admin_region())` is the mutation this refuses: a
+        // region-less body answers the same `success` true reply, so only
+        // this assertion reddens on it; skipping Q689's
+        // `.with_create_context(create_context.clone())` reddens it the same
+        // way and leaves create region unimplemented.
+        assert_eq!(
+            framed, total,
+            "every `RemoteAdmin::new` in serve attaches the region through
+             `with_region(admin_region())`, behind the create-context link
+             Q689 adds; a construction that skips a link writes no parcel
+             while answering the same reply"
+        );
+        // The region's frame is the loaded one: `frame: None` in the closure is
+        // the mutation this refuses, in the shape `serve` now carries it.
+        assert_eq!(
+            squashed.matches("frame:terrain.clone()").count(),
+            1,
+            "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` binds the experience write caps' two handles (Q669's review
+    /// round's FIX): the acquire gate in `stage_estate`, after the estate load
+    /// and the sibling gate, the way `region_info_gate` is bound, and the
+    /// frame-thread metadata scene in `stage_workers`, where the media
+    /// capability binds its own scene.
+    ///
+    /// No unit test can see these two binds: the cap replay binds its own
+    /// stand-ins and the frame-binding test binds `FrameMetadataScene` itself,
+    /// and the harness never runs `serve`. What no test could see is that the
+    /// shipped startup performs the binds — a stage that drops one ships the
+    /// region the review round named: the fourteen names granted and the two
+    /// inputs they need never supplied, so the POST creates nothing and
+    /// `GetMetadata` answers the absent-part document for every request. A
+    /// source-structure witness in the shape of the two `serve_installs_*`
+    /// tests above: the called stages' own text in the driver's call order, so
+    /// a marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_binds_the_experience_handles() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slices the assertions read are the two stages' own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = ["stage_workers", "stage_estate"]
+            .iter()
+            .map(|stage| {
+                let at = driver
+                    .find(&format!("{stage}("))
+                    .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+                (at, *stage)
+            })
+            .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+
+        let (_, workers) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_workers")
+            .expect("stage_workers");
+        let media_at = workers
+            .find("media.bind_scene(")
+            .expect("the media capability binds its scene");
+        let metadata_at = workers
+            .find("experience.bind_metadata_scene(")
+            .expect("stage_workers binds the metadata scene");
+        assert!(
+            media_at < metadata_at,
+            "the metadata bind must sit where the media capability binds its \
+             scene, over the same frame"
+        );
+        assert!(
+            workers[metadata_at..].contains("FrameMetadataScene::new(Arc::clone(frame))"),
+            "the bound read is the frame-thread inventory read over the region's \
+             own frame, not a stand-in"
+        );
+
+        let (_, estate) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_estate")
+            .expect("stage_estate");
+        let gate_at = estate
+            .find("region_info_gate.set(")
+            .expect("the sibling gate binds");
+        let acquire_at = estate
+            .find("experience.bind_acquire(")
+            .expect("stage_estate binds the acquire gate");
+        assert!(
+            gate_at < acquire_at,
+            "the acquire gate must bind after the estate load and the sibling \
+             gate, the way the FIX asks: the gate reads the estate identities \
+             the store loaded"
+        );
+        let acquire = &estate[acquire_at..];
+        assert!(
+            acquire.contains("AcquireContext::new("),
+            "the bound context is `Initialise` 61's read over the staff gate"
+        );
+        assert!(
+            acquire.contains("&config.server"),
+            "the policy string is the region config's own `[Experience] \
+             ExperienceCreators` read"
+        );
+        assert!(
+            acquire.contains("simulation.staff_gate()"),
+            "the gate is the simulation's staff gate, the estate identities the \
+             store loaded"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`
@@ -6406,6 +6702,10 @@ mod tests {
             access_password: "s3cret-pass".to_owned(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         };
         let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -6498,6 +6798,10 @@ mod tests {
             access_password: "s3cret-pass".to_owned(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         };
         let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
 
@@ -6554,6 +6858,239 @@ mod tests {
             loopback,
             "an empty policy address falls back to the region's own"
         );
+    }
+
+    /// The binary's own wiring, driven the way `serve` drives it (Q689's
+    /// self-review): `build_create_context` over a configured `RegionConfig` —
+    /// the estate store the `[EstateDataStore]` section names, the regions
+    /// directory and the account URI, the four create keys as written, and the
+    /// registry seeded with the process's own region from the config's name,
+    /// id, location, address and scope — attached with the same
+    /// `with_create_context` call `serve` makes, and a create request posted
+    /// through the shared mount over a real socket. The reply must be the
+    /// create flow's own body: the store the wiring opened carries the flow
+    /// past the checks to the pin's own owner-details refusal, while the
+    /// not-implemented stub's text would mean the context never reached the
+    /// dispatch. Dropping `build_create_context`'s call or either
+    /// `.with_create_context(...)` reddens this test, and a wrong seed reddens
+    /// the field checks below.
+    #[tokio::test]
+    async fn the_serve_wiring_carries_the_create_context_to_the_dispatch() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-create-wiring");
+        // The folder's own regions directory, copied out of the guard: the
+        // body below owns the path it reads back, and the guard outlives it.
+        let regions_dir = dir.path().join("Regions");
+        // The store is the migrated fixture's copy, the way the estate
+        // service's own tests take it: the open succeeds, so the pool is the
+        // proof the wiring carried the configured store, and the request's
+        // estate name matches nothing in it, so the flow runs to the pin's
+        // own owner-details refusal.
+        let store = dir.path().join("EstateStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/EstateStore.db"),
+            &store,
+        )
+        .expect("the fixture store");
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI=http://127.0.0.1:8099\n\
+             [EstateDataStore]\nStorageProvider=SQLite\n\
+             ConnectionString=\"Data Source={};Version=3;\"\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             region_limit=2\ncreate_region_enable_voice=true\n\
+             create_region_public=false\nregion_file_template={{4}}wiring.ini\n",
+            store.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Wiring Region]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02\n\
+             Location=1201,1202\nInternalAddress=127.0.0.9\nInternalPort=9200\n\
+             ExternalHostName=wiring.example.test\n\
+             ScopeID=3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        // `RegionConfig::load` sets the directory from the config directory's
+        // `Startup.regionload_regionsdir`; `from_configs` leaves it empty, so
+        // the test carries the value `serve`'s config would hold.
+        config.regions_dir = regions_dir.clone();
+
+        let context = Arc::new(build_create_context(&config).await);
+        // The handle the cleanup closes the pool through while the body owns
+        // its own.
+        let outcome_context = Arc::clone(&context);
+        // The body runs under `caught`, so a failed assertion cannot skip the
+        // teardown: the estate pool the wiring opened closes with a real await
+        // and the folder's removal is proven on both paths — the pattern
+        // `tests/create_region.rs` sets.
+        let outcome = ferroan_testkit::caught(async move {
+            // The seed is the config's own region, field for field.
+            let seeded = context.registry.first().expect("the seeded region");
+            assert_eq!(seeded.name, "Wiring Region", "the seeded name");
+            assert_eq!(
+                seeded.id.to_string(),
+                "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02",
+                "the seeded id"
+            );
+            assert_eq!((seeded.loc_x, seeded.loc_y), (1201, 1202), "the seed");
+            assert_eq!(seeded.addr.to_string(), "127.0.0.9", "the seeded address");
+            assert_eq!(seeded.port, 9200, "the seeded port");
+            assert_eq!(
+                seeded.scope_id.to_string(),
+                "3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f",
+                "the seeded scope"
+            );
+            // The store, the directory, the account URI and the four keys the pin
+            // reads per call, each a distinguishing non-default.
+            assert!(context.estate.is_some(), "the configured store opened");
+            assert_eq!(context.regions_dir, regions_dir, "the regions directory");
+            assert_eq!(
+                context.accounts_uri, "http://127.0.0.1:8099",
+                "the account service URI"
+            );
+            assert_eq!(context.region_limit.as_deref(), Some("2"), "region_limit");
+            assert_eq!(
+                context.enable_voice.as_deref(),
+                Some("true"),
+                "create_region_enable_voice"
+            );
+            assert_eq!(
+                context.public.as_deref(),
+                Some("false"),
+                "create_region_public"
+            );
+            assert_eq!(
+                context.file_template.as_deref(),
+                Some("{4}wiring.ini"),
+                "region_file_template"
+            );
+
+            // The shared mount the way `serve` builds it for port 0: the context
+            // attached with the same call, over a real socket.
+            let admin = Arc::new(
+                RemoteAdmin::new(&config.remote_admin)
+                    .expect("a listener")
+                    .with_create_context(Some(Arc::clone(&context))),
+            );
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = socket.local_addr().expect("the address");
+            let base = axum::Router::new().fallback(region_fallback);
+            let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+            tokio::spawn(async move {
+                axum::serve(socket, service)
+                    .await
+                    .expect("the listener serves");
+            });
+            // The recorded case's own member shape: a random id, a name and a
+            // location the seed does not collide with, and an estate name the
+            // wired store holds no row for.
+            let create = "<methodCall><methodName>admin_create_region</methodName><params><param><value><struct>\
+                <member><name>password</name><value><string>s3cret-pass</string></value></member>\
+                <member><name>region_name</name><value><string>NewRegion</string></value></member>\
+                <member><name>listen_ip</name><value><string>127.0.0.5</string></value></member>\
+                <member><name>external_address</name><value><string>wiring.example.test</string></value></member>\
+                <member><name>estate_name</name><value><string>WiringEstate</string></value></member>\
+                <member><name>region_x</name><value><i4>1000</i4></value></member>\
+                <member><name>region_y</name><value><i4>1000</i4></value></member>\
+                <member><name>listen_port</name><value><i4>9002</i4></value></member>\
+                </struct></value></param></params></methodCall>";
+            let posted = reqwest::Client::new()
+                .post(format!("http://{address}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(create.to_owned())
+                .send()
+                .await
+                .expect("the root answers");
+            assert_eq!(posted.status().as_u16(), 200, "the dispatch answered");
+            let body = posted.text().await.expect("the body");
+            assert!(
+                !body.contains("not implemented"),
+                "the stub answered, so the context never reached the method: {body}"
+            );
+            assert!(
+                body.contains("Estate owner details not provided."),
+                "the wired store did not carry the flow to the owner check: {body}"
+            );
+        })
+        .await;
+        // Close the owning pool before the cleanup, on success and on the
+        // unwind path alike: the runtime is still the test's own and drives
+        // sqlx's connection tasks, and the guard's bounded removal then runs
+        // with no handle open. The store's SQLite file is what Windows
+        // refuses to remove under a sharing violation while a connection
+        // holds it. `finish` proves the folder is gone, or re-raises the
+        // body's own failure once it is.
+        if let Some(estate) = outcome_context.estate.as_ref() {
+            estate.closer().close().await;
+        }
+        dir.finish(outcome);
+    }
+
+    /// The third way the context ends without an estate pool — the one this
+    /// round's self-review found silent: a configured SQLite store whose file
+    /// is not on disk. The other two ways, unconfigured and a driver failure,
+    /// warn at wiring; this one answered every create with the pin's
+    /// null-service text and no server-side line at all, while the found
+    /// notes say the three ways each leave "a warning for the failures". The
+    /// warn and the context's `None` are both asserted, so the arm cannot go
+    /// back to silence unnoticed.
+    #[tokio::test]
+    async fn the_missing_estate_file_warns_at_wiring() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the wiring runs; the
+        // current-thread runtime polls `build_create_context` here, so the
+        // warn is dispatched into this capture.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-missing-store");
+        let store = dir.path().join("EstateStore.db");
+        assert!(!store.exists(), "the folder must not hold the store file");
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI=http://127.0.0.1:8099\n\
+             [EstateDataStore]\nStorageProvider=SQLite\n\
+             ConnectionString=\"Data Source={};Version=3;\"\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             region_limit=2\ncreate_region_enable_voice=true\n\
+             create_region_public=false\nregion_file_template={{4}}missing.ini\n",
+            store.display()
+        ))
+        .expect("the server config");
+        let regions = ferroan_config::Config::parse(
+            "[Wiring Region]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02\n\
+             Location=1201,1202\nInternalAddress=127.0.0.9\nInternalPort=9200\n\
+             ExternalHostName=wiring.example.test\n\
+             ScopeID=3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f\n",
+        )
+        .expect("the region config");
+        let config = RegionConfig::from_configs(&server, &regions).expect("the region config");
+        let context = build_create_context(&config).await;
+        assert!(
+            context.estate.is_none(),
+            "a missing SQLite file must leave the context without a pool"
+        );
+        // The warn already fired inside `build_create_context`; the bounded
+        // wait returns on its first pass and would only expire if the arm
+        // went back to silence.
+        wait_for_log_line(
+            &lines,
+            "the configured estate store is a SQLite file that is not on disk",
+        )
+        .await;
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the
@@ -7246,7 +7783,7 @@ mod tests {
                 user_location: current.location,
                 user_look_at: current.look_at,
                 landing_type: current.landing_type,
-                music_url: current.music_url.clone(),
+                music_url: current.music_url.to_string(),
                 media_url: current.media_url.clone(),
                 media_id: current.media_id,
                 media_auto_scale: current.media_auto_scale,
@@ -7317,7 +7854,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
@@ -10256,7 +10793,7 @@ mod tests {
                     user_location: current.location,
                     user_look_at: current.look_at,
                     landing_type: current.landing_type,
-                    music_url: current.music_url.clone(),
+                    music_url: current.music_url.to_string(),
                     media_url: current.media_url.clone(),
                     media_id: current.media_id,
                     media_auto_scale: current.media_auto_scale,
@@ -14034,6 +14571,135 @@ mod tests {
             "the frame carries RegionInfo.RegionHandle, not 0"
         );
         assert_eq!(packet.position, part.group_position);
+    }
+
+    /// The `[Sounds] Module` answer's only production path: the reader's gate
+    /// rides `load_terrain`'s `set_sound` call as its third argument, and a
+    /// Module key naming another assembly closes every door. The same trigger
+    /// at the same distance that the sibling test (no Module key, gate open)
+    /// serves one presence inside 42.5 m posts nothing here — so dropping the
+    /// argument or hardcoding it open reddens this test, and the sibling
+    /// reddens if the gate closes who should not be. (Q613)
+    #[tokio::test]
+    async fn load_terrain_silences_the_sound_doors_when_the_module_key_names_another_module() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound-gate");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9110\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        server.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9110\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the distance still reads beside the Module key"
+        );
+        assert!(
+            !config.sound_enabled,
+            "the ini's Module key naming another assembly disables the gate"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer 20 m out — inside the configured 42.5 m, where the open
+        // gate serves the packet.
+        let agent = Uuid::from_u128(0x713);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Gated".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [at[0] + 20.0, at[1], at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x611),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served — or refused — by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::TriggeredSound(_)))
+            .collect();
+        assert!(
+            heard.is_empty(),
+            "the closed gate posts nothing at the distance the open gate serves, got {heard:?}"
+        );
     }
 
     /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes

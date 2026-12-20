@@ -1649,7 +1649,8 @@ thread_local! {
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
-    /// over-limit shout's `ChatSleep`.
+    /// over-limit shout's and the codec shout's `ChatSleep`
+    /// ([`chat_throttle`]).
     static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// The `iwFormatString` walk's clock on this thread: `None` runs the real
     /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
@@ -1706,6 +1707,19 @@ fn engine_throttles() -> (bool, bool) {
     let format_string_throttle = FORMAT_THROTTLE.with(|value| value.get());
     let chat_throttle = CHAT_THROTTLE.with(|value| value.get());
     (format_string_throttle, chat_throttle)
+}
+
+/// The region's `[InWorldz.Phlox] ChatThrottle` on this thread (Q349).
+///
+/// The pin's `ChatSleep` tests this switch before it calls `ScriptSleep(15)`
+/// (`LSLSystemAPI.cs` 258-261 at Pin10 `7dbaf74dd6`), and `ChatSleep` is what
+/// `ScriptShoutError` (269-272) reaches after its shout — so every shout that
+/// pauses reads the cell here: the format walk's over-limit shout
+/// (`functions/formatstrings.rs` 321-336) and the codec's (`halcyon.rs`'s
+/// `EngineHost`). A thread that never got them runs both on, the pin's defaults
+/// (`PhloxEngine.cs` 185 and 203-204).
+pub(crate) fn chat_throttle() -> bool {
+    CHAT_THROTTLE.with(|value| value.get())
 }
 
 /// Install (or clear, with `None`) the `iwFormatString` walk's clock on this
@@ -5866,6 +5880,39 @@ fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
+/// The milliseconds the last `iwStringCodec` call wrote, or -1 for none, and
+/// clear the channel for the next call.
+///
+/// The pure path's status codes carry a result, a shout and a kill and no
+/// sleep, and no binding adds one, so Q349's codec sleep travels the way
+/// `llXorBase64Strings`'s 300 ms travels — onto the run's record — with the
+/// number itself coming from Rust instead of being a constant the trampoline
+/// knows. The codec computes it from the input's length and from whether it
+/// shouted, and the trampoline in `bindings/string_codec.cpp` is the only reader.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run, and the script thread
+/// is the only writer and the only reader of the thread local behind it. It
+/// returns a plain integer: no pointer crosses the boundary and nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_take() -> c_int {
+    crate::halcyon::codec_sleep_take()
+}
+
+/// Clear the sleep channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's number for the next one to read.
+///
+/// # Safety
+///
+/// As [`ferroan_codec_sleep_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
+    crate::halcyon::codec_sleep_clear();
+}
+
 /// Reports a Ferroan bound the shim refused from inside a running script, so
 /// the crossing leaves a readout the way every other bound does (Q345). The
 /// shim hands the id as text because the catalog is Rust's; an id this build
@@ -7701,6 +7748,25 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
         observed,
         "script.scene",
     );
+}
+
+/// Whether the calling thread's session has the host: 1 when the region
+/// frame installed its scene context on this thread, 0 when it did not — an
+/// eval, a quanta session, a restored script until P4.27c wires its routing.
+/// The region start's two reconciled slots read it before answering
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
+/// the one addition the call contract carries beyond the hand-written
+/// entries): a session with the host answers from the frame, one without
+/// from the session's own record, the pin's own order the reconciliation
+/// keeps — the item's grant, then the scene half.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread; it reads this thread's context
+/// slot and keeps nothing: no pointer crosses the boundary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
+    i32::from(crate::scene::scene_context_present())
 }
 
 #[repr(C)]
