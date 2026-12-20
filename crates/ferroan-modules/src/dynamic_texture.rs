@@ -93,6 +93,8 @@
 //! Nothing here spawns a thread, task or process, holds no unsafe code, and
 //! gates nothing on the platform: every item is portable.
 
+pub mod blend;
+
 #[cfg(test)]
 mod recordings;
 

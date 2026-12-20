@@ -221,7 +221,7 @@ impl Scene {
                 value: SceneValue::Key(Vec::new()),
                 // ScriptShoutError's ChatSleep (258-261): 15 ms under the
                 // engine's chat throttle, none without it.
-                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                sleep_ms: if self.chat_throttle { 15 } else { 0 },
                 shout: Some(script_error_shout(&format!("No item named '{name}'"))),
             },
         }

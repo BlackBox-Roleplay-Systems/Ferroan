@@ -272,8 +272,10 @@ impl Scene {
         let url = strict_text(url);
         self.parcel_media_store(local_id, |parcel| {
             // `LandData.MusicURL = url ?? string.Empty` (10891): an LSL string
-            // is never null here, and the empty text is the empty field.
-            parcel.music_url = url;
+            // is never null here, and the empty text is the empty field. The
+            // field is an `Arc<str>` since Q696's retype, so the text is shared
+            // into it rather than moved as a `String`.
+            parcel.music_url = Arc::from(url);
         });
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
@@ -291,7 +293,10 @@ impl Scene {
             .parcel_media_host(call)
             .and_then(|host| {
                 self.parcel_media_land(&host)
-                    .map(|land| land.music_url.clone())
+                    // `Arc<str>` since Q696's retype: the read hands the frame's
+                    // own text to the answer, so it takes an owned copy of the
+                    // shared field rather than cloning the `Arc`.
+                    .map(|land| land.music_url.as_ref().to_owned())
             })
             .unwrap_or_default();
         SceneAnswer::Value(SceneValue::Text(text.into_bytes()))

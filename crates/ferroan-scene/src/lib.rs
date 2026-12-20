@@ -96,6 +96,7 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+mod controls;
 pub mod create_update;
 pub mod crossing;
 mod culling;
@@ -112,11 +113,13 @@ pub mod estate_console;
 pub mod estate_floater;
 mod estate_store;
 pub mod features;
+pub mod fixed6;
 mod frame;
 mod gltf;
 pub mod grid_info;
 pub mod health;
 mod height;
+pub mod http_request;
 pub mod iar;
 mod initial;
 pub mod instant_message;
@@ -226,7 +229,8 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    ESTATE_CODE_MANAGERS, EstateAccess, EstateDeltaSend, EstateError, EstateManagersReply,
+    ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_MANAGERS, EstateAccess,
+    EstateBanSends, EstateBansDelta, EstateDeltaSend, EstateError, EstateManagersReply,
     MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_create_pool, open_estate,
     open_estate_on, open_stored_estate_on,
 };

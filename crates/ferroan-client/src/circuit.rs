@@ -1724,6 +1724,14 @@ impl State {
                 // category (13078), 419 marked `Unencoded` (8978), the packet
                 // class reliable and not zero-coded.
                 AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
+                // `SendTakeControls` (Q475) writes the `ScriptControlChange`
+                // with `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 2948-2964), and the template marks 189
+                // `Unencoded` (`message_template.msg` 4266): reliable and
+                // plain, the two rules `encode_payload` gives from the message
+                // trait. The packet carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -1806,6 +1814,26 @@ impl State {
                 // field either, so the generated packet's defaults are the
                 // wire's and `encode_payload` needs no override.
                 AvatarPacket::AttachedSoundGainChange(change) => encode_payload(change)?,
+                // `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613):
+                // the same task category and no header field set either, so
+                // the generated packet's defaults are the wire's — reliable
+                // and not zero-coded, as the template's `Medium 13 Trusted
+                // Unencoded` and the capture's flag byte 64 record.
+                AvatarPacket::AttachedSound(sound) => encode_payload(sound)?,
+                // `SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): the
+                // sender sets `Header.Zerocoded` (3302), the one header field
+                // of the four sound senders it touches. The send path keeps
+                // the zero coding only when it is not longer and clears the
+                // flag otherwise (`LLUDPServer.cs` 774–792), so the circuit
+                // asks for `Coding::Zero` and `build_raw` decides, as the
+                // `ForceObjectSelect` arm below does — and the capture
+                // `fixtures/oracle/packet/PreloadSound.bin` carries flag 64,
+                // the cleared bit, on a UUID payload the coding does not help.
+                AvatarPacket::PreloadSound(sound) => {
+                    let mut payload = encode_payload(sound)?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
 
                 // `SendForceClientSelectObjects` (Q705): one chunk of the forced
                 // local ids, `LLClientView.cs` 6920-6962. The pin sets
