@@ -28,6 +28,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -190,6 +192,85 @@ fn declared_bot_names() -> Vec<String> {
         .collect()
 }
 
+/// The `ll` table keys the GENERATED host bindings register: every marker
+/// under `src/bindings/` whose `tables` lists `ll`, under its `lsl` name — the
+/// same files `build.rs` scans to generate `register_pure` and `register_scene`,
+/// read back here so the cut-form probe's exemption is the generated key set
+/// and not a hand-kept copy of it. A `bot*` name's cut form this set claims is
+/// a key a declared LSL function legitimately holds (`Shout` under `llShout`),
+/// so `ll.<cut> == nil` cannot tell a leak of the cut form from the function's
+/// own entry there; every other cut form is probed. The hand-written families
+/// fill the table through several shapes in `executor.cpp` and take the table
+/// as a parameter, so they are not scanned; the one hand-written `ll` key that
+/// collides with a cut form is [`HAND_WRITTEN_LL_CLAIMS`], cited there, and a
+/// new one reddens the absence probe until it is cited too. The scan reads only
+/// the two fields it needs and fails on a marker line that lacks either, and on
+/// a directory with no binding files, so a format change reddens this test
+/// rather than silently shrinking the set; a marker carrying a field the scan
+/// does not know is skipped, not refused.
+fn generated_ll_keys() -> BTreeSet<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bindings");
+    let mut names: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("the bindings directory reads") {
+        let path = entry.expect("a bindings directory entry reads").path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("cpp") {
+            names.push(
+                path.file_name()
+                    .expect("a binding file has a name")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    names.sort();
+    assert!(!names.is_empty(), "the crate ships no binding files");
+    let mut keys = BTreeSet::new();
+    for name in names {
+        let text = std::fs::read_to_string(dir.join(&name)).expect("a binding file reads");
+        for (index, line) in text.lines().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("// ferroan-binding ") else {
+                continue;
+            };
+            let mut lsl = None;
+            let mut tables = None;
+            for word in rest.split_whitespace() {
+                if let Some(value) = word.strip_prefix("lsl=") {
+                    lsl = Some(value.to_owned());
+                } else if let Some(value) = word.strip_prefix("tables=") {
+                    tables = Some(value.to_owned());
+                }
+            }
+            let lsl = lsl.unwrap_or_else(|| {
+                panic!("{name} line {}: a binding marker with no lsl=", index + 1)
+            });
+            let tables = tables.unwrap_or_else(|| {
+                panic!(
+                    "{name} line {}: a binding marker with no tables=",
+                    index + 1
+                )
+            });
+            if tables.split(',').any(|table| table == "ll") {
+                keys.insert(lsl);
+            }
+        }
+    }
+    assert!(!keys.is_empty(), "the marker scan found no ll table key");
+    keys
+}
+
+/// The hand-written `ll` table keys a `bot*` cut form collides with. The one
+/// entry is `Say`: `register_say` pushes `ll_say` under `"Say"`
+/// (`executor.cpp` 1920-1931) and its 9721 call site passes the `"ll"` table,
+/// so `ll.Say` is `llSay`'s own entry and not a `botSay` leak. Measured, not
+/// assumed: enumerating the `ll` table's function keys through `pairs(ll)` in
+/// the test's own `run_script` environment answers seven cut forms present —
+/// six of them claimed by the generated markers (`GetOwner`, `GetPos`,
+/// `Shout`, `StartAnimation`, `StopAnimation`, `Whisper`) and `Say` the only
+/// hand-written one. The list is kept from decaying by the
+/// presence condition the test puts beside it: a removed `llSay` leaves
+/// `ll.Say` nil and reddens here until the list matches `executor.cpp`.
+const HAND_WRITTEN_LL_CLAIMS: &[&str] = &["Say"];
+
 /// `bot.txt`, after checking its digest and the pin.
 fn recording() -> Vec<(String, bool)> {
     let text = include_str!("../../../fixtures/script-oracle/bot.txt");
@@ -336,17 +417,24 @@ fn the_compile_cases_match_the_phlox_recording() {
 /// The table holds every declared `bot*` name under its full name and none of
 /// them under the cut prefix: `bot` holds each declared name as a function,
 /// no table holds a `bot*` name with the prefix cut, and neither `ll`, `ossl`
-/// nor `iw` holds any of them. Since Q495 the `ll` half of the four
-/// prefix-cut checks reads `CreateBot` and not `GetOwner`: `llGetOwner` is
-/// bound for an ordinary region script, so `ll.GetOwner` is that LSL
-/// function's own entry in the table and not a leak of `botGetOwner`'s cut
-/// form, while no LSL name claims `CreateBot` and it still probes one.
-/// `docs/found/Q495.md` carries the measurement. The probe runs over every name
-/// `declared_bot_names()` returns, not a sample of three: the table is
-/// registered by one loop over the generated forms, so a dropped or
-/// mis-tabled entry is a name that loop skipped, and a sample cannot see it.
-/// This is what the compile recording cannot show — a call compiled against
-/// a declaration in the wrong table still compiles.
+/// nor `iw` holds any of them. The `ll` half of the cut-prefix probe runs over
+/// every declared name's cut form and not over one name: a cut form no LSL
+/// function claims is probed for absence from `ll`, which is where a cut-form
+/// leak has its only address, and a cut form a declared LSL function
+/// legitimately holds is asserted present instead, so an exemption can never
+/// decay into a silent gap. The claims are read, not listed by hand: the
+/// generated ones off the binding markers ([`generated_ll_keys`]) and the one
+/// hand-written one cited beside [`HAND_WRITTEN_LL_CLAIMS`]. At this tree seven
+/// cut forms are claimed — `GetOwner` under Q495's `llGetOwner`, `GetPos`,
+/// `Shout`, `StartAnimation`, `StopAnimation` and `Whisper` under theirs, and
+/// `Say` under `register_say`'s `ll_say` — and the other fifty-one are probed.
+/// `docs/found/Q495.md` carries the measurement and the history of the one
+/// name Q548 probed. The probe runs over every name `declared_bot_names()`
+/// returns, not a sample of three: the table is registered by one loop over the
+/// generated forms, so a dropped or mis-tabled entry is a name that loop
+/// skipped, and a sample cannot see it. This is what the compile recording
+/// cannot show — a call compiled against a declaration in the wrong table
+/// still compiles.
 #[test]
 fn the_bot_table_holds_the_full_names() {
     let declared = declared_bot_names();
@@ -360,11 +448,27 @@ fn the_bot_table_holds_the_full_names() {
     }
     conditions.push("bot.GetOwner == nil".to_owned());
     conditions.push("bot.CreateBot == nil".to_owned());
-    // Q495 binds `llGetOwner` for an ordinary region script, so `ll.GetOwner`
-    // is the LSL function's entry under `register_scene(L, "ll")` and cannot
-    // probe `botGetOwner`'s cut form any more; `CreateBot` is claimed by no LSL
-    // name and still is one. The count of cut-prefix checks stays at four.
-    conditions.push("ll.CreateBot == nil".to_owned());
+    // The `ll` half of the cut-prefix probe, over every declared name and not
+    // over one: each cut form is probed for absence from `ll` unless a declared
+    // LSL function legitimately holds the key — the generated claims read off
+    // the markers, the hand-written one cited beside `HAND_WRITTEN_LL_CLAIMS` —
+    // and a claimed key is asserted present, so an exemption cannot decay into
+    // a gap. Q548 probed one name here and Q495 moved it to `CreateBot` when
+    // `llGetOwner` legitimately took `GetOwner`; the loop keeps the probe for
+    // the fifty-one cut forms no LSL name claims and asserts the seven it does,
+    // so a row that binds another collision is claimed by the same measurement
+    // and a cut form that loses its claim is probed again without an edit here.
+    let claimed = generated_ll_keys();
+    for name in &declared {
+        let cut = name
+            .strip_prefix("bot")
+            .expect("a declared name starts with bot");
+        if claimed.contains(cut) || HAND_WRITTEN_LL_CLAIMS.contains(&cut) {
+            conditions.push(format!("ll.{cut} ~= nil"));
+        } else {
+            conditions.push(format!("ll.{cut} == nil"));
+        }
+    }
     conditions.push("ossl.GetOwner == nil".to_owned());
     let source = format!(
         "local apart = {}\nll.Say(0, if apart then \"apart\" else \"mixed\")\n",
