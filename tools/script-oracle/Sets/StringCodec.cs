@@ -1,20 +1,24 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// stringcodec.txt: P4.F1.14's iwStringCodec recording (Q349). Forty-four cases,
-// each one call made directly on a loaded, idle script's own API object from
-// this thread, as the script thread calls it, with the engine clock frozen so
-// the sleep a call sets reads exactly as `NextWakeup - now`, and the chat
-// throttle on, so an error's shout takes its 15 ms and, a later sleep replacing
-// an earlier one, replaces any length sleep before it.
+// stringcodec.txt: P4.F1.14's and P4.F1.14b's iwStringCodec recording (Q349,
+// Q350). Seventy-two cases, each one call made directly on a loaded, idle
+// script's own API object from this thread, as the script thread calls it, with
+// the engine clock frozen so the sleep a call sets reads exactly as
+// `NextWakeup - now`, and the chat throttle on, so an error's shout takes its
+// 15 ms and, a later sleep replacing an earlier one, replaces any length sleep
+// before it.
 //
 // How the lines read: `pin` and `engine` name the revision and the engine; each
 // case opens with `case N <name>` and its call as `case N in codec <hex> op <0
 // decode | 1 encode | 2 validate> input <hex or "gen ascii N"> params <count>`
 // with every parameter appended as ` <hex>` or ` int <decimal>`; then the
 // answer — `case N ret <hex>` of the result's raw UTF-16 code units, or
-// `case N retlen` and `case N retsha` when it is longer than 400 units — or,
-// when the call threw, `case N exc <type> <hex of the message>`; then every
+// `case N retlen` and `case N retsha` when it is longer than 400 units, or
+// `case N ret null` when the call answers the null the pin's VM refuses to push
+// (Q350's hash arm with an output codec `HasCodec` does not know:
+// HalcyonStringCodec.cs 477-478 through 224, Interpreter.Actions.cs 28-31) —
+// or, when the call threw, `case N exc <type> <hex of the message>`; then every
 // `case N err <hex>` DEBUG_CHANNEL shout in order; then `case N sleep <ms>`,
 // the effective sleep. All string payloads are the hex of the string's raw
 // UTF-16 code units, little-endian, which keeps a lone surrogate an input or a
@@ -49,7 +53,9 @@ internal static partial class Program
     /// One recorded <c>iwStringCodec</c> call. <see cref="GenKind"/> is set for a generated input
     /// (the length sleeps need a long string the recording does not spell out); otherwise
     /// <see cref="Input"/> is the literal string. <see cref="Params"/> is the <c>extraParams</c>
-    /// list, empty for every case but the two input-codec ones.
+    /// list: empty for most cases, the <c>input codec</c> pairs of cases 28-32, and the
+    /// <c>output codec</c> and <c>nonce</c> pairs and the input-codec pair Q350's hash arm
+    /// reads or ignores from case 45 on.
     /// </summary>
     private readonly record struct CodecCase(
         int N,
@@ -75,6 +81,22 @@ internal static partial class Program
     /// uncompare: <c>Convert.ToByte</c>'s hex-digit-then-junk throw, the escape routine's 65,520-unit
     /// length limit and its run-ending-in-a-lone-high-surrogate refusal, so every message the codec
     /// throws out is compared against the engine rather than only the six the first cases reached.
+    ///
+    /// Cases 45-72 are P4.F1.14b's hash names (Q350), and every one of them answers a behavior
+    /// the row names or a wrong implementation would otherwise share with the right one: the
+    /// five digests each name selects (<c>md5</c>, <c>sha1</c> and <c>sha128</c> as SHA-1,
+    /// <c>sha2</c> and <c>sha256</c> as SHA-256, <c>sha384</c>, <c>sha512</c>), the six dashed
+    /// names the arm accepts but <c>Hash</c>'s own switch does not know and so answers the empty
+    /// string for (the plan's alias claim for <c>sha-1</c> and <c>sha-2</c> is not what the pin
+    /// answers; <c>docs/found/Q350.md</c> records that), the nonce appended as
+    /// <c>str + ":" + nonce</c> with its key lowered and its value not, the last matching pair
+    /// winning, the upper-case codec name the entry's lowering reads, the output codec honored
+    /// through <c>Encode</c> (base64 and the uuid padding), the empty input the arm hashes
+    /// instead of answering as it is, the operation the arm ignores, the <c>input codec</c>
+    /// bytes it ignores, the odd-length param list its scan skips, and the two bad-output-codec
+    /// answers: the shout with the null the VM refuses to push and the script dies on (case 60),
+    /// and the same shout with the empty string a dashed name's <c>Hash</c> default answers
+    /// instead (case 61). Case 62 arms a 1,000-unit length sleep the shout's 15 ms replaces.
     /// </summary>
     private static readonly CodecCase[] CodecCases =
     {
@@ -122,16 +144,74 @@ internal static partial class Program
         new(42, "b16-decode-non-parsable-at-end", "base16", 0, "0z", null, 0, Array.Empty<object>()), // golden 303's throw through base16: a hex digit then a character that is not
         new(43, "b4k-decode-too-long", "base4096", 0, null, "ascii", 65520, Array.Empty<object>()), // the escape's 0xFFF0-unit limit, the size group's throws
         new(44, "b4k-decode-bad-string", "base4096", 0, "é" + (char)0xD83D, null, 0, Array.Empty<object>()), // a run above U+007F ending in a lone high surrogate; golden 448's bare U+D800 is the count==1 arm
+        // P4.F1.14b's hash names (Q350). The arm runs for every operation and reads
+        // `output codec` (default base16) and `nonce` from the extra params; `Hash`
+        // hashes the UTF-8 of `str` or `str + ":" + nonce` and encodes the digest.
+        new(45, "md5-encode", "md5", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(46, "sha256-encode", "sha256", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(47, "md5-nonce", "md5", 1, "Hello, World!", null, 0, new object[] { "nonce", "salt42" }),
+        new(48, "sha256-nonce", "sha256", 1, "Hello, World!", null, 0, new object[] { "nonce", "salt42" }),
+        // The alias pairs on the same bytes. `sha1` answers the SHA-1 digest and `sha-1`
+        // answers the empty string: the arm's case labels (184-196) carry the dashed
+        // names, but `Hash`'s switch (884-902) knows only the undashed ones, so a dashed
+        // name reaches its default (901-902). The pair records what the pin answers, not
+        // what the plan's prose claims.
+        new(49, "sha1-encode", "sha1", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(50, "sha-1-encode", "sha-1", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(51, "sha-256-encode", "sha-256", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(52, "sha-2-encode", "sha-2", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(53, "sha-128-encode", "sha-128", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(54, "sha-384-encode", "sha-384", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(55, "sha-512-encode", "sha-512", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        // The remaining undashed names: each proves the digest the name selects, so an
+        // implementation mapping one onto another's digest does not match.
+        new(56, "sha128-encode", "sha128", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(57, "sha2-encode", "sha2", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(58, "sha384-encode", "sha384", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(59, "sha512-encode", "sha512", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        // The bad output codec, both faces. Case 60: the shout, the 15 ms, and the null
+        // the VM refuses to push (the script dies on it at the engine; the null is the
+        // fact the VM acts on). Case 61: the same shout for a dashed name, but `Hash`'s
+        // default answers the empty string before `Encode` ever sees the codec, so the
+        // script lives — an implementation answering null for every bad output codec
+        // does not match.
+        new(60, "md5-bad-output-codec", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", "rot13" }),
+        new(61, "sha-1-bad-output-codec", "sha-1", 1, "Hello, World!", null, 0, new object[] { "output codec", "rot13" }),
+        // A 1,000-unit input arms the `(1000 / 100) * 5` length sleep (99-101) and the
+        // shout's `ChatSleep` replaces it, so the recorded sleep is the 15 and not the 50.
+        new(62, "md5-length-sleep-then-shout", "md5", 1, null, "ascii", 1000, new object[] { "output codec", "rot13" }),
+        // The arm has no empty-input answer of the ascii and default arms: the empty
+        // string hashes, to the digest of nothing.
+        new(63, "md5-empty-input", "md5", 1, "", null, 0, Array.Empty<object>()),
+        // The arm reads neither the operation nor the `input codec` bytes: decode and
+        // validate operations hash (cases 64-65), and case 71's scan-decoded bytes are
+        // ignored for the original string.
+        new(64, "md5-op-decode", "md5", 0, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(65, "md5-op-validate", "md5", 2, "Hello, World!", null, 0, Array.Empty<object>()),
+        // The entry lowers the codec name (106); the arm lowers the param key but not
+        // its value (204-205); the loop does not break, so the last matching pair wins
+        // (206-217); and the scan runs only on an even list (199), which case 72's odd
+        // one is, so its `nonce` pair is never read.
+        new(66, "md5-upper-case-name", "MD5", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(67, "md5-mixed-case-nonce", "md5", 1, "Hello, World!", null, 0, new object[] { "Nonce", "MiXeD" }),
+        new(68, "md5-nonce-last-wins", "md5", 1, "Hello, World!", null, 0, new object[] { "nonce", "first", "nonce", "second" }),
+        // The output codec flows through `Encode` (904): base64 of the digest, and the
+        // uuid's base16 padded with dashes at 32 characters.
+        new(69, "sha256-output-base64", "sha256", 1, "Hello, World!", null, 0, new object[] { "output codec", "base64" }),
+        new(70, "md5-output-uuid", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", "uuid" }),
+        new(71, "md5-input-codec-ignored", "md5", 1, "48006500", null, 0, new object[] { "input codec", "base16" }),
+        new(72, "md5-odd-params-skipped", "md5", 1, "Hello", null, 0, new object[] { "nonce", "x", "output" }),
     };
 
     /// <summary>
-    /// P4.F1.14's recording. Each call is made on a loaded, idle script's own API object from this
-    /// thread, as the script thread makes it, with the engine clock frozen so the sleep a call sets
-    /// reads exactly as <c>NextWakeup - now</c> (the pin's golden tests do the same). The chat
-    /// throttle is on, so an error's shout takes its 15 ms and, a later sleep replacing an earlier
-    /// one, replaces any length sleep before it. Every case records the result (or its length and
-    /// SHA-256 when it is long), the exception that left the call, every DEBUG_CHANNEL shout and the
-    /// effective sleep; the Rust walk in <c>halcyon.rs</c> must reproduce all of it.
+    /// P4.F1.14's and P4.F1.14b's recording (Q349, Q350). Each call is made on a loaded, idle
+    /// script's own API object from this thread, as the script thread makes it, with the engine clock
+    /// frozen so the sleep a call sets reads exactly as <c>NextWakeup - now</c> (the pin's golden
+    /// tests do the same). The chat throttle is on, so an error's shout takes its 15 ms and, a later
+    /// sleep replacing an earlier one, replaces any length sleep before it. Every case records the
+    /// result (or its length and SHA-256 when it is long, or the null the VM refuses to push), the
+    /// exception that left the call, every DEBUG_CHANNEL shout and the effective sleep; the Rust walk
+    /// in <c>halcyon.rs</c> must reproduce all of it.
     /// </summary>
     private static string RunStringCodec(string revision, bool yengine)
     {
@@ -191,14 +271,22 @@ internal static partial class Program
                 var errors = h.SaidOn.Where(m => m.Channel == 0x7FFFFFFF).Select(m => m.Message).ToList();
                 int sleep = state.RunState == RuntimeState.Status.Sleeping ? (int)((long)state.NextWakeup - (long)now) : 0;
 
-                // A P4.F1.14 call either throws out or answers a string; it never answers null
-                // (the shout arms answer ""), so the result and the exception are exact opposites.
+                // A call throws out, answers a string, or — since P4.F1.14b's hash arm —
+                // answers null: the hash with an output codec `HasCodec` does not know,
+                // which `Encode` answers null for (477-478) and the VM refuses to push
+                // (Interpreter.Actions.cs 28-31), the script dying on it at the engine.
+                // A throwing call still answers no string, so the exception and a null
+                // answer travel together only as "no string"; the null's own face — the
+                // shout that preceded it and the sleep it took — is in the err and sleep
+                // lines below, which the Rust walk compares.
                 Require(
-                    (ex == null) == (ret != null),
+                    ex == null || ret == null,
                     "case " + c.N + " threw and returned " + (ret == null ? "null" : "a string"));
                 if (ex != null)
                     Line(sb, "case " + c.N + " exc " + ex.GetType().FullName + " " + CodecHex(ex.Message));
-                else if (ret!.Length > 400)
+                else if (ret == null)
+                    Line(sb, "case " + c.N + " ret null");
+                else if (ret.Length > 400)
                     Line(sb, "case " + c.N + " retlen " + ret.Length + " retsha " + CodecSha(ret));
                 else
                     Line(sb, "case " + c.N + " ret " + CodecHexOrDash(ret));

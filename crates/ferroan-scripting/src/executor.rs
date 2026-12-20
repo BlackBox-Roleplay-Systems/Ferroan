@@ -6040,6 +6040,56 @@ pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
     crate::halcyon::codec_sleep_clear();
 }
 
+/// The shout text a killed `iwStringCodec` call parked (Q350), written
+/// NUL-terminated into `buf` cut at a character boundary the way [`write_err`]
+/// cuts, and the channel cleared for the next call; it answers the bytes
+/// written, the NUL not counted, or 0 when nothing was parked. The pin's hash
+/// arm shouts through `LSLError` and then answers the null the VM refuses to
+/// push (`HalcyonStringCodec.cs` 219-224, `Interpreter.Actions.cs` 28-31), so
+/// the engine's kill path speaks this shout on DEBUG_CHANNEL before it stops
+/// the script and the chat carries the shout line before the stop's, as the
+/// pin's chat does. Only the codec's null answer parks one, so every other
+/// kill finds the channel empty and is unchanged.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run's kill path, and the
+/// script thread is the only writer and the only reader of the thread local
+/// behind it. `buf` is writable for `cap` bytes and the caller keeps it for the
+/// say that follows this return. The text is a plain string: no pointer crosses
+/// the boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_take(buf: *mut c_char, cap: usize) -> usize {
+    let Some(text) = crate::halcyon::codec_shout_take() else {
+        return 0;
+    };
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    let n = err_cut(&text, cap);
+    // SAFETY: the caller passes a writable `buf` of `cap` bytes, as the contract
+    // states; `err_cut` keeps the copy inside the buffer and on a character
+    // boundary, and the NUL lands at or below `cap - 1`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+    n
+}
+
+/// Clear the shout channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's parked shout for the next one's kill path to speak (Q350).
+///
+/// # Safety
+///
+/// As [`ferroan_codec_shout_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_clear() {
+    crate::halcyon::codec_shout_clear();
+}
+
 /// Reports a Ferroan bound the shim refused from inside a running script, so
 /// the crossing leaves a readout the way every other bound does (Q345). The
 /// shim hands the id as text because the catalog is Rust's; an id this build
