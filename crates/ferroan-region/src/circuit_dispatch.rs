@@ -69,6 +69,11 @@ pub(super) async fn dispatch_circuits(
     // The cap registry, for the requesting viewer's terrain-PBR flag
     // (`EstateManagementModule.cs` 640) on the (260) terrain write.
     caps: CapsRegistry,
+    // The estate handler the `/estate` route reads (Q663), shared with the
+    // (260) `instantmessage` raise (Q664): `None` is the module off, and the
+    // raise's event has no subscriber, exactly as the pin's
+    // `EstateModule.RegionLoaded` leaves it unsubscribed.
+    estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -108,6 +113,11 @@ pub(super) async fn dispatch_circuits(
         // request (Q741), resolved from `[Modules]` at startup and copied out
         // for the same reason.
         let scene_commands = config.scene_commands_module;
+        // The region's id for the (260) `instantmessage` raise (Q664): the
+        // value `TriggerEstateMessage` reads off `Scene.RegionInfo.RegionID`
+        // (`EstateManagementModule.cs` 2409), which is the configured region
+        // id the handler holds beside it.
+        let region_id = config.id;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -191,6 +201,35 @@ pub(super) async fn dispatch_circuits(
                 && !estate_gate.can_issue_estate_command(agent)
             {
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            // Q664: the two (260) blue-box cases join the same routed calls.
+            // `simulatormessage` (LLClientView.cs 11165–11174) gates on the
+            // pin's `CanIssueEstateCommand` at 11166 and its handler is
+            // `SendSimulatorBlueBoxMessage` (EstateManagementModule.cs
+            // 1618–1625); `instantmessage` (11175–11201) gates the same way
+            // at 11176 and raises `OnEstateMessage` through
+            // `SendEstateBlueBoxMessage` (1627–1631, 2407–2410) into the
+            // estate handler's local half. The gates run here, where the
+            // staff state lives, and the raises are
+            // `ferroan_region::estate_messages`' — a refusal of either is
+            // the pin's silent return, and so is the raise of a region whose
+            // estate module is off, whose event has no subscriber.
+            if let SceneCall::SimulatorBlueBox(bluebox) = call {
+                return ferroan_region::estate_messages::simulator_blue_box(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    bluebox,
+                );
+            }
+            if let SceneCall::EstateBlueBox(bluebox) = call {
+                return ferroan_region::estate_messages::estate_blue_box(
+                    estate_handler.clone(),
+                    region_id,
+                    estate_gate.clone(),
+                    agent,
+                    bluebox,
+                );
             }
             // Q716: `estatechangeinfo` (LLClientView.cs 11264–11271) joins the
             // same routed calls. The gate is the pin's

@@ -79,11 +79,11 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
     REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
-    refuse,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -122,37 +122,48 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
     SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
-    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
-    SCENE_MODIFY_LAND, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
-    SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
-    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OS_GET_NOTECARD, SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
-    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS,
-    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
-    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
-    SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
+    SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
+    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
+    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
+    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
+    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_MODIFY_LAND, SCENE_OFFSET_TEXTURE,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
+    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OS_GET_NOTECARD,
+    SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES, SCENE_OWNER_SAVE_APPEARANCE,
+    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
+    SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
+    SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_ROTATE_TEXTURE, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
     SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA,
     SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
     SCENE_SET_GROUND_TEXTURE, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
     SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES,
     SCENE_SET_LINK_PRIMITIVE_PARAMS, SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM,
-    SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
     SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX,
     SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+};
+// Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
+// added to the block above: Q795c is splitting this file, and six more names in
+// that block repack all of it, which the row's brief forbids. These are the six
+// the dispatch arms in `Scene::scene_call` match on.
+use ferroan_scripting::scene_ids::{
+    SCENE_CLEAR_LINK_MEDIA, SCENE_CLEAR_PRIM_MEDIA, SCENE_GET_LINK_MEDIA,
+    SCENE_GET_PRIM_MEDIA_PARAMS, SCENE_SET_LINK_MEDIA, SCENE_SET_PRIM_MEDIA_PARAMS,
 };
 use ferroan_scripting::{
     CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
@@ -276,11 +287,18 @@ mod scene_open;
 // map is in docs/found/Q795.md.
 mod inbound;
 mod run;
+mod scene_buy_parcel_pass;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+// Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
+// row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
+// handlers were never in this file — and it holds one `impl Scene` block. What
+// this file adds for the row is this line, the six-id `use` above and the six
+// dispatch arms in `Scene::scene_call`.
+mod scene_prim_media;
 mod scene_state;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
@@ -2721,6 +2739,22 @@ pub(crate) enum Request {
         reset: crate::parcels::ResetLand,
         reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
     },
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took (Q665). The frame seats the move's
+    /// packets and the user decline's forward; the worker does not wait, as
+    /// [`Self::GiveDone`] does not.
+    ResponseDone {
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    },
+    /// An `InventoryAccepted` the frame decided to forward (Q665): the Scene
+    /// checks the giver's presence (280) and hands the message over (283), or
+    /// logs the off-region send P5.35 owns. No worker — the arm reads no
+    /// inventory service — so this rides the request channel like
+    /// [`Self::GiveAlert`] does.
+    ResponseForward {
+        job: inventory_transfer::ResponseJob,
+    },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
     /// `CurrentNavTarget` with the step clock restarted (1288–1295) or the next
@@ -3518,6 +3552,16 @@ pub const GIVE_JOBS: usize = 16;
 /// the pin's `catch` hears an exception (`LSLSystemAPI.cs` 3065-3070).
 pub const REMOTE_LOAD_JOBS: usize = 16;
 
+/// Accepts and declines waiting for the region's response worker
+/// (`region.response-jobs`, Q665). C# runs the module's three other arms to
+/// completion on the packet's own handler thread
+/// (`InventoryTransferModule.cs` 274-401), so this is a Ferroan bound like
+/// [`GIVE_JOBS`]: the frame thread does no I/O and the decline's trash move
+/// and the task accept's move need a worker. An `InventoryAccepted` never
+/// queues — its arm reads no service — so the queue holds only the dialogs
+/// that move.
+pub const RESPONSE_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -3587,6 +3631,12 @@ pub struct TerrainFrame {
     /// worker has not taken yet, bounded by [`REMOTE_LOAD_JOBS`] (Q452).
     /// Handed out once by [`Self::remote_load_inbox`].
     remote_load_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::remote_load::RemoteLoadRez>>>,
+    /// Accepts and declines the frame has admitted and the region's response
+    /// worker has not taken yet, bounded by [`RESPONSE_JOBS`] (Q665). An
+    /// `InventoryAccepted` never queues — its arm reads no service — so this
+    /// holds only the dialogs that move a copy.
+    response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
+    response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -5273,6 +5323,139 @@ impl TerrainFrame {
         outcome: inventory_transfer::GiveOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::GiveDone { job, outcome })
+    }
+
+    /// An `ImprovedInstantMessage` whose dialog is one of the module's three
+    /// other arms (Q665, `InventoryTransferModule.cs` 274-401), as the circuit
+    /// decoded it. `agent` is the acceptor — the circuit's authenticated agent,
+    /// the offer's recipient, whose inventory holds the copy.
+    ///
+    /// The accept (274-291) reads no inventory service — its
+    /// `IInventoryService invService = scene.InventoryService` (279) is
+    /// assigned and never used — so the frame forwards it at once through
+    /// [`Request::ResponseForward`], which checks the giver's presence (280)
+    /// on the frame thread. A decline (344-401) and a task accept (294-342)
+    /// each move a copy through the service, so they wait on the region's
+    /// response worker, which posts the answer back through
+    /// [`Self::response_done`]. A full queue refuses the job and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    pub fn response_item(
+        &self,
+        agent: Uuid,
+        packet: inventory_transfer::ResponsePacket,
+    ) -> Result<(), TerrainError> {
+        match inventory_transfer::plan_response(&packet) {
+            // 276-278, 296-301 and the module's fall-through: nothing happens.
+            inventory_transfer::Response::AcceptZero
+            | inventory_transfer::Response::TaskSkip
+            | inventory_transfer::Response::Unhandled => {}
+            inventory_transfer::Response::Accept => {
+                // The second this was admitted, which is when the pin stamped
+                // its own `GridInstantMessage` (`GridInstantMessage.cs`
+                // 101-102, `addTimestamp` true); the forward carries it.
+                let timestamp = self.offer_timestamp();
+                self.request(Request::ResponseForward {
+                    job: inventory_transfer::ResponseJob {
+                        actor: agent,
+                        giver: packet.giver,
+                        dialog: packet.dialog,
+                        session: packet.session,
+                        destination: None,
+                        forward: Some(inventory_transfer::ForwardMessage {
+                            from_name: packet.from_name,
+                            message: packet.message,
+                            position: packet.position,
+                            from_group: packet.from_group,
+                            offline: packet.offline,
+                            bucket: packet.bucket,
+                            timestamp,
+                        }),
+                    },
+                })?;
+            }
+            inventory_transfer::Response::Decline { user } => {
+                let timestamp = self.offer_timestamp();
+                // 387: only the user decline forwards; the task decline shares
+                // the trash move and does not.
+                let forward = user.then_some(inventory_transfer::ForwardMessage {
+                    from_name: packet.from_name,
+                    message: packet.message,
+                    position: packet.position,
+                    from_group: packet.from_group,
+                    offline: packet.offline,
+                    bucket: packet.bucket,
+                    timestamp,
+                });
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: None,
+                    forward,
+                });
+            }
+            inventory_transfer::Response::TaskMove { destination } => {
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: Some(destination),
+                    forward: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand one admitted decline or task accept to the region's response
+    /// worker. A full queue refuses it and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    fn enqueue_response(&self, job: inventory_transfer::ResponseJob) {
+        match self.response_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_RESPONSE_JOBS,
+                    Kind::Hard,
+                    RESPONSE_JOBS as u64,
+                    RESPONSE_JOBS as u64 + 1,
+                    "response",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no response worker; the dialog {} for {} was not answered",
+                    job.dialog,
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's response worker takes this once.
+    pub fn response_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>> {
+        self.response_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took. The frame seats the move's
+    /// packets on the acceptor's viewer and the user decline's forward on the
+    /// giver's; the worker does not wait. A stopped frame refuses the post.
+    pub fn response_done(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ResponseDone { job, outcome })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -8656,6 +8839,12 @@ fn answer(
         Request::ResetLand { reset, reply } => {
             let _ = reply.send(scene.apply_reset_land(reset));
         }
+        Request::ResponseDone { job, outcome } => {
+            scene.deliver_response(job, outcome);
+        }
+        Request::ResponseForward { job } => {
+            scene.deliver_response_forward(&job);
+        }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
             // (Q635). A re-sent move carries this frame's map for the same
@@ -10539,16 +10728,29 @@ fn consider_culling(scene: &mut Scene) {
     }
 }
 
-/// What a script's colour or alpha call asks one part's texture entry to do
-/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// What a script's colour, alpha or texture call asks one part's texture entry
+/// to do: Q499's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
 /// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
-/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
-/// parts their link number selects, one part at a time, as the pin's loops do.
+/// `SetAlpha` (7266-7299), and Q500's `SetTexture` (7213-7251),
+/// `ScaleTexture` (7442-7471), `OffsetTexture` (7474-7503) and `RotateTexture`
+/// (7506-7529). The link forms run the same rules over the parts their link
+/// number selects, one part at a time, as the pin's loops do.
 enum TextureRule {
     /// `SetColor(part, colour, face)`.
     Colour { colour: [f32; 3], face: i32 },
     /// `SetAlpha(part, alpha, face)`.
     Alpha { alpha: f32, face: i32 },
+    /// `SetTexture(part, texture_id, face)` — the asset id already resolved
+    /// against the script's prim by `KeyOrName`; a nil id is the pin's early
+    /// return and [`crate::prim_appearance::set_face_texture_id`] writes
+    /// nothing for one.
+    TextureId { texture_id: Uuid, face: i32 },
+    /// `ScaleTexture(part, u, v, face)`.
+    Repeat { u: f32, v: f32, face: i32 },
+    /// `OffsetTexture(part, u, v, face)`.
+    Offset { u: f32, v: f32, face: i32 },
+    /// `RotateTexture(part, rotation, face)`.
+    Rotation { rotation: f32, face: i32 },
 }
 
 impl Scene {
@@ -14150,6 +14352,81 @@ impl Scene {
         }
     }
 
+    /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
+    /// 280-290): the giver's presence decides the branch, as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` does. A giver in the
+    /// region gets the message unchanged and the copy is never touched — the
+    /// accept leaves it where the offer put it. A giver outside needs the
+    /// region instant-message sender (P4.30, P5.35), which this row does not
+    /// have, so it is logged and nothing is sent — as the pin does when it has
+    /// no transfer module either.
+    fn deliver_response_forward(&self, job: &inventory_transfer::ResponseJob) {
+        let Some(forward) = job.forward.as_ref() else {
+            // An accept always carries the forward; a job without one has
+            // nothing to hand over.
+            return;
+        };
+        if !self.presences.contains_key(&job.giver) {
+            tracing::info!(
+                "ferroan-scene: {} answered an offer but {} is not in the region; the off-region send is P5.35",
+                job.actor,
+                job.giver
+            );
+            return;
+        }
+        let message = inventory_transfer::response_message(
+            job,
+            forward,
+            self.im_region_id,
+            self.im_parent_estate_id,
+        );
+        self.send(&job.giver, AvatarPacket::InstantMessage(Box::new(message)));
+    }
+
+    /// One admitted decline or task accept's answer (Q665). The move's packets
+    /// go to the acceptor's own viewer — the item's create-update (371, 325) or
+    /// the folder's bulk walk (384, 339) — and then, for a user decline whose
+    /// giver is a presence there (387-392), the forward. An alert ends the arm:
+    /// no move and no forward, as the pin's `return` after 351 and 358 does.
+    fn deliver_response(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) {
+        match outcome {
+            inventory_transfer::ResponseOutcome::Alert(text) => {
+                self.send(&job.actor, AvatarPacket::AgentAlert(text));
+            }
+            inventory_transfer::ResponseOutcome::Moved {
+                create_update,
+                bulk,
+            } => {
+                if let Some(item) = create_update {
+                    // 371, 325: `client.SendInventoryItemCreateUpdate(item, 0)`
+                    // on the acceptor's own client, with no presence gate —
+                    // unlike Q213's copy reply, whose owner gate is
+                    // `CopyBundleToInventory`'s and not this module's.
+                    self.send(
+                        &job.actor,
+                        AvatarPacket::CreateUpdate(Box::new(
+                            crate::create_update::create_update_packet(job.actor, &item),
+                        )),
+                    );
+                }
+                for packet in bulk {
+                    self.send(&job.actor, AvatarPacket::BulkUpdate(Box::new(packet)));
+                }
+                if job.forward.is_some() {
+                    self.deliver_response_forward(&job);
+                }
+            }
+            // The folder branch's walk stopped on a refused collection: the
+            // pin's throw skips the packets and the forward (384-399), and the
+            // move the service took stays.
+            inventory_transfer::ResponseOutcome::Stopped => {}
+        }
+    }
+
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
     /// the avatar. A child, or no parcel, sends nothing and leaves the stored
     /// id alone. The circuit posts this after `AgentMovementComplete`, and
@@ -17292,6 +17569,16 @@ impl Scene {
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
             SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
+            SCENE_SET_TEXTURE => self.scene_set_texture(call),
+            SCENE_SCALE_TEXTURE => self.scene_scale_texture(call),
+            SCENE_OFFSET_TEXTURE => self.scene_offset_texture(call),
+            SCENE_ROTATE_TEXTURE => self.scene_rotate_texture(call),
+            SCENE_GET_TEXTURE => self.scene_get_texture(call),
+            SCENE_GET_TEXTURE_OFFSET => self.scene_get_texture_offset(call),
+            SCENE_GET_TEXTURE_SCALE => self.scene_get_texture_scale(call),
+            SCENE_GET_TEXTURE_ROT => self.scene_get_texture_rot(call),
+            SCENE_SET_TEXTURE_ANIM => self.scene_set_texture_anim(call),
+            SCENE_SET_LINK_TEXTURE => self.scene_set_link_texture(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
             SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
@@ -17584,6 +17871,18 @@ impl Scene {
             SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
             SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
+            // Q490's six prim media bindings (P4.G10.4): the set, the get and
+            // the clear on the script's own part and on one link. The bodies
+            // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
+            // Pin10 7dbaf74dd6, over the `SetMediaEntry` door Q609's script
+            // write took; the handlers are this row's own module,
+            // `frame/scene_prim_media.rs`, and no body of one lives here.
+            SCENE_SET_PRIM_MEDIA_PARAMS => self.scene_set_prim_media_params(call),
+            SCENE_SET_LINK_MEDIA => self.scene_set_link_media(call),
+            SCENE_GET_PRIM_MEDIA_PARAMS => self.scene_get_prim_media_params(call),
+            SCENE_GET_LINK_MEDIA => self.scene_get_link_media(call),
+            SCENE_CLEAR_PRIM_MEDIA => self.scene_clear_prim_media(call),
+            SCENE_CLEAR_LINK_MEDIA => self.scene_clear_link_media(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -18993,6 +19292,18 @@ impl Scene {
             TextureRule::Alpha { alpha, face } => {
                 crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
             }
+            TextureRule::TextureId { texture_id, face } => {
+                crate::prim_appearance::set_face_texture_id(&mut entry, sides, *face, *texture_id);
+            }
+            TextureRule::Repeat { u, v, face } => {
+                crate::prim_appearance::set_face_repeat(&mut entry, sides, *face, *u, *v);
+            }
+            TextureRule::Offset { u, v, face } => {
+                crate::prim_appearance::set_face_offset(&mut entry, sides, *face, *u, *v);
+            }
+            TextureRule::Rotation { rotation, face } => {
+                crate::prim_appearance::set_face_rotation(&mut entry, sides, *face, *rotation);
+            }
         }
         let effect = self.objects.apply_appearance(
             local_id,
@@ -19008,7 +19319,7 @@ impl Scene {
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
     /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
-    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7080), a
     /// null host's empty selection included. The pin's bytes are
     /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
     /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
@@ -19048,21 +19359,7 @@ impl Scene {
         let Some(&rate) = call.args.floats.get(2) else {
             return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its rate".into());
         };
-        let blob = if mode == 0 {
-            // `ANIM_OFF`: the pin's `Utils.EmptyBytes`, which also clears
-            // what the part carried.
-            Vec::new()
-        } else {
-            let mut blob = Vec::with_capacity(16);
-            blob.push(mode as u8);
-            blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
-            blob.push(sizex as u8);
-            blob.push(sizey as u8);
-            blob.extend_from_slice(&start.to_le_bytes());
-            blob.extend_from_slice(&length.to_le_bytes());
-            blob.extend_from_slice(&rate.to_le_bytes());
-            blob
-        };
+        let blob = Self::texture_anim_blob(mode, face, sizex, sizey, start, length, rate);
         for part in self.get_link_parts(local_id, link) {
             let part_local = part.local_id;
             if self.objects.apply_texture_anim(part_local, blob.clone()) {
@@ -19448,6 +19745,320 @@ impl Scene {
         }
         let plan = link::plan_lsl_break_all(parts, !self.viewers.is_empty());
         self.run_lsl_delink(root, plan)
+    }
+
+    // ── The texture calls of the G12.6 row (Q500) ────────────────────────────
+    //
+    // The pin's eleven bodies and their helpers, at Pin10 7dbaf74dd6:
+    // `llSetTexture` (`LSLSystemAPI.cs` 9522-9526 over `SetTexture`
+    // 7213-7251), `llScaleTexture` (9575-9579 over `ScaleTexture` 7442-7471),
+    // `llOffsetTexture` (9581-9585 over `OffsetTexture` 7474-7503),
+    // `llRotateTexture` (9587-9591 over `RotateTexture` 7506-7529),
+    // `llGetTexture` (9528-9541 over `ConditionalTextureNameOrUUID`
+    // 9552-9562), `llGetTextureOffset` (9593-9603), `llGetTextureScale`
+    // (9605-9615), `llGetTextureRot` (9617-9626), `llSetTextureAnim`
+    // (9653-9656 over `SetPrimTextureAnim` 7532-7548), `llSetLinkTexture`
+    // (9640-9645) and `llSetLinkTextureAnim` (9647-9651, Q432d's worked
+    // example). The four entry writes run [`Self::scene_write_texture`], the
+    // Q499 colour/alpha write's own path, over [`TextureRule`]'s texture
+    // variants; the four reads mirror [`Self::scene_get_colour`]; the two
+    // animation calls share [`Self::texture_anim_blob`]. The five entry writes
+    // end in the pin's `ScriptSleep(200)` and the two animation calls and the
+    // four reads do not.
+
+    /// The 200 ms the pin's five texture writes leave the script asleep for
+    /// (`ScriptSleep(200)`, `LSLSystemAPI.cs` 9525, 9578, 9584, 9590 and 9644
+    /// at Pin10 7dbaf74dd6). The sleep runs after the write whether or not the
+    /// host resolved — `SetTexture` and friends return on a null part but the
+    /// sleep is the next statement — and the pin's own comment is that the
+    /// script sees its call's work as before and runs on after it (253-255), so
+    /// the frame leaves the same pause on every path.
+    const TEXTURE_WRITE_SLEEP_MS: u32 = 200;
+
+    /// The 16 bytes `AddTextureAnimation` stores for one animation, or the
+    /// empty bytes for the off mode (`SceneObjectPart.cs` 2186-2207 at Pin10
+    /// 7dbaf74dd6, reached from `SetPrimTextureAnim` 7532-7548): the flag byte,
+    /// the face byte (`ALL_SIDES` a 255), the two size bytes — the pin's
+    /// unsigned casts take the low byte, as Rust's `as u8` does — then Start,
+    /// Length and Rate as little-endian floats. The off mode (the literal 0:
+    /// the engine's constant table declares `ANIM_ON` but no `ANIM_OFF`, and
+    /// the pin's own constant table carries none either) stores
+    /// `Utils.EmptyBytes`, which also clears what the part carried.
+    fn texture_anim_blob(
+        mode: i32,
+        face: i32,
+        sizex: i32,
+        sizey: i32,
+        start: f32,
+        length: f32,
+        rate: f32,
+    ) -> Vec<u8> {
+        if mode == 0 {
+            return Vec::new();
+        }
+        let mut blob = Vec::with_capacity(16);
+        blob.push(mode as u8);
+        blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
+        blob.push(sizex as u8);
+        blob.push(sizey as u8);
+        blob.extend_from_slice(&start.to_le_bytes());
+        blob.extend_from_slice(&length.to_le_bytes());
+        blob.extend_from_slice(&rate.to_le_bytes());
+        blob
+    }
+
+    /// `llSetTexture` (Q500): `SetTexture(m_host, texture, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9522-9526 at Pin10 7dbaf74dd6).
+    /// `KeyOrName` (7132-7146) resolves the texture against the script's own
+    /// prim — a name match first, then a key — and `SetTexture` (7213-7251)
+    /// writes the asset id to the face or every face it names, a nil id (an
+    /// empty name and a key that parses to nothing) returning without a write.
+    /// The sleep runs whether or not the host resolved.
+    fn scene_set_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return done();
+        };
+        let Some(texture) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetTexture arrived without its texture".into());
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetTexture arrived without its face".into());
+        };
+        let texture_id = gltf::key_or_name(&host, &String::from_utf8_lossy(texture));
+        self.scene_write_texture(local_id, &TextureRule::TextureId { texture_id, face });
+        done()
+    }
+
+    /// `llScaleTexture` (Q500): `ScaleTexture(m_host, u, v, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9575-9579 at Pin10 7dbaf74dd6, the
+    /// body at 7442-7471). No name resolves and no host word is read beyond the
+    /// part the entry write addresses, so a gone part writes nothing and still
+    /// leaves the pause.
+    fn scene_scale_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(u), Some(v), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llScaleTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Repeat { u, v, face });
+        done()
+    }
+
+    /// `llOffsetTexture` (Q500): `OffsetTexture(m_host, u, v, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9581-9585 at Pin10 7dbaf74dd6, the
+    /// body at 7474-7503), in [`Self::scene_scale_texture`]'s shape.
+    fn scene_offset_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(u), Some(v), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llOffsetTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Offset { u, v, face });
+        done()
+    }
+
+    /// `llRotateTexture` (Q500): `RotateTexture(m_host, rot, face)` then
+    /// `ScriptSleep(200)` (`LSLSystemAPI.cs` 9587-9591 at Pin10 7dbaf74dd6, the
+    /// body at 7506-7529), one float and one face.
+    fn scene_rotate_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let (Some(rotation), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llRotateTexture arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Rotation { rotation, face });
+        done()
+    }
+
+    /// `llGetTexture` (Q500): `m_host.Shape.Textures` read at the face, then
+    /// `ConditionalTextureNameOrUUID` (`LSLSystemAPI.cs` 9528-9541, 9552-9562 at
+    /// Pin10 7dbaf74dd6). ALL_SIDES reads face zero; a face outside `[0, sides)`
+    /// leaves the pin's `UUID.Zero`; the asset id then reads as its inventory
+    /// name, its key on a full-perm object, or `NULL_KEY`
+    /// ([`gltf::conditional_texture_name_or_uuid`]). A gone part and a part with
+    /// no texture entry answer `NULL_KEY` as the pin's null host and null entry
+    /// do.
+    fn scene_get_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let none = || SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return none();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return none();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return none();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTexture arrived without its face".into());
+        };
+        let asset_id = crate::prim_appearance::texture_id_at(&entry, sides, face);
+        SceneAnswer::Value(SceneValue::Text(
+            gltf::conditional_texture_name_or_uuid(&part, asset_id).into_bytes(),
+        ))
+    }
+
+    /// `llGetTextureOffset` (Q500): `m_host.Shape.Textures` read at the face,
+    /// answering the face's OffsetU and OffsetV with a zero Z
+    /// (`LSLSystemAPI.cs` 9593-9603 at Pin10 7dbaf74dd6). A gone part and a part
+    /// with no texture entry answer <0, 0, 0>; ALL_SIDES reads face zero and a
+    /// face outside `[0, sides)` answers <0, 0, 0>.
+    fn scene_get_texture_offset(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureOffset arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(
+            crate::prim_appearance::texture_offset_of(&entry, sides, face),
+        ))
+    }
+
+    /// `llGetTextureScale` (Q500): the face's RepeatU and RepeatV with a zero Z
+    /// (`LSLSystemAPI.cs` 9605-9615 at Pin10 7dbaf74dd6), in
+    /// [`Self::scene_get_texture_offset`]'s shape.
+    fn scene_get_texture_scale(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureScale arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(
+            crate::prim_appearance::texture_scale_of(&entry, sides, face),
+        ))
+    }
+
+    /// `llGetTextureRot` (Q500): the face's Rotation, or zero
+    /// (`LSLSystemAPI.cs` 9617-9626 at Pin10 7dbaf74dd6), in
+    /// [`Self::scene_get_texture_offset`]'s shape.
+    fn scene_get_texture_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Float(0.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return zero();
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetTextureRot arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::texture_rot_of(
+            &entry, sides, face,
+        )))
+    }
+
+    /// `llSetTextureAnim` (Q500): `SetPrimTextureAnim(m_host, mode, face,
+    /// sizex, sizey, start, length, rate)` (`LSLSystemAPI.cs` 9653-9656 at Pin10
+    /// 7dbaf74dd6) — the script's own prim, no link selection and no sleep, the
+    /// sibling [`Self::scene_set_link_texture_anim`] runs over a selection. The
+    /// part takes the pin's full update and the group its `HasGroupChanged`, and
+    /// texture animation fires no script event.
+    fn scene_set_texture_anim(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(mode), Some(face), Some(sizex), Some(sizey)) = (
+            call.args.ints.first().copied(),
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+            call.args.ints.get(3).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetTextureAnim arrived without its arguments".into());
+        };
+        let (Some(start), Some(length), Some(rate)) = (
+            call.args.floats.first().copied(),
+            call.args.floats.get(1).copied(),
+            call.args.floats.get(2).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetTextureAnim arrived without its timing".into());
+        };
+        let blob = Self::texture_anim_blob(mode, face, sizex, sizey, start, length, rate);
+        if self.objects.apply_texture_anim(local_id, blob) {
+            self.offer_appearance(local_id, false);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkTexture` (Q500): `SetTexture(part, texture, face)` over every
+    /// part of `GetLinkParts(link)`, then `ScriptSleep(200)`
+    /// (`LSLSystemAPI.cs` 9640-9645 at Pin10 7dbaf74dd6). `KeyOrName` resolves
+    /// against the script's own prim — the pin's `KeyOrName` reads
+    /// `m_host.TaskInventory`, not the target part's — so every selected part
+    /// takes the asset id the script's prim names, and a nil id writes nothing
+    /// to any of them. An empty selection (a gone host, a link past the last
+    /// prim) leaves the pause.
+    fn scene_set_link_texture(&self, call: &SceneCall) -> SceneAnswer {
+        let done = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: Self::TEXTURE_WRITE_SLEEP_MS,
+            shout: None,
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done();
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return done();
+        };
+        let (Some(link), Some(texture), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.texts.first(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkTexture arrived without its arguments".into());
+        };
+        let texture_id = gltf::key_or_name(&host, &String::from_utf8_lossy(texture));
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &TextureRule::TextureId { texture_id, face });
+        }
+        done()
     }
 
     /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
@@ -28941,6 +29552,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod buy_parcel_pass_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
@@ -28992,6 +29604,8 @@ mod tests {
     mod parcel_experience_entries;
     mod parcel_join;
     mod position_replay;
+    mod prim_media_past_list;
+    mod prim_media_replay;
     mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
@@ -29005,6 +29619,7 @@ mod tests {
     mod stored_arrival;
     mod text_replay;
     mod texture_animation_replay;
+    mod texture_replay;
     mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
@@ -49990,6 +50605,7 @@ mod tests {
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
@@ -67993,6 +68609,39 @@ mod tests {
         }
     }
 
+    /// The bounded window for the item's "sends nothing" observations on a
+    /// feed the region's own traffic may reach: a missing gate's send would
+    /// land within the frame's first turns, so the window — not a fixed
+    /// sleep — is the proof, and the only packet the coarse tick may drop on
+    /// an attached feed inside it is the record's one-shot empty `Coarse`
+    /// (this file's found doc, 18 December 2026: one empty packet at the
+    /// first tick, ≈ 4.5 s after the viewers attach, and nothing else). Every
+    /// other kind reddens the window, so a wrong send of any kind fails here
+    /// whether the tick has fired or not — the emptiness the fixed sleep
+    /// observed, watched for the whole window and tolerant only of the
+    /// measured background.
+    fn feed_takes_no_packet(what: &str, feed: &ViewerFeed) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let landed = feed.take_avatar_packets(64);
+            assert!(
+                landed.iter().all(|p| matches!(
+                    p,
+                    AvatarPacket::Coarse(c)
+                        if c.locations.is_empty()
+                            && c.you == -1
+                            && c.prey == -1
+                            && c.agents.is_empty()
+                )),
+                "{what} — but the bounded window took a packet that is not the region's one-shot empty coarse update: {landed:?}"
+            );
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Q625: the whole give path at the frame — the queue slot the circuit's
     /// post fills, the job the worker reads and answers, the copy's
     /// bulk-update element on the recipient's own event queue and the rewritten
@@ -68764,6 +69413,561 @@ mod tests {
         );
     }
 
+    /// Q665: the whole accept and decline path at the frame — the accept's
+    /// forward at once (274-291, the arm that reads no service), the zero
+    /// accept's nothing (276-278), the decline's queued job and the worker's
+    /// answer with the create-update on the acceptor's own feed and the
+    /// forward on the giver's (387-399), the task decline's queued job with no
+    /// forward (387's test is false for 11), the refusal alert alone (351,
+    /// 358), the stopped walk's no packet and no forward (2738's throw skipping
+    /// 384-399), the absent giver's forward dropped at the gate on the
+    /// decline's delivery and on the accept's own (392-400), over a feed
+    /// attached but never logged in — the place an ungated send would land —
+    /// with the move's packets still arriving, and the task accept's bulk
+    /// packet with no message (294-342).
+    #[test]
+    fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
+        use crate::create_update::CreateUpdateItem;
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+            DIALOG_TASK_INVENTORY_DECLINED, ITEM_OR_FOLDER_NOT_FOUND,
+        };
+
+        let giver = Uuid::from_u128(0x625_0001);
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let absent = Uuid::from_u128(0x625_0003);
+        let copy = Uuid::from_u128(0x625_00a0);
+        let trash = Uuid::from_u128(0x625_00a1);
+        let dest = Uuid::from_u128(0x625_00a2);
+        let region = Uuid::from_u128(0x625_0060);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(giver)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_giver_id, giver_feed, _) = attach(&frame, giver);
+        let (_acceptor_id, acceptor_feed, _) = attach(&frame, acceptor);
+        login(&frame, giver, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, acceptor, pose_at([130.0, 128.0, 25.0]));
+        frame
+            .set_im_region(region)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A login queues its own packets; both feeds start empty.
+        giver_feed.take_avatar_packets(64);
+        acceptor_feed.take_avatar_packets(64);
+
+        let packet = |dialog: u8, giver: Uuid, session: Uuid, bucket: Vec<u8>| {
+            inventory_transfer::ResponsePacket {
+                giver,
+                dialog,
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                session,
+                bucket,
+            }
+        };
+        let plain_bucket = vec![0x06, 0xAA, 0xBB];
+        let mut dest_bucket = vec![0u8; 16];
+        dest_bucket.copy_from_slice(dest.as_bytes());
+
+        // 274-291: the accept forwards at once — no queue slot, no job.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_ACCEPTED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let accepted = wait_for_give("the accept's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            accepted.agent_data.agent_id, acceptor,
+            "the acceptor sent it"
+        );
+        assert!(
+            accepted.agent_data.session_id.is_nil(),
+            "LLClientView.cs 1183"
+        );
+        assert_eq!(accepted.message_block.to_agent_id, giver);
+        assert_eq!(
+            accepted.message_block.dialog, DIALOG_INVENTORY_ACCEPTED,
+            "the message's own dialog"
+        );
+        assert_eq!(
+            accepted.message_block.id, copy,
+            "the session id is carried, not rewritten"
+        );
+        assert_eq!(
+            accepted.message_block.offline, 1,
+            "the packet's offline byte passes through where the offer's rewrite forces 0"
+        );
+        assert_eq!(
+            accepted.message_block.binary_bucket, plain_bucket,
+            "the bucket is forwarded unchanged"
+        );
+        assert_eq!(
+            accepted.message_block.region_id, region,
+            "the region installed it"
+        );
+        assert!(
+            accepted.message_block.timestamp > 0,
+            "the frame stamps the forward it admitted"
+        );
+        assert_eq!(
+            accepted.message_block.from_agent_name,
+            b"Acceptor Resident\0".to_vec()
+        );
+        assert_eq!(accepted.message_block.message, b"thanks\0".to_vec());
+
+        // 276-278: a zero-session accept posts nothing at all.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        feed_takes_no_packet("the zero accept is not forwarded", &giver_feed);
+
+        // 344-401: the decline queues the job that carries the forward (387),
+        // and the worker's answer seats the create-update on the acceptor's
+        // own feed and the forward on the giver's.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let mut inbox = frame
+            .response_inbox()
+            .expect("the frame holds a response queue");
+        let job = inbox.try_recv().expect("the admitted decline is queued");
+        assert_eq!(job.actor, acceptor, "the circuit's authenticated agent");
+        assert_eq!(job.giver, giver);
+        assert_eq!(job.dialog, DIALOG_INVENTORY_DECLINED);
+        assert_eq!(job.session, copy);
+        assert_eq!(
+            job.destination, None,
+            "the decline's destination is the trash the worker reads (348)"
+        );
+        assert!(job.forward.is_some(), "the user decline owes the forward");
+        frame
+            .response_done(
+                job.clone(),
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: Some(CreateUpdateItem {
+                        item_id: copy,
+                        asset_id: Uuid::from_u128(0x625_0041),
+                        folder: trash,
+                        creator_id: Uuid::from_u128(0x625_0004),
+                        owner_id: acceptor,
+                        group_id: Uuid::nil(),
+                        group_owned: false,
+                        base_mask: 0x0009_e000,
+                        owner_mask: 0x0009_e000,
+                        group_mask: 0,
+                        everyone_mask: 0,
+                        next_owner_mask: 0x0008_2000,
+                        asset_type: 6,
+                        inv_type: 6,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                        name: "Copy".into(),
+                        description: "a description".into(),
+                        creation_date: 1_700_000_000,
+                    }),
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        let moved = wait_for_give("the moved item's create-update", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::CreateUpdate(update) => Some(update.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            moved.inventory_data[0].item_id, copy,
+            "the acceptor's own viewer is owed the move's packet"
+        );
+        let forwarded = wait_for_give("the decline's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            forwarded.message_block.dialog, DIALOG_INVENTORY_DECLINED,
+            "387: the user decline forwards"
+        );
+        assert_eq!(forwarded.message_block.to_agent_id, giver);
+        assert_eq!(forwarded.message_block.id, copy);
+
+        // 387's test is false for 11: the task decline shares the trash move
+        // and forwards nothing, so its queued job carries no forward and its
+        // delivery sends the giver nothing.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_TASK_INVENTORY_DECLINED,
+                    giver,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task decline is queued");
+        assert_eq!(
+            job.dialog, DIALOG_TASK_INVENTORY_DECLINED,
+            "the circuit's dialog code rides the job"
+        );
+        assert!(
+            job.forward.is_none(),
+            "the task decline forwards nothing (387)"
+        );
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        feed_takes_no_packet("the task decline sends no message", &giver_feed);
+
+        // 356-360: the alert ends the arm — the acceptor is told, the giver
+        // is not.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the zero-session decline is queued");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Alert(ITEM_OR_FOLDER_NOT_FOUND.into()),
+            )
+            .unwrap();
+        let alert = wait_for_give("the refusal alert", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alert, ITEM_OR_FOLDER_NOT_FOUND);
+        feed_takes_no_packet(
+            "the alert ends the arm before the forward (359)",
+            &giver_feed,
+        );
+
+        // 384-399's throw: the folder branch's move ran and its bulk walk
+        // stopped on a collection the service refused, which is the pin's null
+        // dereference at `LLClientView.cs` 2738 throwing out of the module —
+        // so the walk's packets and the user decline's forward are both
+        // skipped, and the move the service already took stays with the
+        // acceptor. The job carries the forward a user decline owes (387); a
+        // stopped answer must spend neither it nor a packet.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the stopped walk's decline is queued");
+        assert!(
+            job.forward.is_some(),
+            "a user decline owes the forward the throw then skips"
+        );
+        frame
+            .response_done(job, inventory_transfer::ResponseOutcome::Stopped)
+            .unwrap();
+        feed_takes_no_packet(
+            "the stopped walk sends the acceptor no packet: 2738's throw skips 384",
+            &acceptor_feed,
+        );
+        feed_takes_no_packet("the pin's throw skips 387's forward too", &giver_feed);
+
+        // The giver outside the region: the move's packets still arrive and
+        // the forward's presence gate (392-400) drops it. The absent giver
+        // attaches a feed and never logs in: the gate reads presences and a
+        // send reads viewers, so this feed is where a send without the gate
+        // would land, and an empty feed after the frame has had its turn is
+        // the gate's drop observed from outside. The line's words are pinned
+        // by the synchronous test below, where a scoped subscriber can hear
+        // them; the frame thread's own emission is beyond a test thread's
+        // default, the same wall `response_drive`'s capture gives its reason.
+        let (_absent_id, absent_feed, _) = attach(&frame, absent);
+        absent_feed.take_avatar_packets(64);
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the absent-giver decline is queued");
+        let walk = ferroan_protocol::msgs::BulkUpdateInventory::default();
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the absent giver's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk, "the move's packet reaches the acceptor");
+        // The walk packet's arrival proves the frame took the request and ran
+        // the answer; the gate follows the walk's send in the same pass, and
+        // this window watches its drop instead of assuming it after a fixed
+        // sleep — taking every kind but the record's one-shot empty coarse
+        // update, so a wrong send of any kind lands here as red.
+        feed_takes_no_packet(
+            "the gate drops the decline's forward to a giver who is not a presence (392): the attached feed is where an ungated send would land",
+            &absent_feed,
+        );
+
+        // 274-291's accept to a giver outside the region: the forward rides
+        // the request channel to the same gate, which answers it with the
+        // line and the drop — nothing lands on any feed.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        // No positive wait proves the frame took this request before the
+        // observation, so the window is the proof: no packet but the record's
+        // one-shot empty coarse update lands on the feed through the whole
+        // bounded window, where a missing gate's send — of any kind — would
+        // land within the frame's first turns.
+        feed_takes_no_packet(
+            "the accept's forward to a giver who is not a presence is dropped at the same gate",
+            &absent_feed,
+        );
+
+        // 294-342: the task accept queues without a forward, and its bulk
+        // packet arrives with no message anywhere.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_TASK_INVENTORY_ACCEPTED, giver, copy, dest_bucket),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task accept is queued");
+        assert_eq!(
+            job.destination,
+            Some(dest),
+            "the bucket's destination (300)"
+        );
+        assert!(job.forward.is_none(), "the task accept forwards nothing");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the task accept's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk);
+        // The claim is the message, and the observation rides the same bounded
+        // window the five sites above ride: it takes the region's one-shot
+        // empty coarse update and nothing else, so a wrong send from the task
+        // accept reddens the site's own message inside the window — where a
+        // single drain after a fixed sleep passes a send that lands after the
+        // drain, the shape the five sites above just left.
+        feed_takes_no_packet("the task accept sends no message", &giver_feed);
+    }
+
+    /// Q665: the frame's own bound on admitted responses. C# has no queue —
+    /// the module runs each arm to completion on the packet's own handler
+    /// thread — so this is Ferroan's, and `docs/LIMITS.md` carries it as
+    /// `region.response-jobs`. The pure dialogs take no slot at all.
+    #[test]
+    fn the_response_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+        };
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.response-jobs`. The fills below run from the literal so
+        // a constant that drifts off the documented sixteen fails here.
+        assert_eq!(RESPONSE_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let giver = Uuid::from_u128(0x625_0001);
+        let mut inbox = frame.response_inbox().expect("the frame holds a queue");
+        // The pure dialogs: a zero accept (276-278) and a short-bucket task
+        // accept (296-297) take no slot.
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::nil(),
+                    bucket: vec![0x06],
+                },
+            )
+            .unwrap();
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_TASK_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::from_u128(0x625_00a0),
+                    bucket: vec![0x06, 0xAA],
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "the pure dialogs queue nothing"
+        );
+        let decline = |id: u128| inventory_transfer::ResponsePacket {
+            giver,
+            dialog: DIALOG_INVENTORY_DECLINED,
+            from_name: String::new(),
+            message: String::new(),
+            position: [0.0; 3],
+            from_group: false,
+            offline: 0,
+            session: Uuid::from_u128(id),
+            bucket: vec![0x06],
+        };
+        let before = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        for id in 1..=16u128 {
+            frame.response_item(acceptor, decline(id)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.response_item(acceptor, decline(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        for id in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the decline is queued");
+            assert_eq!(queued.session, Uuid::from_u128(id));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the job drops with
+        // its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        frame.response_item(acceptor, decline(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
     /// A `MakeWriter` collecting everything a subscriber formats, so a test can
     /// assert on the lines the code under test emitted rather than on a claim
     /// that it emitted them.
@@ -68864,6 +70068,85 @@ mod tests {
             crate::parcels::limit_hits("region.give-jobs", "refuse"),
             hits,
             "the drop is not this bound, and a log line is not a refusal"
+        );
+    }
+
+    /// Q665: the absent giver's gate, pinned where its line can be heard. The
+    /// real path delivers the forward on the frame thread, whose emission no
+    /// test-thread subscriber reaches — the wall `response_drive`'s `capture`
+    /// gives its reason for — so this builds the gate's own object by hand and
+    /// drives it on the test thread under the scoped capturing subscriber
+    /// `the_closed_give_queue_logs_the_drop_it_performs` uses. The giver opens
+    /// a stored viewer through the same attach the frame applies — a viewer
+    /// entry and no presence, the absent-giver state exactly — so a gate that
+    /// stopped checking would send onto that feed and the empty-feed assertion
+    /// below would fail; the real-path test above asserts the same drop from
+    /// outside on both of the forward's roads. The line's words are pinned
+    /// here and only here: the acceptor, the giver, "is not in the region".
+    #[test]
+    fn the_absent_giver_forward_logs_the_off_region_deferral_and_sends_nothing() {
+        use crate::inventory_transfer::{DIALOG_INVENTORY_ACCEPTED, ForwardMessage, ResponseJob};
+        let mut scene = object_scene(
+            vec![],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let giver = Uuid::from_u128(0x625_0102);
+        // A viewer entry and no presence: the gate reads presences and a send
+        // reads viewers, so a forward that reached a send without the gate
+        // would land on this feed.
+        let feed = open_stored_viewer(&mut scene, giver);
+        let job = ResponseJob {
+            actor: Uuid::from_u128(0x625_0101),
+            giver,
+            dialog: DIALOG_INVENTORY_ACCEPTED,
+            session: Uuid::from_u128(0x625_0103),
+            destination: None,
+            forward: Some(ForwardMessage {
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                bucket: vec![0x06, 0xAA, 0xBB],
+                timestamp: 1_700_000_000,
+            }),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            scene.deliver_response_forward(&job);
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("answered an offer but"),
+            "the gate logs the deferral; what it emitted was: {out}"
+        );
+        assert!(
+            out.contains(&job.actor.to_string()) && out.contains(&giver.to_string()),
+            "the line names the acceptor and the giver: {out}"
+        );
+        assert!(
+            out.contains("is not in the region"),
+            "the line names the road the send is not: {out}"
+        );
+        assert!(
+            feed.take_avatar_packets(64).is_empty(),
+            "the gate returns before any send"
         );
     }
 
