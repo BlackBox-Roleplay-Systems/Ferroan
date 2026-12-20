@@ -577,6 +577,10 @@ impl Scene {
     /// never holds at the pin (the module doc's first divergence, TB401), so
     /// the walk's answer is always what [`Scene::force_avatar_to_position`]
     /// takes.
+    ///
+    /// The pin's `bool` return — 357's "returns true if enforced" — is kept
+    /// though both callers here discard it, as 464 and 545 discard it, so the
+    /// oracle records the value the C# side produces for every row.
     #[allow(clippy::too_many_arguments)]
     fn enforce_bans(
         &mut self,
