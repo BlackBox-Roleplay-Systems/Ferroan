@@ -497,6 +497,11 @@ pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
 /// thread pool with no bound; a full queue answers the read the fetch-failure
 /// shape — the query key, the fetch's pause and the miss shout — and reports here.
 pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
+/// One notecard pattern walk's whole-card deadline (Q376): the two pattern
+/// finds walk a card's lines on the frame thread under one 250 ms, reported
+/// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
+/// script regex calls that keep the pin's per-match shape.
+pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
