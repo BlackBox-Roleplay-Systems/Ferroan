@@ -51,9 +51,18 @@ const NULL_PUSH: &str = "Attempt to push null operand.";
 
 /// The recording's cases this file replays through the engine: the two digests
 /// with and without the nonce, the dashed name's empty answer, the two faces of
-/// the bad output codec and the uuid output codec. The walk in `halcyon.rs`
-/// holds the rest of the seventy-two.
-const REPLAYED: [i64; 6] = [45, 48, 50, 60, 61, 70];
+/// the bad output codec, the uuid output codec, and case 73 — the parked shout's
+/// own length, added by the first-pass review fix round, whose length is the one
+/// thing the engine's buffer for that shout can get wrong. The walk in
+/// `halcyon.rs` holds the rest of the seventy-three.
+const REPLAYED: [i64; 7] = [45, 48, 50, 60, 61, 70, 73];
+
+/// The `output codec` value recording case 73 gives the hash arm. It is
+/// script-supplied text the arm echoes verbatim (`HalcyonStringCodec.cs`
+/// 219-222), and at this length the shout runs past the 512 bytes every other
+/// shim message uses while staying under the pin's 1,024-byte `MaxChatBytes`
+/// cap, so the pin answers it whole and the engine must too.
+const LONG_OUTPUT_CODEC: usize = 450;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/script-oracle")
@@ -191,6 +200,13 @@ fn recording() -> HashMap<i64, Recorded> {
     assert_eq!(dashed.ret.as_deref(), Some("-"), "case 61's answer");
     assert_eq!(dashed.errs.len(), 1, "case 61's shout count");
     assert_eq!(dashed.sleep, Some(15), "case 61's sleep");
+    // Case 73, the first-pass review fix round's: the same kill, with a shout
+    // long enough to part the engine's parked-shout buffer from the pin's cap.
+    let long = out.get(&73).expect("case 73");
+    assert!(long.null, "case 73 does not answer null");
+    assert_eq!(long.ret, None, "case 73 carries two answers");
+    assert_eq!(long.errs.len(), 1, "case 73's shout count");
+    assert_eq!(long.sleep, Some(15), "case 73's sleep");
     out
 }
 
@@ -337,5 +353,87 @@ fn the_engine_answers_the_hash_cases() {
     assert_eq!(
         run.sleep_ms, 15,
         "the run does not carry the shout that went on's chat pause"
+    );
+}
+
+/// Case 73's call: the hash arm with the long `output codec` value, and the
+/// killed call last, as it is in the recording.
+fn long_shout_script() -> String {
+    let value = "x".repeat(LONG_OUTPUT_CODEC);
+    format!(
+        "default\n{{\n    state_entry()\n    {{\n        iwStringCodec(\"Hello, World!\", \"md5\", 1, [\"output codec\", \"{value}\"]);\n    }}\n}}\n"
+    )
+}
+
+/// The parked shout's length, against the pin's own capture. Case 73 gives the
+/// hash arm a 450-character `output codec` value, which the arm echoes verbatim
+/// into its shout, and the pin records that shout whole at 518 UTF-16 units —
+/// past the 512 bytes every other shim message uses, and under the 1,024-byte
+/// `MaxChatBytes` cap `ShoutError` applies through `CapUtf8Bytes`
+/// (`LSLSystemAPI.cs` 662, 1563, 1570-1582 at Pin10), so the pin speaks it whole.
+/// The engine's buffer for the parked shout carries that same cap
+/// (`kParkedShoutBytes` in `executor.cpp`, the bound
+/// `script.codec-parked-shout-bytes`), and this is what holds it: a buffer left
+/// at the 512-byte convention cuts the line six bytes short and the comparison
+/// goes red. The shout's fixed parts are measured off case 60's own recorded
+/// text and not counted here, so the two cases cannot drift apart.
+#[test]
+fn the_engine_speaks_the_parked_shout_whole() {
+    let recording = recording();
+    let long = recording.get(&73).expect("case 73");
+    let want = ascii(long.errs[0].as_str());
+    let control = recording.get(&60).expect("case 60");
+    let fixed = ascii(control.errs[0].as_str()).len() - "rot13".len();
+
+    // The shape is the one that parts the two buffers: past 511 bytes, so a
+    // buffer at the convention cuts it, and under the pin's cap, so the pin does
+    // not. Either half failing would make the case prove nothing.
+    assert!(
+        want.len() > 511,
+        "case 73's shout is {} bytes, which a 512-byte buffer would keep whole",
+        want.len()
+    );
+    assert_eq!(
+        want.len(),
+        fixed + LONG_OUTPUT_CODEC,
+        "case 73's shout is not the arm's fixed text and the value"
+    );
+
+    let worker = ScriptThread::start().expect("the script thread");
+    let run = worker
+        .run_script_says(long_shout_script().as_bytes(), true)
+        .expect("the long-shout script ran");
+    assert_eq!(
+        run.says.len(),
+        1,
+        "the engine said {} lines, the case carries 1, fault {:?}: {:?}",
+        run.says.len(),
+        run.fault.as_deref(),
+        run.says
+            .iter()
+            .map(|say| (
+                say.channel,
+                String::from_utf8_lossy(&say.message).into_owned()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        run.says[0].channel, DEBUG_CHANNEL,
+        "the parked shout is not on the debug channel"
+    );
+    assert_eq!(
+        String::from_utf8(run.says[0].message.clone()).expect("the say is UTF-8"),
+        want,
+        "the shout the engine spoke is not the pin's recorded one"
+    );
+    assert_eq!(
+        run.says[0].message.len(),
+        fixed + LONG_OUTPUT_CODEC,
+        "the engine cut the parked shout the pin speaks whole"
+    );
+    let fault = run.fault.as_deref().expect("the script did not stop");
+    assert_eq!(
+        fault, NULL_PUSH,
+        "the stop the long shout precedes is not the VM's refusal"
     );
 }

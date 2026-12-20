@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // stringcodec.txt: P4.F1.14's and P4.F1.14b's iwStringCodec recording (Q349,
-// Q350). Seventy-two cases, each one call made directly on a loaded, idle
+// Q350). Seventy-three cases, each one call made directly on a loaded, idle
 // script's own API object from this thread, as the script thread calls it, with
 // the engine clock frozen so the sleep a call sets reads exactly as
 // `NextWakeup - now`, and the chat throttle on, so an error's shout takes its
@@ -82,7 +82,7 @@ internal static partial class Program
     /// length limit and its run-ending-in-a-lone-high-surrogate refusal, so every message the codec
     /// throws out is compared against the engine rather than only the six the first cases reached.
     ///
-    /// Cases 45-72 are P4.F1.14b's hash names (Q350), and every one of them answers a behavior
+    /// Cases 45-73 are P4.F1.14b's hash names (Q350), and every one of them answers a behavior
     /// the row names or a wrong implementation would otherwise share with the right one: the
     /// five digests each name selects (<c>md5</c>, <c>sha1</c> and <c>sha128</c> as SHA-1,
     /// <c>sha2</c> and <c>sha256</c> as SHA-256, <c>sha384</c>, <c>sha512</c>), the six dashed
@@ -97,6 +97,11 @@ internal static partial class Program
     /// answers: the shout with the null the VM refuses to push and the script dies on (case 60),
     /// and the same shout with the empty string a dashed name's <c>Hash</c> default answers
     /// instead (case 61). Case 62 arms a 1,000-unit length sleep the shout's 15 ms replaces.
+    /// Case 73 is the parked shout's length: a 450-character <c>output codec</c> value puts the
+    /// shout at 517 units, past the 512 bytes every other shim message uses and under the pin's
+    /// 1,024-byte <c>MaxChatBytes</c> cap, so the pin answers it whole and the engine's buffer for
+    /// the parked shout carries that same cap — a buffer at the 512-byte convention cuts it and
+    /// <c>tests/codec_hashes.rs</c> goes red (LSLSystemAPI.cs 662, 1563, 1570-1582).
     /// </summary>
     private static readonly CodecCase[] CodecCases =
     {
@@ -201,6 +206,15 @@ internal static partial class Program
         new(70, "md5-output-uuid", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", "uuid" }),
         new(71, "md5-input-codec-ignored", "md5", 1, "48006500", null, 0, new object[] { "input codec", "base16" }),
         new(72, "md5-odd-params-skipped", "md5", 1, "Hello", null, 0, new object[] { "nonce", "x", "output" }),
+        // The parked shout's own length. The value is script-supplied text the arm echoes
+        // verbatim (219-222), and 450 of its characters put the shout at 517 UTF-16 units:
+        // past the 512 bytes every other shim message uses, and still under the pin's
+        // `MaxChatBytes` cap of 1,024 UTF-8 bytes, which `ShoutError` applies through
+        // `CapUtf8Bytes` (LSLSystemAPI.cs 662, 1563, 1570-1582) and which this shout
+        // therefore answers whole. The engine's buffer for the parked shout carries that
+        // same cap, so the two speak the same text; a buffer left at the 512-byte
+        // convention cuts this one six bytes short and `tests/codec_hashes.rs` goes red.
+        new(73, "md5-bad-output-codec-long-shout", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", new string('x', 450) }),
     };
 
     /// <summary>

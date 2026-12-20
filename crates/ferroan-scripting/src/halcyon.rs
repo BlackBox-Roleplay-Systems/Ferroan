@@ -131,8 +131,11 @@ const CODEC_RESULT_UNITS: u64 = 524_288;
 /// input-codec case decodes 10 units.
 const CODEC_DECODE_UNITS: u64 = 4_194_304;
 
-/// The route every `script.codec` refusal reports on.
-const ROUTE: &str = "script.codec";
+/// The route every `script.codec` bound reports on, refusal or cut: the five
+/// unit and entry bounds refuse through [`over_budget`], and the parked shout's
+/// buffer cut reports through `ferroan_codec_shout_take` in `executor.rs`, which
+/// reads this route from here so one string names the codec's readouts.
+pub(crate) const ROUTE: &str = "script.codec";
 
 /// The CRLF Framework puts between a message and its parameter name
 /// (FrameworkText.cs 43).
@@ -2193,7 +2196,7 @@ mod tests {
     /// P4.F1.14's and P4.F1.14b's recording against the Phlox engine (Q349, Q350). Every `in`
     /// line is the call the tool made; the `ret` (or `retlen`/`retsha`, or Q350's `ret null`),
     /// `exc`, `err` and `sleep` lines are what the engine answered. The Rust walk must reproduce
-    /// all of it for all seventy-two cases.
+    /// all of it for all seventy-three cases.
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
         let text = fixture_text();
@@ -2221,7 +2224,7 @@ mod tests {
             "the recording was captured on the Phlox engine"
         );
         let cases = parse_recording(&text);
-        assert_eq!(cases.len(), 72, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 73, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =

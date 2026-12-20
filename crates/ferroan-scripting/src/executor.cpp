@@ -2169,7 +2169,20 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         // kill reads an empty channel and is unchanged. The registry has
         // drained above, so a say that refuses at the script's memory ceiling
         // cannot cross a live arena here either.
-        char parked_shout[512];
+        //
+        // The buffer carries the pin's own cap on this text, not the 512 bytes
+        // every other shim message uses: `ShoutError` speaks its text through
+        // `CapChatBytes`, which cuts at `MaxChatBytes` — 1,024 UTF-8 bytes, back
+        // to the start of the split character (`LSLSystemAPI.cs` 662, 1563,
+        // 1570-1582) — and the parked text already carries the two prefixes that
+        // cap applies to. 1,025 bytes hold that cap plus the NUL
+        // `say_on_debug_channel` reads, and `ferroan_codec_shout_take`'s cut
+        // walks back to the same boundary, so the shout Ferroan speaks is the
+        // pin's at every length. A text past the cap is cut the way the pin cuts
+        // it and reports under `script.codec-parked-shout-bytes`, which the
+        // pin's silent cut has no readout for.
+        constexpr size_t kParkedShoutBytes = 1025;
+        char parked_shout[kParkedShoutBytes];
         if (ferroan_codec_shout_take(parked_shout, sizeof(parked_shout)) > 0) {
             lua_settop(L, top);
             say_on_debug_channel(L, parked_shout);
