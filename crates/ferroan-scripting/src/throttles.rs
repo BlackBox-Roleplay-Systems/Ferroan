@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The engine's two anti-abuse switches the Q348 format-string row reads:
-//! `[InWorldz.Phlox] FormatStringThrottle` (`iwFormatString`'s 100 ms) and
+//! The engine's anti-abuse switches the format-string, chat and HTTP rows
+//! read: `[InWorldz.Phlox] FormatStringThrottle` (`iwFormatString`'s 100 ms),
 //! `[InWorldz.Phlox] ChatThrottle` (the 15 ms the over-limit shout's
-//! `ChatSleep` takes).
+//! `ChatSleep` takes), and `[InWorldz.Phlox] HttpInFlightThrottle` (the
+//! `HttpInFlightThrottle` back-pressure `llHTTPRequest` runs under — the
+//! per-object and per-region in-flight caps and the throttle's 80 ms, Q372).
 //!
 //! The pin reads both in `PhloxEngine.Initialise`
 //! (`PhloxEngine.cs` 304 and 310), default `true`
@@ -40,19 +42,26 @@ pub struct EngineThrottles {
     /// (`PhloxEngine.cs` 185, 304): the 15 ms `ChatSleep` after a shout,
     /// and (for the chat row) after every say.
     pub chat_throttle: bool,
+    /// `[InWorldz.Phlox] HttpInFlightThrottle`, default `true`
+    /// (`PhloxEngine.cs` 207-210, 311): `llHTTPRequest`'s back-pressure —
+    /// the per-object (10) and per-region (200) in-flight caps and the 80 ms
+    /// refusal sleep. `false` removes both caps and the sleep, and the
+    /// throttle's per-second buckets keep running.
+    pub http_in_flight_throttle: bool,
 }
 
 impl EngineThrottles {
-    /// The pin's defaults: both switches on.
+    /// The pin's defaults: all switches on.
     #[must_use]
     pub const fn defaults() -> Self {
         Self {
             format_string_throttle: true,
             chat_throttle: true,
+            http_in_flight_throttle: true,
         }
     }
 
-    /// Read the two keys from the region's resolved configuration, with
+    /// Read the keys from the region's resolved configuration, with
     /// Nini's `GetBoolean` semantics.
     ///
     /// # Errors
@@ -72,6 +81,7 @@ impl EngineThrottles {
         Ok(Self {
             format_string_throttle: boolean(&keys, "FormatStringThrottle")?,
             chat_throttle: boolean(&keys, "ChatThrottle")?,
+            http_in_flight_throttle: boolean(&keys, "HttpInFlightThrottle")?,
         })
     }
 }
@@ -95,7 +105,8 @@ pub enum EngineThrottleError {
     Boolean {
         /// The section the pin reads: `InWorldz.Phlox`.
         section: String,
-        /// `FormatStringThrottle` or `ChatThrottle`.
+        /// `FormatStringThrottle`, `ChatThrottle` or
+        /// `HttpInFlightThrottle`.
         key: &'static str,
         /// The stored value.
         value: String,
@@ -135,9 +146,9 @@ mod tests {
     }
 
     #[test]
-    fn the_section_reads_both_keys() {
+    fn the_section_reads_the_keys() {
         let config = Config::parse(
-            "[InWorldz.Phlox]\nEnabled = true\nFormatStringThrottle = false\nChatThrottle = FALSE\n",
+            "[InWorldz.Phlox]\nEnabled = true\nFormatStringThrottle = false\nChatThrottle = FALSE\nHttpInFlightThrottle = false\n",
         )
         .expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
@@ -145,15 +156,22 @@ mod tests {
         // The upper-case `FALSE` reads as false: Nini's `GetBoolean` is
         // case-insensitive after the trim, and so is the read.
         assert!(!throttles.chat_throttle);
+        assert!(!throttles.http_in_flight_throttle);
         let config = Config::parse("[InWorldz.Phlox]\nChatThrottle = true\n").expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
         assert!(throttles.format_string_throttle);
         assert!(throttles.chat_throttle);
+        // The absent key keeps the pin's default: on (`PhloxEngine.cs` 311).
+        assert!(throttles.http_in_flight_throttle);
     }
 
     #[test]
     fn a_bad_boolean_is_an_error() {
-        for key in ["FormatStringThrottle", "ChatThrottle"] {
+        for key in [
+            "FormatStringThrottle",
+            "ChatThrottle",
+            "HttpInFlightThrottle",
+        ] {
             let config =
                 Config::parse(&format!("[InWorldz.Phlox]\n{key} = yes\n")).expect("parses");
             match EngineThrottles::from_config(&config) {

@@ -356,7 +356,10 @@
 //! the pinned PGSQL plugin on the local schema-server container. `profiles
 //! service-verify` re-records the 61-step `POST /` capture from the pin,
 //! replays it through the Rust service, and compares it with the committed
-//! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
+//! fixture with the wall-clock stamps normalised; `profiles service-verify
+//! mysql` and `... postgres` do the same over a dedicated database of the run's
+//! on the shared server containers, against `fixtures/profiles/service-mysql.json`
+//! and `fixtures/profiles/service-postgres.json` (Q34f). `profiles trust-verify` does
 //! the same for `fixtures/profiles/trust.json`, the seventeen observations the
 //! 61-step capture carries none of: the five caller-state ones — the pin's
 //! answer with an empty JSON-RPC handler table and with the connector a
@@ -467,6 +470,7 @@ mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
+mod profiles_compare;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -555,6 +559,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
        cargo xtask profiles service-verify
+       cargo xtask profiles service-verify mysql|postgres
        cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
@@ -564,6 +569,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask experience caps-generate|caps-verify
        cargo xtask experience preferences-generate|preferences-verify
+       cargo xtask experience write-generate|write-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -671,11 +677,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dynamic-texture generate|verify
        cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
+       cargo xtask dynamic-texture-blend generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask dwell generate|verify
        cargo xtask parcel-divide generate|verify
+       cargo xtask parcel-join generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
@@ -858,6 +866,12 @@ fn main() -> ExitCode {
             "vector-render",
             false,
         ),
+        ["dynamic-texture-blend", "generate"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", true)
+        }
+        ["dynamic-texture-blend", "verify"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -880,6 +894,8 @@ fn main() -> ExitCode {
         ["parcel-divide", "verify"] => {
             access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
         }
+        ["parcel-join", "generate"] => access_oracle::run("parcel-join", "ParcelJoinOracle", true),
+        ["parcel-join", "verify"] => access_oracle::run("parcel-join", "ParcelJoinOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
@@ -1189,7 +1205,8 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
-        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify("sqlite"),
+        ["profiles", "service-verify", backend] => asset_oracle::profiles_service_verify(backend),
         ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
@@ -1227,6 +1244,20 @@ fn main() -> ExitCode {
             "ExperienceCapsOracle",
             "experience",
             "preferences",
+            false,
+        ),
+        ["experience", "write-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
+            true,
+        ),
+        ["experience", "write-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
             false,
         ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
