@@ -141,6 +141,21 @@ fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> 
         })
 }
 
+/// The `ExperienceID` one task-inventory row carries, as
+/// `GetMetadataPostHandler` 1007 reads it (Q669): the row with the given item
+/// id and nothing else, with no asset-type check — `GetInventoryItem`'s only
+/// refusal is a row the part does not hold, the same resolution
+/// [`gate_item_facts`]'s read makes. A held row answers its id even when that
+/// id is the zero UUID; the handler's empty map for a zero id is the
+/// capability's, not the row's. An item the part does not hold is the pin's
+/// null item, whose undef the handler answers at 1017.
+fn item_experience_of(items: &[InventoryItem], item_id: Uuid) -> Option<Uuid> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| item.experience_id)
+}
+
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
 /// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
 /// the stored media list against it before `live_part` copies the part, so a
@@ -3395,6 +3410,40 @@ impl StoredScene {
         gate_item_facts(&entry.snapshot.items, item_id)
     }
 
+    /// The `ExperienceID` of one task-inventory item of the addressed part,
+    /// as `GetMetadataPostHandler` 996-1010 reads it (Q669):
+    /// `m_Scene.GetSceneObjectPart(object_id)` and then
+    /// `scene_object.Inventory.GetInventoryItem(item_id)`. The part resolves
+    /// with [`Self::local_of_uuid`], the `GetSceneObjectPart` resolution
+    /// (`Scene.cs` 5894), and the item reads in [`Self::script_item_facts`]'s
+    /// layer order — runtime first, then the posed overlay over the admitted
+    /// snapshot, then the snapshot — through [`item_experience_of`], whose
+    /// read makes no asset-type check. `None` is the pin's undef: a part the
+    /// scene does not hold (998) or an item the part does not hold (1002), a
+    /// hidden part included. A held row answers its id even when the id is the
+    /// zero UUID; the capability's empty map for a zero id is not this read's.
+    pub(crate) fn item_experience(&self, object: Uuid, item: Uuid) -> Option<Uuid> {
+        let local_id = self.local_of_uuid(object)?;
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return item_experience_of(&prim.part.items, item);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return item_experience_of(&posed.part.items, item);
+            }
+        }
+        item_experience_of(&entry.snapshot.items, item)
+    }
+
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
     /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
     /// 510-514, cited by `llSetScale`'s physical-prim no-op,
@@ -5233,6 +5282,60 @@ impl StoredScene {
                     PosedPart {
                         part: Arc::new(part.clone()),
                         update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
+    /// `PermsChange`'s write of the release's grant end (`LSLSystemAPI.cs`
+    /// 3201-3221 at Pin10, Q475): the calling script's own task item's
+    /// `PermsGranter` and `PermsMask`, the two words the pin's `WhileOurs`
+    /// block writes when the grant changed. The pin ends the write with
+    /// `ForceInventoryPersistence` and `HasGroupChanged = true` and schedules
+    /// no update; Ferroan's counterpart is the persistence stamp, as
+    /// [`Self::set_object_perm_mask`]'s is (D222's reading,
+    /// docs/found/Q496.md), and the group flag has no aggregate here to
+    /// flip. The item's two words are not part of the part's update block,
+    /// so the block is not revised and the viewers are offered nothing, as
+    /// the pin offers nothing. `None` is the gone, hidden or itemless part —
+    /// the pin's null item writes nothing either.
+    pub(crate) fn set_item_grant(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        granter: Uuid,
+        mask: i32,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        item.perms_granter = granter;
+        item.perms_mask = mask;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant, and a second `self.runtime()` under the first
+        // guard deadlocks the frame thread (`Self::set_object_perm_mask`
+        // scopes its guard the same way, inside its loop).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
                     },
                 );
             }

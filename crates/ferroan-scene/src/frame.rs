@@ -92,11 +92,13 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CAST_RAY, SCENE_CHECK_ODE,
-    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
+    SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
+    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_GET_ALPHA,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
+    SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
     SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
@@ -112,25 +114,27 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_LINE_SYNC,
+    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS,
-    SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT,
-    SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT,
-    SCENE_GET_SCALE, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME,
-    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND,
-    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
-    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_OPEN_REMOTE_DATA_CHANNEL,
-    SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
-    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
-    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY,
+    SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK,
+    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
+    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
+    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
+    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
+    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
+    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
+    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OS_GET_NOTECARD,
+    SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES, SCENE_OWNER_SAVE_APPEARANCE,
+    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
+    SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
     SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
@@ -147,16 +151,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
     SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
-    SCENE_WATER, SCENE_WHISPER,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TEXT_BOX,
+    SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
-    ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
-    POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SessionId,
-    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
-    lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
+    HostSay, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
+    POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
+    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -172,6 +177,7 @@ use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
+use crate::controls::ControlState;
 use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
 // The dialog door's own error shares the instant-message door's name, and
@@ -202,10 +208,12 @@ use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::notecard::{
-    NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob, NotecardRead,
-    count_miss_sleep, line_miss_sleep, link_count_not_found_body, link_line_not_found_body,
-    link_miss_sleep, link_notecard_assets, link_segment_not_found_body, notecard_asset_in,
-    notecard_not_found_body, script_error_shout,
+    Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
+    NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
+    invalid_pattern_body, inventory_notecard_asset, line_miss_sleep, link_count_not_found_body,
+    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
+    notecard_asset_in, notecard_match_count, notecard_not_found_body,
+    notecard_not_found_short_body, notecard_pattern, pattern_timeout_body, script_error_shout,
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
@@ -261,6 +269,10 @@ mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
 mod scene_state;
+// Q618: the estate ban delta's frame half, in its own file per the row's
+// busy-file rule while Q795c splits this file's `impl Scene` banner groups
+// into `frame/scene_<area>.rs`.
+mod scene_estate_bans;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -717,6 +729,187 @@ fn inventory_item_by_name<'a>(
     items.iter().find(|item| item.name.as_bytes() == text)
 }
 
+// ── The Q376 notecard answers ───────────────────────────────────────────────
+//
+// The values and shouts the seven synchronous and `os` reads answer, each at
+// the line of the pin's body that answers it. None of the seven carries a
+// pause: every one runs `ShoutError` (`LSLSystemAPI.cs` 658-663 at Pin10) and
+// not `ScriptShoutError`, and no body calls a sleep, so a shout rides
+// [`SceneAnswer::ValueDelayed`] with `sleep_ms` zero and leaves the script
+// running — which is what the plan's "no 15 ms" and "there is no pause" name.
+
+/// The EOF marker `\n\n\n` (186), which `llGetNotecardLineSync` answers for a
+/// gone host, an empty name, a card with no data and a line out of range
+/// (5847, 5853, 5855).
+fn notecard_eof_answer() -> SceneAnswer {
+    SceneAnswer::Value(SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()))
+}
+
+/// The integer find's -1, for a gone host, an empty name and a card with no
+/// data (5863, 5869).
+fn notecard_minus_one_answer() -> SceneAnswer {
+    SceneAnswer::Value(SceneValue::Int(-1))
+}
+
+/// The empty list the list find answers for a gone host, a missing argument
+/// and a pattern the engine refuses (10402, 10410).
+fn notecard_empty_list_answer() -> SceneAnswer {
+    SceneAnswer::Value(notecard_empty_list())
+}
+
+/// The empty list as a value (10402, 10410).
+fn notecard_empty_list() -> SceneValue {
+    SceneValue::List(Vec::new())
+}
+
+/// The NAK element as the list find's one-element list (10333, 10406):
+/// newline, U+0015, newline.
+fn notecard_nak_list() -> SceneValue {
+    SceneValue::List(vec![ListValue::Text(NOTECARD_NAK.as_bytes().to_vec())])
+}
+
+/// The pause a `notecard_read` answer leaves (Q375's `NotecardRead::
+/// answer_sleep`), or zero for Q376's count find, whose body calls no sleep on
+/// any path (`LSLSystemAPI.cs` 10435-10457 at Pin10 — the plan's "There is no
+/// pause"). The count is the one of the seven that rides this path, so the
+/// branch is on the job's Q376 read and Q375's six keep their pauses.
+fn q376_sleep(
+    cfg: &crate::notecard::NotecardConfig,
+    read: &NotecardRead,
+    q376: Option<&NotecardQ376Read>,
+    cached: bool,
+) -> u32 {
+    if q376.is_some() {
+        0
+    } else {
+        read.answer_sleep(cfg, cached)
+    }
+}
+
+/// The list find's miss answer: the NAK element with the shout
+/// `Notecard '<name>' could not be found.` and no pause (10404-10407 at
+/// Pin10). The same text answers a fetch that found no notecard, where the
+/// pin's list body reads the asset's type and data as part of the same test
+/// (10403-10407) and the worker's one failure shape stands in for all three.
+fn notecard_nak_shout(name: &str) -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: notecard_nak_list(),
+        sleep_ms: 0,
+        shout: Some(script_error_shout(&notecard_not_found_body(name))),
+    }
+}
+
+/// The three `os` reads' answer when no card is there: the shout
+/// `Notecard '<name>' could not be found.` and the read's own failure value
+/// (13974-13975, 13983-13984, 13994-13995). An empty name reaches it too,
+/// because `OsslNotecardLines` (13960) answers null for it and the bodies
+/// cannot tell the two apart, and so does a gone host, where the shout still
+/// carries the name the script passed.
+fn q376_ossl_miss(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
+    let value = match read {
+        NotecardQ376Read::OsslCount => SceneValue::Int(-1),
+        _ => SceneValue::Text(b"ERROR!".to_vec()),
+    };
+    SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms: 0,
+        shout: Some(script_error_shout(&notecard_not_found_body(name))),
+    }
+}
+
+/// [`NotecardQ376Answer`] onto the bridge's value (5856, 5876, 10421,
+/// 13976, 13987, 13996).
+fn q376_value_answer(answer: NotecardQ376Answer) -> SceneAnswer {
+    match answer {
+        NotecardQ376Answer::Text(text) => SceneAnswer::Value(SceneValue::Text(text.into_bytes())),
+        NotecardQ376Answer::Int(value) => SceneAnswer::Value(SceneValue::Int(value)),
+        NotecardQ376Answer::List(found) => SceneAnswer::Value(SceneValue::List(
+            found.into_iter().map(ListValue::Int).collect(),
+        )),
+        NotecardQ376Answer::Event(_) => {
+            // Only the count find answers an event, and its handler takes the
+            // event path; a value read that produced one is the internal
+            // mismatch the refusal names rather than a value pushed as the
+            // wrong kind.
+            log::warn!(
+                "ferroan-scene: a synchronous notecard read answered an event text; the call is refused"
+            );
+            SceneAnswer::Failed("a synchronous notecard read produced an event answer".into())
+        }
+    }
+}
+
+/// A pattern's failure inside a value read: the timeout the pin catches and
+/// shouts answers the empty list (10423-10426 at Pin10), and the two shapes
+/// Ferroan's engine refuses that .NET builds — a line past the subject cap and
+/// a balancing group — answer the same, with the bound's own readout already
+/// reported through ferroan-diag and a line for the rest. A refusal that
+/// stopped the parked script would answer less than the pin does.
+fn q376_pattern_error(read: &NotecardQ376Read, error: &ferroan_regex::MatchError) -> SceneAnswer {
+    let function = match read {
+        NotecardQ376Read::FindList { .. } => "llFindNotecardTextSync",
+        _ => "llFindNotecardTextCount",
+    };
+    if matches!(error, ferroan_regex::MatchError::Timeout { .. }) {
+        return SceneAnswer::ValueDelayed {
+            value: notecard_empty_list(),
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&pattern_timeout_body(function))),
+        };
+    }
+    log::warn!("ferroan-scene: the notecard pattern of {function} could not be searched: {error}");
+    notecard_empty_list_answer()
+}
+
+/// The count find's event text and the shout its pattern's timeout raises:
+/// the pin's answer closure catches `RegexMatchTimeoutException` and answers
+/// "0" after shouting `<function>: regex timed out` (10447-10455 at Pin10).
+/// The two shapes Ferroan's engine refuses that .NET builds answer "0" too,
+/// for the reason [`q376_pattern_error`] gives.
+fn q376_count_event(card: &Card, pattern: &str) -> (String, Option<String>) {
+    match notecard_match_count(card, pattern) {
+        Ok(text) => (text, None),
+        Err(ferroan_regex::MatchError::Timeout { .. }) => (
+            "0".to_owned(),
+            Some(script_error_shout(&pattern_timeout_body(
+                "llFindNotecardTextCount",
+            ))),
+        ),
+        Err(error) => {
+            log::warn!(
+                "ferroan-scene: the notecard pattern of llFindNotecardTextCount could not be searched: {error}"
+            );
+            ("0".to_owned(), None)
+        }
+    }
+}
+
+/// The answer a value read gives when the fetch found no notecard. Each is
+/// the pin's own branch for an asset with no data, or of another type, which
+/// the worker collapses into [`NotecardFetch::Failed`]: the two synchronous
+/// reads answer silently (5853, 5869), the list find shouts
+/// `could not be found.` and answers the NAK element (10404-10407), and the
+/// three `os` reads shout it and answer `ERROR!`, `ERROR!` or -1 (13974-13975,
+/// 13983-13984, 13994-13995).
+fn q376_fetch_failure(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
+    match read {
+        NotecardQ376Read::Line(_) => notecard_eof_answer(),
+        NotecardQ376Read::FindLine { .. } => notecard_minus_one_answer(),
+        NotecardQ376Read::FindList { .. } => notecard_nak_shout(name),
+        NotecardQ376Read::OsslLine(_) | NotecardQ376Read::OsslAll | NotecardQ376Read::OsslCount => {
+            q376_ossl_miss(read, name)
+        }
+        // The count find answers through the event path and never reaches a
+        // value answer; the arm is the enum's, not the pin's.
+        NotecardQ376Read::MatchCount { .. } => {
+            log::warn!(
+                "ferroan-scene: a notecard count job took the value answer path; the call is refused"
+            );
+            SceneAnswer::Failed("a notecard count job took the value answer path".into())
+        }
+    }
+}
+
 /// One item id or name as a list element: the pin appends
 /// `item.ItemID.ToString()` and `item.Name` — both **strings** — into an
 /// `LSLList` (`LSLSystemAPI.cs` 14255 and 14264), so the answer's elements are
@@ -910,6 +1103,18 @@ const AUDIBLE_FULLY: u8 = 1;
 /// `llStartAnimation` and `llStopAnimation` gate on (`LSLSystemAPI.cs`
 /// 4756 and 4772).
 const PERM_TRIGGER_ANIMATION: i32 = 16;
+/// `SlConst.PERMISSION_TAKE_CONTROLS` (`SlConst.cs` 218 at Pin10): the bit
+/// `llTakeControls` gates on (`LSLSystemAPI.cs` 3426) and the bit
+/// `llReleaseControls` ends through `EndPermissions` (3449).
+const PERM_TAKE_CONTROLS: i32 = 4;
+/// `SlConst.PERMISSION_CHANGE_LINKS` (`SlConst.cs` 212 at Pin10, `0x80` as
+/// `LSL_Constants.cs` 83): the bit Q507's three link calls gate on
+/// (`LSLSystemAPI.cs` 6806, 6888 and 6970), read off the script's own item's
+/// grant. The pin gates it behind the `[YEngine] AutomaticLinkPermission`
+/// config (6795), whose default is false (`PhloxEngine.cs` 299) so the gate
+/// runs as written; Ferroan carries no such config and the gate always runs —
+/// docs/found/Q507.md records the divergence.
+const PERM_CHANGE_LINKS: i32 = 128;
 /// `SlConst.PERMISSION_OVERRIDE_ANIMATIONS` (`SlConst.cs` 215 at Pin10): the
 /// bit the three override calls gate on (`LSLSystemAPI.cs` 4790, 4816 and
 /// 4857). The pin's second leg — the experience permission
@@ -1815,6 +2020,13 @@ pub(crate) enum Request {
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
     },
+    /// One presence's taken-controls state, for the controls scene-call
+    /// replay test (Q475). Test-only.
+    #[cfg(test)]
+    ControlState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentControlState>>,
+    },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
     /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
@@ -2103,6 +2315,18 @@ pub(crate) enum Request {
         agent: Uuid,
         invulnerable: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// The `ExperienceID` of one task-inventory item, for the `GetMetadata`
+    /// capability (Q669): what `GetMetadataPostHandler` 996-1010 reads —
+    /// `GetSceneObjectPart(object_id)` and then
+    /// `Inventory.GetInventoryItem(item_id)`. `None` is the pin's undef for a
+    /// part or an item the scene does not hold. The read runs on the frame
+    /// thread, so it sees a runtime prim and every edit the frame has
+    /// applied (D6), as [`TerrainFrame::object_media`]'s does.
+    ItemExperience {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<Option<Uuid>>,
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -2419,6 +2643,14 @@ pub(crate) enum Request {
     ReportedStats {
         values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
         reply: oneshot::Sender<()>,
+    },
+    /// One `XmlRpcResetLand` request (P5.76b, Q696), parsed by the
+    /// remote-admin listener: the three writes the request asked for, applied
+    /// to every parcel of the region. The answer is the map the region holds
+    /// afterwards, or nothing when the region has no parcel map.
+    ResetLand {
+        reset: crate::parcels::ResetLand,
+        reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
     },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
@@ -2920,6 +3152,28 @@ pub(crate) struct AgentAnimationState {
     pub overrides: Vec<(String, Uuid)>,
 }
 
+/// One presence's taken-controls state as the recording's state lines carry
+/// it (Q475): the registrations in the pin's enumeration order — each the
+/// item id and the two words the pin's `ScriptControllers` declares, the
+/// ignore word first and the event word second (61-67) — beside the two
+/// presence words, `IgnoredControls` and `LastCommands` (305-306). The
+/// controls recording's `reg` lines carry the words the other way round
+/// (event first, then ignore), and the replay maps one onto the other by
+/// name. Tests only: the scene-call replay reads them back through the frame
+/// after the script's calls and the viewer's updates landed, as Q476's
+/// animation state is read.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentControlState {
+    pub registrations: Vec<(Uuid, u32, u32)>,
+    pub ignored_controls: u32,
+    pub last_commands: u32,
+    /// The presence's control flags after the ignored-control filter ran over
+    /// the update's words — the value the movement half reads, so a taken
+    /// direction bit shows clear here where the raw update carried it (Q475).
+    pub pose_control_flags: u32,
+}
+
 /// One part's flag state as the recording's flags lines carry it (Q531):
 /// the physics, phantom and volume-detect bits the pin's
 /// `SceneObjectGroup.UsesPhysics`, `IsPhantom` and `IsVolumeDetect` read
@@ -3360,6 +3614,29 @@ impl TerrainFrame {
     /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
+    }
+
+    /// One `XmlRpcResetLand` request (P5.76b, Q696): the frame thread writes
+    /// the request's fields onto every parcel of the region's live map and
+    /// answers with the map it then holds — the store the pin's method leaves
+    /// behind (`RemoteAdminPlugin.cs` 2291-2305 into `UpdateLandObject`,
+    /// LandManagementModule.cs 252-275). No viewer packet goes out and the
+    /// door writes no storage: the pin's `UpdateLandObject` keeps the land rows
+    /// in memory, and a production region's event subscriptions persist them —
+    /// a difference this door does not carry, recorded in docs/found/Q696.md.
+    ///
+    /// The answer is what a test reads the store through; the production body
+    /// drops it and answers the request as soon as the frame has taken it,
+    /// which is the one ordering the pin — synchronous on its own thread —
+    /// does not have (docs/found/Q696.md records it). A region that holds no
+    /// parcel map answers nothing; the production region always holds one.
+    pub fn reset_land(
+        &self,
+        reset: crate::parcels::ResetLand,
+    ) -> Result<Pending<Option<Arc<crate::parcels::ParcelMap>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ResetLand { reset, reply })?;
+        Ok(answer)
     }
 
     /// Install the sink `SendLandUpdateToClient` writes through. The region
@@ -4505,6 +4782,27 @@ impl TerrainFrame {
     pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
+    /// What `GetMetadataPostHandler` 996-1010 reads from one part and its
+    /// inventory (Q669): the task-inventory item's `ExperienceID`, or `None`
+    /// for a part the scene does not hold or an item the part does not hold —
+    /// the pin's two undef cases. The read runs on the frame thread, so it
+    /// sees a runtime prim and every edit the frame has applied (D6), as
+    /// [`Self::object_media`]'s does; the `GetMetadata` capability binds it
+    /// through `experience_caps::FrameMetadataScene`.
+    pub fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ItemExperience {
+            object,
+            item,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -6889,6 +7187,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's taken-controls state, read the way the recording's
+    /// state lines carry it (Q475). Tests only: the controls replay drives
+    /// the script through the real path and reads the registrations and the
+    /// two presence words back through the frame, on the frame thread, after
+    /// the calls and the viewer updates landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn control_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<AgentControlState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ControlState { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The script thread's handle, for the Time row's replay (Q510): the
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
@@ -7148,6 +7461,12 @@ fn answer(
     };
     let media = match &request {
         Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
+    let item_experience = match &request {
+        Request::ItemExperience { object, item, .. } => {
+            scene.objects.item_experience(*object, *item)
+        }
         _ => None,
     };
     let presences = &mut scene.presences;
@@ -7442,6 +7761,21 @@ fn answer(
             // border-crossing child pass (ScenePresence.cs 2573–2584).
             let _ = reply.send(avatar.pose);
         }
+        #[cfg(test)]
+        Request::ControlState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
+                registrations: avatar
+                    .controls
+                    .registrations()
+                    .iter()
+                    .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
+                    .collect(),
+                ignored_controls: avatar.controls.ignored_controls,
+                last_commands: avatar.controls.last_commands,
+                pose_control_flags: avatar.pose.control_flags,
+            });
+            let _ = reply.send(state);
+        }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
             // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
@@ -7548,14 +7882,35 @@ fn answer(
             let _ = reply.send(scene.permission_mode);
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
-            // the list reply the pin's idle flush sends (886–889): the same
-            // order on the viewer's feed. The mirror takes the changed list,
-            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
-            // new manager; the pin's single live `EstateSettings` needs no
-            // mirror because every read goes through the one object.
+            // The pin's worker sends the ban branch's alerts inline (1067
+            // onward, Q618) and the owner-only gate's (1208) before it
+            // reaches the flush, and the flush answers the allow-and-ban
+            // lists (877–884) before the manager list (886–889): the same
+            // order on the viewer's feed. The ban branch runs against the
+            // live estate model in `scene_estate_bans.rs` and answers its
+            // alerts and the two lists; the mirror takes the changed manager
+            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
+            // the new manager; the pin's single live `EstateSettings` needs
+            // no mirror because every read goes through the one object.
+            let ban = send
+                .bans
+                .as_ref()
+                .map(|bans| scene.estate_ban_delta(agent, bans));
+            if let Some(ban) = &ban {
+                for text in &ban.alerts {
+                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
+                }
+            }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(ban) = &ban {
+                for packet in &ban.replies {
+                    scene.send(
+                        &agent,
+                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
+                    );
+                }
             }
             if let Some(list) = send.managers {
                 if let Some(parcels) = &scene.parcels {
@@ -7707,6 +8062,9 @@ fn answer(
                 avatar.health.set_invulnerable(invulnerable);
             }
             let _ = reply.send(());
+        }
+        Request::ItemExperience { reply, .. } => {
+            let _ = reply.send(item_experience);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -8128,6 +8486,9 @@ fn answer(
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
             let _ = reply.send(());
         }
+        Request::ResetLand { reset, reply } => {
+            let _ = reply.send(scene.apply_reset_land(reset));
+        }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
             // (Q635). A re-sent move carries this frame's map for the same
@@ -8255,8 +8616,19 @@ fn answer(
             // The worker rides along for the calls that read the actors
             // (Q530's `osGetInertiaData`); the direct-call path's `None`
             // answers that read the way the worker-less requests above do.
+            // The reply rides the scene for the one call that defers its answer
+            // (Q376): a synchronous notecard read whose card the cache does not
+            // hold takes the sender out and hands it to the fetch job, so the
+            // slot is empty when the call returns and the frame answers nothing
+            // here — the script thread's wait ends when the fetch lands, which
+            // is what the pin's service lane does (`Defer` parks the script in
+            // `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10). Every other call
+            // leaves the slot set and is answered here, as before.
+            scene.scene_reply_slot = Some(reply);
             let answer = scene.scene_call(&call, map, physics);
-            let _ = reply.send(answer);
+            if let Some(reply) = scene.scene_reply_slot.take() {
+                let _ = reply.send(answer);
+            }
         }
         #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
@@ -13880,6 +14252,34 @@ impl Scene {
         }
     }
 
+    /// `XmlRpcResetLand`'s scene loop (`RemoteAdminPlugin.cs` 2291-2305,
+    /// Q696): every parcel of the region takes the request's writes and the
+    /// map the frame holds becomes the written one. The pin's `UpdateLandObject`
+    /// (LandManagementModule.cs 252-275) replaces each land object's `LandData`
+    /// with a copy and fires `TriggerLandObjectUpdated`, which delegates to
+    /// `TriggerLandObjectAdded` (EventManager.cs 2057-2060): a production
+    /// region's subscriptions there re-store the land row (Scene.cs 953),
+    /// re-check the parcel's scripts and taint the prim count, and the
+    /// fixture's light world holds none of them — docs/found/Q696.md records
+    /// the difference. No viewer packet goes out here either, and the viewer
+    /// hears of the write at its next parcel read.
+    ///
+    /// A request that asked for no write answers the map it found: the pin
+    /// still swaps every `LandData` for an identical copy there, which no
+    /// caller of this map can read apart from the write it already has.
+    fn apply_reset_land(
+        &mut self,
+        reset: crate::parcels::ResetLand,
+    ) -> Option<Arc<crate::parcels::ParcelMap>> {
+        let map = self.parcels.clone()?;
+        if reset.is_empty() {
+            return Some(map);
+        }
+        let next = Arc::new(map.reset_land(&reset));
+        self.parcels = Some(Arc::clone(&next));
+        Some(next)
+    }
+
     /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
     /// channel's parcel for the requested local id, then its `LandData`'s
     /// `FakeID` and `Dwell`. The module's own gate comes first: `OnNewClient`
@@ -16459,6 +16859,9 @@ impl Scene {
             SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
             SCENE_OWNER_SAY => self.scene_owner_say(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
+            SCENE_CREATE_LINK => self.scene_create_link(call),
+            SCENE_BREAK_LINK => self.scene_break_link(call),
+            SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_PRIMITIVE_PARAMS => self.scene_set_primitive_params(call),
             SCENE_GET_PRIMITIVE_PARAMS => self.scene_get_primitive_params(call),
@@ -16506,6 +16909,34 @@ impl Scene {
             }
             SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
             SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
+            // The seven of P4.F3.12 (Q376). The three `os` reads run the gate
+            // and the body after it rather than `scene_gated`'s closure,
+            // because the body needs the frame mutably — the same shape
+            // `osAgentSaveAppearance`'s two take, and the same VeryHigh level
+            // and gate name (`OsslCheck(TlVeryHigh, ...)` at
+            // `LSLSystemAPI.cs` 13972, 13982 and 13995).
+            SCENE_GET_NOTECARD_LINE_SYNC => self.scene_get_notecard_line_sync(call),
+            SCENE_FIND_NOTECARD_TEXT_SYNC => self.scene_find_notecard_text_sync(call),
+            SCENE_FIND_NOTECARD_TEXT_SYNC_LIST => self.scene_find_notecard_text_sync_list(call),
+            SCENE_FIND_NOTECARD_TEXT_COUNT => self.scene_find_notecard_text_count(call),
+            SCENE_OS_GET_NOTECARD_LINE => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNotecardLine") {
+                    Ok(()) => self.scene_os_get_notecard_line(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
+            SCENE_OS_GET_NOTECARD => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNotecard") {
+                    Ok(()) => self.scene_os_get_notecard(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
+            SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osGetNumberOfNotecardLines") {
+                    Ok(()) => self.scene_os_get_number_of_notecard_lines(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
@@ -16536,6 +16967,12 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            // The Q475 controls and permission key: the grant-gated take and
+            // the release write the presence's control state and the stored
+            // item's grant, and the key reads the stored item.
+            SCENE_TAKE_CONTROLS => self.scene_take_controls(call),
+            SCENE_RELEASE_CONTROLS => self.scene_release_controls(call),
+            SCENE_GET_PERMISSIONS_KEY => self.scene_get_permissions_key(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -17464,6 +17901,30 @@ impl Scene {
     /// the first to post one, and a later write adds its flag beside this.
     const CHANGED_SCALE: i32 = 8;
 
+    /// The pin's `Changed.LINK` flag (`SceneObjectPart.cs` 47-65's enum, the
+    /// value at 55): Q507's three link calls fire it inside their bodies and
+    /// inside every `DelinkFromGroup` they run with `sendEvents`
+    /// (`SceneObjectGroup.cs` 4644).
+    const CHANGED_LINK: i32 = 32;
+
+    /// The pin's `Changed.POSITION` flag (`SceneObjectPart.cs` 47-65's enum,
+    /// the value at 64): Q507's merge rides it — the `OffsetPosition` property
+    /// setter fires it on every absorbed part (`SceneObjectPart.cs` 969), the
+    /// absorbed root at `SceneObjectGroup.cs` 4392 and each non-root through
+    /// `LinkNonRootPart` at 4842 — so a link's posts carry it per absorbed part
+    /// before the body's own LINK event. A delink fires none.
+    const CHANGED_POSITION: i32 = 32_768;
+
+    /// The frame's mask value for one of the link plans' fire kinds
+    /// ([`link::LslFire`]), which carries the pin's name for the event and not
+    /// its number.
+    const fn lsl_fire_mask(fire: link::LslFire) -> i32 {
+        match fire {
+            link::LslFire::Link => Self::CHANGED_LINK,
+            link::LslFire::Position => Self::CHANGED_POSITION,
+        }
+    }
+
     /// Posts one part's `changed` mask to every LSL script of the part
     /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
     /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
@@ -17506,6 +17967,312 @@ impl Scene {
                 );
             }
         }
+    }
+
+    // ── The Q475 controls and permission-key bindings ───────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 3406-3411
+    // (`llGetPermissionsKey`), 3420-3443 (`llTakeControls`) and 3449
+    // (`llReleaseControls`, over `EndPermissions` 3472-3500 and
+    // `ControlsHolder` 3509-3527), with the region's own
+    // `ScenePresence.RegisterControlEventsToScript` (6455-6512),
+    // `UnRegisterControlEventsToScript` (6651-6677) and
+    // `LLClientView.SendTakeControls` (`LLClientView.cs` 2948-2964) at Pin10
+    // 7dbaf74dd6. The state half — the truth tables, the control words and
+    // the ignored filter — is [`crate::controls`]; this is the frame's half
+    // of the same methods: the stored item's grant, the granter's presence,
+    // the viewer's packets and the script thread's posts.
+    //
+    // Four parts of the pin's flow have no counterpart here, each recorded
+    // in `docs/found/Q475.md`: the engine-side `Control` record in the
+    // script's state (3439-3440 — the registration carries the same three
+    // words until the permission-lifecycle row gives the record its engine
+    // home), the `RequestParcelCheck` the take and the release ask for
+    // (3441 and 3491 — the parcel answer is that the parcel allows the
+    // script until Phase 5 supplies parcel script rules, as
+    // `region_scripts.rs` records), the `WhileOurs`/`WhileHeld` thread
+    // guards (the frame thread owns the state alone, D39), and the
+    // engine-side `TriggerScriptControlsReleased` listeners (the parcel
+    // recheck and the core-release lifecycle, the lifecycle's follow-on
+    // rows).
+
+    /// `ScenePresence.SendControlsToScripts` (6679-6741 at Pin10, Q475):
+    /// the viewer's control input to the scripts holding the controls. The
+    /// pin calls it from `HandleAgentUpdate` at both exits (2859 and 3027)
+    /// with the raw agent-update flags; the frame calls it from the same
+    /// place, after the movement half, over the presence's control state
+    /// ([`crate::controls`]'s port of the method's body). The presence is
+    /// read and written through the frame's own map: the pin's lock guards
+    /// the dictionary alone, and the frame thread owns it (D39).
+    ///
+    /// The posts are the never-wait `control` channel Q432d built
+    /// (`ScriptThread::post_control`): the frame posts while the script
+    /// thread may sit inside a scene call whose answer the frame owes, an
+    /// item the thread does not hold drops as the pin's `PostScriptEvent`
+    /// answers false, and a refused post is logged and dropped, as the
+    /// changed fan-out's is. The agent key rides as the 16 bytes the engine
+    /// interns — `Uuid::as_bytes`, the order [`ControlPost`] documents.
+    fn send_controls_to_scripts(&mut self, agent: &Uuid, flags: u32) {
+        let events = match self.presences.get_mut(agent) {
+            Some(avatar) => avatar.controls.control_update(flags),
+            None => return,
+        };
+        if events.is_empty() {
+            return;
+        }
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread runs: nothing holds a session to post to, and
+            // the pin's PostScriptEvent answers false for the same shape.
+            return;
+        };
+        for event in events {
+            let post = ControlPost {
+                agent: *agent.as_bytes(),
+                // The pin's `(int)` casts over the uint words
+                // (PhloxEngine.cs 1958-1966): the reinterpretation, so a
+                // word above 2^31 rides negative exactly as the pin's posts
+                // it.
+                held: event.held as i32,
+                changed: event.changed as i32,
+            };
+            if let Err(error) = thread.post_control(event.item, post) {
+                log::warn!(
+                    "ferroan-scene: a control event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
+    /// `LLClientView.SendTakeControls` (2948-2964 at Pin10, Q475): one
+    /// `ScriptControlChange` to the controlling viewer — the one DataBlock
+    /// carrying the controls word and the two flags, built as the pin builds
+    /// it. C# writes it with `OutPacket` on the `Task` category; the circuit
+    /// carries it reliable and plain as the template marks 189
+    /// (`AvatarPacket::ScriptControlChange`).
+    fn send_take_controls(
+        &self,
+        agent: &Uuid,
+        controls: u32,
+        pass_to_agent: bool,
+        take_controls: bool,
+    ) {
+        use ferroan_protocol::msgs::{
+            ScriptControlChange, script_control_change::Data as ScriptControlChangeData,
+        };
+        let mut packet = ScriptControlChange::default();
+        packet.data.push(ScriptControlChangeData {
+            take_controls,
+            controls,
+            pass_to_agent,
+        });
+        self.send(agent, AvatarPacket::ScriptControlChange(Box::new(packet)));
+    }
+
+    /// `llTakeControls` (Q475): `LSLSystemAPI.cs` 3420-3443 — the script's
+    /// own item's grant gates the call, the granter's presence answers it,
+    /// and with both in place the registration rides
+    /// [`ControlState::register`](crate::controls::ControlState::register),
+    /// wrapped in the pin's three `SendTakeControls` packets (6461-6462 and
+    /// 6510). The refusal is the pin's shout, cut as chat is cut: the pin
+    /// runs it inside the call through the bridge's shout answer, the same
+    /// shape Q432d's inventory reads carry.
+    fn scene_take_controls(&mut self, call: &SceneCall) -> SceneAnswer {
+        // The pin's preamble, in the pin's order (3422-3429): the item
+        // first — the null host, the null item (a rezzed drive's call names
+        // none) and the missing row all answer silently, as `GetInventorySelf`
+        // null's — then the mask, whose refusal shouts.
+        let gone = || SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone();
+        };
+        let Some(item_id) = call.item else {
+            return gone();
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone();
+        };
+        let Some(&controls) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llTakeControls arrived without its controls".into());
+        };
+        let Some(&accept) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llTakeControls arrived without its accept".into());
+        };
+        let Some(&pass_on) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("llTakeControls arrived without its pass_on".into());
+        };
+        if mask & PERM_TAKE_CONTROLS == 0 {
+            // The pin's refusal (3426-3429): the text on DEBUG_CHANNEL
+            // through `ShoutError` (658-663, the whole line cut to the chat's
+            // 1024 bytes), and nothing written.
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llTakeControls: PERMISSION_TAKE_CONTROLS not granted.",
+                )),
+            };
+        }
+        // The granter's presence answers the call (3433-3434): an absent
+        // granter and a child both return silently, before any packet and
+        // before any state.
+        let granter_child = self
+            .presences
+            .get(&granter)
+            .is_some_and(|avatar| avatar.body.is_child());
+        if granter_child || !self.presences.contains_key(&granter) {
+            return gone();
+        }
+        // The registration's group id: the pin's `part.ParentGroup.UUID`
+        // (6468), which is the root part's UUID (`SceneObjectGroup.cs`
+        // 2033-2035), and its `part == null` return (6457-6458) sits before
+        // the packets, so a gone part sends none.
+        let Some(object_id) = self.objects.parts_of(local_id).map(|(_, root)| root.uuid) else {
+            return gone();
+        };
+        let controls = controls as u32;
+        // The two packets before the truth table (6461-6462), then the state
+        // (6464-6503), then the third packet (6510) with the pass-on flag.
+        self.send_take_controls(&granter, controls, false, false);
+        self.send_take_controls(&granter, controls, true, false);
+        // The registration itself. The `released` word (6497-6505) only
+        // raises the pin's `TriggerScriptControlsReleased` (6511-6512), whose
+        // handler asks the parcel recheck — no counterpart here yet
+        // (docs/found/Q475.md).
+        if let Some(avatar) = self.presences.get_mut(&granter) {
+            avatar
+                .controls
+                .register(controls, accept, pass_on, object_id, item_id);
+        }
+        self.send_take_controls(&granter, controls, pass_on == 1, true);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llReleaseControls` (Q475): the pin's one line (3449) over
+    /// `EndPermissions(PERMISSION_TAKE_CONTROLS, releaseControls: true,
+    /// forgetControls: true)` (3472-3500) — the holder's unregistration with
+    /// its two packets and the ignore-union recomputation, then the grant
+    /// end on the stored item: the mask loses the bit, the granter goes zero
+    /// with the mask, and the changed write persists without a viewer update
+    /// (the pin schedules none; [`StoredScene::set_item_grant`]).
+    ///
+    /// The pin's `hadRecord` reads the script's `Control` record; the
+    /// record's Ferroan home is the registration itself — every registration
+    /// the pin can hold was written by a take that also wrote the record,
+    /// and every record whose registration was removed leaves the release's
+    /// holder scan finding nothing either way (docs/found/Q475.md).
+    fn scene_release_controls(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = || SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone();
+        };
+        let Some(item_id) = call.item else {
+            // The pin's null item (3474): `item?.PermsGranter ?? Zero` reads
+            // as the zero grant, and no registration can outlive the item id
+            // it was keyed by, so the release leg finds no holder and the
+            // grant end writes nothing (3493).
+            return gone();
+        };
+        // The pin's `item?.PermsGranter ?? UUID.Zero` and `item.PermsMask`
+        // (3487 and 3495): a gone row reads as the zero grant, and the
+        // release leg still scans for a holder — the pin's `hadRecord` path
+        // runs before the `item == null` return. The grant end below writes
+        // nothing for the zero grant, as the pin's return does.
+        let (granter, mask) = self
+            .objects
+            .part_item_grant(local_id, item_id)
+            .unwrap_or((Uuid::nil(), 0));
+        // `ControlsHolder` (3509-3527): the granter when it holds them and
+        // is not a child; else, with a record, any root avatar that does. A
+        // child is never asked: its controls went with the crossing.
+        let had_record = self
+            .presences
+            .values()
+            .any(|avatar| avatar.controls.has_script_controls(item_id));
+        let holder = self
+            .presences
+            .get(&granter)
+            .filter(|avatar| !avatar.body.is_child())
+            .filter(|avatar| avatar.controls.has_script_controls(item_id))
+            .map(|_| granter)
+            .or_else(|| {
+                if !had_record {
+                    return None;
+                }
+                self.presences
+                    .iter()
+                    .find(|(_, avatar)| {
+                        !avatar.body.is_child() && avatar.controls.has_script_controls(item_id)
+                    })
+                    .map(|(agent, _)| *agent)
+            });
+        let Some(holder) = holder else {
+            // No holder: the unregistration leg answers nothing (the pin's
+            // `holder != null` at 3488), and the grant end still runs.
+            return self.finish_release(local_id, item_id, granter, mask);
+        };
+        // `UnRegisterControlEventsToScript` (6657-6674): the two packets
+        // carry the removed registration's event word, then the removal and
+        // the ignore-union recomputation ride.
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(item, _)| *item == item_id)
+                .map(|(_, held)| held.event_controls)
+        });
+        if let Some(event_controls) = event_controls {
+            self.send_take_controls(&holder, event_controls, false, false);
+            self.send_take_controls(&holder, event_controls, true, false);
+        }
+        if let Some(avatar) = self.presences.get_mut(&holder) {
+            avatar.controls.unregister(item_id);
+        }
+        self.finish_release(local_id, item_id, granter, mask)
+    }
+
+    /// `EndPermissions`' grant end (3493-3499 at Pin10, Q475): the mask
+    /// loses the take-controls bit, the granter goes zero with the mask, and
+    /// the changed pair writes the stored item — `PermsChange`'s write
+    /// shape, persisted and offered to no viewer.
+    fn finish_release(
+        &mut self,
+        local_id: u32,
+        item_id: Uuid,
+        granter: Uuid,
+        mask: i32,
+    ) -> SceneAnswer {
+        let new_mask = mask & !PERM_TAKE_CONTROLS;
+        let new_granter = if new_mask == 0 { Uuid::nil() } else { granter };
+        if new_mask != mask || new_granter != granter {
+            self.objects
+                .set_item_grant(local_id, item_id, new_granter, new_mask);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetPermissionsKey` (Q475): `LSLSystemAPI.cs` 3406-3411 — the
+    /// script's own item's `PermsGranter`, and the null item's
+    /// `UUID.Zero.ToString()`. The answer is the hyphenated key text every
+    /// key answer carries.
+    fn scene_get_permissions_key(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = || SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero();
+        };
+        let Some(item_id) = call.item else {
+            return zero();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return zero();
+        };
+        let granter = part
+            .items
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .map(|item| item.perms_granter)
+            .unwrap_or_else(Uuid::nil);
+        SceneAnswer::Value(SceneValue::Key(granter.to_string().into_bytes()))
     }
 
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
@@ -17869,6 +18636,384 @@ impl Scene {
             }
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── Q507's link and unlink calls ────────────────────────────────────────
+    //
+    // The pin's bodies are `llCreateLink` (`LSLSystemAPI.cs` 6797-6837),
+    // `CreateLinkCore` (6847-6878), `llBreakLink` (6880-6896),
+    // `BreakLinkCore` (6899-6955), `llBreakAllLinks` (6957-6982) and
+    // `BreakAllLinksCore` (6985-6999) at Pin10 `7dbaf74dd6`. All three reach
+    // `LinkToGroup` and `DelinkFromGroup` directly rather than through the
+    // viewer path's gates, so the plans in [`crate::link`] they run —
+    // `plan_create_link`, `plan_lsl_break_part`, `plan_lsl_break_root` and
+    // `plan_lsl_break_all` — carry none of the viewer path's extras, and the
+    // `Changed.LINK` events the pin fires inside those bodies ride
+    // [`Self::post_part_changed`] over Q432d's channel, in the pin's own post
+    // order. The `[YEngine] AutomaticLinkPermission` config the pin reads
+    // beside the mask gate (6795) has no Ferroan counterpart, and its default
+    // (false, `PhloxEngine.cs` 299) runs the gate as written;
+    // docs/found/Q507.md records the divergence.
+
+    /// The pin's `World.Permissions.CanEditObject` (`Scene.Permissions.cs`
+    /// 462-474): every registered `OnEditObjectByIDs` handler answers the
+    /// edit, so the harness scene — which registers no permissions module —
+    /// answers true everywhere, and production's module reads the by-id
+    /// modify mask. Ferroan reads the mode the scene holds:
+    /// [`PermissionMode::NoModule`] answers true as the module-less harness
+    /// does, and the wired [`ActionPermissions`] runs the other modes, for
+    /// the script's owner on the addressed part's group — the agent both of
+    /// the pin's call sites pass is the group's owner.
+    fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: self.permission_mode,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::EditById, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `llCreateLink`'s failure shout (`LSLSystemAPI.cs` 6836): the core's
+    /// failure text under `"llCreateLink: "` through the plain `ShoutError`
+    /// (658-663), which does not pause.
+    fn shout_create_link_failure(failure: &str) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&format!("llCreateLink: {failure}"))),
+        }
+    }
+
+    /// One LSL unlink operation's commit (Q507): the plan's groups in order —
+    /// each delinked part's new group starting without the broken group's
+    /// inventory metadata and the remainder with it, as the C# group objects
+    /// are left — then the rezzed-tick carry the pin's `DelinkFromGroup` runs
+    /// (`linkPart.Rezzed = RootPart.Rezzed`, `SceneObjectGroup.cs` 4632; a
+    /// stored group's root carries no session stamp, so its delink keeps
+    /// falling back to the region start like a restored group's, Q707),
+    /// captured off the old root before the commits retire the entries. The
+    /// remainder is the old root's own group and keeps its own stamp. Then
+    /// the plan's LINK events in the pin's post order, then the schedules'
+    /// offers. An empty plan — the pin's silent returns — commits and answers
+    /// nothing, as the null host does.
+    fn run_lsl_delink(&self, old_root: u32, plan: link::LslDelinkPlan) -> SceneAnswer {
+        if plan.groups.is_empty() {
+            return SceneAnswer::Value(SceneValue::Void);
+        }
+        let carried = self.objects.rezzed_ticks(old_root);
+        for group in &plan.groups {
+            let meta = if group.carries_meta {
+                self.objects.group_meta(group.parts[0].local_id)
+            } else {
+                (Uuid::nil(), None)
+            };
+            self.commit_parts(&group.parts, &group.schedules, meta);
+        }
+        if let Some(ticks) = carried {
+            for group in &plan.groups {
+                if group.carries_meta {
+                    continue;
+                }
+                for part in &group.parts {
+                    self.objects.carry_rezzed(part.local_id, ticks);
+                }
+            }
+        }
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        for group in &plan.groups {
+            self.offer_scheduled(&group.parts, &group.schedules);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llCreateLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6797-6837 over `CreateLinkCore`'s 6847-6878. The null host, an
+    /// attached group and a null item answer the pin's silent returns; the
+    /// mask gate shouts Halcyon's text and sleeps the second the call's own
+    /// `ScriptSleep(1000)` sets — which replaces the chat throttle's pause
+    /// the shout rides; the granter gate shouts YEngine's text with no sleep;
+    /// the region's edit permission on both objects refuses silently. The
+    /// core resolves the target, checks the two roots' modify bits and the
+    /// shared owner, links the groups through [`link::plan_create_link`],
+    /// fires the LINK event on the surviving group's parts, schedules the
+    /// group-level full update and sleeps the second — whatever the merge
+    /// did, the capacity refusal included, as the plan carries it.
+    fn scene_create_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        // `m_host.ParentGroup.IsAttachment` (6799-6800).
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        // `GetInventorySelf()`'s null item (6802-6804): a rezzed drive's
+        // call names no item, and the pin's null item runs nothing.
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        // The mask gate (6806-6812).
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "Script trying to link but PERMISSION_CHANGE_LINKS permission not set!",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        // The granter gate (6815-6819): YEngine's text, and the plain
+        // `ShoutError` behind it does not pause.
+        let owner = parts[0].owner_id;
+        if granter != owner {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llCreateLink: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        // The region's edit permission on the script's own object (6825-
+        // 6826): a refusal fails silently, no error and no sleep.
+        if !self.lsl_can_edit(owner, local_id) {
+            return gone;
+        }
+        let Some(target_text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its target is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llCreateLink arrived without its target".into());
+        };
+        let Some(&parent) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llCreateLink arrived without its parent".into());
+        };
+        let target_text = String::from_utf8_lossy(target_text);
+        // The target's edit permission (6827-6833), when the target parses
+        // and is not the zero key: a target that is here and not attached
+        // needs the permission for the script's owner too, and a refusal
+        // fails silently. A target that is not here or is attached is left
+        // to the core's error.
+        let target = try_parse_uuid(&target_text).filter(|target| *target != Uuid::nil());
+        if let Some(target) = target
+            && let Some(target_local) = self.objects.local_id_of_uuid(target)
+            && !self.objects.is_attachment(target_local)
+            && !self.lsl_can_edit(owner, target_local)
+        {
+            return gone;
+        }
+        // `CreateLinkCore` (6847-6878): the target's own resolution.
+        const NO_TARGET: &str =
+            "the target is not a prim in this region, or is attached to an avatar";
+        const NOT_BOTH_MODIFIABLE: &str =
+            "this object and the target must both be modifiable and have the same owner";
+        let Some(target) = target else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_local) = self.objects.local_id_of_uuid(target) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_root) = self.objects.root_local(target_local) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        if self.objects.is_attachment(target_local) {
+            return Self::shout_create_link_failure(NO_TARGET);
+        }
+        let Some(target_parts) = self.live_group_parts(target_root) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        // The owner and modify gates (6856-6860): the modify bit reads off
+        // each root's `OwnerMask`, as the pin reads it.
+        if owner != target_parts[0].owner_id
+            || parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+            || target_parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+        {
+            return Self::shout_create_link_failure(NOT_BOTH_MODIFIABLE);
+        }
+        // The same linkset links nothing (6865): no event, no schedule and
+        // no sleep — the call answers as the null host does.
+        if root == target_root {
+            return gone;
+        }
+        // `parent != 0` picks the surviving group (6862-6863): the script's
+        // own for any nonzero number, the target's for zero.
+        let (mine, theirs, surviving_root) = if parent != 0 {
+            (parts, target_parts, root)
+        } else {
+            (target_parts, parts, target_root)
+        };
+        let plan = link::plan_create_link(
+            mine,
+            theirs,
+            self.objects.linkset_capacity(),
+            !self.viewers.is_empty(),
+        );
+        // The surviving C# group object keeps its inventory metadata; the
+        // commit runs, the LINK event rides the surviving group's parts in
+        // the pin's post order, and the group-level full update's offers
+        // follow.
+        let meta = self.objects.group_meta(surviving_root);
+        self.commit_parts(&plan.group.parts, &plan.group.schedules, meta);
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        self.offer_scheduled(&plan.group.parts, &plan.group.schedules);
+        // `ScriptSleep(1000)` (6876): the call's own second.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        }
+    }
+
+    /// `llBreakLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6880-6896 over `BreakLinkCore`'s 6899-6955. The null host, an
+    /// attached group, a null item and the mask gate answer as
+    /// [`Self::scene_create_link`]'s do — the mask gate's text is this call's
+    /// own, and the second it sleeps is the call's `ScriptSleep(1000)`. The
+    /// core has no granter gate and no edit check: `LINK_ROOT` delinks every
+    /// child and re-links the rest under the first of them, and any other
+    /// number delinks the one part it names — `LINK_THIS` the script's own
+    /// prim, a positive number the group's own link-number resolution, the
+    /// three set shapes, the invalid numbers and the root nothing.
+    fn scene_break_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((_granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "llBreakLink: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(&linknum) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llBreakLink arrived without its link number".into());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        let clients = !self.viewers.is_empty();
+        if linknum == LINK_ROOT {
+            // `BreakLinkCore`'s root path (6904-6928): the children delink in
+            // link order, the broken group fires on the root that remains,
+            // and more than one child re-links under the first.
+            let plan = link::plan_lsl_break_root(parts, self.objects.linkset_capacity(), clients);
+            return self.run_lsl_delink(root, plan);
+        }
+        // The link constants and the invalid numbers (6931-6948): LINK_THIS
+        // is the script's own prim; the three set shapes name no single prim;
+        // anything below LINK_THIS is invalid.
+        let child = if linknum < LINK_THIS
+            || matches!(linknum, LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN)
+        {
+            None
+        } else if linknum == LINK_THIS {
+            Some(local_id)
+        } else {
+            // `parentGroup.GetLinkNumPart(linknum)` (6946), the resolution
+            // [`Self::get_link_parts`]'s numeric branch carries.
+            self.get_link_parts(local_id, linknum)
+                .into_iter()
+                .next()
+                .map(|part| part.local_id)
+        };
+        let Some(child) = child else {
+            return gone;
+        };
+        // The root cannot break this way (6950-6951).
+        if child == root {
+            return gone;
+        }
+        let plan = link::plan_lsl_break_part(parts, child, clients);
+        self.run_lsl_delink(root, plan)
+    }
+
+    /// `llBreakAllLinks` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6957-6982 over `BreakAllLinksCore`'s 6985-6999. The null host, an
+    /// attached group and a null item answer as the two calls above do; the
+    /// mask gate's shout carries only the chat throttle's pause —
+    /// `ScriptShoutError`'s `ChatSleep`, the 15 ms Q375's miss shouts run
+    /// under — because `BreakAllLinksCore` runs no `ScriptSleep` of its own;
+    /// the granter gate shouts YEngine's text with no sleep. A group of two
+    /// or more delinks every child through [`link::plan_lsl_break_all`]; a
+    /// solo runs nothing.
+    fn scene_break_all_links(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        if granter != parts[0].owner_id {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        let plan = link::plan_lsl_break_all(parts, !self.viewers.is_empty());
+        self.run_lsl_delink(root, plan)
     }
 
     /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
@@ -20020,6 +21165,7 @@ impl Scene {
             notecard_not_found_body(&name),
             miss_sleep,
             NotecardRead::Line(line),
+            None,
         )
     }
 
@@ -20054,6 +21200,7 @@ impl Scene {
             notecard_not_found_body(&name),
             miss_sleep,
             NotecardRead::Count,
+            None,
         )
     }
 
@@ -20104,6 +21251,7 @@ impl Scene {
                 start_offset,
                 max_length,
             },
+            None,
         )
     }
 
@@ -20151,6 +21299,7 @@ impl Scene {
             link_count_not_found_body(link, &name),
             miss_sleep,
             NotecardRead::Count,
+            None,
         )
     }
 
@@ -20192,6 +21341,7 @@ impl Scene {
             link_line_not_found_body(link, &name),
             miss_sleep,
             NotecardRead::Line(line),
+            None,
         )
     }
 
@@ -20242,6 +21392,7 @@ impl Scene {
                 start_offset,
                 max_length,
             },
+            None,
         )
     }
 
@@ -20271,6 +21422,7 @@ impl Scene {
         miss_body: String,
         miss_sleep: u32,
         read: NotecardRead,
+        q376: Option<NotecardQ376Read>,
     ) -> SceneAnswer {
         let Some(asset) = asset else {
             // The call-time miss: the shout and its pause, NULL_KEY, and no
@@ -20286,12 +21438,21 @@ impl Scene {
         let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
         if self.notecard_cfg.cache_enabled {
             if let Some(card) = self.notecard_cache.try_get(asset, now_ms) {
-                let text = read.answer_text(&card, self.notecard_cfg.line_cap);
+                // Q376's count find answers the event with the number of
+                // matches its pattern gives; Q375's six answer with the text
+                // their read computes. The two share this path because the pin
+                // shares `AnswerNotecardRead`'s (406-413).
+                let (text, shout) = match q376.as_ref() {
+                    Some(NotecardQ376Read::MatchCount { pattern }) => {
+                        q376_count_event(&card, pattern)
+                    }
+                    _ => (read.answer_text(&card, self.notecard_cfg.line_cap), None),
+                };
                 self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
                 return SceneAnswer::ValueDelayed {
                     value: SceneValue::Key(query.to_string().into_bytes()),
-                    sleep_ms: read.answer_sleep(&self.notecard_cfg, true),
-                    shout: None,
+                    sleep_ms: q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), true),
+                    shout,
                 };
             }
             // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
@@ -20300,7 +21461,7 @@ impl Scene {
         // The fetch's own pause and the miss shout: the shape every refusal
         // below answers, the event never coming. The pause is computed here
         // because the read moves into the job the refusals follow.
-        let fetch_sleep = read.answer_sleep(&self.notecard_cfg, false);
+        let fetch_sleep = q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), false);
         let fetch_answer = || SceneAnswer::ValueDelayed {
             value: SceneValue::Key(query.to_string().into_bytes()),
             sleep_ms: fetch_sleep,
@@ -20315,6 +21476,7 @@ impl Scene {
             asker_part,
             query: *query.as_bytes(),
             read,
+            q376,
             name: name.to_owned(),
         };
         match self.notecard_tx.try_send(job) {
@@ -20442,23 +21604,17 @@ impl Scene {
     /// the loss is not silent, then shouts with no pause and no event
     /// (426, 437 through `ShoutError` 658-663).
     fn notecard_fetched(&mut self, job: NotecardJob, fetch: NotecardFetch) {
+        // Q376's seven ride the same fetch and answer differently: the count
+        // find's event carries the number of matches, and the five synchronous
+        // and `os` reads answer the call's own value through the reply their
+        // handler left parked. The branch is on the job, so Q375's six keep
+        // the path below untouched.
+        if let Some(read) = job.q376.clone() {
+            self.notecard_q376_fetched(job, fetch, &read);
+            return;
+        }
         let NotecardFetch::Card(card) = fetch else {
-            log::warn!(
-                "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
-                job.name,
-                job.asset,
-                job.asker
-            );
-            if let Some(thread) = self.script_clock.thread.as_ref()
-                && let Err(error) = thread.post_shout(
-                    job.asker,
-                    script_error_shout(&notecard_not_found_body(&job.name)),
-                )
-            {
-                log::warn!(
-                    "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
-                );
-            }
+            self.notecard_fetch_failed(&job);
             return;
         };
         if self.notecard_cfg.cache_enabled {
@@ -20468,6 +21624,552 @@ impl Scene {
         }
         let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
         self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+    }
+
+    // ── The Q376 synchronous and `os` notecard readers ───────────────────────
+    //
+    // The seven bodies of P4.F3.12 (`LSLSystemAPI.cs` 5844-5879, 10400-10457
+    // and 13958-13997 at Pin10) read a card the way Q375's six do and answer
+    // it as the call's own value instead of through a `dataserver` event, with
+    // three exceptions of shape worth naming before the handlers:
+    //
+    // - The name lookup is not one rule. `llGetNotecardLineSync` and the
+    //   integer find read the name only, through `FindInventoryItem`
+    //   (19519-19527), so a name that spells a key names no card. The list
+    //   find, the count find and the three `os` reads go through
+    //   `NotecardAssetIn` (5777-5785) or `OsslNotecardLines` (13958-13968),
+    //   which also read the name as an asset key.
+    // - The miss shout is not one text. The two synchronous reads shout
+    //   `not found.` (5849, 5865); the other five shout `could not be found.`
+    //   (10406, 10443, 13975, 13984, 13995). All seven run `ShoutError` and
+    //   not `ScriptShoutError`, so none carries the 15 ms.
+    // - The deferral is the pin's service lane, and it is this section's one
+    //   piece of new machinery. `NeedsService` (157-162, 163-171) sends a call to the
+    //   lane exactly when the item exists and the asset is not cached, and
+    //   `Defer` (`SyscallShim.cs` 1125-1150) parks the script in `Syscall`
+    //   until the lane answers, the script waking to the body's value or to
+    //   the `Defer` failure value when the lane's deadline passes. Ferroan's
+    //   frame thread does no I/O (D39), so the bytes come from the region's
+    //   notecard worker as they do for Q375's six; what is new is that the
+    //   call's own reply waits for them. [`Self::scene_reply_slot`] carries
+    //   the frame's `ScriptScene` reply channel into the handler, the handler
+    //   hands it to the fetch job through
+    //   [`Self::pending_sync_reply`], and [`Self::notecard_q376_fetched`]
+    //   answers it when the card lands. The frame loop never waits on the
+    //   script thread, so the region keeps stepping while the one script that
+    //   asked waits — the shape the pin's own lane has — and a reply that can
+    //   never be answered is dropped, which ends the wait with the bridge's
+    //   own refusal rather than a hang.
+    //
+    // The count find is the exception that proves the rule: its shim is the
+    // one of the seven that is not `Defer` (`SyscallShim.cs` 7480-7487), so it
+    // answers the query key inline and the count arrives as an event, and it
+    // rides Q375's `notecard_read` with no pause on any path (10432).
+
+    /// The fetch's one failure answer, shared by Q375's six and by Q376's
+    /// count find: the pin's `LogNotecardFetchFailed` line (449-456 at Pin10)
+    /// so the loss is not silent, then `ShoutError("Notecard '<name>' could
+    /// not be found.")` with no pause and no event (420-428, 433-438, through
+    /// `ShoutError` 658-663).
+    fn notecard_fetch_failed(&self, job: &NotecardJob) {
+        log::warn!(
+            "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
+            job.name,
+            job.asset,
+            job.asker
+        );
+        if let Some(thread) = self.script_clock.thread.as_ref()
+            && let Err(error) = thread.post_shout(
+                job.asker,
+                script_error_shout(&notecard_not_found_body(&job.name)),
+            )
+        {
+            log::warn!(
+                "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
+            );
+        }
+    }
+
+    /// `llGetNotecardLineSync` (`LSLSystemAPI.cs` 5844-5859 at Pin10): the
+    /// line of the prim's notecard named `name`, uncapped. A gone host, an
+    /// empty name and a name that names no notecard item all answer the EOF
+    /// marker, and only the last shouts (5847, 5848-5849).
+    fn scene_get_notecard_line_sync(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNotecardLineSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_eof_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_eof_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return notecard_eof_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return notecard_eof_answer();
+        }
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        let asset = inventory_notecard_asset(part.items.as_slice(), &name);
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            // 5849: the inventory miss shouts the short "not found" before it
+            // answers, and the shout rides the answer with no pause, as the
+            // other six reads' shouts do. The bare EOF this argument carried
+            // answered the value without the shout the pin raises.
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&notecard_not_found_short_body(&name))),
+            },
+            NotecardQ376Read::Line(line),
+            notecard_eof_answer(),
+        )
+    }
+
+    /// The integer `llFindNotecardTextSync` (`LSLSystemAPI.cs` 5860-5879 at
+    /// Pin10): the number of the first line at or after `line` that holds
+    /// `text`, or -1. The name is read by name only, and the miss shouts
+    /// `not found.` (5864-5865).
+    fn scene_find_notecard_text_sync(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_minus_one_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_minus_one_answer();
+        };
+        let (Some(name), Some(text)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return notecard_minus_one_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return notecard_minus_one_answer();
+        }
+        let text = String::from_utf8_lossy(text);
+        let from = call.args.ints.first().copied().unwrap_or(0);
+        let case_sensitive = call.args.ints.get(1).copied().unwrap_or(0) != 0;
+        let asset = inventory_notecard_asset(part.items.as_slice(), &name);
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Int(-1),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&notecard_not_found_short_body(&name))),
+            },
+            NotecardQ376Read::FindLine {
+                text: text.into_owned(),
+                from,
+                case_sensitive,
+            },
+            notecard_minus_one_answer(),
+        )
+    }
+
+    /// The list `llFindNotecardTextSync` (`LSLSystemAPI.cs` 10400-10428 at
+    /// Pin10): the strided list of the matches of `pattern`. The card is
+    /// resolved before the pattern is built, so a missing card with a bad
+    /// pattern answers the NAK and never shouts about the pattern.
+    fn scene_find_notecard_text_sync_list(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextSync arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return notecard_empty_list_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return notecard_empty_list_answer();
+        };
+        let (Some(name), Some(pattern)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return notecard_empty_list_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let pattern = String::from_utf8_lossy(pattern);
+        let start = call.args.ints.first().copied().unwrap_or(0);
+        let count = call.args.ints.get(1).copied().unwrap_or(0);
+        // 5777-5785 and 10403: the name, else the name read as a notecard
+        // asset key. An empty name is the miss without a parse.
+        let asset = {
+            let found = notecard_asset_in(part.items.as_slice(), &name, omv_uuid(&name));
+            (found != Uuid::nil()).then_some(found)
+        };
+        let Some(asset) = asset else {
+            // 10404-10407: the shout and the NAK element.
+            return notecard_nak_shout(&name);
+        };
+        // 10383-10391 and 10409-10410: the pattern is built before the card is
+        // read, and a pattern the engine refuses is shouted with its own
+        // message and answers the empty list.
+        if let Err(message) = notecard_pattern(&pattern) {
+            return SceneAnswer::ValueDelayed {
+                value: notecard_empty_list(),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&invalid_pattern_body(
+                    "llFindNotecardTextSync",
+                    &message,
+                ))),
+            };
+        }
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            Some(asset),
+            // The miss answered above; the parameter is the shared path's, and
+            // the shape it would answer is this one.
+            notecard_nak_shout(&name),
+            NotecardQ376Read::FindList {
+                pattern: pattern.into_owned(),
+                start,
+                count,
+            },
+            notecard_nak_shout(&name),
+        )
+    }
+
+    /// `llFindNotecardTextCount` (`LSLSystemAPI.cs` 10435-10457 at Pin10):
+    /// the query key now, the match count as a `dataserver` event later. The
+    /// pattern is built before the card is resolved, the reverse of the list
+    /// find's order, and no path pauses (10432).
+    fn scene_find_notecard_text_count(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llFindNotecardTextCount arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let (Some(name), Some(pattern)) = (call.args.texts.first(), call.args.texts.get(1)) else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let pattern = String::from_utf8_lossy(pattern);
+        // 10439-10440: the pattern first, so a bad pattern on a missing card
+        // never resolves the card.
+        if let Err(message) = notecard_pattern(&pattern) {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&invalid_pattern_body(
+                    "llFindNotecardTextCount",
+                    &message,
+                ))),
+            };
+        }
+        let found = notecard_asset_in(part.items.as_slice(), &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        self.notecard_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            0,
+            NotecardRead::Count,
+            Some(NotecardQ376Read::MatchCount {
+                pattern: pattern.into_owned(),
+            }),
+        )
+    }
+
+    /// `osGetNotecardLine` (`LSLSystemAPI.cs` 13971-13977 at Pin10), gated
+    /// VeryHigh by its dispatch arm: one line of the card, uncapped, and the
+    /// EOF marker for a line out of range (13976).
+    fn scene_os_get_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslLine(line))
+    }
+
+    /// `osGetNotecard` (`LSLSystemAPI.cs` 13980-13988 at Pin10), gated
+    /// VeryHigh by its dispatch arm: every line joined with a newline after
+    /// each, so the text ends with one.
+    fn scene_os_get_notecard(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslAll)
+    }
+
+    /// `osGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 13991-13997 at Pin10),
+    /// gated VeryHigh by its dispatch arm: the number of lines.
+    fn scene_os_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        self.scene_os_notecard_read(call, NotecardQ376Read::OsslCount)
+    }
+
+    /// The three `os` reads' one body (13958-13997 at Pin10): the card
+    /// `OsslNotecardLines` finds, the answer `read` gives it, and the
+    /// shout-and-failure the pin answers when there is no card — which an
+    /// empty name reaches too, because `OsslNotecardLines` answers null for it
+    /// and the bodies cannot tell the two apart (13974-13975, 13983-13984,
+    /// 13994-13995).
+    ///
+    /// The lookup is 13961's: the name read as an item id answers the
+    /// item that carries it whatever its type, and any other name answers the
+    /// first **notecard** item of that name. The pin's id branch reads the
+    /// part's whole inventory and Ferroan's `part.items` is its task
+    /// inventory, the one list Q375's readers and Q535's six getters already
+    /// read; a notecard is in both, so the two agree on every card, and
+    /// docs/found/Q376.md records the difference for an item that is in the
+    /// inventory and not in the task inventory.
+    fn scene_os_notecard_read(&mut self, call: &SceneCall, read: NotecardQ376Read) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "an os notecard read arrived without the script's item".into(),
+            );
+        };
+        // The generated arm's count check admits this id's text argument, so
+        // the missing-argument shape cannot arrive; the empty name is what
+        // `OsslNotecardLines` answers null for anyway (13960), and the shout
+        // carries the name the script passed, a gone host included.
+        let name = match call.args.texts.first() {
+            Some(text) => String::from_utf8_lossy(text).into_owned(),
+            None => String::new(),
+        };
+        let miss = q376_ossl_miss(&read, &name);
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return miss;
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return miss;
+        };
+        let key = omv_uuid(&name);
+        let asset = if key != Uuid::nil() {
+            part.items
+                .iter()
+                .find(|item| item.item_id == key)
+                .map(|item| item.asset_id)
+        } else {
+            inventory_notecard_asset(part.items.as_slice(), &name)
+        };
+        self.notecard_q376_read(
+            asker,
+            owner_local,
+            &name,
+            asset,
+            q376_ossl_miss(&read, &name),
+            read.clone(),
+            q376_fetch_failure(&read, &name),
+        )
+    }
+
+    /// Q376's one path for the five value reads: the card the pin's body
+    /// resolved, answered from the cache when the cache holds it, else the
+    /// region's fetch queued with the call's reply parked for it. One
+    /// deferral is in flight at a time: a call that arrives while another
+    /// read's reply is parked is answered with the fetch's own failure shape
+    /// and queues no job, and a call with no reply to park queues none
+    /// either, so a landing job only ever answers the call it was queued
+    /// for.
+    ///
+    /// The fetch's refusal shapes — the queue full or closed — answer the
+    /// `Defer` failure value, which for all five is the same text the body's
+    /// own failure paths answer (`SyscallShim.cs` 6459, 6468, 8925, 8930,
+    /// 8935 at Pin10): a fetch that cannot deliver leaves the script waking to
+    /// the failure rather than to a hang, and the queue bound reports through
+    /// `region.notecard-fetch-jobs` as Q375's six do. The collision answer is
+    /// the same value for the same reason: the script wakes to the failure
+    /// rather than to a hang, and the frame logs its own line.
+    #[allow(clippy::too_many_arguments)]
+    fn notecard_q376_read(
+        &mut self,
+        asker: Uuid,
+        asker_part: u32,
+        name: &str,
+        asset: Option<Uuid>,
+        miss: SceneAnswer,
+        read: NotecardQ376Read,
+        fetch_failure: SceneAnswer,
+    ) -> SceneAnswer {
+        let Some(asset) = asset else {
+            return miss;
+        };
+        let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+        if self.notecard_cfg.cache_enabled
+            && let Some(card) = self.notecard_cache.try_get(asset, now_ms)
+        {
+            return match read.answer(&card) {
+                Ok(answer) => q376_value_answer(answer),
+                Err(error) => q376_pattern_error(&read, &error),
+            };
+        }
+        if self.notecard_cfg.cache_enabled {
+            // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
+            self.notecard_cache.cache_check(now_ms);
+        }
+        // One deferral at a time. The parked reply is the only thing that can
+        // unblock the script thread that made the first call, and a second
+        // deferral would leave the landing job answering the wrong call: it
+        // would send the first call's value down the second call's sender when
+        // the two name the same part and asker, and drop the second call's
+        // sender — ending its wait with the bridge's refusal while its own job
+        // still had no reply left to find — when they do not. A call that
+        // arrives while another read is parked is answered with the fetch's
+        // own failure shape and queues no job. The region's one script thread
+        // blocks in `SceneBridge::call`, so production does not reach this;
+        // the answer is what makes it harmless if it ever does.
+        if self.pending_sync_reply.is_some() {
+            log::warn!(
+                "ferroan-scene: a synchronous notecard read for '{name}' arrived while another read was parked; answering it with the fetch's failure and queueing no second job"
+            );
+            return fetch_failure;
+        }
+        // The reply the frame's `ScriptScene` arm left for this call. A call
+        // with none — a test driving `scene_call` itself — answers the failure
+        // now and queues no job: the fetch could not answer it, and a queued
+        // job whose answer has nowhere to land would find the next call parked
+        // and answer the wrong one.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return fetch_failure;
+        };
+        let Some(slot) = NotecardSlot::take(&self.notecard_waiting) else {
+            // The queue is full and reported; the reply goes back for the
+            // frame's arm to answer the call with, as the refusals below do.
+            self.scene_reply_slot = Some(reply);
+            return fetch_failure;
+        };
+        let job = NotecardJob {
+            asset,
+            asker,
+            asker_part,
+            // A value read answers no event, so the key the six async readers'
+            // fan-out reads is the nil key and is never read here.
+            query: [0; 16],
+            // Unused: `q376` is what the answer path reads for this job.
+            read: NotecardRead::Count,
+            // Cloned: the job carries the read the answer path reads, and the
+            // call keeps its own.
+            q376: Some(read.clone()),
+            name: name.to_owned(),
+        };
+        match self.notecard_tx.try_send(job) {
+            Ok(()) => {
+                slot.keep();
+                self.pending_sync_reply = Some((asker_part, asker, reply));
+                // The call's answer is the fetch's, so the frame's
+                // `ScriptScene` arm finds an empty slot and sends
+                // nothing. The answer this returns is unreachable, and
+                // a bug that dropped the parked reply would stop the
+                // script with this line rather than answer a value no
+                // card gave.
+                SceneAnswer::Failed("a deferred notecard read has no answer of its own".into())
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                refuse(
+                    REGION_NOTECARD_FETCH_JOBS,
+                    Kind::Hard,
+                    NOTECARD_JOBS as u64,
+                    (NOTECARD_JOBS as u64).saturating_add(1),
+                    "notecard-fetch",
+                );
+                self.scene_reply_slot = Some(reply);
+                fetch_failure
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                log::warn!(
+                    "ferroan-scene: the notecard fetch for '{name}' was dropped; no notecard worker holds the queue"
+                );
+                self.scene_reply_slot = Some(reply);
+                fetch_failure
+            }
+        }
+    }
+
+    /// Q376's half of the fetch's answer. The count find keeps Q375's shape —
+    /// the failure logs and shouts with no event, and a card answers with the
+    /// number of matches, a pattern's timeout shouting and answering "0" where
+    /// the pin's closure does (10447-10455 at Pin10) — and the five value
+    /// reads answer the reply their handler parked, which is what the pin's
+    /// `CompleteSyscall` hands back to a parked script.
+    ///
+    /// The reply is taken whatever the fetch gave, so a job that cannot answer
+    /// it cannot leave the script thread waiting: dropping the sender ends the
+    /// wait with the bridge's own refusal, as the frame's stop does.
+    fn notecard_q376_fetched(
+        &mut self,
+        job: NotecardJob,
+        fetch: NotecardFetch,
+        read: &NotecardQ376Read,
+    ) {
+        // Both branches answer from the card the fetch brought back, and both
+        // leave it in the cache. The pin's synchronous bodies read
+        // `World.AssetService.Get`, which is the region's asset cache behind a
+        // `NeedsService` test on `GetCached` (161, 170), so a second read of the
+        // same card is a hit there and has to be one here: a value read that
+        // never wrote the cache would put a job on `region.notecard-fetch-jobs`
+        // for every call, sixteen of them deep.
+        if let NotecardFetch::Card(card) = &fetch
+            && self.notecard_cfg.cache_enabled
+        {
+            let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+            self.notecard_cache
+                .cache(job.asset, Arc::clone(card), now_ms);
+        }
+        if read.is_event() {
+            let NotecardFetch::Card(card) = &fetch else {
+                self.notecard_fetch_failed(&job);
+                return;
+            };
+            let (text, shout) = match read {
+                NotecardQ376Read::MatchCount { pattern } => q376_count_event(card, pattern),
+                _ => ("0".to_owned(), None),
+            };
+            if let (Some(shout), Some(thread)) = (shout, self.script_clock.thread.as_ref())
+                && let Err(error) = thread.post_shout(job.asker, shout)
+            {
+                log::warn!(
+                    "ferroan-scene: the count's pattern-timeout shout did not reach the script thread: {error}"
+                );
+            }
+            self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+            return;
+        }
+        let Some((part, asker, reply)) = self.pending_sync_reply.take() else {
+            log::warn!(
+                "ferroan-scene: a synchronous notecard fetch for '{}' (asset {}) came back with no parked call to answer",
+                job.name,
+                job.asset
+            );
+            return;
+        };
+        if part != job.asker_part || asker != job.asker {
+            // The parked reply belongs to another call. The read path's
+            // one-deferral rule keeps a parked reply and its job together, so
+            // this branch is the backstop for a shape the rule forbids.
+            // Dropping the sender ends that call's wait with the bridge's
+            // refusal, which is the honest answer to a fetch that cannot say
+            // which call it was for.
+            log::warn!(
+                "ferroan-scene: a synchronous notecard fetch for '{}' (asset {}) came back for a different call",
+                job.name,
+                job.asset
+            );
+            return;
+        }
+        let answer = match &fetch {
+            NotecardFetch::Card(card) => match read.answer(card) {
+                Ok(answer) => q376_value_answer(answer),
+                Err(error) => q376_pattern_error(read, &error),
+            },
+            NotecardFetch::Failed => q376_fetch_failure(read, &job.name),
+        };
+        let _ = reply.send(answer);
     }
 
     /// `llGround` (Q457): `if (World == null || m_host == null) return 0f;
@@ -26316,12 +28018,15 @@ mod tests {
     mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
+    mod controls_replay;
+    mod controls_state;
 
     mod creation_replay;
     mod detected_pose_replay;
     mod dialog_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod estate_bans;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
@@ -26335,15 +28040,19 @@ mod tests {
     mod keyframed_replay;
     mod link_inventory_getters_replay;
     mod link_replay;
+    mod link_unlink_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
+    mod notecard_sync_oracle_replay;
+    mod notecard_sync_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod parcel_experience_entries;
     mod position_replay;
     mod prim_params_replay;
     mod probes;
@@ -26539,6 +28248,8 @@ mod tests {
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -27974,6 +29685,203 @@ mod tests {
         assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
+    /// Q507's two edit-permission refusals, which the recording cannot carry.
+    /// Every replayed section of the row's replay
+    /// (`frame/tests/link_unlink_replay.rs`) installs `PermissionMode::NoModule`
+    /// — the answer the pin's module-less
+    /// harness scene gives `CanEditObject`, so [`Self::lsl_can_edit`] answers
+    /// true before any rule — and both silent-return arms of
+    /// [`Self::scene_create_link`] (the pin's 6825-6826 on the script's own
+    /// object and 6827-6833 on the target) stay unobserved there. The pin's
+    /// own `CanEditObject` (`Scene.Permissions.cs` 462-474) reads the
+    /// registered `OnEditObjectByIDs` handlers and the harness registers none,
+    /// so the refusal is not recordable at the pin either; what follows is
+    /// Ferroan's side of the gate wired the way the production module is:
+    /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
+    /// `ObjectAction::EditById`, which reads the owner mask's modify bit
+    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`client_flags.rs` 137). The three cases differ only in the two owner
+    /// masks, and the pin's refusal carries no error and no sleep, so the bare
+    /// `Value(Void)` the two refusals answer is itself the evidence that no
+    /// shout rode them — the mask gate's and the granter gate's both answer
+    /// `ValueDelayed` with one —
+    /// and what tells the cases apart is the answer and the structure the call
+    /// leaves: a bare void with no pause and two solos at link 0 under their
+    /// own roots when the gate refuses, the call's own 1000 ms pause with the
+    /// absorbed prim at link 2 under the caller when it does not.
+    #[test]
+    fn the_link_edit_permission_gate_refuses_silently_and_links_nothing() {
+        let owner = Uuid::from_u128(0x2222);
+        let caller = Uuid::from_u128(0x5070_0001);
+        let child = Uuid::from_u128(0x5070_0002);
+        let item = Uuid::from_u128(0x507_0101);
+
+        // One scene over the two objects under the two owner masks, the
+        // caller's script granted `PERMISSION_CHANGE_LINKS` by its owner so
+        // the mask gate at 6806-6812 passes and the call reaches the region's
+        // edit permission, and one `llCreateLink(child, 1)` through the
+        // bridge's own request shape. Each root also carries the base mask
+        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // is clamped by it (`client_flags.rs` 137), and a blank part's zero
+        // would clear the modify bit under either owner mask, so the refusal
+        // would then be the scene's and not the gate's.
+        let run = |caller_mask: u32, target_mask: u32| {
+            let mut caller_part = crate::xml::blank_part();
+            caller_part.uuid = caller;
+            caller_part.name = "Q507 caller".to_owned();
+            caller_part.owner_id = owner;
+            caller_part.owner_mask = caller_mask;
+            caller_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = item;
+            row.inv_type = INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.running = true;
+            row.perms_granter = owner;
+            row.perms_mask = PERM_CHANGE_LINKS;
+            caller_part.items.push(row);
+
+            let mut target_part = crate::xml::blank_part();
+            target_part.uuid = child;
+            target_part.name = "Q507 target".to_owned();
+            target_part.owner_id = owner;
+            target_part.owner_mask = target_mask;
+            target_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+
+            let frame = TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![caller_part],
+                    },
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![target_part],
+                    },
+                ]),
+                None,
+            )
+            .expect("the frame opens over two solos");
+            frame
+                .set_edit_permissions(PermissionMode::Enforce)
+                .expect("the mode is set")
+                .blocking_wait()
+                .expect("the mode lands");
+
+            let local = frame
+                .objects
+                .local_id_of_uuid(caller)
+                .expect("the frame holds the caller");
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_CREATE_LINK,
+                        // The nil form the sibling scene-call tests hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                        owner: ferroan_scripting::SceneOwner::Local(u64::from(local)),
+                        item: Some(item),
+                        args: ferroan_scripting::SceneArgs {
+                            texts: vec![child.to_string().into_bytes()],
+                            ints: vec![1],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .expect("the call is posted");
+            let answer = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered");
+
+            let structure = [caller, child]
+                .iter()
+                .map(|uuid| {
+                    let part = frame
+                        .objects
+                        .local_id_of_uuid(*uuid)
+                        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+                    let num = frame
+                        .objects
+                        .part_link_num(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no link number"));
+                    let root = frame
+                        .objects
+                        .root_local(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no root"));
+                    let root_uuid = frame
+                        .objects
+                        .part_uuid(root)
+                        .unwrap_or_else(|| panic!("the root of {uuid} has no uuid"));
+                    (*uuid, num, root_uuid)
+                })
+                .collect::<Vec<_>>();
+            (answer, structure)
+        };
+
+        // The control, and the reason the two refusals below mean anything:
+        // with both objects modifiable the same scene, the same mode and the
+        // same call link, so a silence in either refusal case is the gate's
+        // and not an earlier one in the handler or a scene that never opened.
+        // The answer is the success the pin's body owes — its own
+        // `ScriptSleep(1000)` and no shout — and not the refusal's bare void.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            },
+            "the control runs the link and the call's own second"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 1, caller), (child, 2, caller)],
+            "the control links the target under the caller at link 2"
+        );
+
+        // The script's own object refuses (6825-6826).
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the script's own object carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+
+        // The target refuses (6827-6833), the script's own object editable, so
+        // this arm is the one that runs and not the one above.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the target carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+    }
+
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
         let mut part = crate::xml::blank_part();
         part.uuid = Uuid::from_u128(id);
@@ -28154,6 +30062,37 @@ mod tests {
         let frame = TerrainFrame::start_without_map().unwrap();
         let pose = wait_for_physics_steps(&frame, 1);
         assert!(pose.stock_box.is_none());
+    }
+
+    /// The reset door's refusal (P5.76b, Q696): with the frame thread stopped
+    /// the request channel's receiver is gone and the door answers
+    /// `TerrainError::Stopped` — the state the ported body answers with the
+    /// pin's throw shape for a reset that cannot reach its parcels
+    /// (docs/found/Q696.md). The region's own stop path drops every handle,
+    /// the listener's included, so a stopped frame under a serving listener
+    /// is a dead thread; this is the door's half of that refusal.
+    #[test]
+    fn the_reset_door_refuses_a_stopped_frame() {
+        let mut frame = TerrainFrame::start_without_map().unwrap();
+        // Stop the loop the way the drop does, then let the thread finish so
+        // the receiver is gone before the door is asked.
+        frame.tx.send(Request::Stop).unwrap();
+        if let Some(thread) = frame.thread.take() {
+            thread.join().unwrap();
+        }
+        // The Ok half holds a `Pending` whose answer type carries no `Debug`,
+        // so the refusal is matched rather than printed.
+        assert!(
+            matches!(
+                frame.reset_land(crate::parcels::ResetLand {
+                    group: None,
+                    music: None,
+                    flags: None,
+                }),
+                Err(TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the door"
+        );
     }
 
     /// The frame keeps the stock pose from the heartbeat reply and matches
@@ -44239,7 +46178,7 @@ mod tests {
             flags: 0,
         };
         let avatar = scene.presences.get_mut(&agent).expect("the presence");
-        avatar.body.apply(&update, &mut avatar.pose);
+        avatar.body.apply(&update, 0, &mut avatar.pose);
     }
 
     /// A flat heightmap of `height` metres over `side * side` cells, for the
@@ -47130,7 +49069,13 @@ mod tests {
                 // carry no agent id to report: the update's eight fields name
                 // the media and the command's three name the play.
                 | AvatarPacket::ParcelMediaUpdate(_)
-                | AvatarPacket::ParcelMediaCommandMessage(_) => None,
+                | AvatarPacket::ParcelMediaCommandMessage(_)
+                // `SendTakeControls` (Q475) falls on the controlling viewer's
+                // own `llTakeControls`, never on an arrival, and reports no
+                // agent id: the packet's one DataBlock names the controls
+                // word and the two flags, which the controls tests read
+                // straight off the feed.
+                | AvatarPacket::ScriptControlChange(_) => None,
             })
             .collect()
     }
@@ -47902,6 +49847,7 @@ mod tests {
                 invoice,
                 managers: vec![manager, added],
             }),
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)
@@ -47968,6 +49914,7 @@ mod tests {
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             managers: None,
+            bans: None,
         };
         frame
             .estate_access_delta(agent, send)
@@ -49131,6 +51078,8 @@ mod tests {
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -49968,7 +51917,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
@@ -69837,6 +71786,152 @@ mod tests {
             whitelist_enable: false,
             width_pixels: 0,
         }
+    }
+
+    /// The `GetMetadata` capability's frame read (Q669): what
+    /// `GetMetadataPostHandler` 996-1010 asks — a part by uuid, then an item
+    /// in that part's inventory — over the frame thread, from the admitted
+    /// snapshot the region start places. The placed row answers the
+    /// `ExperienceID` it carries, including the zero id, which is the row's
+    /// and not the capability's empty map; every id the scene does not hold
+    /// answers `None`, the pin's undef for the part or the item (998, 1002).
+    #[test]
+    fn the_item_experience_read_answers_the_placed_row_and_the_undef() {
+        let owner = Uuid::from_u128(102);
+        let object = Uuid::from_u128(0x669_0001);
+        let item = Uuid::from_u128(0x669_0002);
+        let carried = Uuid::from_u128(0x666_0003);
+        let bare = Uuid::from_u128(0x669_0004);
+        let mut part = link_part(58, owner, [120.0, 128.0, 30.0]);
+        part.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        part.items.push(row);
+        let mut bare_row = crate::xml::blank_item(0);
+        bare_row.item_id = bare;
+        part.items.push(bare_row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let read = |object: Uuid, item: Uuid| {
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        assert_eq!(read(object, item), Some(carried), "the placed row");
+        assert_eq!(
+            read(object, bare),
+            Some(Uuid::nil()),
+            "a placed row whose id is the zero UUID answers the zero id: \
+             the empty map is the capability's, not the read's"
+        );
+        assert_eq!(
+            read(Uuid::from_u128(0x669_0005), item),
+            None,
+            "an object the scene does not hold"
+        );
+        assert_eq!(
+            read(object, Uuid::from_u128(0x669_0006)),
+            None,
+            "an item the part does not hold"
+        );
+        assert_eq!(
+            read(Uuid::nil(), Uuid::nil()),
+            None,
+            "the nil pair the two absent keys coerce to"
+        );
+    }
+
+    /// The same read over the runtime layer: a duplicated part's row answers
+    /// from the runtime set, the layer `local_of_uuid` scans when the admitted
+    /// index does not hold the uuid — a prim the frame has rezzed or copied is
+    /// visible to `GetMetadata` (D6), as the media get's copy is. The
+    /// duplicate keeps the row's `ExperienceID` and resets its item id, as
+    /// `ResetInventoryIDs` does (`link.rs`'s `reset_item_ids`), so the read
+    /// answers from the copy's uuid and the row's fresh id — and the source's
+    /// id is not the copy's row, which the read says `None` for.
+    #[test]
+    fn the_item_experience_read_sees_a_runtime_part() {
+        let owner = Uuid::from_u128(103);
+        let object = Uuid::from_u128(0x669_0011);
+        let item = Uuid::from_u128(0x669_0012);
+        let carried = Uuid::from_u128(0x666_0013);
+        let mut source = link_part(59, owner, [120.0, 128.0, 30.0]);
+        source.uuid = object;
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        source.items.push(row);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, object, "the copy is its own part");
+        let row = copy.items.first().expect("the duplicate kept the row");
+        assert_eq!(
+            row.experience_id, carried,
+            "the duplicate kept the row's experience id"
+        );
+        assert_ne!(
+            row.item_id, item,
+            "the duplicate reset the row's id, as `ResetInventoryIDs` does"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, row.item_id)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the runtime layer's row answers over the frame with its fresh id"
+        );
+        assert_eq!(
+            frame
+                .item_experience(copy.uuid, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            None,
+            "the source's id is not the copy's row"
+        );
+        assert_eq!(
+            frame
+                .item_experience(object, item)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(carried),
+            "the admitted source still answers beside it"
+        );
     }
 
     /// The frame a media write runs on: one part of the owner's, the owner

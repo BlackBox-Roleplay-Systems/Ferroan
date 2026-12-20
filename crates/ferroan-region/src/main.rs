@@ -1710,9 +1710,10 @@ fn estate_access_delta(
         delta.access_type,
         delta.user,
         |send| {
-            if send.alert.is_none() && send.managers.is_none() {
-                // The pin's drop: the outer gate, the owner drop, or no manager
-                // bit. No alert, no list, no change.
+            if send.is_drop() {
+                // The pin's drop: the outer gate, the owner drop, or no bit
+                // this region routes (Q618 added the ban bits to the routed
+                // set). No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2117,6 +2118,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // and into none of the `estateupdateinfo` one.
                 ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
+                }
+                // The frame built the `ScriptControlChange` whole from the
+                // script's `llTakeControls` (Q475): the controls word and the
+                // two flags. It carries no `AgentData`, so as with the parcel
+                // media packets above there is no session for the circuit to
+                // stamp.
+                ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
             }
         }
@@ -6175,6 +6184,214 @@ mod tests {
         );
     }
 
+    /// `serve` hands the frame `load_terrain` returned to the remote admin it
+    /// builds, in both bind shapes (Q696's self-review). The admin's reset body
+    /// writes the region's parcels only through that frame: an admin built with
+    /// one writes the map
+    /// (`the_recorded_reset_cases_write_what_the_pin_writes`), and one built
+    /// without answers the identical `success` true reply and writes nothing
+    /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
+    /// reply alone cannot tell the two apart. What no test could see is that
+    /// `serve` passes the frame and not `None`: both behavioural tests build
+    /// their own admin, so replacing `terrain.clone()` with `None` in the
+    /// `admin_region` closure leaves every one of them green while a reset
+    /// silently writes no parcel.
+    /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
+    /// for the same reason: `serve`'s body is the subject, so the argument is
+    /// asserted in it. A test that built an admin from `terrain` and drove a
+    /// reset would pass with `serve`'s argument deleted, which is the mutation
+    /// this one exists to refuse.
+    #[test]
+    fn serve_hands_the_loaded_frame_to_the_remote_admin() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver now: its body runs to the first brace at
+        // column zero, and the stages below it are the moved body, one
+        // function per stage. The slice the assertions read is the called
+        // stages' own text in the driver's call order, so a marker that
+        // leaves the startup path reddens the test.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+            "stage_config",
+            "stage_environment",
+            "stage_listeners",
+            "stage_caps",
+            "stage_workers",
+            "stage_estate",
+            "stage_http",
+            "stage_register",
+            "stage_circuits",
+            "stage_shutdown",
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut body = String::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            body.push_str(&after[..close + 3]);
+            body.push('\n');
+            rest_stages = &after[close..];
+        }
+        // The frame is the one `load_terrain` returned, bound before the admin is
+        // built; asserting the argument name alone would pass on a `terrain`
+        // bound to something else, so the binding is pinned too.
+        assert!(
+            body.contains("let terrain = load_terrain(&config)"),
+            "serve must bind the frame from `load_terrain` before building the admin"
+        );
+        // Whitespace-insensitive: both branches write the chain the same way,
+        // so one squashed needle covers both shapes. Counting constructions
+        // rather than matching a whole call keeps the check honest about a
+        // trailing comma the two shapes differ in. The needle carries the
+        // create-context link Q689's listener builds between the construction
+        // and the region attachment, so it reddens if either link is dropped.
+        let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let total = squashed.matches("RemoteAdmin::new(").count();
+        let framed = squashed
+            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region())")
+            .count();
+        // Two constructions — `BindPolicy::Shared` on the region's own HTTP
+        // server and `BindPolicy::Listen` on a dedicated listener. A count that
+        // drifts from two means a shape was added or dropped, which this test
+        // must see rather than pass over.
+        assert_eq!(
+            total, 2,
+            "serve builds the remote admin twice, for the shared and the dedicated bind"
+        );
+        // Every construction carries both attachments. A construction that
+        // skips `.with_region(admin_region())` is the mutation this refuses: a
+        // region-less body answers the same `success` true reply, so only
+        // this assertion reddens on it; skipping Q689's
+        // `.with_create_context(create_context.clone())` reddens it the same
+        // way and leaves create region unimplemented.
+        assert_eq!(
+            framed, total,
+            "every `RemoteAdmin::new` in serve attaches the region through
+             `with_region(admin_region())`, behind the create-context link
+             Q689 adds; a construction that skips a link writes no parcel
+             while answering the same reply"
+        );
+        // The region's frame is the loaded one: `frame: None` in the closure is
+        // the mutation this refuses, in the shape `serve` now carries it.
+        assert_eq!(
+            squashed.matches("frame:terrain.clone()").count(),
+            1,
+            "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` binds the experience write caps' two handles (Q669's review
+    /// round's FIX): the acquire gate in `stage_estate`, after the estate load
+    /// and the sibling gate, the way `region_info_gate` is bound, and the
+    /// frame-thread metadata scene in `stage_workers`, where the media
+    /// capability binds its own scene.
+    ///
+    /// No unit test can see these two binds: the cap replay binds its own
+    /// stand-ins and the frame-binding test binds `FrameMetadataScene` itself,
+    /// and the harness never runs `serve`. What no test could see is that the
+    /// shipped startup performs the binds — a stage that drops one ships the
+    /// region the review round named: the fourteen names granted and the two
+    /// inputs they need never supplied, so the POST creates nothing and
+    /// `GetMetadata` answers the absent-part document for every request. A
+    /// source-structure witness in the shape of the two `serve_installs_*`
+    /// tests above: the called stages' own text in the driver's call order, so
+    /// a marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_binds_the_experience_handles() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slices the assertions read are the two stages' own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = ["stage_workers", "stage_estate"]
+            .iter()
+            .map(|stage| {
+                let at = driver
+                    .find(&format!("{stage}("))
+                    .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+                (at, *stage)
+            })
+            .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+
+        let (_, workers) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_workers")
+            .expect("stage_workers");
+        let media_at = workers
+            .find("media.bind_scene(")
+            .expect("the media capability binds its scene");
+        let metadata_at = workers
+            .find("experience.bind_metadata_scene(")
+            .expect("stage_workers binds the metadata scene");
+        assert!(
+            media_at < metadata_at,
+            "the metadata bind must sit where the media capability binds its \
+             scene, over the same frame"
+        );
+        assert!(
+            workers[metadata_at..].contains("FrameMetadataScene::new(Arc::clone(frame))"),
+            "the bound read is the frame-thread inventory read over the region's \
+             own frame, not a stand-in"
+        );
+
+        let (_, estate) = held
+            .iter()
+            .find(|(stage, _)| *stage == "stage_estate")
+            .expect("stage_estate");
+        let gate_at = estate
+            .find("region_info_gate.set(")
+            .expect("the sibling gate binds");
+        let acquire_at = estate
+            .find("experience.bind_acquire(")
+            .expect("stage_estate binds the acquire gate");
+        assert!(
+            gate_at < acquire_at,
+            "the acquire gate must bind after the estate load and the sibling \
+             gate, the way the FIX asks: the gate reads the estate identities \
+             the store loaded"
+        );
+        let acquire = &estate[acquire_at..];
+        assert!(
+            acquire.contains("AcquireContext::new("),
+            "the bound context is `Initialise` 61's read over the staff gate"
+        );
+        assert!(
+            acquire.contains("&config.server"),
+            "the policy string is the region config's own `[Experience] \
+             ExperienceCreators` read"
+        );
+        assert!(
+            acquire.contains("simulation.staff_gate()"),
+            "the gate is the simulation's staff gate, the estate identities the \
+             store loaded"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`
@@ -7553,7 +7770,7 @@ mod tests {
                 user_location: current.location,
                 user_look_at: current.look_at,
                 landing_type: current.landing_type,
-                music_url: current.music_url.clone(),
+                music_url: current.music_url.to_string(),
                 media_url: current.media_url.clone(),
                 media_id: current.media_id,
                 media_auto_scale: current.media_auto_scale,
@@ -7624,7 +7841,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
@@ -10563,7 +10780,7 @@ mod tests {
                     user_location: current.location,
                     user_look_at: current.look_at,
                     landing_type: current.landing_type,
-                    music_url: current.music_url.clone(),
+                    music_url: current.music_url.to_string(),
                     media_url: current.media_url.clone(),
                     media_id: current.media_id,
                     media_auto_scale: current.media_auto_scale,

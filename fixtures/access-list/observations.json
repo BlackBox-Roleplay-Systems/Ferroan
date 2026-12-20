@@ -1982,6 +1982,675 @@
           }
         ]
       }
+    },
+    {
+      "input": {
+        "id": "experience-allow-member-allowed-power",
+        "actor": "stranger",
+        "member": true,
+        "powers": 536870912,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": null,
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 8,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-allow-member-allowed-power",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "flags": 8
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-allow-member-block-power",
+        "actor": "stranger",
+        "member": true,
+        "powers": 1073741824,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 8,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-allow-member-block-power",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              }
+            ],
+            "updateLandObject": false,
+            "landObjectUpdatedEvents": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-block-member-banned-power",
+        "actor": "stranger",
+        "member": true,
+        "powers": 1073741824,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": null,
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 16,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentE",
+                "expiresOffset": 0,
+                "blockFlags": 16
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-block-member-banned-power",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentE",
+                "expiresOffset": 0,
+                "flags": 16
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-block-member-allowed-power",
+        "actor": "stranger",
+        "member": true,
+        "powers": 536870912,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 16,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentE",
+                "expiresOffset": 0,
+                "blockFlags": 16
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-block-member-allowed-power",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              }
+            ],
+            "updateLandObject": false,
+            "landObjectUpdatedEvents": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-allow-stranger-refused",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": null,
+        "ownerId": null,
+        "seedFlags": 671096907,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 8,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-allow-stranger-refused",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              }
+            ],
+            "updateLandObject": false,
+            "landObjectUpdatedEvents": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-mixed-9-allowed-power",
+        "actor": "stranger",
+        "member": true,
+        "powers": 536870912,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": null,
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 9,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-mixed-9-allowed-power",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671097419,
+            "access": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "flags": 9
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-mixed-18-allowed-only-refused",
+        "actor": "stranger",
+        "member": true,
+        "powers": 536870912,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 24,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 24
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-mixed-18-allowed-only-refused",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              }
+            ],
+            "updateLandObject": false,
+            "landObjectUpdatedEvents": 0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-mixed-18-both-powers-stores",
+        "actor": "stranger",
+        "member": true,
+        "powers": 1610612736,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "seedFlags": 671096907,
+        "seed": null,
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 24,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "blockFlags": 24
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-mixed-18-both-powers-stores",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentD",
+                "expiresOffset": 0,
+                "flags": 24
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "clear-all-experience",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": null,
+        "ownerId": null,
+        "seedFlags": 671098443,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          },
+          {
+            "agent": "banned",
+            "expiresOffset": 0,
+            "flags": 2
+          },
+          {
+            "agent": "agentD",
+            "expiresOffset": 0,
+            "flags": 8
+          },
+          {
+            "agent": "agentE",
+            "expiresOffset": 0,
+            "flags": 16
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 8,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "zero",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "clear-all-experience",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671098443,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              },
+              {
+                "agent": "banned",
+                "expiresOffset": 0,
+                "flags": 2
+              },
+              {
+                "agent": "agentE",
+                "expiresOffset": 0,
+                "flags": 16
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-transaction-clear-masks",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": null,
+        "ownerId": null,
+        "seedFlags": 671096907,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": 0,
+            "flags": 1
+          },
+          {
+            "agent": "agentD",
+            "expiresOffset": 0,
+            "flags": 8
+          },
+          {
+            "agent": "agentF",
+            "expiresOffset": 0,
+            "flags": 9
+          },
+          {
+            "agent": "agentE",
+            "expiresOffset": 0,
+            "flags": 16
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": null,
+        "updates": [
+          {
+            "flags": 8,
+            "transaction": "t1",
+            "entries": [
+              {
+                "agent": "agentB",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              },
+              {
+                "agent": "agentC",
+                "expiresOffset": 0,
+                "blockFlags": 8
+              }
+            ]
+          }
+        ]
+      },
+      "observed": {
+        "id": "experience-transaction-clear-masks",
+        "localId": 1,
+        "replies": null,
+        "steps": [
+          {
+            "flags": 671096907,
+            "access": [
+              {
+                "agent": "agentA",
+                "expiresOffset": 0,
+                "flags": 1
+              },
+              {
+                "agent": "agentE",
+                "expiresOffset": 0,
+                "flags": 16
+              },
+              {
+                "agent": "agentB",
+                "expiresOffset": 0,
+                "flags": 8
+              },
+              {
+                "agent": "agentC",
+                "expiresOffset": 0,
+                "flags": 8
+              }
+            ],
+            "updateLandObject": true,
+            "landObjectUpdatedEvents": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "experience-rows-not-sent",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": null,
+        "ownerId": null,
+        "seedFlags": null,
+        "seed": [
+          {
+            "agent": "agentA",
+            "expiresOffset": null,
+            "flags": 1
+          },
+          {
+            "agent": "banned",
+            "expiresOffset": null,
+            "flags": 2
+          },
+          {
+            "agent": "agentD",
+            "expiresOffset": null,
+            "flags": 8
+          },
+          {
+            "agent": "agentE",
+            "expiresOffset": null,
+            "flags": 16
+          }
+        ],
+        "taxFree": false,
+        "estateManagers": false,
+        "noPermissionsModule": false,
+        "request": {
+          "flags": 0,
+          "sequenceId": 0,
+          "landLocalId": null
+        },
+        "updates": null
+      },
+      "observed": {
+        "id": "experience-rows-not-sent",
+        "localId": 1,
+        "replies": [
+          {
+            "flags": 1,
+            "localId": 1,
+            "entries": [
+              {
+                "agent": "agentA",
+                "expiresOffset": null,
+                "entryFlags": 1
+              }
+            ]
+          },
+          {
+            "flags": 2,
+            "localId": 1,
+            "entries": [
+              {
+                "agent": "banned",
+                "expiresOffset": null,
+                "entryFlags": 2
+              }
+            ]
+          }
+        ],
+        "steps": []
+      }
     }
   ],
   "wire": [

@@ -340,6 +340,14 @@ pub enum AvatarPacket {
     /// [`crate::parcel_media::parcel_media_command`]. The same `Task` category
     /// (13078) and the same `Unencoded` marking (8978) as the update above.
     ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
+    /// `LLClientView.SendTakeControls` (Q475, 2948-2964): one viewer's
+    /// `ScriptControlChange` (189), the controls word a script took and the
+    /// two flags the pin's three sends per registration and two per
+    /// unregistration carry (`ScenePresence.cs` 6461-6462, 6510, 6662-6663).
+    /// C# writes it with `OutPacket` on the `Task` category and the template
+    /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
+    /// as the pin's own packet class does.
+    ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
