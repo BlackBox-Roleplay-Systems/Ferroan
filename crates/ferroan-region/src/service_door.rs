@@ -242,12 +242,7 @@ impl ServiceDoor for ScriptServiceDoor {
         Ok(value.map(|value| value.into_bytes()))
     }
 
-    fn kv_create(
-        &self,
-        experience: Uuid,
-        key: &[u8],
-        value: &[u8],
-    ) -> Result<String, KvDoorError> {
+    fn kv_create(&self, experience: Uuid, key: &[u8], value: &[u8]) -> Result<String, KvDoorError> {
         let (client, runtime) = self.store()?;
         let key = String::from_utf8_lossy(key).into_owned();
         let value = String::from_utf8_lossy(value).into_owned();
@@ -306,9 +301,7 @@ impl ScriptServiceDoor {
     /// name and the exception's text) and carried on to the bodies, which
     /// answer the code.
     fn call_failed(&self, call: &str, error: ExperienceClientError) -> KvDoorError {
-        tracing::warn!(
-            "ferroan-region: [EXPERIENCE]: the key-value {call} call failed: {error}"
-        );
+        tracing::warn!("ferroan-region: [EXPERIENCE]: the key-value {call} call failed: {error}");
         KvDoorError::Call(error.to_string())
     }
 }

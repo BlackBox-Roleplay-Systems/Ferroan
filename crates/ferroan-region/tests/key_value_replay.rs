@@ -86,11 +86,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::Router;
 use axum::http::HeaderName;
+use axum::http::StatusCode;
 use axum::http::header;
 use axum::routing::post;
-use axum::Router;
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap, build_xml_response, parse_query_string};
 use ferroan_region::experience::ExperienceClient;
@@ -375,7 +375,9 @@ fn key_value_recording() -> Recording {
                     }
                     "namespace" => {
                         section.has_store_block = true;
-                        section.namespaces.push(words.next().unwrap_or("").to_owned());
+                        section
+                            .namespaces
+                            .push(words.next().unwrap_or("").to_owned());
                     }
                     "state" => section.state = words.next().unwrap_or("").to_owned(),
                     "queue" => section.queue = words.next().map(number).unwrap_or(0) as usize,
@@ -390,10 +392,7 @@ fn key_value_recording() -> Recording {
     }
 
     assert_eq!(
-        sections
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>(),
+        sections.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         SECTIONS,
         "the sections are not the eight the oracle runs, in order"
     );
@@ -724,7 +723,13 @@ fn handle(
 /// The stored part the replay rezzes into: a blank part carrying one running
 /// LSL item under the section's experience id and owner, as the region start's
 /// own read of the stored scene finds it.
-fn replay_part(part_id: u128, item: Uuid, asset: Uuid, experience: Uuid, owner: Uuid) -> ObjectPart {
+fn replay_part(
+    part_id: u128,
+    item: Uuid,
+    asset: Uuid,
+    experience: Uuid,
+    owner: Uuid,
+) -> ObjectPart {
     let mut part = blank_part();
     part.uuid = Uuid::from_u128(part_id);
     // The host owner the session's door carries: the SL forms' namespace
@@ -848,8 +853,7 @@ fn replay(name: &str) -> Run {
         );
         (
             Uuid::nil(),
-            section
-                .namespaces[0]
+            section.namespaces[0]
                 .parse::<Uuid>()
                 .unwrap_or_else(|error| panic!("the namespace {:?}: {error}", section.namespaces)),
         )
@@ -874,11 +878,10 @@ fn replay(name: &str) -> Run {
     } else {
         Some(runtime.block_on(async {
             let (port, _task) = Arc::clone(&stub).spawn().await;
-            let client = ExperienceClient::open(&remote_config(&format!(
-                "http://127.0.0.1:{port}"
-            )))
-            .await
-            .unwrap();
+            let client =
+                ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+                    .await
+                    .unwrap();
             assert!(client.enabled(), "the client did not open over the stub");
             client
         }))
@@ -891,10 +894,9 @@ fn replay(name: &str) -> Run {
     }
 
     let services = Arc::new(match &client {
-        Some(client) => RegionServices::new().with_experience(
-            client.clone(),
-            runtime.handle().clone(),
-        ),
+        Some(client) => {
+            RegionServices::new().with_experience(client.clone(), runtime.handle().clone())
+        }
         None => RegionServices::new(),
     });
     let source = ScriptServiceDoorSource::new(&services);
@@ -1009,8 +1011,8 @@ fn assert_quiet(rx: &mpsc::Receiver<RegionNote>) {
 /// Every answer this set carries is ASCII, the units, the bytes and the
 /// characters agree, and this is the shape the replay's says carry.
 fn verdict_of(tag: &str, payload: &[u8]) -> String {
-    let text =
-        std::str::from_utf8(payload).unwrap_or_else(|error| panic!("an answer is not utf-8: {error}"));
+    let text = std::str::from_utf8(payload)
+        .unwrap_or_else(|error| panic!("an answer is not utf-8: {error}"));
     let length = text.encode_utf16().count();
     let first: String = text.chars().take(4).collect();
     let last = text.chars().last().expect("an answer is never empty");
@@ -1033,7 +1035,8 @@ fn compare(name: &str, section: &Section, run: &Run) {
     for (index, (got, want)) in run.says.iter().zip(section.says.iter()).enumerate() {
         assert_eq!(got.0, want.0, "say {index} is off a different channel");
         assert_eq!(
-            got.1, want.1,
+            got.1,
+            want.1,
             "say {index} differs: the replay said {:?}, the pin said {:?}",
             String::from_utf8_lossy(&got.1),
             String::from_utf8_lossy(&want.1)
@@ -1064,9 +1067,7 @@ fn compare(name: &str, section: &Section, run: &Run) {
         assert_eq!(
             count, 1,
             "the {} answer's verdict '{}' was said {} times",
-            answer.tag,
-            verdict,
-            count
+            answer.tag, verdict, count
         );
     }
 

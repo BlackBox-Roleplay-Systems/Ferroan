@@ -260,17 +260,17 @@ fn fault(function: &str, what: &str) -> LaneFault {
 fn text_of<'a>(arg: &'a LaneArg, function: &str) -> Result<&'a [u8], LaneFault> {
     match arg {
         LaneArg::String(text) | LaneArg::Key(text) => Ok(text),
-        LaneArg::Int(_) => Err(fault(function, "carries an integer where a string is declared")),
+        LaneArg::Int(_) => Err(fault(
+            function,
+            "carries an integer where a string is declared",
+        )),
     }
 }
 
 /// The two string arguments the create and update wires carry.
 fn two_texts<'a>(args: &'a [LaneArg], function: &str) -> Result<(&'a [u8], &'a [u8]), LaneFault> {
     let [first, second] = args else {
-        return Err(fault(
-            function,
-            "does not carry the two string arguments",
-        ));
+        return Err(fault(function, "does not carry the two string arguments"));
     };
     Ok((text_of(first, function)?, text_of(second, function)?))
 }
@@ -424,7 +424,7 @@ pub(crate) fn update_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneB
                         return Err(fault(
                             "llUpdateKeyValue",
                             "does not carry the integer the 4-argument form declares",
-                        ))
+                        ));
                     }
                 };
                 let original = text_of(fourth, "llUpdateKeyValue")?;
@@ -434,7 +434,7 @@ pub(crate) fn update_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneB
                 return Err(fault(
                     "llUpdateKeyValue",
                     "does not carry three or four arguments",
-                ))
+                ));
             }
         };
         let outcome = key_value_request(&door, experience, move |door, experience| {
@@ -646,11 +646,13 @@ fn sl_update_store(
     if exceeds_quota(door, namespace, key, value)? {
         return Ok(SL_QUOTA_EXCEEDED);
     }
-    Ok(if door.kv_update(namespace, key, value, !check.is_empty(), check)? == "success" {
-        SL_OK
-    } else {
-        SL_UPDATE_FAILED
-    })
+    Ok(
+        if door.kv_update(namespace, key, value, !check.is_empty(), check)? == "success" {
+            SL_OK
+        } else {
+            SL_UPDATE_FAILED
+        },
+    )
 }
 
 /// The six registrations the thread makes per session at admission (Q445).
@@ -994,11 +996,8 @@ mod tests {
     #[test]
     fn create_read_update_answer_in_dataserver() {
         let door = MockDoor::new();
-        let (create_body, read_body, update_body) = (
-            create(&door, EXP),
-            read(&door, EXP),
-            update(&door, EXP),
-        );
+        let (create_body, read_body, update_body) =
+            (create(&door, EXP), read(&door, EXP), update(&door, EXP));
         let (_, answer) = ask(&create_body, vec![s("a"), s("one")]);
         assert_eq!(answer, "1,one");
         let (_, answer) = ask(&read_body, vec![s("a")]);
@@ -1062,11 +1061,8 @@ mod tests {
     #[test]
     fn checked_update_with_the_wrong_original_is_retry_update() {
         let door = MockDoor::new();
-        let (create_body, update_body, read_body) = (
-            create(&door, EXP),
-            update(&door, EXP),
-            read(&door, EXP),
-        );
+        let (create_body, update_body, read_body) =
+            (create(&door, EXP), update(&door, EXP), read(&door, EXP));
         ask(&create_body, vec![s("a"), s("1")]);
         let (_, answer) = ask(&update_body, vec![s("a"), s("2"), flag(1), s("not 1")]);
         assert_eq!(answer, "0,15");
@@ -1115,11 +1111,8 @@ mod tests {
     #[test]
     fn empty_or_too_long_key_is_invalid_parameters() {
         let door = MockDoor::new();
-        let (create_body, read_body, update_body) = (
-            create(&door, EXP),
-            read(&door, EXP),
-            update(&door, EXP),
-        );
+        let (create_body, read_body, update_body) =
+            (create(&door, EXP), read(&door, EXP), update(&door, EXP));
         let wide = "é".repeat(506);
         assert_eq!(wide.len(), 1012);
         let k1011 = "k".repeat(1011);
@@ -1196,7 +1189,10 @@ mod tests {
         // projects to exactly the quota, a grow to one over.
         door.set_knobs(MAX_DATA_QUOTA - 5, i64::MAX, false);
         let (_, answer) = ask(&update_body, vec![s("a"), s("5678"), flag(0), s("")]);
-        assert_eq!(answer, "1,5678", "the swap projects to the size the store holds");
+        assert_eq!(
+            answer, "1,5678",
+            "the swap projects to the size the store holds"
+        );
         let (_, answer) = ask(&update_body, vec![s("a"), s("56789"), flag(0), s("")]);
         assert_eq!(answer, "0,11", "the grow projects one byte over");
         let (_, answer) = ask(&create_body, vec![s("b"), s("1")]);
@@ -1238,7 +1234,10 @@ mod tests {
         }
         let answer = say(&create_sl_body(as_door(&door), EXP), vec![s("a"), s("1")]);
         assert_eq!(answer, "0,13");
-        let answer = say(&update_sl_body(as_door(&door), EXP), vec![s("a"), s("2"), s("")]);
+        let answer = say(
+            &update_sl_body(as_door(&door), EXP),
+            vec![s("a"), s("2"), s("")],
+        );
         assert_eq!(answer, "0,15");
         // The SL read folds the throw into its empty text: `0,14`.
         let answer = say(&read_sl_body(as_door(&door), EXP), vec![s("a")]);
@@ -1265,7 +1264,10 @@ mod tests {
         let answer = say(&create_sl_body(as_door(&door), EXP), vec![s("a"), s("1")]);
         assert_eq!(answer, "0,13");
         // The SL update with no adapter answers the check-failed default.
-        let answer = say(&update_sl_body(as_door(&door), EXP), vec![s("a"), s("2"), s("1")]);
+        let answer = say(
+            &update_sl_body(as_door(&door), EXP),
+            vec![s("a"), s("2"), s("1")],
+        );
         assert_eq!(answer, "0,15");
         // The SL read with no adapter reads nothing: `0,14`.
         let answer = say(&read_sl_body(as_door(&door), EXP), vec![s("a")]);
@@ -1283,7 +1285,10 @@ mod tests {
         for (body, args) in [
             (create(&door, Uuid::nil()), vec![s("a"), s("1")]),
             (read(&door, Uuid::nil()), vec![s("a")]),
-            (update(&door, Uuid::nil()), vec![s("a"), s("2"), flag(1), s("1")]),
+            (
+                update(&door, Uuid::nil()),
+                vec![s("a"), s("2"), flag(1), s("1")],
+            ),
             (update(&door, Uuid::nil()), vec![s("a"), s("2"), s("1")]),
         ] {
             let (_, answer) = ask(&body, args);
@@ -1346,7 +1351,10 @@ mod tests {
             vec![s("s"), s(&v4096), s(&v4095)],
         );
         assert_eq!(answer, "0,3");
-        let answer = say(&update_sl_body(as_door(&door), EXP), vec![s("s"), s("y"), s(&v4095)]);
+        let answer = say(
+            &update_sl_body(as_door(&door), EXP),
+            vec![s("s"), s("y"), s(&v4095)],
+        );
         assert_eq!(answer, "1,y");
         // The wiki form keeps the same limit on both names.
         let (_, answer) = ask(&create(&door, EXP), vec![s("u"), s(&v4096)]);
@@ -1365,12 +1373,18 @@ mod tests {
         let door = MockDoor::new();
         let answer = say(&create_sl_body(as_door(&door), EXP), vec![s(""), s("v")]);
         assert_eq!(answer, "0,13");
-        let answer = say(&update_sl_body(as_door(&door), EXP), vec![s(""), s("v"), s("")]);
+        let answer = say(
+            &update_sl_body(as_door(&door), EXP),
+            vec![s(""), s("v"), s("")],
+        );
         assert_eq!(answer, "0,15");
         let answer = say(&read_sl_body(as_door(&door), EXP), vec![s("")]);
         assert_eq!(answer, "0,14");
         // The SL update of a missing key.
-        let answer = say(&update_sl_body(as_door(&door), EXP), vec![s("zz"), s("1"), s("")]);
+        let answer = say(
+            &update_sl_body(as_door(&door), EXP),
+            vec![s("zz"), s("1"), s("")],
+        );
         assert_eq!(answer, "0,15");
         assert!(!door.data(EXP).contains_key("zz"));
         // The stored empty value: the wiki form reads it back, the SL form
@@ -1444,9 +1458,18 @@ mod tests {
             failure("llUpdateKeyValue"),
             LaneAnswer::Key(NULL_KEY_TEXT.as_bytes().to_vec())
         );
-        assert_eq!(failure("llCreateKeyValueSL"), LaneAnswer::String(b"0,13".to_vec()));
-        assert_eq!(failure("llReadKeyValueSL"), LaneAnswer::String(b"0,14".to_vec()));
-        assert_eq!(failure("llUpdateKeyValueSL"), LaneAnswer::String(b"0,15".to_vec()));
+        assert_eq!(
+            failure("llCreateKeyValueSL"),
+            LaneAnswer::String(b"0,13".to_vec())
+        );
+        assert_eq!(
+            failure("llReadKeyValueSL"),
+            LaneAnswer::String(b"0,14".to_vec())
+        );
+        assert_eq!(
+            failure("llUpdateKeyValueSL"),
+            LaneAnswer::String(b"0,15".to_vec())
+        );
     }
 
     /// A key-typed argument reads as its text: LSL's implicit key-to-string

@@ -47,13 +47,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
     // missing-store returns (D240).
-    let (
-        scripts_disabled,
-        mut start_chat,
-        mut object_backup,
-        environment_module,
-        _services,
-    ) = stage_environment(&mut config, &terrain, &region_settings).await?;
+    let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
+        stage_environment(&mut config, &terrain, &region_settings).await?;
     let (
         mut shutdown,
         meters,
@@ -294,10 +289,8 @@ async fn stage_environment(
     // shutdown (D240's rule), and this is what keeps the store reachable
     // until the frame closes.
     let services = Arc::new(
-        ferroan_region::service_door::RegionServices::new().with_experience(
-            config.experience.clone(),
-            tokio::runtime::Handle::current(),
-        ),
+        ferroan_region::service_door::RegionServices::new()
+            .with_experience(config.experience.clone(), tokio::runtime::Handle::current()),
     );
     if let Some(frame) = &terrain {
         let geo = simulator_geo(&config);
