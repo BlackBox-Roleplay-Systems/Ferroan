@@ -192,6 +192,21 @@ pub(super) async fn dispatch_circuits(
             {
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
+            // Q716: `estatechangeinfo` (LLClientView.cs 11264–11271) joins the
+            // same routed calls. The gate is the pin's
+            // `CanIssueEstateCommand` at 11265, asked before either word is
+            // converted, and a refusal is the case's silent `return` at 11271:
+            // no write, no packet, no alert and no error. The two words are
+            // already converted at the circuit, and a packet whose words will
+            // not convert never posted.
+            if let SceneCall::EstateChangeInfo(change) = call {
+                return ferroan_region::estate_change_info::estate_change_write(
+                    &frame,
+                    &estate_gate,
+                    agent,
+                    change,
+                );
+            }
             if let SceneCall::EstateAccessDelta(delta) = call {
                 return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }

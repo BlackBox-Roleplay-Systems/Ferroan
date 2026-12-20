@@ -110,7 +110,7 @@ use ferroan_protocol::msgs::{
     ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
     ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
     ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
-    ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
@@ -506,6 +506,15 @@ pub enum SceneCall {
         east: i32,
         north: i32,
     },
+    /// `ParcelJoin` (Q650). The selection's four bounds as whole metres, the
+    /// way `HandleParcelJoin` (`LLClientView.cs` 10892-10899) rounds them.
+    /// One post, no answer: the pin sends nothing back on a refusal.
+    ParcelJoin {
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
     /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
     /// general id check already covered the agent and the session, and the
@@ -734,6 +743,16 @@ pub enum SceneCall {
     /// queues the `estateupdateinfo` packet and the four `setaccess` lists onto
     /// this viewer's own feed, so a refused post waits on nothing.
     EstateInfoRequest { invoice: Uuid },
+    /// `EstateOwnerMessage` with the method `estatechangeinfo` (Q716,
+    /// LLClientView.cs 11264–11271): the viewer's estate floater wrote the
+    /// estate's flags. The two words of 11267–11268 are converted here, as
+    /// every other (260) case's are, and the post carries the invoice the
+    /// reply echoes. One post, no answer: the region gates it on
+    /// `CanIssueEstateCommand` (11265) and the frame writes the nine settings,
+    /// clears the parcel environments the override guard names and queues the
+    /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
+    /// post waits on nothing.
+    EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -2928,6 +2947,26 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelJoin::ID {
+            // HandleParcelJoin (LLClientView.cs 10892-10899) casts each bound
+            // with `(int)MathF.Round(...)`, midpoint to even and saturating —
+            // all four of them, where the divide's East rides `Math.Round`
+            // over a double — and reads no AgentData id of its own:
+            // `NeedValidateIDs` already dropped a packet whose agent or
+            // session mismatched the circuit. The packet is `Unencoded` in
+            // the template, so `decode` reads its body as it arrived.
+            if let Ok(request) = packet.decode::<ParcelJoin>() {
+                let data = &request.parcel_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelJoin {
+                        west: divide_bound(data.west),
+                        south: divide_bound(data.south),
+                        east: divide_bound(data.east),
+                        north: divide_bound(data.north),
+                    },
+                );
+            }
         } else if packet.id == ParcelBuy::ID {
             // HandleParcelBuyRequest (LLClientView.cs 8958-8966) reads the
             // Data and ParcelData blocks and passes the circuit's own agent
@@ -3714,6 +3753,24 @@ impl State {
                 // Q738's and post nothing here until they land.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
+                }
+                // Q716: `estatechangeinfo` (11264–11271) is the pin's next
+                // gated estate write in the same switch, and the only one that
+                // converts with `Convert.ToUInt32`. It reads
+                // `MethodData.Invoice` and the two parameter words of
+                // 11267–11268 and raises `OnEstateChangeInfo`, which
+                // `EstateManagementModule` subscribes at 2343. The gate at
+                // 11265 is the region's, as the other cases' are. A packet
+                // with fewer than three parameter blocks, or a word that will
+                // not convert, posts nothing: the pin's
+                // `IndexOutOfRangeException` or `FormatException`/
+                // `OverflowException` escapes to the job queue, which logs and
+                // continues (JobEngine.cs 218–252), and the write does not
+                // happen. The names are mutually exclusive and each case
+                // returns, so this is a fourth recognizer and not a fourth
+                // link in the chain below.
+                if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -4940,12 +4997,15 @@ fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool 
 }
 
 /// One bound of a `ParcelDivide` or `ParcelJoin` selection, as
-/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) rounds it:
-/// `(int)MathF.Round(value)`. `MathF.Round` is midpoint to even and the cast
-/// saturates, so a NaN bound answers 0 and an infinity an `i32` limit — the
-/// same two facts `ferroan-scene`'s `round_half_to_even` records for
-/// `ParcelPropertiesRequest`. A bound past the region edge is refused at the
-/// scene, where `GetLandObject` throws in the pin.
+/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) and
+/// `HandleParcelJoin` (10895-10898) round it: `(int)MathF.Round(value)`,
+/// with the divide's East riding `Math.Round` over a double, which answers
+/// the same integer for an `f32` input. `MathF.Round` is midpoint to even
+/// and the cast saturates, so a NaN bound answers 0 and an infinity an `i32`
+/// limit — the same two facts `ferroan-scene`'s `round_half_to_even` records
+/// for `ParcelPropertiesRequest`. A selection the region does not hold is
+/// refused at the scene — the divide's pre-walk bound or the join's sample
+/// walk — where the pin's `GetLandObject` throws.
 fn divide_bound(value: f32) -> i32 {
     value.round_ties_even() as i32
 }
@@ -7040,6 +7100,7 @@ mod tests {
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ParcelDwellRequest { .. }
                 | SceneCall::ParcelDivide { .. }
+                | SceneCall::ParcelJoin { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }
@@ -7073,7 +7134,8 @@ mod tests {
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
-                | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
+                | SceneCall::EstateInfoRequest { .. }
+                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
