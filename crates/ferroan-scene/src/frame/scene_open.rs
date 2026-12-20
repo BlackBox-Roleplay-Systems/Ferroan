@@ -185,7 +185,22 @@ impl TerrainFrame {
         let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
         // The miss shouts' `ChatSleep` gate, the engine throttles' own
         // reading of the same key the pin's `ChatSleep` checks.
-        let notecard_chat_throttle = throttles.chat_throttle;
+        let chat_throttle = throttles.chat_throttle;
+        // `HttpInFlightThrottle` (Q372): the back-pressure `llHTTPRequest`
+        // runs under — the frame's own reading of the engine's third switch,
+        // the script thread's engine state carrying no copy of it.
+        let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
+        // The pin reads it per call through Nini's `GetString` with the
+        // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
+        // resolves it once per scene open like every other config value here.
+        // An absent key takes the default, and a present-empty value stays
+        // empty, as Nini's does.
+        let http_shard = frame_physics
+            .config
+            .get("Network", "shard")
+            .unwrap_or("OpenSim")
+            .to_owned();
         // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
         // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
         // from `[YEngine]`, else UTC — the pin reads it once per script API
@@ -337,6 +352,9 @@ impl TerrainFrame {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard,
+            http_in_flight_throttle,
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
@@ -381,8 +399,10 @@ impl TerrainFrame {
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
             notecard_cfg,
-            notecard_chat_throttle,
+            chat_throttle,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
@@ -391,6 +411,11 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            // The region installs the ini's `[Sounds] Module` answer through
+            // `set_sound` at startup; until then the enabled side stands, as
+            // `SoundModule.Initialise` 70–71 does for a config with no
+            // section. (Q613)
+            sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,

@@ -45,3 +45,26 @@ void llMapBeacon( string agent, string text, vector color )
 // declares, so no third line enters.
 void llSetGroundTexture( string texture, integer corner )
 string llGetGroundTexture( integer corner )
+
+// Q376: the engine's own table declares the list form of
+// `llFindNotecardTextSync` alone (`builtins.txt` 82 in the pinned tree, five
+// parameters), while the pin's Phlox compiler table declares both forms: the
+// integer one at Source/InWorldz.Phlox/Types/Defaults.cs 3924-3930
+// (TableIndex 556, `ReturnType = VarType.Integer`, the parameters `name`,
+// `text`, `line` and `caseSensitive`) and the list one as
+// `llFindNotecardTextSync__5` at 6916-6922 (TableIndex 973). This row's
+// trampoline
+// (crates/ferroan-scripting/src/bindings/find_notecard_text_sync.cpp)
+// dispatches on `lua_gettop` of 4 or 5, so the compile surface needs both
+// forms, or a script calling the integer form (the recording's `find-int`
+// section does) does not compile here while the pin compiles it. The append
+// coexists with the engine's own form: the symbol table is an
+// `unordered_multimap` whose `define` inserts without replacing (D167), and
+// the overload rule scores only forms of the call's arity, so a
+// four-argument call resolves to this line and a five-argument call to the
+// engine's. What caught the gap is the witness no frame test could be: a
+// started script calling all seven bindings
+// (crates/ferroan-scene/src/frame/tests/notecard_sync_replay.rs), whose
+// parse the engine refused at the four-argument call before any binding ran,
+// `scene_call_send` driving the dispatch id past the compiler.
+integer llFindNotecardTextSync( string name, string text, integer line, integer caseSensitive )

@@ -77,7 +77,7 @@ const PATCH_DIFFS: &[&str] = &[
 ];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "72f07332704f650fb91e021920a29081e66484542880d3f763a3823c1462febb";
+const PATCH_FINGERPRINT: &str = "f2b1cf1df057c2d13ee75ec077bb0ecbf9bf69ffe22db8ad6a3fb2a38d2a8d16";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
