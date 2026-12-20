@@ -695,10 +695,15 @@ enum Parsed {
 /// `Encoding.CastToInt` (45-83): strip one leading '+', then the regex
 /// `(^[ ]*0[xX][0-9A-Fa-f][0-9A-Fa-f]*)|(^[ ]*-?[0-9][0-9]*)` — the hex arm
 /// first — and no match reads as 0. A hex match parses `v[2..]` as
-/// NumberStyles.HexNumber; the misalignment the leading spaces cause throws a
-/// `FormatException` the C# does not catch, so the scheduler stops the script
-/// (probe1: " 0x1F" throws). The `Err` field is the substring .NET tried;
-/// docs/found/Q362.md records the bug.
+/// NumberStyles.HexNumber, which answers the value reinterpreted as 32 bits —
+/// the high half wraps, `0x80000000` reads `int.MinValue` — and overflows only
+/// past eight significant digits, leading zeros not counting; the misalignment
+/// the leading spaces cause throws a `FormatException` the C# does not catch,
+/// so the scheduler stops the script (probe1: " 0x1F" throws). The `Err` field
+/// is the substring .NET tried; docs/found/Q362.md records the bug, and the
+/// wrap rule's measurement — taken at Q491 against the pin's own built
+/// assembly after a recording contradicted the first probe table — lives in
+/// docs/found/Q491.md bullet 42.
 pub fn cast_to_int(text: &str) -> Result<i32, String> {
     let s = text.strip_prefix('+').unwrap_or(text);
     let Some(v) = hex_arm(s).or_else(|| decimal_arm(s)) else {
@@ -784,10 +789,17 @@ fn parse_hex(sub: &str) -> Parsed {
         };
         value = value.saturating_mul(16).saturating_add(d);
     }
-    if value > 0x7FFF_FFFF {
+    if value > 0xFFFF_FFFF {
         Parsed::Overflow
     } else {
-        Parsed::Value(value as i32)
+        // The high half wraps: .NET's Int32 hex parse reinterprets the 32
+        // bits, so `0x80000000` answers `int.MinValue` and `0xFFFFFFFF` -1,
+        // and only more than eight significant digits — leading zeros do not
+        // count — throw the `OverflowException` the catch at Encoding.cs
+        // 76-79 turns into -1. The first probe table's `0x80000000` row
+        // contradicted the engine's own recording; docs/found/Q491.md bullet
+        // 42 carries the measurement against the pin's built assembly.
+        Parsed::Value(value as u32 as i32)
     }
 }
 
@@ -1573,7 +1585,11 @@ mod tests {
         assert_eq!(try_parse_float_component("Infinity"), None);
     }
 
-    /// probe1: the CastToInt answers, including the throw.
+    /// probe1: the CastToInt answers, including the throw. The high-half rows
+    /// are Q491's: the engine's recording (`q-code-hex-sign-bit` shouting
+    /// `-2147483648` for `"0x80000000"`) contradicted this table's first
+    /// answer of -1, and the probe re-ran against the pin's own built
+    /// assembly — docs/found/Q491.md bullet 42 carries the measurement.
     #[test]
     fn the_cast_to_int_probes_answer_the_same() {
         let cases: &[(&str, Result<i32, String>)] = &[
@@ -1594,7 +1610,12 @@ mod tests {
             ("0x1F", Ok(31)),
             ("-2147483649", Ok(-1)),
             ("0xffffffff", Ok(-1)),
-            ("0x80000000", Ok(-1)),
+            ("0x80000000", Ok(-2147483648)),
+            ("0x80000001", Ok(-2147483647)),
+            ("0x89ABCDEF", Ok(-1985229329)),
+            ("0x0000000080000000", Ok(-2147483648)),
+            ("0x100000000", Ok(-1)),
+            ("0x00000000100000000", Ok(-1)),
             ("0x7fffffff", Ok(2147483647)),
             ("000000000000000000005", Ok(5)),
             ("-0", Ok(0)),

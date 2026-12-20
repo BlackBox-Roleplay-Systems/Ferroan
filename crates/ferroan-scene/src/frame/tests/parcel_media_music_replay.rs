@@ -2423,9 +2423,9 @@ fn the_other_owner_battery_runs_to_its_last_case_through_the_region_start() {
 }
 
 /// One `llParcelMediaCommandList` call over a list this row builds rather than
-/// reads off the recording: no recorded case carries a non-integer command
-/// element, and the pin reads one through `GetLSLIntegerItem`'s cast
-/// (`LSL_Types.cs` 1020 and 1022).
+/// reads off the recording: no recorded case carries a float or a non-scalar
+/// command element, and the pin reads one through `LSLList.GetLSLIntegerItem`
+/// (`InWorldz.Phlox/Types/LSLList.cs` 414-435).
 fn pmm_command_call(items: Vec<ListValue>) -> SceneCall {
     SceneCall {
         func: SCENE_PARCEL_MEDIA_COMMAND_LIST,
@@ -2436,6 +2436,37 @@ fn pmm_command_call(items: Vec<ListValue>) -> SceneCall {
             lists: vec![items],
             ..SceneArgs::default()
         },
+    }
+}
+
+/// One `llParcelMediaQuery` call over a list this row builds rather than reads
+/// off the recording: the recording's element writer carries three markers and
+/// all three are scalars (`ParcelMediaMusic.cs` 364-379, and
+/// docs/found/Q491.md bullet 38), so the fall-through, the throw and the
+/// '+'-strip rows no recorded case carries are driven off the C# instead.
+fn pmm_query_call(items: Vec<ListValue>) -> SceneCall {
+    SceneCall {
+        func: SCENE_PARCEL_MEDIA_QUERY,
+        owner: SceneOwner::Part(Uuid::from_u128(PMM_PART)),
+        session: SessionId::Item(Uuid::from_u128(PMM_ITEM)),
+        item: Some(Uuid::from_u128(PMM_ITEM)),
+        args: SceneArgs {
+            lists: vec![items],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The query answer's rendered code: the empty list a `default`-arm refusal
+/// leaves, and the shout the arm spoke.
+fn pmm_query_default(answer: &SceneAnswer) -> (Vec<ListValue>, String) {
+    match answer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::List(items),
+            shout: Some(shout),
+            ..
+        } => (items.clone(), shout.clone()),
+        other => panic!("a query element answered {other:?}"),
     }
 }
 
@@ -2467,27 +2498,19 @@ fn pmm_part_receivers(section: &PmmSection) -> (Vec<String>, Vec<String>) {
     (agents, other)
 }
 
-/// The two rows [docs/found/Q570.md] measured on the pinned runtime, driven
-/// through the walk because the recording carries neither. The pin reads a
-/// command element as an integer through `GetLSLIntegerItem`'s cast
-/// (`LSL_Types.cs` 1020 and 1022), which truncates toward zero, saturates at
-/// both ends of the int range and answers 0 for a NaN on .NET 10.0.15,
-/// linux-x64 — the sixteen-row measurement [`crate::wind::cast_int`] carries,
-/// and the folklore rule that record refutes is `int.MinValue` for both.
-///
-/// So a NaN command element reads `0`, which is `PARCEL_MEDIA_COMMAND_STOP`,
-/// and takes the pin's grouped `Pause`/`Stop`/`Unload` arm (10946-10949): it
-/// sets `commandToSend` and no `update`, so the land is not written and one
-/// `ParcelMediaCommandMessage` goes to every receiver stamped on the part's
-/// band. An out-of-range magnitude saturates to `i32::MAX`, which no arm names,
-/// and takes the `default` arm's `NotImplemented` (11016-11019) with the value
-/// rendered as its number, the way C#'s `Enum.ToString()` renders an unnamed
-/// one. A port that restored the folklore would answer the other way on both:
-/// `i32::MIN` is unnamed too, so the NaN row would shout instead of sending,
-/// and the recording's own cases — every one of them an integer code — could
-/// not tell.
+/// The float rows docs/found/Q491.md bullet 42 measures, driven through the
+/// walk because the recording carries no float code element. The pin reads one
+/// through `LSLList.GetLSLIntegerItem`'s float arm (`InWorldz.Phlox/Types/
+/// LSLList.cs` 425-427), which is `Util.LslConvert.FloatToInteger
+/// (`LslConvert.cs` 22-26): NaN and every magnitude at or past the int limits
+/// answer `int.MinValue`, and the rest truncate toward zero. A saturating
+/// `(int)` cast — what .NET 9 on x64 does, and what the first draft of this
+/// row read through [`crate::wind::cast_int`], the bare-cast rule measured
+/// for the wind row — answers the other way on the guard rows: 0 for the NaN,
+/// which the pin's `default` arm shouts as -2147483648 but the cast sends as
+/// Stop, and `i32::MAX` for the magnitudes, which no arm names either.
 #[test]
-fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
+fn a_float_command_element_reads_the_way_float_to_integer_reads() {
     let recording = pmm_recording();
     let section = recording.section("owned-music");
     let (frame, viewers) = pmm_frame(section);
@@ -2499,12 +2522,94 @@ fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
         on_the_other.len()
     );
 
-    // A NaN command element: the saturating cast answers 0, the Stop arm runs,
-    // and the command branch sends to the receivers and to nobody else.
-    let answer = pmm_answer(&frame, pmm_command_call(vec![ListValue::Float(f32::NAN)]));
+    // The four guard rows: NaN, +inf's neighbours and both limit sides. Each
+    // answers `int.MinValue`, which no arm names, so each shouts its number
+    // the way `Enum.ToString()` renders an unnamed value, and each sends
+    // nothing — the `default` arm sets no `commandToSend` (11016-11019).
+    for value in [f32::NAN, f32::INFINITY, 1e30, 2147483648.0, -4.0e9] {
+        let answer = pmm_answer(&frame, pmm_command_call(vec![ListValue::Float(value)]));
+        let shout = match &answer {
+            SceneAnswer::ValueDelayed {
+                shout: Some(shout), ..
+            } => shout.clone(),
+            other => panic!("a {value} command element answered {other:?}"),
+        };
+        assert_eq!(
+            shout,
+            "Script error: Command not implemented: llParcelMediaCommandList parameter not supported yet: -2147483648",
+            "a {value} command element did not shout the number FloatToInteger answers"
+        );
+    }
+    let mut sent: Vec<String> = Vec::new();
+    for viewer in &viewers {
+        sent.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+    }
+    assert!(
+        sent.is_empty(),
+        "a guard-row command element sent {:?}, and the pin's `default` arm sets no `commandToSend`",
+        sent
+    );
+
+    // The truncation row: 7.9 reads 7, the Agent arm, which consumes the uuid
+    // beside it and leaves the walk's last element — a Stop — to send to that
+    // one named agent and to nobody else. A port reading the float as
+    // `int.MinValue` would shout instead, and one reading it as 0 would send
+    // to every receiver on the band.
+    let agent = Uuid::parse_str(&on_the_band[0]).expect("the recording's agent is a uuid");
+    let answer = pmm_answer(
+        &frame,
+        pmm_command_call(vec![
+            ListValue::Float(7.9),
+            ListValue::Text(agent.as_bytes().to_vec()),
+            ListValue::Int(0),
+        ]),
+    );
     assert!(
         !matches!(&answer, SceneAnswer::ValueDelayed { shout: Some(_), .. }),
-        "a NaN command element reads 0, which is Stop, and the pin's Stop arm shouts nothing: {answer:?}"
+        "a 7.9 command element reads 7 and takes the Agent arm, which shouts nothing: {answer:?}"
+    );
+    let mut sent: Vec<String> = Vec::new();
+    for viewer in &viewers {
+        sent.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+    }
+    sent.sort();
+    let want = vec![format!("sent command {} 4 Stop 0 0", on_the_band[0])];
+    assert_eq!(
+        sent, want,
+        "a 7.9 command element read 7 and named its agent, so the walk's Stop went to that one receiver and not to the band"
+    );
+}
+
+/// The fall-through row bullet 42 measures: the pin's
+/// `LSLList.GetLSLIntegerItem` answers 0 for an element that is none of
+/// `int`, `float` or `string` (LSLList.cs 434), so a nested-list code element
+/// is `PARCEL_MEDIA_COMMAND_STOP` — a command the pin sends — and not a fault.
+/// The recording cannot carry it: its element writer emits three markers and
+/// `s:`, `n:` and `v:` are all scalars (bullet 38), so the expectations are
+/// read off the C# and the shapes the two bodies answer.
+#[test]
+fn a_non_scalar_command_element_falls_through_to_zero() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-music");
+    let (frame, viewers) = pmm_frame(section);
+    let (on_the_band, on_the_other) = pmm_part_receivers(section);
+    assert!(
+        !on_the_band.is_empty() && !on_the_other.is_empty(),
+        "the section seats {} agent(s) on the part's band and {} elsewhere, and the compare needs one of each",
+        on_the_band.len(),
+        on_the_other.len()
+    );
+
+    // The command walk: code 0 is the Stop arm, which sets `commandToSend`
+    // and nothing else (10946-10949), so one command goes to every receiver
+    // stamped on the part's band and to nobody else.
+    let answer = pmm_answer(
+        &frame,
+        pmm_command_call(vec![ListValue::List(vec![ListValue::Int(1)])]),
+    );
+    assert!(
+        !matches!(&answer, SceneAnswer::ValueDelayed { shout: Some(_), .. }),
+        "a nested-list command element reads 0, which is Stop, and the Stop arm shouts nothing: {answer:?}"
     );
     let mut sent: Vec<String> = Vec::new();
     for viewer in &viewers {
@@ -2518,31 +2623,116 @@ fn a_non_integer_command_element_casts_the_way_the_pinned_runtime_casts() {
     want.sort();
     assert_eq!(
         sent, want,
-        "a NaN command element sent the wrong commands: the pin reads 0 and sends one to each receiver on the part's band"
+        "a nested-list command element sent the wrong commands: the pin reads 0 and sends one Stop to each receiver on the part's band"
     );
 
-    // An out-of-range magnitude: the cast saturates to `i32::MAX`, no arm names
-    // it, and the shout carries the number the way the pin's does.
-    let answer = pmm_answer(&frame, pmm_command_call(vec![ListValue::Float(1e30)]));
-    let shout = match &answer {
-        SceneAnswer::ValueDelayed {
-            shout: Some(shout), ..
-        } => shout.clone(),
-        other => panic!("an out-of-range command element answered {other:?}"),
-    };
+    // The query walk: code 0 has no arm, so the `default` arm shouts the name
+    // `Enum.ToString()` renders for it and the answer stays empty (11090-11091).
+    let answer = pmm_answer(
+        &frame,
+        pmm_query_call(vec![ListValue::List(vec![ListValue::Int(1)])]),
+    );
+    let (items, shout) = pmm_query_default(&answer);
+    assert!(
+        items.is_empty(),
+        "a nested-list query element reads 0, which the query has no arm for: {answer:?}"
+    );
     assert_eq!(
         shout,
-        "Script error: Command not implemented: llParcelMediaCommandList parameter not supported yet: 2147483647",
-        "an out-of-range command element did not shout the number the pin's `Enum.ToString()` renders"
+        "Script error: Command not implemented: llParcelMediaQuery parameter do not supported yet: Stop",
+        "a nested-list query element did not shout the name code 0 renders as"
     );
-    let mut again: Vec<String> = Vec::new();
-    for viewer in &viewers {
-        again.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+}
+
+/// The string rows bullet 42 measures. The pin reads a code element's text
+/// through `Util.Encoding.CastToInt` (`Encoding.cs` 45-83): one leading '+'
+/// comes off, the regex takes a hex or a decimal run, the hex parse answers
+/// the 32-bit value reinterpreted — the high half wraps — an overflow answers
+/// -1, and the hex arm's leading spaces throw a `FormatException` the catch
+/// at 76-79 does not take — TB257, which docs/found/Q362.md records and
+/// probes. The first draft of this row transcribed the `LSLInteger`
+/// constructor's scanner (`LSL_Types.cs` 2574-2658) instead: a different
+/// class's constructor, which agrees with `CastToInt` on all seven recorded
+/// `q-code-*` rows — which is why ten rounds passed over it — and parts
+/// company with it on a sign before a hex run, on a negative decimal
+/// boundary, and on the leading space the hex arm throws on.
+#[test]
+fn a_string_element_reads_the_way_cast_to_int_reads() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-music");
+    let (frame, _viewers) = pmm_frame(section);
+
+    // The query's `default` arm renders the code, so each row reads off its
+    // own shout: "-2147483648" parses as itself where the scanner's checked
+    // accumulation overflowed to -1, "0x80000000" is the high half the pin's
+    // hex parse wraps to `int.MinValue` — the recording's own
+    // `q-code-hex-sign-bit` row, and the one shape the scanner answered the
+    // same way, its unchecked `(int)` wrapping the `uint` to the same value,
+    // so the row pins the wrap and not a divergence — "+0x1F" strips its sign
+    // into the hex arm where the scanner read 0, and "0x" falls to the
+    // decimal arm's "0" — which is `Stop`, not `Url`.
+    let rows: &[(&str, &str)] = &[
+        ("-2147483648", "-2147483648"),
+        ("0x80000000", "-2147483648"),
+        ("+0x1F", "31"),
+        ("0x", "Stop"),
+        ("-2147483649", "-1"),
+    ];
+    for (text, code) in rows {
+        let answer = pmm_answer(
+            &frame,
+            pmm_query_call(vec![ListValue::Text(text.as_bytes().to_vec())]),
+        );
+        let (items, shout) = pmm_query_default(&answer);
+        assert!(
+            items.is_empty(),
+            "a {text:?} element added an answer: {answer:?}"
+        );
+        assert_eq!(
+            shout,
+            format!(
+                "Script error: Command not implemented: llParcelMediaQuery parameter do not supported yet: {code}"
+            ),
+            "a {text:?} element did not read the way CastToInt reads it"
+        );
     }
+
+    // The throw row: a leading space shifts the hex arm's `Substring(2)` onto
+    // the `x` itself, `int.Parse` throws a `FormatException` the catch does
+    // not take, and the script dies — which Ferroan's bridge answers as the
+    // refusal. The scanner read 31 here and the cast_int draft's text never
+    // reached this shape at all.
+    let answer = pmm_answer(
+        &frame,
+        pmm_query_call(vec![ListValue::Text(b" 0x1F".to_vec())]),
+    );
     assert!(
-        again.is_empty(),
-        "an out-of-range command element sent {:?}, and the pin's `default` arm sets no `commandToSend`",
-        again
+        matches!(&answer, SceneAnswer::Failed(_)),
+        "a leading-space hex element threw the pin's FormatException and the script died, but the bridge answered {answer:?}"
+    );
+
+    // The item the first-pass review raised, and the loss it measures: a list
+    // whose first element shouts and whose third throws. The pin spoke the
+    // URL argument's refusal to DEBUG_CHANNEL the moment the walk met it
+    // (10954 through `ScriptShoutError`, which simchats at once) and stopped
+    // the script at the third element after it; the refusal below carries no
+    // shout, so the accumulated text is lost. The bridge cannot carry it —
+    // widening `SceneAnswer::Failed` is Q375's and Q432d's shape — and
+    // docs/found/Q491.md bullet 42 records the divergence. What this row
+    // pins is that the throw still refuses the call after a shout: a port
+    // that swallowed the fault would answer the walk's Stop as a value and
+    // leave the shout riding it.
+    let answer = pmm_answer(
+        &frame,
+        pmm_command_call(vec![
+            ListValue::Int(5),
+            ListValue::Int(5),
+            ListValue::Text(b" 0x1F".to_vec()),
+        ]),
+    );
+    assert!(
+        matches!(&answer, SceneAnswer::Failed(_)),
+        "the throw after a shouted argument still refuses the call, but the bridge answered {answer:?}"
     );
 }
 

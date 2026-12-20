@@ -21,3 +21,6 @@ q-code-text	        llSay(0, "q-code-text " + llDumpList2String(llParcelMediaQue
 q-code-empty	        llSay(0, "q-code-empty " + llDumpList2String(llParcelMediaQuery([""]), ","));;
 q-code-trailing	        llSay(0, "q-code-trailing " + llDumpList2String(llParcelMediaQuery(["7x"]), ","));;
 q-code-tab	        llSay(0, "q-code-tab " + llDumpList2String(llParcelMediaQuery(["	7"]), ","));;
+q-code-neg-min	        llSay(0, "q-code-neg-min " + llDumpList2String(llParcelMediaQuery(["-2147483648"]), ","));;
+q-code-hex-sign-bit	        llSay(0, "q-code-hex-sign-bit " + llDumpList2String(llParcelMediaQuery(["0x80000000"]), ","));;
+q-code-float-overflow	        llSay(0, "q-code-float-overflow " + llDumpList2String(llParcelMediaQuery([3.0e9]), ","));;

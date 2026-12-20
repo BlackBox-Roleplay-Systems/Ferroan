@@ -602,9 +602,13 @@ internal static partial class Program
     /// The query's own battery over the state the command walk left: the five
     /// arms on a written parcel, several codes in one list in the order asked,
     /// the empty list, the one code the enum does not name, the eight named
-    /// codes the query has no arm for, and the seven *strings* standing where a
-    /// code belongs — the recording's only reading of the pin's `LSLInteger`
-    /// scanner, which is hand-written and not `int.Parse`.
+    /// codes the query has no arm for, the seven *strings* standing where a
+    /// code belongs, and the three rows beside them — two more strings and one
+    /// float — that tell `Util.Encoding.CastToInt` (`Encoding.cs` 45-83) and
+    /// `Util.LslConvert.FloatToInteger` (`LslConvert.cs` 22-26), the two
+    /// functions a code element actually reaches through
+    /// `LSLList.GetLSLIntegerItem` (`LSLList.cs` 414-435), from the readings
+    /// the first draft of the row transcribed.
     /// </summary>
     private static readonly Case[] QueryCases =
     {
@@ -639,33 +643,66 @@ internal static partial class Program
         Says("q-named-agent", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AGENT])")),
         Says("q-named-unload", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_UNLOAD])")),
         Says("q-named-auto-align", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_AUTO_ALIGN])")),
-        // A *string* where a code belongs. `GetLSLIntegerItem` hands it to
-        // `new LSLInteger(lso.m_string)` (LSL_Types.cs 1026), which is a
-        // hand-written scanner at 2574-2658 and not `int.Parse`: it skips only
-        // U+0020 at the front, takes a `0x`/`0X` run, ignores whatever follows
-        // the digits, answers 0 for a string it cannot start to read, and
-        // answers -1 for a run that overflows. These seven are the rows that
-        // decide it, and the query is the body that shows them, because the
-        // codes it answers are five of the thirteen and every other code shouts
-        // its own name or number: `"0x1F"` reads 31, `"2147483648"` and
-        // `"0xFFFFFFFF"` both read -1, `"abc"` and `""` both read 0 — which is
-        // `Stop` and not `Url`, the enum running 0 to 12 — `"7x"` reads 7 and so
-        // shouts `Agent`, and a real tab reads 0 where a `trim` would have read
-        // 7 and shouted `Agent` instead.
+        // A *string* where a code belongs. The walk's list is
+        // `InWorldz.Phlox.Types.LSLList`, whose `GetLSLIntegerItem`
+        // (LSLList.cs 414-435) hands it to `Util.Encoding.CastToInt`
+        // (Encoding.cs 45-83): one leading '+' comes off, the regex
+        // `(^[ ]*0[xX][0-9A-Fa-f][0-9A-Fa-f]*)|(^[ ]*-?[0-9][0-9]*)` takes a
+        // hex or decimal run, `int.Parse` answers the value — the hex parse
+        // reinterprets the 32 bits, so the high half wraps — an overflow
+        // answers -1 and a string no arm matches reads 0. These seven are the
+        // rows the first draft of this row also carried: the draft transcribed
+        // the `LSLInteger` constructor's scanner (LSL_Types.cs 2574-2658)
+        // instead — a different class's constructor — and the two agree on
+        // every one of these seven, which is why the recording passed over
+        // the scanner for ten rounds. The query is the body that shows them,
+        // because the codes it answers are five of the thirteen and every
+        // other code shouts its own name or number: `"0x1F"` reads 31,
+        // `"2147483648"` and `"0xFFFFFFFF"` both read -1, `"abc"` and `""`
+        // both read 0 — which is `Stop` and not `Url`, the enum running 0 to
+        // 12 — `"7x"` reads 7 and so shouts `Agent`, and a real tab reads 0
+        // where a `trim` would have read 7 and shouted `Agent` instead. The
+        // three rows beside them are the three the repair added
+        // (docs/found/Q491.md bullet 42).
         Says("q-code-hex", Dump("llParcelMediaQuery([\"0x1F\"])")),
         Says("q-code-overflow", Dump("llParcelMediaQuery([\"2147483648\"])")),
-        // The run fits `uint`, so nothing overflows: the unchecked `(int)` at
-        // 2614 wraps it, and it lands on the same -1 an overflow answers, which
-        // is why this row and `q-code-overflow` cannot tell the two apart and
-        // both are recorded.
+        // The hex arm reinterprets the 32 bits: 4294967295 wraps to -1, and
+        // the `OverflowException` the catch at 76-79 takes is reserved for
+        // runs past eight significant digits — the .NET 10 probe that settled
+        // it is docs/found/Q491.md bullet 42's — so the row's -1 is the same
+        // -1 `"2147483648"` answers through its decimal overflow. The first
+        // draft told this row through the scanner's `uint` accumulation and
+        // its unchecked `(int)` at 2614, which wraps the same bits to the same
+        // -1 — two readings, one answer, and the row records the answer; a
+        // second draft of this comment then told it through the catch, and the
+        // probe falsified that too — no throw occurs at eight digits.
         Says("q-code-uint-cast", Dump("llParcelMediaQuery([\"0xFFFFFFFF\"])")),
         Says("q-code-text", Dump("llParcelMediaQuery([\"abc\"])")),
         Says("q-code-empty", Dump("llParcelMediaQuery([\"\"])")),
         Says("q-code-trailing", Dump("llParcelMediaQuery([\"7x\"])")),
-        // A real tab, which is not U+0020: the scanner's skip loop at 2589
-        // breaks on it, no branch names it and the digit loop does not take it,
-        // so the code is 0 and the answer is the url. A `trim` would read 7.
+        // A real tab, which is not U+0020: the regex's `[ ]` matches no other
+        // character, neither arm matches and no match reads 0 (59-62) — which
+        // the query has no arm for, so the shout names `Stop` and the answer
+        // stays empty. A `trim` would read 7 and shout `Agent` in its place.
+        // (A first draft of this comment ended "the answer is the url"; the
+        // recording's own line above falsifies it — code 0 has no query arm.)
         Says("q-code-tab", Dump("llParcelMediaQuery([\"\t7\"])")),
+        // The three rows the repair added. `"-2147483648"` parses as itself
+        // where the scanner's checked accumulation overflowed to -1 — a row
+        // that tells the two functions apart; `"0x80000000"` is the high half
+        // the hex parse wraps to `int.MinValue`, which the scanner's
+        // unchecked `(int)` answers the same way, so the row pins the wrap
+        // rule and not a divergence — it is the row that caught the port's
+        // first probe table answering -1 through a catch that never fires
+        // (docs/found/Q491.md bullet 42); and `3.0e9` is a float element,
+        // which `LSLList.GetLSLIntegerItem` reads through
+        // `Util.LslConvert.FloatToInteger` (LslConvert.cs 22-26): the guard
+        // answers `int.MinValue` where a saturating cast answers 2147483647 —
+        // a row that tells the float arm apart. The query's `default` arm
+        // renders each code, so each reads off its own shout.
+        Says("q-code-neg-min", Dump("llParcelMediaQuery([\"-2147483648\"])")),
+        Says("q-code-hex-sign-bit", Dump("llParcelMediaQuery([\"0x80000000\"])")),
+        Says("q-code-float-overflow", Dump("llParcelMediaQuery([3.0e9])")),
     };
 
     // ── The run ───────────────────────────────────────────────────────────────

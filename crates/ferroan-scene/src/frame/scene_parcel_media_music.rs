@@ -45,6 +45,7 @@
 //! [docs/found/Q491.md]: ../../../../docs/found/Q491.md
 
 use super::*;
+use ferroan_scripting::{cast_to_int, float_to_integer};
 
 /// `GroupPowers.ChangeMedia` (OpenMetaverse `GroupPowers`, the
 /// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the pin links), the power all
@@ -381,6 +382,13 @@ impl Scene {
     /// [docs/found/Q491.md] records the gap and the row that would have to
     /// widen the bridge to close it. The first is the one carried, in the
     /// order the walk meets it.
+    ///
+    /// And a refusal drops it: the pin spoke each `ScriptShoutError` the
+    /// moment the walk met it (`ShoutError` simchats it at once, 658-663),
+    /// and the `CastToInt` `FormatException` stops the script after them —
+    /// while [`SceneAnswer::Failed`] carries no shout, so the accumulated
+    /// text is lost on that path alone, and that path alone. Bullet 42 of
+    /// [docs/found/Q491.md] records the divergence.
     fn scene_parcel_media_command_list(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(host) = self.parcel_media_host(call) else {
             return SceneAnswer::Value(SceneValue::Void);
@@ -414,14 +422,20 @@ impl Scene {
         let items: &[ListValue] = call.args.lists.first().map_or(&[], Vec::as_slice);
         let mut index = 0usize;
         while index < items.len() {
-            let Some(code) = list_integer(&items[index]) else {
-                // `GetLSLIntegerItem` throws `InvalidCastException` on an
-                // element it cannot read as an integer (LSL_Types.cs
-                // 1028-1032); the engine turns that into the script's own
-                // fault, which Ferroan's bridge answers as a refusal.
-                return SceneAnswer::Failed(
-                    "llParcelMediaCommandList's command element is not an integer".into(),
-                );
+            // 10927: `(ParcelMediaCommandEnum)commandList.GetLSLIntegerItem(i)`.
+            let code = match list_code(&items[index]) {
+                Ok(code) => code,
+                Err(fault) => {
+                    // The read's one throw, and what the refusal loses with
+                    // it: the pin spoke the walk's shouts as it met them and
+                    // stops the script after them, while this answer carries
+                    // none. [docs/found/Q491.md] bullet 42 records the
+                    // divergence; the other refusals above rode
+                    // [`SceneAnswer::ValueDelayed`].
+                    return SceneAnswer::Failed(
+                        format!("llParcelMediaCommandList's command element {fault}").into(),
+                    );
+                }
             };
             match code {
                 // 10930-10941: the named agent. A key the pin's `UUID.TryParse`
@@ -678,10 +692,17 @@ impl Scene {
                 // 11071: `if (aList.Data[i] != null)`.
                 continue;
             }
-            let Some(code) = list_integer(item) else {
-                return SceneAnswer::Failed(
-                    "llParcelMediaQuery's query element is not an integer".into(),
-                );
+            // 11074: `switch ((ParcelMediaCommandEnum)aList.GetLSLIntegerItem(i))`.
+            let code = match list_code(item) {
+                Ok(code) => code,
+                Err(fault) => {
+                    // As the command walk's: the read's one throw, and the
+                    // shouts the walk already spoke are lost with the answer
+                    // that carries none. [docs/found/Q491.md] bullet 42.
+                    return SceneAnswer::Failed(
+                        format!("llParcelMediaQuery's query element {fault}").into(),
+                    );
+                }
             };
             // 11073: `World.GetLandData(x, y)` inside the loop.
             let land = self.parcel_media_land(&host);
@@ -739,177 +760,75 @@ fn list_argument(items: &[ListValue], at: usize) -> Option<&ListValue> {
     items.get(at + 1)
 }
 
-/// One list element as the pin's `GetLSLIntegerItem` reads it
-/// (`LSL_Types.cs` 1012-1032): an integer as it is, a float truncated toward
-/// zero, and a text or key handed to `new LSLInteger(lso.m_string)` at 1026 —
-/// which is [`lsl_integer_text`], and which **never throws**. The constructor's
-/// own `try` has no path out of it but its two catches, both of which answer a
-/// number, and the only element `GetLSLIntegerItem` throws on (1028-1032) is one
-/// that is not an integer, an `int`, an `LSLFloat`, a `float`, a `double` or an
-/// `LSLString`. So `None` here is an element the pin would not have as text at
-/// all — a vector, a rotation, a null — which the handlers refuse, and not a
-/// string one.
-fn list_integer(item: &ListValue) -> Option<i32> {
+/// The two shapes the element read refuses, and the fragment each refusal
+/// text carries after the call's own name.
+enum ElementFault {
+    /// The pin's `Util.Encoding.CastToInt` let `int.Parse`'s `FormatException`
+    /// escape: `Encoding.cs` 76-79 catches only `OverflowException`, and the
+    /// hex arm's leading spaces shift `v.Substring(2)` onto the `x` itself —
+    /// TB257, which docs/found/Q362.md records and probes. The shim's `Call`
+    /// rethrows whatever escapes it (SyscallShim.cs 1218-1228) and the
+    /// scheduler's `TerminateWithError` (PhloxExecutionScheduler.cs
+    /// 3452-3476) stops the script, which Ferroan's bridge answers as a
+    /// refusal the way D181's kill does.
+    Parse,
+    /// Text the engine handed the body as bytes no .NET `string` holds. The
+    /// pin's engine cannot produce the shape — its strings are .NET strings —
+    /// so the refusal is the bridge's own, as the dispatch arm's is.
+    NotText,
+}
+
+impl std::fmt::Display for ElementFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse => write!(formatter, "threw the pin's CastToInt FormatException"),
+            Self::NotText => write!(formatter, "is text the engine cannot speak as a string"),
+        }
+    }
+}
+
+/// One list element as the pin's `LSLList.GetLSLIntegerItem` reads it
+/// (`InWorldz.Phlox/Types/LSLList.cs` 414-435), the read both walks make at
+/// 10927 and 11074:
+///
+/// * an `int` element is itself (421-423);
+/// * a `float` element goes through `Util.LslConvert.FloatToInteger`
+///   (425-427): NaN, a magnitude at or past 2^31 and one at or past
+///   -(2^31)-1 answer `int.MinValue` and the rest truncate —
+///   [`float_to_integer`], the port Q354's list accessors read through and
+///   `executor.cpp` 3429-3450 has carried engine-side since Q336;
+///   `LslConvert.cs` 12-19 records why a plain cast is not the rule: from
+///   .NET 9 on x64 the cast saturates, and the SL rule is `int.MinValue`);
+/// * a `string` or key element goes through `Util.Encoding.CastToInt`
+///   (429-431), whose hex arm's uncaught `FormatException` is the read's one
+///   throw and whose hex parse reinterprets the 32 bits, the high half
+///   wrapping — [`cast_to_int`], Q362's port, its probe table corrected at
+///   the high half when this row's recording contradicted it
+///   (docs/found/Q491.md bullet 42); the throw is TB257;
+/// * anything else — a nested list, a vector, a rotation, the null the bridge
+///   can name and the pin's VM cannot push — falls through to `return 0`
+///   (434). A code 0 is `PARCEL_MEDIA_COMMAND_STOP`, so a nested-list element
+///   is a Stop the pin sends and not a fault.
+///
+/// The first draft of this row read the element through
+/// `LSL_Types.list`'s own `GetLSLIntegerItem` (`LSL_Types.cs` 1012-1032) — a
+/// different class these four bodies never touch. The bodies' parameter is
+/// `InWorldz.Phlox.Types.LSLList`, the only class of that name in the pin's
+/// tree, which `Op_BuildList` builds (`Interpreter.Actions.cs` 1539-1551) and
+/// the shim's `ConvToLSLList` casts through untouched (SyscallShim.cs 75).
+/// The draft's three divergences — the saturating cast for `FloatToInteger`,
+/// the `LSLInteger` constructor's scanner for `CastToInt`, and a refusal where
+/// the pin falls through to 0 — are measured in [docs/found/Q491.md]'s bullet
+/// 42, and the two conversions are this repo's own probed ports rather than a
+/// third transcription.
+fn list_code(item: &ListValue) -> Result<i32, ElementFault> {
     match item {
-        ListValue::Int(value) => Some(*value),
-        ListValue::Float(value) => {
-            // The pin casts: `new LSLInteger((int)lfo.value)` and
-            // `new LSLInteger((int)fo)` (`LSL_Types.cs` 1020 and 1022). That
-            // cast truncates toward zero and **saturates** at both ends of the
-            // int range and answers 0 for a NaN, on the pinned runtime — so the
-            // row goes through the crate's one measured helper rather than a
-            // second spelling of the rule: [`crate::wind::cast_int`], whose doc
-            // comment carries the measurement and the folklore rule
-            // (`int.MinValue` for an out-of-range magnitude and for a NaN) that
-            // [docs/found/Q570.md] records as wrong here. A port that restored
-            // it would read a NaN command element as -2147483648, find no arm
-            // and shout, where the pin reads 0 — `PARCEL_MEDIA_COMMAND_STOP` —
-            // and sends one command packet.
-            Some(crate::wind::cast_int(*value))
-        }
-        ListValue::Text(bytes) | ListValue::Key(bytes) => {
-            Some(lsl_integer_text(std::str::from_utf8(bytes).ok()?))
-        }
-        _ => None,
-    }
-}
-
-/// The pin's `LSLInteger(ReadOnlySpan<char>)` (`LSL_Types.cs` 2574-2658), the
-/// scanner `GetLSLIntegerItem` hands a string element to at 1026.
-///
-/// It is hand-written. It is not `int.Parse`, and it is not a trim: Rust's
-/// `str::trim` strips the whole Unicode `White_Space` property from both ends,
-/// which is the divergence [docs/found/Q248.md] measured against the pin's XML
-/// reader and the same mistake in a different parser. Six rules, each with its
-/// lines:
-///
-/// * an empty string answers 0 (2576-2578), and so does one that is all U+0020,
-///   because the skip loop at 2586-2592 leaves `c` on the last space and no
-///   branch names it;
-/// * **only U+0020** is skipped at the front (2589), so a tab, a newline, a NUL
-///   or a U+00A0 is not whitespace here and a string starting with one answers
-///   0 — which is the rule a `trim` gets wrong in both directions at once, since
-///   it also strips a tab the pin keeps and refuses nothing the pin accepts;
-/// * a leading `0` followed by `x` or `X` takes a hexadecimal run (2594-2617),
-///   accumulated in a `uint` under `checked` (2608-2612) and then cast to `int`
-///   **unchecked** (2614), so `"0xFFFFFFFF"` answers -1 and `"0x80000000"`
-///   -2147483648. A leading `0` that is not followed by `x`/`X` falls into the
-///   decimal loop already standing on the next character (2598-2617), so `"07"`
-///   answers 7 and `"0x"` answers 0;
-/// * one optional sign (2618-2631), and a sign with nothing after it answers 0;
-/// * decimal digits accumulate under `checked` (2636-2640) until the first
-///   character that is not one, and **whatever follows is ignored** (2633-2644),
-///   so `"7 "` and `"7x"` both answer 7;
-/// * an overflowing run answers **-1** and not the wrapped value and not an
-///   error: the `checked` blocks throw, the catch at 2650-2652 sets -1, and it
-///   discards both the digits already accumulated and the sign — so
-///   `"-99999999999999"` answers -1 and not 1, and `"-2147483648"` answers -1
-///   because the accumulation overflows before the negation at 2646-2647 can
-///   run.
-///
-/// The general catch at 2654-2656 answers 0 for anything else, and nothing in
-/// the scanner reaches it: every read is guarded at 2596, 2602, 2620, 2626 and
-/// 2641.
-///
-/// One symbol in it is not readable in the pin's tree. `Utils.HexNibbleWithChk`
-/// at 2605 has no definition anywhere under `Source/` at Pin10 — the call site
-/// is its only occurrence in the whole checkout, and the built assembly carries
-/// the name — so the predicate is read from its use: a non-negative hex nibble,
-/// and a negative code for anything else, which is all the `rc < 0` test at
-/// 2606-2607 needs. That is [`hex_nibble`].
-///
-/// Seven of these rows are recorded. `fixtures/script-oracle`'s `q-code-*` cases
-/// ask the query for `"0x1F"`, `"2147483648"`, `"0xFFFFFFFF"`, `"abc"`, `""`,
-/// `"7x"` and a real tab, and the pin's own engine answers them 31, -1, -1,
-/// `Stop`, `Stop`, `Agent` and `Stop` — the query answers only five of the
-/// thirteen codes and shouts the rest by name or number, so each row is
-/// readable from its own line. The last is the one that decides the skip: a tab
-/// is not U+0020, so the scanner stops on it and answers 0 where a `trim` would
-/// have read 7 and shouted `Agent` in its place. A NUL and a U+00A0 at the front
-/// are the same rule at the same line and are not recorded.
-fn lsl_integer_text(text: &str) -> i32 {
-    let chars: Vec<char> = text.chars().collect();
-    // 2586-2592. A string of nothing but spaces leaves `current` on the sentinel
-    // below, which no branch names and the decimal loop does not take, so it
-    // answers 0 exactly as 2576-2578 answers an empty string.
-    let mut index = 0usize;
-    while index < chars.len() && chars[index] == ' ' {
-        index += 1;
-    }
-    let mut current = chars.get(index).copied().unwrap_or('\0');
-    let mut negative = false;
-    if current == '0' {
-        index += 1;
-        if index >= chars.len() {
-            return 0; // 2596-2597: a lone `0`
-        }
-        current = chars[index];
-        if current == 'x' || current == 'X' {
-            let mut value: u32 = 0;
-            index += 1;
-            while index < chars.len() {
-                let Some(nibble) = hex_nibble(chars[index]) else {
-                    break; // 2606-2607: the negative code ends the run
-                };
-                match value
-                    .checked_mul(16)
-                    .and_then(|accumulated| accumulated.checked_add(nibble))
-                {
-                    Some(next) => value = next,
-                    // 2608-2612 throws and 2650-2652 answers -1.
-                    None => return -1,
-                }
-                index += 1;
-            }
-            return value as i32; // 2614: the unchecked cast
-        }
-    } else if current == '+' {
-        index += 1;
-        if index >= chars.len() {
-            return 0; // 2620-2621
-        }
-        current = chars[index];
-    } else if current == '-' {
-        index += 1;
-        if index >= chars.len() {
-            return 0; // 2626-2627
-        }
-        negative = true; // 2629-2630
-        current = chars[index];
-    }
-
-    let mut value: i32 = 0;
-    while current.is_ascii_digit() {
-        let digit = current as i32 - '0' as i32;
-        match value
-            .checked_mul(10)
-            .and_then(|accumulated| accumulated.checked_add(digit))
-        {
-            Some(next) => value = next,
-            // 2636-2640 throws and 2650-2652 answers -1.
-            None => return -1,
-        }
-        index += 1;
-        if index >= chars.len() {
-            break; // 2641-2642
-        }
-        current = chars[index];
-    }
-    if negative {
-        -value // 2646-2647
-    } else {
-        value
-    }
-}
-
-/// `Utils.HexNibbleWithChk` (`LSL_Types.cs` 2605), whose definition is not in
-/// the pin's tree: the nibble a hex character carries, or `None` for the
-/// negative code the call site tests at 2606.
-fn hex_nibble(c: char) -> Option<u32> {
-    match c {
-        '0'..='9' => Some(u32::from(c) - u32::from('0')),
-        'a'..='f' => Some(u32::from(c) - u32::from('a') + 10),
-        'A'..='F' => Some(u32::from(c) - u32::from('A') + 10),
-        _ => None,
+        ListValue::Int(value) => Ok(*value),
+        ListValue::Float(value) => Ok(float_to_integer(*value)),
+        ListValue::Text(bytes) | ListValue::Key(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => cast_to_int(text).map_err(|_| ElementFault::Parse),
+            Err(_) => Err(ElementFault::NotText),
+        },
+        _ => Ok(0),
     }
 }
