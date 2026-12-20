@@ -163,6 +163,14 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                 Ok(SceneReply::Applied)
             })
         }
+        SceneCall::EstateChangeInfo(_) => {
+            // The login-scene closure routes this call to
+            // `ferroan_region::estate_change_info::estate_change_write`, which
+            // asks the pin's 11265 gate before the write; the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // there is no gate to ask and no staff state to ask it with.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),

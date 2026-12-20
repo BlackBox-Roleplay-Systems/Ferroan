@@ -356,7 +356,10 @@
 //! the pinned PGSQL plugin on the local schema-server container. `profiles
 //! service-verify` re-records the 61-step `POST /` capture from the pin,
 //! replays it through the Rust service, and compares it with the committed
-//! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
+//! fixture with the wall-clock stamps normalised; `profiles service-verify
+//! mysql` and `... postgres` do the same over a dedicated database of the run's
+//! on the shared server containers, against `fixtures/profiles/service-mysql.json`
+//! and `fixtures/profiles/service-postgres.json` (Q34f). `profiles trust-verify` does
 //! the same for `fixtures/profiles/trust.json`, the seventeen observations the
 //! 61-step capture carries none of: the five caller-state ones — the pin's
 //! answer with an empty JSON-RPC handler table and with the connector a
@@ -467,6 +470,7 @@ mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
+mod profiles_compare;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -555,6 +559,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
        cargo xtask profiles service-verify
+       cargo xtask profiles service-verify mysql|postgres
        cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
@@ -1200,7 +1205,8 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
-        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify("sqlite"),
+        ["profiles", "service-verify", backend] => asset_oracle::profiles_service_verify(backend),
         ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
