@@ -695,7 +695,7 @@ fn the_owned_npc_is_judged_by_its_owner() {
 /// an expired one answers as expired — `Expires == 0` never expires and
 /// `Expires > now` is the only survival.
 #[test]
-fn an_expired_row_does_not_restrict_or_ban() {
+fn an_expired_row_answers_as_the_pins_expiry_reads_it() {
     let now = REF as i32;
     let parcel_of = |flags: u32, access: Vec<LandAccess>| {
         let map = one_parcel(flags, access);
@@ -941,6 +941,56 @@ fn the_walk_answers_the_nearest_point_of_the_allowed_parcel() {
     assert!(
         !avatar.forced,
         "428-429: the entry leg's enforcement on the clean east band clears \
+         the set, as the pin's second EnforceBans does"
+    );
+}
+
+/// The walk's velocity branch (6170-6174), which the zero-velocity cases above
+/// never reach: a reverse velocity over 1 m long walks toward where the avatar
+/// came from instead of toward the parcel's centre. The pin's own row is
+/// `deep-ban-walks-along-the-reverse-velocity` — an avatar at 200 m inside the
+/// banned east band moving east at 8 m/s, with its last allowed position inside
+/// that band, so 408-409 passes and the march runs along −velocity. The clip
+/// (216-222) pulls the test cell back from 50 to `maxx - 1`, 31, the march
+/// stands on the west band's first cell and the snap on the dominant axis
+/// (273-294) lands `[127.5, 128.5]` at the avatar's own 70 m; 443 zeroes the
+/// velocity and the entry leg's enforcement on the clean west band clears the
+/// forced set, which is the recorded row's whole `after`.
+#[test]
+fn the_walk_follows_the_reverse_velocity() {
+    let map = two_bands(0, vec![live(STRANGER, BAN)]);
+    // The ban sits on the east band, so the west stays clean and the walk has
+    // somewhere to put the avatar.
+    let mut east = map.parcels()[1].clone();
+    east.flags = USE_BAN_LIST;
+    east.access = vec![live(STRANGER, BAN)];
+    let map = Arc::new(map.replaced(east.local_id, east).expect("the east band"));
+    let (mut scene, sent) = ban_scene(&map);
+    let feed = landed(&mut scene, &sent, STRANGER, [200.0, 128.0, 70.0]);
+    first_leg(&mut scene, STRANGER, [200.0, 128.0, 70.0]);
+    {
+        let avatar = scene.presences.get_mut(&STRANGER).unwrap();
+        avatar.last_known_allowed = [200.0, 128.0, 70.0];
+        avatar.pose.velocity = [8.0, 0.0, 0.0];
+    }
+
+    scene.ban_enforcement_movement(None);
+
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.position,
+        [127.5, 128.5, 70.0],
+        "6172-6174 into 256-294: along the reverse velocity into the west \
+         band's first cell, at the avatar's own height"
+    );
+    assert_eq!(
+        avatar.pose.velocity, [0.0; 3],
+        "443: the force zeroes the velocity"
+    );
+    assert!(
+        !avatar.forced,
+        "428-429: the entry leg's enforcement on the clean west band clears \
          the set, as the pin's second EnforceBans does"
     );
 }
