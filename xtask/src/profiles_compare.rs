@@ -166,16 +166,23 @@ fn compare_profiles_sides() -> Result<(usize, usize), String> {
     Ok((forms.len(), rows))
 }
 
-/// One recorded call: the body, the content type and the shard flag from the
-/// fixture's step. The flag selects between the one fixed shard header both
-/// the oracle and this compare post (`X-SecondLife-Shard: fixture`,
-/// `tools/profiles-oracle/ServiceCases.cs` 218-219) and no header: the
-/// fixture carries the flag, not the header's value.
+/// One recorded call. The label names the step in the comparison's errors and
+/// is the only field the host-free comparison reads; the body, the content
+/// type and the shard flag come from the fixture's step and exist only on the
+/// Linux harness, the one host that posts them, gated to their reader the way
+/// the file gates its harness group. The flag selects between the one fixed
+/// shard header both the oracle and this compare post
+/// (`X-SecondLife-Shard: fixture`, `tools/profiles-oracle/ServiceCases.cs`
+/// 218-219) and no header: the fixture carries the flag, not the header's
+/// value.
 #[cfg(any(target_os = "linux", test))]
 struct Form {
     label: String,
+    #[cfg(target_os = "linux")]
     body: String,
+    #[cfg(target_os = "linux")]
     shard: bool,
+    #[cfg(target_os = "linux")]
     request_type: String,
 }
 
@@ -951,8 +958,11 @@ mod tests {
     fn form(label: &str) -> Form {
         Form {
             label: label.to_string(),
+            #[cfg(target_os = "linux")]
             body: String::new(),
+            #[cfg(target_os = "linux")]
             shard: false,
+            #[cfg(target_os = "linux")]
             request_type: "application/json-rpc".to_string(),
         }
     }
