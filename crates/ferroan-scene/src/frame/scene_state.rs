@@ -578,6 +578,22 @@ pub(super) struct Scene {
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     pub(super) notecard_cache: NotecardCache,
+    /// The reply channel of the scene call the frame is answering (Q376). The
+    /// frame's [`Request::ScriptScene`] arm sets it before the call and takes
+    /// it back after, answering with whatever the call returned; the one
+    /// handler that defers its answer — a synchronous notecard read whose card
+    /// the cache does not hold — takes it out and hands it to the fetch job,
+    /// so the script thread's wait ends when the fetch lands instead of when
+    /// the call returns. `None` outside a scene call, and `None` again after a
+    /// handler took it, which is how the arm knows not to answer.
+    pub(super) scene_reply_slot: Option<Sender<SceneAnswer>>,
+    /// The reply of the one synchronous notecard read whose fetch is in flight
+    /// (Q376), with the asker's part and the asker's item it belongs to. At
+    /// most one entry: the script thread blocks for a deferred answer, so a
+    /// second synchronous read cannot start while the first waits, and the
+    /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
+    /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
+    pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,

@@ -425,6 +425,31 @@ impl ExperienceClient {
         Ok(updated)
     }
 
+    /// `ForgetExperiencePermissions` 389-404: the cache read is the gate, so an
+    /// agent the entry does not hold — or an agent the cache never saw — posts
+    /// nothing and answers `false` (391-394, 403). A held row writes the
+    /// service with `ExperiencePermission.None`, which the connector spells
+    /// `forget` (99-110, 105), and the row leaves the entry only on that
+    /// write's `true` (396-399); a refused write leaves it as it was. The
+    /// remote read folds a call or parse failure into `false` and a local store
+    /// failure reaches the caller, as [`set_permissions`] does.
+    pub async fn forget_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+    ) -> Result<bool, ExperienceClientError> {
+        if !self.cache.holds(agent, experience) {
+            return Ok(false);
+        }
+        let updated = self
+            .update_experience_permissions(agent, experience, ExperiencePermission::None)
+            .await?;
+        if updated {
+            self.cache.forget(agent, experience);
+        }
+        Ok(updated)
+    }
+
     /// `UpdateExperiencePermissions` (99–110): the write's answer. The
     /// remote read folds every call and parse failure into `false`, as
     /// `doSimplePost` catches; the local read lets the store's failure
@@ -746,6 +771,35 @@ impl PermissionCache {
                 );
             }
             None => rows.push((experience, allow)),
+        }
+    }
+
+    /// `ForgetExperiencePermissions` 391-394's two `ContainsKey` tests: the
+    /// agent the cache never saw, and the entry that does not hold the row,
+    /// both answer false and post nothing (403).
+    fn holds(&self, agent: Uuid, experience: Uuid) -> bool {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .agents
+            .get(&agent)
+            .is_some_and(|rows| rows.iter().any(|(id, _)| *id == experience))
+    }
+
+    /// The 398 removal, on the service write's `true`: the row leaves the
+    /// entry and the rows around it keep their place, as a `Dictionary.Remove`
+    /// leaves the others. An entry left empty stays an entry — the pin's inner
+    /// dictionary stays too — and answers as one with no rows everywhere, so
+    /// the two are indistinguishable on every read (355-365, 406-438).
+    fn forget(&self, agent: Uuid, experience: Uuid) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(rows) = inner.agents.get_mut(&agent) {
+            rows.retain(|(id, _)| *id != experience);
         }
     }
 
