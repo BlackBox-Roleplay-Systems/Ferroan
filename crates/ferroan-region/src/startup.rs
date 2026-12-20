@@ -118,6 +118,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         stop_metrics,
         mut remote_admin_task,
         stop_remote_admin,
+        estate_handler,
     ) = stage_http(
         &config,
         &terrain,
@@ -170,6 +171,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &region_info_jobs,
         &mut shutdown,
         &mut http,
+        estate_handler,
     )
     .await?;
     stage_shutdown(
@@ -1429,7 +1431,8 @@ async fn stage_estate(
 }
 
 /// The status and console mounts, the currency attach, the estate
-/// handler's attach and the three HTTP servers' tasks.
+/// handler's attach — which answers the handler beside the router for the
+/// (260) `instantmessage` raise (Q664) — and the three HTTP servers' tasks.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_http(
@@ -1456,6 +1459,7 @@ async fn stage_http(
         Option<oneshot::Sender<()>>,
         Option<tokio::task::JoinHandle<std::io::Result<()>>>,
         Option<oneshot::Sender<()>>,
+        Option<Arc<ferroan_region::estate::EstateHandler>>,
     ),
     RunError,
 > {
@@ -1519,8 +1523,13 @@ async fn stage_http(
     // carrying no such section — and a section naming another handler turns
     // it off (74–77). The one call takes the scene the region loaded and the
     // teleport hub the Q482c wiring above installed: the two home methods'
-    // pre-start packet rides the same seats the door does (Q663).
-    app = ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
+    // pre-start packet rides the same seats the door does (Q663). The answer
+    // carries the handler beside the router: the circuit dispatch's
+    // `instantmessage` raise delivers through the same instance the route
+    // reads, and `None` is the module off, its event without a subscriber
+    // (Q664).
+    let (mut app, estate_handler) =
+        ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -1568,6 +1577,7 @@ async fn stage_http(
         stop_metrics,
         remote_admin_task,
         stop_remote_admin,
+        estate_handler,
     ))
 }
 
@@ -1725,6 +1735,7 @@ async fn stage_circuits(
     region_info_jobs: &mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>), RunError> {
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
@@ -1740,6 +1751,7 @@ async fn stage_circuits(
         simulation.staff_gate(),
         region_info_jobs.clone(),
         caps.clone(),
+        estate_handler,
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
