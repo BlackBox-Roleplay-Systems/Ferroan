@@ -527,9 +527,46 @@ impl World {
         }
     }
 
-    fn run(&mut self, drive: &str) {
+    /// The drive's run, and for an `enforce` step the port's own `EnforceBans`
+    /// bool. The pin's oracle calls `EnforceBans(GetLandObject(x, y), avatar)`
+    /// directly for that drive, so this does too and returns what it answered.
+    /// Every other drive goes through `ban_enforcement_movement`, which the
+    /// pin's two handlers reach through `CheckForSignificantMovement` and which
+    /// answers nothing, as 464 and 545 discard the bool.
+    fn run(&mut self, drive: &str, fixture: &Fixture, input: &Input) -> Option<bool> {
         self.anchors(drive);
-        self.scene.ban_enforcement_movement(Some(&self.terrain));
+        if drive != "enforce" {
+            self.scene.ban_enforcement_movement(Some(&self.terrain));
+            return None;
+        }
+        let facts = self.facts(fixture, input);
+        let parcels = Arc::clone(&self.parcels);
+        let parcel = parcels
+            .at_metres(input.x as f32, input.y as f32)
+            .unwrap_or_else(|| panic!("a parcel under ({}, {})", input.x, input.y));
+        Some(self.scene.enforce_bans(
+            self.agent,
+            parcel,
+            &parcels,
+            Some(&self.terrain),
+            REF_SECS,
+            &facts,
+        ))
+    }
+
+    /// The presence facts the port's caller collects for one agent, which the
+    /// three judgements and `enforce_bans` both read.
+    fn facts(&self, fixture: &Fixture, input: &Input) -> PresenceFacts {
+        PresenceFacts {
+            present: !input.no_presence,
+            is_npc: input.npc,
+            npc_owner: input
+                .npc_owner
+                .as_ref()
+                .filter(|_| !input.npc_client_null)
+                .map(|owner| uuid(fixture, owner)),
+            group_access: input.group_member,
+        }
     }
 
     /// The three judgements the `judge` rows record, on the parcel under the
@@ -539,16 +576,7 @@ impl World {
             .parcels
             .at_metres(input.x as f32, input.y as f32)
             .unwrap_or_else(|| panic!("a parcel under ({}, {})", input.x, input.y));
-        let facts = PresenceFacts {
-            present: !input.no_presence,
-            is_npc: input.npc,
-            npc_owner: input
-                .npc_owner
-                .as_ref()
-                .filter(|_| !input.npc_client_null)
-                .map(|owner| uuid(fixture, owner)),
-            group_access: input.group_member,
-        };
+        let facts = self.facts(fixture, input);
         Judgements {
             banned: is_banned_from_land(&self.parcels, parcel, self.agent, REF_SECS),
             restricted: is_restricted_from_land(
@@ -738,6 +766,7 @@ fn check_row(fixture: &Fixture, row: &Row) {
             );
         }
 
+        let mut port_bool = None;
         if step.drive == "judge" {
             let answered = step
                 .judgements
@@ -754,7 +783,7 @@ fn check_row(fixture: &Fixture, row: &Row) {
                 "{label}: IsEitherBannedOrRestricted"
             );
         } else {
-            world.run(&step.drive);
+            port_bool = world.run(&step.drive, fixture, input);
         }
 
         if input.npc {
@@ -777,35 +806,38 @@ fn check_row(fixture: &Fixture, row: &Row) {
         }
 
         // 357's "returns true if enforced", which the `enforce` rows record and
-        // every other drive records as `null`.
+        // every other drive records as `null`. The `enforce` drive calls the
+        // port's own `enforce_bans` and compares that bool, as the pin's oracle
+        // calls `EnforceBans(GetLandObject(x, y), avatar)`; the other drives
+        // answer nothing and record nothing.
         //
-        // The port's own bool is not reachable from this module:
-        // `Scene::enforce_bans` is private to `frame::scene_ban_enforcement`
-        // (E0624 from here) and `ban_enforcement_movement` returns nothing, so
-        // the comparison is made through the one observable the pin's own
-        // structure makes the bool equivalent to. Every `return false` (367,
-        // 391, 430) is preceded by `forcedPosition.Remove` (365, 389, 428), and
-        // every `return true` (405, 424) is reached only after
-        // `ForceAvatarToPosition`, whose add (446) sits above the god's early
-        // return (436). Two exceptions exist and neither reaches a recorded row:
-        // a god that got to a `true` path — impossible, since a god is exempt at
-        // both judgements (873–888, 904–919) and 426–431 answers false — and the
-        // dead teleport arm (412–416), which removes from the set and still
-        // returns true; it never runs at the pin, and TB401 is why.
-        //
-        // A direct comparison needs one word in the port — `pub(super)` on
-        // `enforce_bans`, or a bool out of `ban_enforcement_movement` — and this
-        // is where to put it.
+        // The pin's structure makes the two agree independently of this
+        // comparison, which is why an earlier shape of the replay could read
+        // the bool off the forced set: every `return false` (367, 391, 430) is
+        // preceded by `forcedPosition.Remove` (365, 389, 428), and every
+        // `return true` (405, 424) is reached only after `ForceAvatarToPosition`,
+        // whose add (446) sits above the god's early return (436). Two
+        // exceptions exist and neither reaches a recorded row: a god that got to
+        // a `true` path — impossible, since a god is exempt at both judgements
+        // (873–888, 904–919) and 426–431 answers false — and the dead teleport
+        // arm (412–416), which removes from the set and still returns true; it
+        // never runs at the pin, and TB401 is why. The direct comparison is what
+        // makes that argument a note rather than a load-bearing inference.
         if step.drive == "enforce" {
             let enforced = step
                 .enforced
                 .unwrap_or_else(|| panic!("{label}: an enforce row records its bool"));
             assert_eq!(
-                after.map(|answered| answered.forced),
+                port_bool,
                 Some(enforced),
-                "{label}: 357's return, read off the forced set it stands for"
+                "{label}: 357's return, read off the port's own enforce_bans"
             );
         } else {
+            assert_eq!(
+                port_bool, None,
+                "{label}: the {} drive enforces nothing, so the port answers no bool",
+                step.drive
+            );
             assert!(
                 step.enforced.is_none(),
                 "{label}: the {} drive records no bool, so the field must be null",

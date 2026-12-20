@@ -595,8 +595,13 @@ impl Scene {
     /// The pin's `bool` return — 357's "returns true if enforced" — is kept
     /// though both callers here discard it, as 464 and 545 discard it, so the
     /// oracle records the value the C# side produces for every row.
+    /// `pub(super)` so the oracle replay can compare that value against the
+    /// port's own: its `enforce` drive calls this method directly, as the
+    /// pin's oracle calls `EnforceBans(GetLandObject(x, y), avatar)`, instead
+    /// of reading the bool off the forced set the pin's structure makes it
+    /// equivalent to.
     #[allow(clippy::too_many_arguments)]
-    fn enforce_bans(
+    pub(super) fn enforce_bans(
         &mut self,
         agent: Uuid,
         parcel: &Parcel,
