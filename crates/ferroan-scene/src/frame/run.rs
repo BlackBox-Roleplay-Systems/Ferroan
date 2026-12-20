@@ -468,7 +468,7 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // Q653: the ban and access legs of `CheckForSignificantMovement`
     // (`ScenePresence.cs` 4736-4756), run before the parcel stamp below so
     // the entry leg reads the stamp the pin's handler reads before it writes
-    // it (`LandManagementModule.cs` 455-461).
+    // it (`LandManagementModule.cs` 459-464).
     scene.ban_enforcement_movement(map.as_deref());
     // `EventManagerOnClientMovement` after the avatar has moved. A teleport
     // only stores the new position; this is the send on the next tick.

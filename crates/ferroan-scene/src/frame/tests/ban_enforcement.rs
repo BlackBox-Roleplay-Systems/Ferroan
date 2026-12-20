@@ -17,7 +17,7 @@
 //!
 //! Every case lands its avatar the way a login does — [`arrive_in`], the
 //! `CompleteMovement` port, which stamps `currentParcelUUID` (frame.rs
-//! 14987-15012) — because the pin's entry leg compares against that stamp
+//! 15624-15655) — because the pin's entry leg compares against that stamp
 //! (459-464) and a case that never set it would fire the leg on a move the
 //! pin answers with one enforcement. The two anchors are then written by
 //! hand: `posLastMove` five metres back opens the 0.25 m squared leg
@@ -247,13 +247,13 @@ fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
 }
 
 /// The same enforcement through the frame's own tick, the path the frame
-/// thread drives (`run.rs` 297 calls `tick`, and `tick` runs this pass at
-/// 378 beside `note_parcel_crossings` at 381). Deleting the call from `tick`
+/// thread drives (`run.rs` 299 calls `tick`, and `tick` runs this pass at
+/// 472 beside `note_parcel_crossings` at 475). Deleting the call from `tick`
 /// is the one wiring change no case above would catch, so this one drives the
 /// loop's frame and reads the alert.
 ///
 /// The assertion is the alert and not the position: `tick` steps the avatars
-/// first (370), and a step over a region with no heightmap can move the
+/// first (464), and a step over a region with no heightmap can move the
 /// avatar's Z, which changes which branch of `enforce_bans` answers — the
 /// lift at 400-406 when the avatar stays within 4 m of the safe height, the
 /// deep-ban walk at 408-419 when it does not. Both send the same alert at
@@ -562,7 +562,10 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
 /// The NPC lands below the safe height over a parcel that bans it, so the
 /// first leg lifts it (400-406, 446) and the second sends nothing. Its alert
 /// reaches no feed: an NPC has no viewer and `Scene::send` drops for one
-/// (frame.rs 12319-12323), as the pin's null `ControllingClient` would.
+/// (frame.rs 12960-12964). The pin's NPC does alert — the fixture's
+/// `an-npc-is-enforced-but-gets-no-line` records `You are banned from
+/// parcel` with `npcClientNull: false` — so this is a Ferroan-side gap and
+/// not a match on the pin; `docs/found/Q653.md` records it.
 #[test]
 fn an_npc_gets_no_line_packet_but_is_enforced() {
     let parcels = one_parcel(USE_BAN_LIST, vec![live(NPC, BAN)]);

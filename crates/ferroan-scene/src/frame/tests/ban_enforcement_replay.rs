@@ -43,7 +43,7 @@
 //! different sends: the ban-line properties the significant leg raises at
 //! 528-529, and the entry leg's `SendLandUpdate` at 517. Ferroan splits them —
 //! the first is `parcel_out`, compared below; the second is the
-//! parcel-crossing pass's (`deliver_notify`, frame.rs 13529-13535), which this
+//! parcel-crossing pass's (`deliver_notify`, frame.rs 14173-14179), which this
 //! replay does not run. The two counts are compared on the `line`,
 //! `significant` and `tick` rows, where the entry leg is not what sends, and
 //! the `enforce`, `movement` and `judge` rows are asked only that the port
@@ -51,15 +51,17 @@
 //!
 //! `after.parcel` is the entry trigger's stamp: the pin's handler writes
 //! `currentParcelUUID` (449-465) and Ferroan's parcel-crossing pass writes
-//! `avatar.parcel` after this pass returns (frame.rs 27152-27153). The setup
+//! `avatar.parcel` after this pass returns (frame.rs 28876-28877). The setup
 //! side of it *is* compared, because the stamp is what the entry leg's 459
 //! re-check reads and a replay that landed with a different stamp would be
 //! answering a different question.
 //!
-//! An NPC's alert is not observable on this side. The oracle's NPC carries the
-//! harness `TestClient` and records `You are banned from parcel` on it; a
-//! Ferroan NPC carries no viewer and `Scene::send` drops for one
-//! (frame.rs 12319-12323), as the pin's own null `ControllingClient` would.
+//! An NPC's alert is not observable on this side, and the two sides differ on
+//! it rather than meeting on a null client. The oracle's NPC carries the
+//! harness `TestClient` and records `You are banned from parcel` on it —
+//! `an-npc-is-enforced-but-gets-no-line` records that alert with
+//! `npcClientNull: false` — while a Ferroan NPC carries no viewer and
+//! `Scene::send` drops for one (frame.rs 12960-12964).
 //! The NPC rows are therefore asked for the enforcement — the position, the
 //! forced set and the absent line packet — and for no alert, and the drop is
 //! recorded in this row's report rather than papered over with a viewer the
