@@ -12,7 +12,7 @@ twice, once through the `[NPC]` block extracted from that file and once through
 the whole file, so the stock region is recorded from the pin's own bytes and not
 from a transcription.
 
-Q631 adds the third fixture, `session.txt`: twenty-one scenarios that run the
+Q631 adds the fourth fixture, `session.txt`: twenty-one scenarios that run the
 pinned `BotManager` — `CreateBot`'s two doors (423–431, 434–446) over the shared
 body `CreateBotIn` (486–556), `RemoveBot` (558–574), `IsBot` (576–580),
 `GetBotOwner` (590–594), `GetBotName` (582–588), `OutfitKey` (323–327),
@@ -48,7 +48,20 @@ of the row is not recorded here: `ScenePresence.cs` is not compiled, so the
 clamp, the terrain lift, the fly rule, the sit pose and the stand pose are
 ported constants cited in the tests, as D193 records.
 
-Q634 adds the fifth fixture, `navigation.txt`: thirty-two scenarios that run the
+Q630 adds the fifth fixture, `say.txt`: eighteen scenarios that run the
+pinned `Say` (294–312), `Shout` (314–327) and `Whisper` (348–362) over the same
+doubles, and record the module's answer and the call it handed the avatar — the
+channel, the text, the text's UTF-8 byte length, and the `ChatTypeEnum` the
+avatar's method names (`NPCAvatar.cs` 143–156). The three methods read
+`m_avatars` alone and never the scene, so `say-record-without-presence`
+answers true where Q629's `move-record-without-presence` answers false; that
+asymmetry is the fixture's strongest verdict. `NPCAvatar.cs` is not compiled
+here either — the real one implements `IClientAPI` whole — so the trim (260),
+the empty channel-0 drop (261–262) and the null-handler return (257–258) are
+cited lines and not recordings, and `broadcast-no-module-route` records by
+reflection over the two compiled pin types that neither declares a broadcast.
+
+Q634 adds the sixth fixture, `navigation.txt`: thirty-two scenarios that run the
 pinned `BotManager`'s navigation and follow doors — `SetBotNavigationPoints`
 (620–647), `StartFollowingAvatar` (1082–1105) and the 500 ms poll's
 `NavPollTick` (749–837) — with the module's `MoveToTarget` (246–272) and
@@ -58,7 +71,7 @@ and the move and stop calls the module received, each argument on its own line.
 Every drawn value is recorded as a relation, never as a value; see
 [the fixture README](../../fixtures/npc/README.md).
 
-Q635 adds the sixth fixture, `movement.txt`: twenty-two scenarios that run the
+Q635 adds the seventh fixture, `movement.txt`: twenty-two scenarios that run the
 pinned `BotManager`'s wander, pause, resume, speed and rotation doors —
 `WanderWithin` (1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement`
 (1280–1298), `SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with
@@ -86,10 +99,11 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `fixtures/npc/create.txt` and its `create-digest.txt`,
 `fixtures/npc/move-sit-stand.txt` and its
 `move-sit-stand-digest.txt`, `fixtures/npc/session.txt` and its
-`session-digest.txt`, `fixtures/npc/navigation.txt` and its
-`navigation-digest.txt`, and `fixtures/npc/movement.txt` and its
-`movement-digest.txt`; `verify` regenerates all six into memory, compares each
-byte for byte, names the first differing line, and then checks each digest. The
+`session-digest.txt`, `fixtures/npc/say.txt` and its `say-digest.txt`,
+`fixtures/npc/navigation.txt` and its `navigation-digest.txt`, and
+`fixtures/npc/movement.txt` and its `movement-digest.txt`; `verify`
+regenerates all seven into memory, compares each byte for byte, names the first
+differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
 0.9.2.16 and OpenMetaverse 1.2.9 but deliberately **no runtime line** — neither
@@ -145,10 +159,15 @@ constructor's identity members and its `PresenceType`/`IsNPC` setter, the two
 the NPC attachments rez — `AuthenticateHandler`'s two dictionaries and three
 removals, `NPCAvatar`'s two constructors (the zero-id one drawing `UUID.Random()`
 as `NPCAvatar.cs` 80 does), its `Name` and its `Close` → `RemoveClient(AgentId,
-false)`. What a double leaves out is noted at each member and carries no
-recording. The logger records only while a probe runs, so a configuration
-recording that reaches it still throws. The chat, move and sit paths are not
-driven — those are P5.42 to P5.44.
+false)`. Q630 adds the `NPCAvatar` double's chat recording: `Say`, `Shout`,
+`Whisper` and `Broadcast` append the channel, the text and the type to a list
+the scenarios read back, which mirrors the one line each avatar method forwards
+to `SendOnChatFromClient` with (143–161) and records the module's own decision
+— which of the three ran, with what channel and what text. What a double leaves
+out is noted at each member and carries no recording. The logger records only while a probe runs, so a configuration
+recording that reaches it still throws. The move and sit paths are driven
+(Q629) and the chat paths are driven from Q630; the permissions and the world
+map are P5.44 and are not.
 
 `BotStubs.cs` is Q631's: the world the pinned `BotManager.cs` names and `Stubs.cs`
 does not carry, so that file compiles as a single one and the Q631 scenarios run

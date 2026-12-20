@@ -2471,6 +2471,17 @@ pub(crate) enum Request {
         job: NotecardJob,
         fetch: NotecardFetch,
     },
+    /// `NPCModule.Say`, `Shout` and `Whisper` (`NPCModule.cs` 294–362) with
+    /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630). The
+    /// answer is the module's verdict and the line the send raised, or the
+    /// reason it raised none.
+    NpcChat {
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: String,
+        reply: oneshot::Sender<crate::npc::NpcChatVerdict>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -6206,6 +6217,121 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `NPCModule.Say` (`NPCModule.cs` 294–297) for one NPC (Q630): the
+    /// three-argument overload, which passes channel 0 to the four-argument one
+    /// at 299–312. See [`Self::npc_say_channel`] for what runs.
+    pub fn npc_say(
+        &self,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Say, 0, agent, text)
+    }
+
+    /// `NPCModule.Say` (`NPCModule.cs` 299–312) for one NPC (Q630).
+    ///
+    /// The answer is `true` when `m_avatars` holds the id (303–308) and the
+    /// module called `NPCAvatar.Say(channel, text)` (305), and `false` for an
+    /// id it does not know (311). Unlike the move, the sit and the stand, the
+    /// three chat methods read the module's dictionary alone and never the
+    /// scene — there is no `TryGetScenePresence` here, as 299–312, 314–327 and
+    /// 348–362 have none — so a record whose presence is gone still answers
+    /// `true`. The fixture's `say-record-without-presence` records that
+    /// asymmetry, and [`crate::npc::NpcChatRaised::NoEntity`] is what Ferroan
+    /// raises for it.
+    ///
+    /// What runs is `NPCAvatar.SendOnChatFromClient` (`NPCAvatar.cs` 255–278):
+    /// the trim (260), the empty channel-0 drop (261–262) and the line the
+    /// `OSChatMessage` carries (264–277) — the channel, the NPC's name, the
+    /// trimmed text, its agent id and its position. The delivery that line
+    /// would raise is the caller's step, `ferroan_client::deliver_npc_chat`, as
+    /// the pin's is `ChatModule`'s subscription.
+    pub fn npc_say_channel(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Say, channel, agent, text)
+    }
+
+    /// `NPCModule.Shout` (`NPCModule.cs` 314–327) for one NPC (Q630), which
+    /// calls `NPCAvatar.Shout(channel, text)` (320) and so raises
+    /// `ChatTypeEnum.Shout`. The same dictionary-only gate as the say, and the
+    /// same send.
+    pub fn npc_shout(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Shout, channel, agent, text)
+    }
+
+    /// `NPCModule.Whisper` (`NPCModule.cs` 348–362) for one NPC (Q630), which
+    /// calls `NPCAvatar.Whisper(channel, text)` (355) and so raises
+    /// `ChatTypeEnum.Whisper`. The same dictionary-only gate as the say, and the
+    /// same send.
+    pub fn npc_whisper(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Whisper, channel, agent, text)
+    }
+
+    /// `NPCAvatar.Broadcast` (`NPCAvatar.cs` 158–161) for one NPC (Q630):
+    /// channel 0 and `ChatTypeEnum.Broadcast` (0xFF), through the same
+    /// `SendOnChatFromClient`.
+    ///
+    /// The pin's `NPCModule` has no `Broadcast` entry point — `INPCModule`
+    /// declares only the two `Say` overloads, `Shout`, `Whisper` and `Touch` —
+    /// and nothing in the tree calls `NPCAvatar.Broadcast`, so this door is the
+    /// avatar's own method and not a module route. `BotManager.BotChat`
+    /// (`BotManager.cs` 1419–1446) dispatches Whisper, Say, Shout and the two
+    /// typing indicators, and never Broadcast either.
+    pub fn npc_broadcast(
+        &self,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Broadcast, 0, agent, text)
+    }
+
+    /// The one request the five chat doors send (Q630). The bound is charged
+    /// here, on the caller's thread, before the text is copied into the request
+    /// (`region.npc-chat-bytes`, [`crate::npc::chat_within_bound`]): a line past
+    /// it is refused without the frame thread running. That is stricter than the
+    /// pin, which reads no cap, and it happens before the record is read, so the
+    /// answer is [`crate::npc::NpcChatRaised::PastBound`] and not the module's
+    /// `true`: the door cannot tell whether the id it was handed is one the
+    /// record holds.
+    fn npc_chat(
+        &self,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        if !crate::npc::chat_within_bound(text, crate::npc::CHAT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::NpcChatVerdict::Raised(
+                crate::npc::NpcChatRaised::PastBound,
+            ));
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::NpcChat {
+            agent,
+            kind,
+            channel,
+            text: text.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
     ///
@@ -8503,6 +8629,18 @@ fn answer(
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
         }
+        Request::NpcChat {
+            agent,
+            kind,
+            channel,
+            text,
+            reply,
+        } => {
+            // `NPCModule.Say`/`Shout`/`Whisper` (`NPCModule.cs` 294–362) and
+            // `NPCAvatar.SendOnChatFromClient` (255–278) (Q630).
+            let answer = scene.npc_chat(agent, kind, channel, &text);
+            let _ = reply.send(answer);
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
@@ -9363,6 +9501,7 @@ fn answer(
                 flags,
             });
         }
+
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -12079,6 +12218,49 @@ impl Scene {
         // `sp.StandUp()` (373) with the pin's default `addPhys` (3334).
         self.stand_up_presence(agent);
         true
+    }
+
+    /// `NPCModule.Say`/`Shout`/`Whisper` (`NPCModule.cs` 294–362) with
+    /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630).
+    ///
+    /// The gate is the module's dictionary alone (301–309, 316–324,
+    /// 351–359): `m_avatars.ContainsKey(agentID)` and then the call, with no
+    /// `TryGetScenePresence` between, unlike the move (251, 254), the sit
+    /// (333–336) and the stand (366–371). The answer is `true` for every id the
+    /// record holds.
+    ///
+    /// The line the send raises reads the name off the record — `NPCAvatar.Name`
+    /// is `FirstName + " " + LastName` (`NPCAvatar.cs` 597–600), the two strings
+    /// the module stored at the create (232–236) — and the position off the
+    /// presence, as `NPCAvatar.Position` reads
+    /// `m_scene.Entities[m_uuid].AbsolutePosition` (242–246).
+    fn npc_chat(
+        &mut self,
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: &str,
+    ) -> crate::npc::NpcChatVerdict {
+        let Some(record) = self.npcs.get(&agent) else {
+            return crate::npc::NpcChatVerdict::Unknown;
+        };
+        // The pin's `Position` reads the entity map, and a record with no
+        // presence has no entity there: the pin throws `KeyNotFoundException`
+        // and the module's `true` never comes back. Ferroan answers the `true`
+        // and raises nothing, which is the divergence
+        // [`crate::npc::NpcChatRaised::NoEntity`] records.
+        let Some(avatar) = self.presences.get(&agent) else {
+            return crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::NoEntity);
+        };
+        let name = format!("{} {}", record.first_name, record.last_name);
+        crate::npc::NpcChatVerdict::Raised(crate::npc::send_on_chat_from_client(
+            channel,
+            text,
+            kind,
+            &name,
+            agent,
+            avatar.pose.position,
+        ))
     }
 
     /// `HandleAgentRequestSit` (`ScenePresence.cs` 3569–3605): the server-side
@@ -47753,6 +47935,927 @@ mod tests {
             None,
         ));
         done.blocking_wait().unwrap()
+    }
+
+    /// One NPC chat through `answer` on the frame's own scene, as [`npc_sit`]
+    /// and [`npc_stand`] run theirs (Q630).
+    fn npc_chat(
+        scene: &mut Scene,
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: &str,
+    ) -> crate::npc::NpcChatVerdict {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::NpcChat {
+                agent,
+                kind,
+                channel,
+                text: text.to_owned(),
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The say/shout/whisper oracle's fixture, parsed into one row map per
+    /// scenario, as [`move_sit_stand_fixture`] reads the move one's.
+    fn say_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/say.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "say-default-channel",
+            "say-chosen-channel",
+            "say-negative-channel",
+            "say-max-channel",
+            "say-text-verbatim",
+            "say-empty-text",
+            "say-empty-text-nonzero-channel",
+            "say-unknown",
+            "say-viewer",
+            "say-record-without-presence",
+            "say-after-delete",
+            "say-two-npcs",
+            "shout-chosen-channel",
+            "shout-unknown",
+            "whisper-chosen-channel",
+            "whisper-unknown",
+            "shout-whisper-say-distinct",
+            "broadcast-no-module-route",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The module's answer, and the line it raised when one came of it.
+    ///
+    /// The fixture's `call_calls` counts the calls the pinned module handed the
+    /// avatar (`NPCModule.cs` 305, 320, 355), which is one for every id the
+    /// record holds — `say-record-without-presence` included, where the pin's
+    /// avatar would then throw on `Position`'s entity read (`NPCAvatar.cs`
+    /// 242–246) and Ferroan's [`crate::npc::NpcChatRaised::NoEntity`] carries no
+    /// line. So the count reads the answer, and the line's own keys are compared
+    /// only where Ferroan raised one.
+    fn say_answer(verdict: &crate::npc::NpcChatVerdict) -> (bool, Option<crate::npc::NpcChat>) {
+        match verdict {
+            crate::npc::NpcChatVerdict::Unknown => (false, None),
+            crate::npc::NpcChatVerdict::Raised(raised) => (
+                true,
+                match raised {
+                    crate::npc::NpcChatRaised::Line(line) => Some(line.clone()),
+                    crate::npc::NpcChatRaised::EmptyChannelZero
+                    | crate::npc::NpcChatRaised::NoEntity
+                    | crate::npc::NpcChatRaised::PastBound => None,
+                },
+            ),
+        }
+    }
+
+    /// Q630: the say, shout and whisper fixture, compared. The oracle compiles
+    /// the pinned `NPCModule.cs` and `INPCModule.cs` as single files over
+    /// doubled `Scene`, `ScenePresence`, `NPCAvatar`, `AuthenticateHandler` and
+    /// `AvatarAppearance` — the fixture's own `doubles` and `sender` rows — and
+    /// records what the *module* decided: the dictionary test alone (303, 318,
+    /// 353), the channel and the text it handed the avatar (305, 320, 355), and
+    /// the answers (307, 322, 357, 311, 326, 361).
+    ///
+    /// `NPCAvatar.cs` is not compiled here, as it is not in the Q628 and Q629
+    /// fixtures either: the trim (260), the empty channel-0 drop (261–262) and
+    /// the null-handler return (257–258) are cited lines, not recordings, and
+    /// `the_line_is_trimmed_at_both_ends` and
+    /// `an_empty_channel_zero_message_is_dropped_and_no_other_channel_is` in
+    /// `npc.rs` pin the first two against Ferroan's own port. The delivery the
+    /// line would raise is the caller's step, pinned in `ferroan-client`'s chat
+    /// tests.
+    #[test]
+    fn say_verdicts_match_the_say_oracle() {
+        let rows = say_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+        // The oracle's scenario position (`Program.cs` 344) and the name its
+        // create stores; the fixture records neither, and the name is what the
+        // line carries.
+        let start = [128.0, 128.0, 25.0];
+
+        /// One recorded call against the line Ferroan raised, each key its own
+        /// assertion so a wrong channel, a swapped type, a trimmed text or a
+        /// miscounted byte fails on its own line.
+        ///
+        /// `input` is the text the door was called with. The fixture records
+        /// what the pinned module handed the avatar (305, 320, 355), which is
+        /// that text untrimmed; Ferroan's line carries it after
+        /// `SendOnChatFromClient`'s trim (`NPCAvatar.cs` 260). The two therefore
+        /// agree on every scenario whose input needed no trim, and on
+        /// `say-text-verbatim` they differ by exactly the padding — which the
+        /// pair of assertions below checks rather than one value, so a port that
+        /// trimmed at the module, or that never trimmed at all, fails.
+        fn check_calls(
+            rows: &HashMap<String, HashMap<String, String>>,
+            scenario: &str,
+            prefix: &str,
+            verdict: &crate::npc::NpcChatVerdict,
+            input: &str,
+        ) {
+            let (returned, line) = say_answer(verdict);
+            let flag = |scenario: &str, key: &str| fixture_flag(rows, scenario, key);
+            let text = |scenario: &str, key: &str| fixture_text(rows, scenario, key);
+            let number = |scenario: &str, key: &str| fixture_number(rows, scenario, key);
+            assert_eq!(
+                flag(scenario, &format!("{prefix}_returned")),
+                returned,
+                "{scenario}: {prefix}_returned"
+            );
+            // The module's own answer counts the call, as the paragraph above
+            // records: one for every id the record holds.
+            assert_eq!(
+                number(scenario, &format!("{prefix}_calls")),
+                i64::from(returned),
+                "{scenario}: {prefix}_calls"
+            );
+            let Some(line) = &line else { return };
+            let index = 0usize;
+            assert_eq!(
+                number(scenario, &format!("{prefix}{index}_channel")),
+                i64::from(line.channel),
+                "{scenario}: {prefix}{index}_channel"
+            );
+            assert_eq!(
+                text(scenario, &format!("{prefix}{index}_kind")),
+                format!("{:?}", line.kind),
+                "{scenario}: {prefix}{index}_kind"
+            );
+            let trimmed = input.trim();
+            let untrimmed = input != trimmed;
+            // The fixture's text is the module's pass-through: the input when a
+            // trim is owed, and the line's text when it is not.
+            assert_eq!(
+                text(scenario, &format!("{prefix}{index}_text")),
+                if untrimmed {
+                    input
+                } else {
+                    line.message.as_str()
+                },
+                "{scenario}: {prefix}{index}_text"
+            );
+            assert_eq!(
+                number(scenario, &format!("{prefix}{index}_text_bytes")),
+                i64::try_from(if untrimmed {
+                    input.len()
+                } else {
+                    line.message.len()
+                })
+                .expect("the length fits"),
+                "{scenario}: {prefix}{index}_text_bytes"
+            );
+            if untrimmed {
+                // The padding the fixture recorded is what Ferroan's trim
+                // removed, and the line carries the rest.
+                assert_eq!(
+                    line.message, trimmed,
+                    "{scenario}: the line carries the trimmed text"
+                );
+                assert!(
+                    line.message.len() < input.len(),
+                    "{scenario}: the trim removed the padding"
+                );
+            }
+        }
+
+        // The admitted lines (299–312, 314–327, 348–362): the record holds, the
+        // module answers true and hands the avatar the channel and the text.
+        for (scenario, kind, channel, say) in [
+            (
+                "say-default-channel",
+                crate::npc::NpcChatKind::Say,
+                0i32,
+                "hello",
+            ),
+            (
+                "say-chosen-channel",
+                crate::npc::NpcChatKind::Say,
+                5,
+                "hello",
+            ),
+            (
+                "say-negative-channel",
+                crate::npc::NpcChatKind::Say,
+                -3,
+                "hello",
+            ),
+            (
+                "say-max-channel",
+                crate::npc::NpcChatKind::Say,
+                i32::MAX,
+                "hello",
+            ),
+            (
+                "say-text-verbatim",
+                crate::npc::NpcChatKind::Say,
+                0,
+                "  padded  ",
+            ),
+            (
+                "say-empty-text-nonzero-channel",
+                crate::npc::NpcChatKind::Say,
+                4,
+                "",
+            ),
+            (
+                "shout-chosen-channel",
+                crate::npc::NpcChatKind::Shout,
+                7,
+                "hello",
+            ),
+            (
+                "whisper-chosen-channel",
+                crate::npc::NpcChatKind::Whisper,
+                3,
+                "hello",
+            ),
+        ] {
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63001)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            check_calls(
+                &rows,
+                scenario,
+                "call",
+                &npc_chat(&mut scene, npc, kind, channel, say),
+                say,
+            );
+        }
+
+        // `say-default-channel` is the three-argument overload (294–297), which
+        // delegates with channel 0: the recorded channel is the proof.
+        {
+            let scenario = "say-default-channel";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63002)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "hello");
+            check_calls(&rows, scenario, "call", &verdict, "hello");
+            let (_, line) = say_answer(&verdict);
+            assert_eq!(line.expect("the line").channel, 0, "{scenario}: channel");
+        }
+
+        // `say-text-verbatim` is the row's trim evidence from the other side:
+        // the module passes the text through exactly, so the padding the
+        // fixture records is what Ferroan's port must then trim (260).
+        {
+            let scenario = "say-text-verbatim";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63003)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(
+                &mut scene,
+                npc,
+                crate::npc::NpcChatKind::Say,
+                0,
+                "  padded  ",
+            );
+            check_calls(&rows, scenario, "call", &verdict, "  padded  ");
+            let (_, line) = say_answer(&verdict);
+            let line = line.expect("the line");
+            // The fixture recorded the module's pass-through: ten bytes, padding
+            // included (`Program.cs` 305, which trims nothing). Ferroan's line
+            // is the avatar's answer after `NPCAvatar.cs` 260, so the two differ
+            // by exactly the four spaces the padding carries.
+            assert_eq!(
+                text(scenario, "call0_text"),
+                "  padded  ",
+                "{scenario}: the fixture's text is the module's pass-through"
+            );
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                10,
+                "{scenario}: the padding reached the avatar"
+            );
+            assert_eq!(line.message, "padded", "{scenario}: the line is trimmed");
+            assert_eq!(line.message.len(), 6, "{scenario}: the trim removed four");
+        }
+
+        // `say-empty-text` is the channel-0 drop, and the only scenario where
+        // the module's answer and Ferroan's line disagree by design: the fixture
+        // records the call the module made (305) with an empty text, and
+        // Ferroan raises [`crate::npc::NpcChatRaised::EmptyChannelZero`]
+        // instead. Both facts are asserted, so a port that dropped every empty
+        // message, or that delivered this one, fails.
+        {
+            let scenario = "say-empty-text";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63004)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "");
+            let (returned, line) = say_answer(&verdict);
+            assert!(
+                flag(scenario, "call_returned"),
+                "{scenario}: the module answers true"
+            );
+            assert!(returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 1, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: the channel-0 line is dropped");
+            assert!(
+                matches!(
+                    verdict,
+                    crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::EmptyChannelZero)
+                ),
+                "{scenario}: the drop is the empty channel-0 one"
+            );
+            // The fixture's own text keys agree with the drop: an empty text.
+            assert_eq!(text(scenario, "call0_text"), "", "{scenario}: call0_text");
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                0,
+                "{scenario}: call0_text_bytes"
+            );
+            assert_eq!(
+                number(scenario, "call0_channel"),
+                0,
+                "{scenario}: call0_channel"
+            );
+            assert_eq!(
+                text(scenario, "call0_kind"),
+                "Say",
+                "{scenario}: call0_kind"
+            );
+        }
+
+        // The refusals that answer false from a record the module does not hold:
+        // an id nothing holds, once for each of the three methods (303, 318,
+        // 353), and a record the delete dropped. The kind rides along because
+        // the fixture records the three methods separately, and the comparison
+        // is what pins that all three doors share the dictionary-only gate.
+        for (scenario, kind, deleted) in [
+            ("say-unknown", crate::npc::NpcChatKind::Say, false),
+            ("shout-unknown", crate::npc::NpcChatKind::Shout, false),
+            ("whisper-unknown", crate::npc::NpcChatKind::Whisper, false),
+            ("say-after-delete", crate::npc::NpcChatKind::Say, true),
+        ] {
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63005)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            // An unknown id is asked for one the module never stored; a deleted
+            // record is asked for after the delete dropped it.
+            let asked = if deleted {
+                assert!(delete_npc(&mut scene, npc), "{scenario}: the delete ran");
+                assert!(flag(scenario, "deleted"), "{scenario}: the delete ran");
+                npc
+            } else {
+                Uuid::from_u128(63006)
+            };
+            let verdict = npc_chat(&mut scene, asked, kind, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(!flag(scenario, "call_returned"), "{scenario}: false");
+            assert!(!returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 0, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: no line");
+            assert!(
+                matches!(verdict, crate::npc::NpcChatVerdict::Unknown),
+                "{scenario}: unknown"
+            );
+        }
+
+        // `say-viewer`: a viewer's presence is seated through `AddNewAgent` and
+        // `m_avatars` holds nothing for it (303), so the chat answers false and
+        // calls nothing.
+        {
+            let scenario = "say-viewer";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(63007);
+            seat_viewer_root(&mut scene, viewer, start);
+            let verdict = npc_chat(&mut scene, viewer, crate::npc::NpcChatKind::Say, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(!flag(scenario, "call_returned"), "{scenario}: false");
+            assert!(!returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 0, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: no line");
+        }
+
+        // `say-record-without-presence`: the asymmetry the row's three methods
+        // carry and the move, the sit and the stand do not. The record survives,
+        // the presence is gone, and the module answers true (307) having called
+        // the avatar (305) — which at the pin throws on `Position`'s entity read
+        // (`NPCAvatar.cs` 242–246). Ferroan answers the true and records
+        // [`crate::npc::NpcChatRaised::NoEntity`].
+        {
+            let scenario = "say-record-without-presence";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63008)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            scene.presences.remove(&npc);
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(
+                flag(scenario, "call_returned"),
+                "{scenario}: the module answers true"
+            );
+            assert!(returned, "{scenario}: returned");
+            assert_eq!(
+                number(scenario, "call_calls"),
+                1,
+                "{scenario}: the call was handed the avatar"
+            );
+            assert!(line.is_none(), "{scenario}: no line without an entity");
+            assert!(
+                matches!(
+                    verdict,
+                    crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::NoEntity)
+                ),
+                "{scenario}: the divergence is recorded"
+            );
+            // The fixture's call keys are the module's, and Ferroan's port of
+            // them is the cited line: channel 0, type Say, the text untrimmed.
+            assert_eq!(
+                number(scenario, "call0_channel"),
+                0,
+                "{scenario}: call0_channel"
+            );
+            assert_eq!(
+                text(scenario, "call0_kind"),
+                "Say",
+                "{scenario}: call0_kind"
+            );
+            assert_eq!(
+                text(scenario, "call0_text"),
+                "hello",
+                "{scenario}: call0_text"
+            );
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                5,
+                "{scenario}: call0_text_bytes"
+            );
+        }
+
+        // `say-two-npcs`: two records, two calls, each to its own avatar.
+        {
+            let scenario = "say-two-npcs";
+            let mut scene = bare_scene();
+            let first = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63009)), "Speaker", "Npc", start),
+            )
+            .expect("the first npc");
+            let second = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63010)), "Second", "Npc", start),
+            )
+            .expect("the second npc");
+            assert!(flag(scenario, "ids_differ"), "{scenario}: the ids differ");
+            check_calls(
+                &rows,
+                scenario,
+                "first",
+                &npc_chat(&mut scene, first, crate::npc::NpcChatKind::Say, 0, "one"),
+                "one",
+            );
+            check_calls(
+                &rows,
+                scenario,
+                "second",
+                &npc_chat(&mut scene, second, crate::npc::NpcChatKind::Say, 0, "two"),
+                "two",
+            );
+        }
+
+        // `shout-whisper-say-distinct`: the three types on one record and one
+        // channel, in one order. A port that swapped `Shout` and `Whisper`, or
+        // that routed all three through `Say`, records a different kind.
+        {
+            let scenario = "shout-whisper-say-distinct";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63011)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            assert!(
+                flag(scenario, "shouted"),
+                "{scenario}: the shout answered true"
+            );
+            assert!(
+                flag(scenario, "whispered"),
+                "{scenario}: the whisper answered true"
+            );
+            assert!(flag(scenario, "said"), "{scenario}: the say answered true");
+            let mut seen = Vec::new();
+            for (kind, say) in [
+                (crate::npc::NpcChatKind::Shout, "loud"),
+                (crate::npc::NpcChatKind::Whisper, "quiet"),
+                (crate::npc::NpcChatKind::Say, "plain"),
+            ] {
+                let verdict = npc_chat(&mut scene, npc, kind, 7, say);
+                let (_, line) = say_answer(&verdict);
+                seen.push(line.expect("the line"));
+            }
+            assert_eq!(number(scenario, "call_calls"), 3, "{scenario}: call_calls");
+            // The kind is read off the fixture rather than hardcoded here. This
+            // is the one scenario whose stated purpose is to catch a swapped or
+            // mis-routed type, so the recorded `call{index}_kind` has to be the
+            // expected value and not a restatement of what Ferroan produced: a
+            // hardcoded vector agrees with a wrong port as soon as the port is
+            // wrong in the same direction the vector was written.
+            for (index, (line, say)) in seen.iter().zip(["loud", "quiet", "plain"]).enumerate() {
+                assert_eq!(
+                    text(scenario, &format!("call{index}_kind")),
+                    format!("{:?}", line.kind),
+                    "{scenario}: call{index}_kind"
+                );
+                assert_eq!(
+                    text(scenario, &format!("call{index}_channel")),
+                    line.channel.to_string(),
+                    "{scenario}: call{index}_channel"
+                );
+                assert_eq!(
+                    text(scenario, &format!("call{index}_text")),
+                    *say,
+                    "{scenario}: call{index}_text"
+                );
+                assert_eq!(
+                    number(scenario, &format!("call{index}_text_bytes")),
+                    i64::try_from(say.len()).expect("the length fits"),
+                    "{scenario}: call{index}_text_bytes"
+                );
+            }
+        }
+
+        // `broadcast-no-module-route`: neither compiled pin type declares a
+        // `Broadcast`, so the row's broadcast is `NPCAvatar.Broadcast`
+        // (`NPCAvatar.cs` 158–161) and not a module route. The fixture records
+        // the pin's two types; Ferroan's counterpart is the type byte, which
+        // `an_npc_chat_kind_is_the_chat_enum_byte` reads.
+        {
+            let scenario = "broadcast-no-module-route";
+            assert!(
+                !flag(scenario, "module_has_broadcast"),
+                "{scenario}: NPCModule declares no Broadcast"
+            );
+            assert!(
+                !flag(scenario, "interface_has_broadcast"),
+                "{scenario}: INPCModule declares no Broadcast"
+            );
+        }
+    }
+
+    /// Q630: the line the door raises carries the three facts the row names for
+    /// the script listen — the NPC's name, its agent id and its position — and
+    /// the module's own record is where the name comes from
+    /// (`NPCAvatar.Name`, `NPCAvatar.cs` 597–600, the two strings the create
+    /// stored at `NPCModule.cs` 232–236).
+    #[test]
+    fn an_npc_chat_line_carries_the_npc_name_and_agent_id() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(63012);
+        let start = [128.0, 128.0, 25.0];
+        let npc = create_npc(&mut scene, npc_input(Some(agent), "Speaker", "Npc", start))
+            .expect("the npc");
+        assert_eq!(npc, agent, "the create seats the chosen id");
+
+        // Move the NPC after its create, so the assertion below cannot be
+        // satisfied by a door that answered with the pose the seat was built
+        // with. `Avatar` keeps that build pose a second time as `last_move`
+        // (`ScenePresence.posLastMove`, "Starts at the pose this avatar was
+        // built with", 2573–2574, written from the pose at 8356 and updated
+        // only on a significant move at 21871), so for an NPC that never moves
+        // the two are the same number and a port reading either one passes.
+        // The pin reads the entity's live position (`NPCAvatar.Position`
+        // 242–246), so the test has to make them differ. All three are exact
+        // in `f32` — halves and quarters — so the assertion is an equality and
+        // not a tolerance.
+        let moved = [131.5, 129.25, 26.75];
+        scene
+            .presences
+            .get_mut(&agent)
+            .expect("the presence")
+            .pose
+            .position = moved;
+
+        let verdict = npc_chat(
+            &mut scene,
+            npc,
+            crate::npc::NpcChatKind::Shout,
+            9,
+            "  hello  ",
+        );
+        let line = match verdict {
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(line)) => line,
+            other => panic!("the line was not raised: {other:?}"),
+        };
+
+        // `NPCAvatar.Name` is `FirstName + " " + LastName`.
+        assert_eq!(line.name, "Speaker Npc", "the name is the avatar's");
+        // `OSChatMessage.SenderUUID` is `NPCAvatar.AgentId` (273).
+        assert_eq!(line.agent, agent, "the agent id is the sender");
+        // `OSChatMessage.Position` is `NPCAvatar.Position` (242–246), the
+        // presence's absolute position read live: the pose set above, not the
+        // one the seat was built with, which `last_move` still holds.
+        assert_eq!(
+            line.position, moved,
+            "the position is the presence's live pose"
+        );
+        // The channel and the type the module was called with.
+        assert_eq!(line.channel, 9, "the channel");
+        assert_eq!(line.kind, crate::npc::NpcChatKind::Shout, "the type");
+        // The text is the avatar's trim's input, not its answer: the module
+        // passes it through (305) and `SendOnChatFromClient` trims (260).
+        assert_eq!(line.message, "hello", "the port trims");
+    }
+
+    /// Q630: the four chat kinds are the `ChatTypeEnum` bytes the viewer packet
+    /// and the listen manager read
+    /// (`ChatTypeEnum.cs` 32–34, 42), `Broadcast` included at 0xFF.
+    #[test]
+    fn an_npc_chat_kind_is_the_chat_enum_byte() {
+        use crate::npc::NpcChatKind;
+        assert_eq!(
+            NpcChatKind::Whisper.chat_type(),
+            ferroan_scripting::CHAT_WHISPER
+        );
+        assert_eq!(NpcChatKind::Say.chat_type(), ferroan_scripting::CHAT_SAY);
+        assert_eq!(
+            NpcChatKind::Shout.chat_type(),
+            ferroan_scripting::CHAT_SHOUT
+        );
+        // `ChatTypeEnum.Broadcast` (`ChatTypeEnum.cs` 42). No listen hears it
+        // and no distance test applies to it, which the listener's own
+        // `default: return` and `range_limit`'s `None` carry.
+        assert_eq!(NpcChatKind::Broadcast.chat_type(), 0xFF);
+        assert_eq!(NpcChatKind::Broadcast.chat_type(), 255);
+    }
+
+    /// Q630: the chat door refuses a line past its bound on the caller's thread,
+    /// before the text is copied into the request and the frame thread runs. The
+    /// pin reads no cap and would cut the line to its first 1000 UTF-16 code
+    /// units (`ChatModule.cs` 260–261) and deliver that, so refusing is a
+    /// divergence; and the refusal happens before the record is read, so the
+    /// answer is `PastBound` and carries neither the module's `true` nor its
+    /// `false`. This drives the public door over a real frame, because the bound
+    /// lives in the door and not in the frame-thread handler: a handler charge
+    /// would run after the copy it is meant to precede.
+    #[test]
+    fn the_chat_door_refuses_a_line_past_its_bound() {
+        // `region.npc-chat-bytes` is process-global and libtest runs this
+        // crate's tests in one process together, so this test's refusals are
+        // visible to every other test that reads that id. The bound test in
+        // `npc.rs` asserts exact deltas of it across its own refusals and takes
+        // `limits_lock()` for them; this one drives the same id through the same
+        // five doors without the lock, so a refusal landing inside those deltas
+        // would break them. Both hold the lock now, and the lock excludes only
+        // tests that take it: no production path does, and a frame thread never
+        // needs it, so holding it across a `blocking_wait` cannot deadlock.
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = frame
+            .create_npc(crate::npc::NpcCreate {
+                agent_id: Some(Uuid::from_u128(63013)),
+                first_name: "Speaker".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: Uuid::from_u128(63014),
+                sense_as_agent: true,
+                group_title: "- NPC -".to_owned(),
+                group_id: Uuid::from_u128(63015),
+                appearance: crate::npc::NpcAppearance {
+                    visual_params: vec![9, 8, 7],
+                    texture: vec![6, 5],
+                    height: 1.85,
+                    hover: 0.25,
+                },
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc");
+
+        // One byte under the bound is admitted, so the refusal is the bound and
+        // not an off-by-one beside it.
+        let at_bound = "a".repeat(crate::npc::CHAT_BYTES - 1);
+        assert!(
+            matches!(
+                frame
+                    .npc_say(npc, &at_bound)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(_))
+            ),
+            "a line of {} bytes is admitted",
+            at_bound.len()
+        );
+
+        let over = "a".repeat(crate::npc::CHAT_BYTES + 1);
+        assert_eq!(
+            frame.npc_say(npc, &over).unwrap().blocking_wait().unwrap(),
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+            "a line of {} bytes is refused",
+            over.len()
+        );
+
+        // A multibyte line is charged in bytes, the unit the bound counts: 4096
+        // two-byte characters are 8192 bytes and refuse, while 2048 of them are
+        // exactly the bound and are admitted.
+        let wide = "é".repeat(2049);
+        assert_eq!(
+            frame.npc_say(npc, &wide).unwrap().blocking_wait().unwrap(),
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+            "a multibyte line is charged in bytes"
+        );
+        let wide_ok = "é".repeat(2048);
+        assert!(
+            matches!(
+                frame
+                    .npc_say(npc, &wide_ok)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(_))
+            ),
+            "a line of exactly the bound is admitted"
+        );
+
+        // Every one of the five doors charges the same bound, so a broadcast or
+        // a whisper cannot slip past it.
+        for (name, verdict) in [
+            (
+                "npc_say_channel",
+                frame
+                    .npc_say_channel(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_shout",
+                frame
+                    .npc_shout(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_whisper",
+                frame
+                    .npc_whisper(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_broadcast",
+                frame
+                    .npc_broadcast(npc, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+        ] {
+            assert_eq!(
+                verdict,
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+                "{name} refuses the same bound"
+            );
+        }
+    }
+
+    /// Q630: each of the five public doors hands the frame the kind and the
+    /// channel its pin method names, over a real frame. The fixture comparison
+    /// drives the frame's own request handler and so pins what the handler
+    /// raises for a kind it is handed; this pins the hand-off, which is the only
+    /// place a door can name the wrong type or the wrong channel. Two of those
+    /// channels are the pin's and not a Ferroan choice: `NPCModule.Say`'s
+    /// three-argument overload passes 0 (294–297), and `NPCAvatar.Broadcast`
+    /// passes 0 with `ChatTypeEnum.Broadcast` (158–161).
+    #[test]
+    fn the_five_chat_doors_carry_their_kind_and_channel() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = frame
+            .create_npc(crate::npc::NpcCreate {
+                agent_id: Some(Uuid::from_u128(63016)),
+                first_name: "Speaker".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: Uuid::from_u128(63017),
+                sense_as_agent: true,
+                group_title: "- NPC -".to_owned(),
+                group_id: Uuid::from_u128(63018),
+                appearance: crate::npc::NpcAppearance {
+                    visual_params: vec![9, 8, 7],
+                    texture: vec![6, 5],
+                    height: 1.85,
+                    hover: 0.25,
+                },
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc");
+
+        for (name, verdict, kind, channel) in [
+            (
+                "npc_say",
+                frame
+                    .npc_say(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                0i32,
+            ),
+            (
+                "npc_say_channel",
+                frame
+                    .npc_say_channel(npc, 5, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                5,
+            ),
+            (
+                "npc_shout",
+                frame
+                    .npc_shout(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Shout,
+                7,
+            ),
+            (
+                "npc_whisper",
+                frame
+                    .npc_whisper(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Whisper,
+                7,
+            ),
+            (
+                "npc_broadcast",
+                frame
+                    .npc_broadcast(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Broadcast,
+                0,
+            ),
+        ] {
+            let crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(line)) = verdict
+            else {
+                panic!("{name}: the door raised no line, got {verdict:?}")
+            };
+            assert_eq!(line.kind, kind, "{name}: the type the pin method names");
+            assert_eq!(line.channel, channel, "{name}: the channel");
+            assert_eq!(line.message, "hello", "{name}: the text");
+            assert_eq!(line.name, "Speaker Npc", "{name}: the speaker's name");
+            assert_eq!(line.agent, npc, "{name}: the speaker's agent id");
+        }
     }
 
     /// The full avatar blocks a feed carries for one agent, in order — the
