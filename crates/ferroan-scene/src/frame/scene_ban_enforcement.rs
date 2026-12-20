@@ -26,7 +26,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
 //     (the ban-line config fields 92-93 and 111-120, the ini read 143-148,
-//       ParcelsNearPoint 320-355, EnforceBans 358-432, ForceAvatarToPosition
+//       ParcelsNearPoint 335-355, EnforceBans 358-432, ForceAvatarToPosition
 //       434-447, EventManagerOnAvatarEnteringNewParcel 449-465,
 //       SendOutNearestBanLine 469-489,
 //       EventManagerOnSignificantClientMovement 522-529 and
@@ -35,13 +35,13 @@
 //     (CenterPoint 164-170, GetNearestPoint 179-182,
 //       GetNearestPointAlongDirection 185-320, ContainsPoint 399-409,
 //       IsEitherBannedOrRestricted 786-808, HasGroupAccess 832-871,
-//       IsBannedFromLand 873-887, IsBannedFromLand_inner 890-902,
-//       IsRestrictedFromLand 904-918, IsRestrictedFromLand_inner 921-975,
+//       IsBannedFromLand 873-888, IsBannedFromLand_inner 890-902,
+//       IsRestrictedFromLand 904-919, IsRestrictedFromLand_inner 921-975,
 //       IsInLandAccessList 977-986, the UpdateGeometryValues centre average
 //       1202-1278)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
-//     (GetNearestAllowedPosition 6156-6203, GetNearestAllowedParcel
-//       6216-6249, GetNearestRegionEdgePosition 6259-6287,
+//     (GetNearestAllowedPosition 6156-6201, GetNearestAllowedParcel
+//       6216-6248, GetNearestRegionEdgePosition 6259-6287,
 //       GetPositionAtAvatarHeightOrGroundHeight 6289-6302, GetPositionAtGround
 //       6305-6308, GetGroundHeight 6128-6131)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
@@ -81,18 +81,21 @@
 //!   `You are banned from parcel` when forceful bans are on; with forceful
 //!   bans off, a banned-and-not-restricted avatar who is already in the
 //!   forced set gets `You are banned from parcel, please leave by your own
-//!   will` (391) and is then cleared and not enforced (392-395). An enforced
-//!   avatar is alerted once (400-402, the forced set being the pin's
+//!   will` (388) and is then cleared and not enforced (387-391). An enforced
+//!   avatar is alerted once (397-399, the forced set being the pin's
 //!   once-per-enforcement mark), then lifted to `h + 4` when it is within 4 m
-//!   of the safe height (404-410), and otherwise forced to the nearest allowed
+//!   of the safe height (400-406), and otherwise forced to the nearest allowed
 //!   position when its last allowed position is inside this parcel
 //!   (408-419) or to that position itself (420-423).
-//! - [`Scene::force_avatar_to_position`] (434-447): a god is alerted and left
-//!   where they stand (436), which is why the alert runs before this call and
-//!   not inside it. A move-to-target is reset (439-440), the position is
-//!   written, `lastKnownAllowedPosition` follows it, the velocity goes to
-//!   zero, a sitter stands up (444-445) and the forced set takes the agent
-//!   (446).
+//! - [`Scene::force_avatar_to_position`] (434-447): a move-to-target is reset
+//!   (439-440), the position is written, `lastKnownAllowedPosition` follows it,
+//!   the velocity goes to zero, a sitter stands up (444-445) and the forced set
+//!   takes the agent (446). Its god test at 436 never answers from this
+//!   caller: the two judgements' exemptions (873-888, 904-919) read the same
+//!   `Permissions.IsGod` fold (`Scene.Permissions.cs` 883-895 and 911-923), so
+//!   a god is answered before the alert at 397-399. The row's "A god still gets
+//!   the alert and is not moved (436)" is not the pin's behaviour;
+//!   docs/found/Q653.md records it, and the check stays as the pin writes it.
 //! - [`Scene::ban_enforcement_movement`], the tick drive: the pin's
 //!   `CheckForSignificantMovement` (`ScenePresence.cs` 4736-4756) fires
 //!   `OnClientMovement` past 0.25 m squared and `OnSignificantClientMovement`
@@ -113,8 +116,8 @@
 //! becomes the parcel's last sequence).
 //!
 //! The nearest-allowed-position walk is [`Scene::get_nearest_allowed_position`]
-//! (`Scene.cs` 6156-6203): the nearest parcel that is neither banned nor
-//! restricted ([`Scene::get_nearest_allowed_parcel`], 6216-6249), the nearest
+//! (`Scene.cs` 6156-6201): the nearest parcel that is neither banned nor
+//! restricted ([`Scene::get_nearest_allowed_parcel`], 6216-6248), the nearest
 //! point of it along the reverse velocity when that is over 1 m and toward its
 //! centre otherwise, at avatar height or ground height (6289-6302), and the
 //! region edge when no parcel is allowed (6259-6287). The march is
@@ -131,9 +134,9 @@
 //!   tree's only two definitions), so the null leg never runs and the forced
 //!   position always takes the walk's answer. Ferroan's walk returns a
 //!   position and has no null leg; the server-teleport door (Q482c) stays
-//!   unwired here because the pin never calls it. TB243 records the dead
+//!   unwired here because the pin never calls it. TB401 records the dead
 //!   branch.
-//! - The deny-minors and deny-anonymous branch (924-950) is not ported: it
+//! - The deny-minors and deny-anonymous branch (923-947) is not ported: it
 //!   reads the avatar's `UserFlags`, which the pin caches at login
 //!   (`ScenePresence.cs` 1211) and Ferroan's frame carries no source for. A
 //!   parcel with the access-list flag off answers not restricted here.
@@ -147,7 +150,7 @@
 //!   closed and its three legs unsent, where the pin's entry handler has
 //!   already run them (545-552 reads the position after `EnforceBans`). The
 //!   pin's own crash leg — `newover` null after an enforcement that left every
-//!   parcel, 546-548 — answers here with no entry, as the pin's null check at
+//!   parcel, 548-551 — answers here with no entry, as the pin's null check at
 //!   456 would.
 
 use super::*;
@@ -158,7 +161,7 @@ use crate::parcels::edit::flags::{USE_ACCESS_GROUP, USE_ACCESS_LIST, USE_BAN_LIS
 use crate::parcels::{Parcel, ParcelMap};
 use std::sync::Arc;
 
-/// `LandManagementModule.cs` 391, the alert the pin sends a banned avatar
+/// `LandManagementModule.cs` 388, the alert the pin sends a banned avatar
 /// already in the forced set when forceful bans are off.
 pub(super) const BAN_LEAVE_OWN_WILL_ALERT: &str =
     "You are banned from parcel, please leave by your own will";
@@ -236,7 +239,7 @@ pub(super) struct PresenceFacts {
 
 /// `LandObject.IsInLandAccessList` (977-986): the first `Access` row for the
 /// agent decides, expired or not — the pin returns inside the loop on the
-/// first match (981-982), so a later row never reads. `AccessList.Access` is
+/// first match (982-983), so a later row never reads. `AccessList.Access` is
 /// [`ACCESS`].
 pub(super) fn is_in_land_access_list(parcel: &Parcel, agent: Uuid, now: i32) -> bool {
     parcel
@@ -249,7 +252,7 @@ pub(super) fn is_in_land_access_list(parcel: &Parcel, agent: Uuid, now: i32) -> 
 /// `LandObject.IsBannedFromLand_inner` (890-902): the ban-list flag, then the
 /// first `Ban` row for the agent's expiry (897-898 returns inside the loop).
 /// The exemptions are [`ParcelMap::exempts`]'s, read by the two callers
-/// (873-887 and 786-808) exactly as the pin reads them outside the `_inner`
+/// (873-888 and 786-808) exactly as the pin reads them outside the `_inner`
 /// pair.
 pub(super) fn is_banned_from_land_inner(parcel: &Parcel, agent: Uuid, now: i32) -> bool {
     if parcel.flags & USE_BAN_LIST == 0 {
@@ -264,13 +267,13 @@ pub(super) fn is_banned_from_land_inner(parcel: &Parcel, agent: Uuid, now: i32) 
 
 /// `LandObject.IsRestrictedFromLand_inner` (921-975) with the access-list
 /// flag on: group access (947), the access list (952), then the NPC branch
-/// (955-975) — a zero owner is restricted (970-971), the parcel owner's own
-/// entry allows (972-973) and an owned NPC otherwise answers
-/// `!IsInLandAccessList(owner)` (975), the judgement Q798 moved onto this row
+/// (955-974) — a zero owner is restricted (968-969), the parcel owner's own
+/// entry allows (971-972) and an owned NPC otherwise answers
+/// `!IsInLandAccessList(owner)` (974), the judgement Q798 moved onto this row
 /// ([TASKS.md](../../../TASKS.md) P5.4c).
 ///
-/// The deny-minors and deny-anonymous branch (924-950) is not ported: it
-/// reads `snp.UserFlags` (944), cached at login from the user account
+/// The deny-minors and deny-anonymous branch (923-947) is not ported: it
+/// reads `snp.UserFlags` (936), cached at login from the user account
 /// (`ScenePresence.cs` 1211), and Ferroan's frame carries no user-flag
 /// source. A parcel with the access-list flag off answers not restricted
 /// here; docs/found/Q653.md records the gap and the groundwork it waits on.
@@ -297,19 +300,19 @@ pub(super) fn is_restricted_from_land_inner(
     let Some(owner) = facts.npc_owner else {
         return true;
     };
-    // 970-971: an unowned NPC is restricted.
+    // 968-969: an unowned NPC is restricted.
     if owner.is_nil() {
         return true;
     }
-    // 972-973: the parcel owner's own NPC is allowed.
+    // 971-972: the parcel owner's own NPC is allowed.
     if owner == parcel.owner {
         return false;
     }
-    // 975 (Q798): an owned NPC answers its owner's access-list membership.
+    // 974 (Q798): an owned NPC answers its owner's access-list membership.
     !is_in_land_access_list(parcel, owner, now)
 }
 
-/// `LandObject.IsBannedFromLand` (873-887): the exemptions, then the inner
+/// `LandObject.IsBannedFromLand` (873-888): the exemptions, then the inner
 /// scan. `TaxFree`, `IsAdministrator`, `IsEstateManagerOrOwner` and the
 /// parcel owner are [`ParcelMap::exempts`]'s four, in the pin's order.
 pub(super) fn is_banned_from_land(
@@ -324,7 +327,7 @@ pub(super) fn is_banned_from_land(
     is_banned_from_land_inner(parcel, agent, now)
 }
 
-/// `LandObject.IsRestrictedFromLand` (904-918): the same four exemptions,
+/// `LandObject.IsRestrictedFromLand` (904-919): the same four exemptions,
 /// then the inner judgement.
 pub(super) fn is_restricted_from_land(
     parcels: &ParcelMap,
@@ -406,13 +409,13 @@ impl Scene {
     /// run for every root the tick's own gates admit, before
     /// `note_parcel_crossings` stamps the parcel — so the entry leg reads the
     /// stamp the way the pin's handler reads `currentParcelUUID` before it
-    /// writes it (455-461).
+    /// writes it (459-464).
     ///
     /// The child and `NeedInitialData` gates are `note_parcel_crossings`'
     /// (frame.rs 27116-27128): the pin's `Update` returns for a child and
     /// before the movement check while the initial data is still waiting. The
-    /// NPC gate is the second leg's own (524-525); the first leg runs for an
-    /// NPC, as `EventManagerOnClientMovement` (537-539) checks the child flag
+    /// NPC gate is the second leg's own (525); the first leg runs for an
+    /// NPC, as `EventManagerOnClientMovement` (538-539) checks the child flag
     /// alone.
     ///
     /// The pin fires both legs from the one position it read at the top of
@@ -420,7 +423,7 @@ impl Scene {
     /// avatar does not open the second leg's gate on its own lift. This pass
     /// does the same: the position is read once per avatar and handed to both
     /// legs. [`Scene::send_out_nearest_ban_line`] still re-reads the presence,
-    /// as `SendOutNearestBanLine` does at 471, and the entry leg still re-reads
+    /// as `SendOutNearestBanLine` does at 475, and the entry leg still re-reads
     /// after its enforcement, as 545 does.
     pub(super) fn ban_enforcement_movement(&mut self, map: Option<&Heightmap>) {
         if self.parcels.is_none() {
@@ -460,7 +463,7 @@ impl Scene {
     /// runs after this pass and compares the same unstamped value, so the two
     /// legs fire together.
     /// `EventManagerOnClientMovement` (536-554). Its own read of
-    /// `AbsolutePosition` (539) is the value `CheckForSignificantMovement`
+    /// `AbsolutePosition` (541) is the value `CheckForSignificantMovement`
     /// read at 4738 with nothing between the two, so this pass hands that one
     /// value down rather than reading a second time.
     fn on_client_movement(
@@ -491,9 +494,9 @@ impl Scene {
             self.enforce_bans(agent, parcel, &parcels, map, now, &facts);
         }
         // 545-552: the position after the enforcement. A null `newover` is
-        // the pin's crash leg (546-548 reads `newover.LandData` with no null
+        // the pin's crash leg (548-551 reads `newover.LandData` with no null
         // check); Ferroan answers it with no entry, as the handler's own null
-        // test (456) would.
+        // test (459) would.
         let moved = {
             let Some(avatar) = self.presences.get(&agent) else {
                 return;
@@ -506,7 +509,7 @@ impl Scene {
         else {
             return;
         };
-        // The handler's re-check (455-458) is the whole of the trigger's two
+        // The handler's re-check (459-460) is the whole of the trigger's two
         // clauses: `over != newover` opens the door, and the handler answers
         // on the stamp alone. The stamp is still the pre-entry value here.
         let stamped = self
@@ -575,11 +578,11 @@ impl Scene {
     /// enforced.
     ///
     /// The forced set is the per-presence flag the module doc records: the
-    /// pin's `forcedPosition` (343) keyed by UUID, read at 386, 401 and 426
-    /// and written at 393, 414 and 446.
+    /// pin's `forcedPosition` (343) keyed by UUID, read at 387, 397 and 426
+    /// and written at 389, 414 and 446.
     ///
     /// The teleport-home leg (413-415) is not ported: its `pos is null` test
-    /// never holds at the pin (the module doc's first divergence, TB243), so
+    /// never holds at the pin (the module doc's first divergence, TB401), so
     /// the walk's answer is always what [`Scene::force_avatar_to_position`]
     /// takes.
     #[allow(clippy::too_many_arguments)]
@@ -611,18 +614,18 @@ impl Scene {
         let mut ban = false;
         let mut reason = String::new();
         if is_restricted_from_land(parcels, parcel, agent, now, facts) {
-            // 370-374.
+            // 372-376.
             reason = NO_ACCESS_ALERT.to_owned();
             ban = true;
         }
         if is_banned_from_land(parcels, parcel, agent, now) {
             if self.ban_lines.forceful {
-                // 377-381: forceful bans on, the ban answers and overwrites
-                // the restricted reason, as 379's assignment does.
+                // 378-383: forceful bans on, the ban answers and overwrites
+                // the restricted reason, as 382's assignment does.
                 reason = BANNED_ALERT.to_owned();
                 ban = true;
             } else if !ban {
-                // 382-396: forceful bans off and not restricted. The alert is
+                // 384-392: forceful bans off and not restricted. The alert is
                 // the forced set's, the set is cleared and nothing runs.
                 if self.is_forced(agent) {
                     self.send(&agent, AvatarPacket::Alert(BAN_LEAVE_OWN_WILL_ALERT.to_owned()));
@@ -640,15 +643,16 @@ impl Scene {
             return false;
         }
 
-        // 400-402: the alert once per enforcement, the forced set being the
-        // pin's mark. A god is alerted here and left where they stand by
-        // `force_avatar_to_position` (436).
+        // 397-399: the alert once per enforcement, the forced set being the
+        // pin's mark. A god never reaches it: the exemption both judgements
+        // read (873-888, 904-919) is the same `Permissions.IsGod` fold as
+        // `force_avatar_to_position`'s test at 436.
         if !self.is_forced(agent) {
             self.send(&agent, AvatarPacket::Alert(reason));
         }
 
         if zdif > -4.0 {
-            // 404-410: within 4 m of the safe height, lift and force.
+            // 400-406: within 4 m of the safe height, lift and force.
             let mut pos = agentpos;
             pos[2] = h + 4.0;
             self.force_avatar_to_position(agent, pos);
@@ -663,7 +667,7 @@ impl Scene {
         if parcels.contains_point(parcel.local_id, last[0] as i32, last[1] as i32) {
             // 408-419: the last allowed position is inside this parcel, so
             // the walk answers. The pin's `pos is null` leg (413-415) never
-            // runs (TB243), and the forced position takes the walk's answer.
+            // runs (TB401), and the forced position takes the walk's answer.
             let pos = self.get_nearest_allowed_position(agent, map);
             self.force_avatar_to_position(agent, pos);
         } else {
@@ -677,10 +681,12 @@ impl Scene {
     /// `LandManagementModule.ForceAvatarToPosition` (434-447).
     ///
     /// The god test (436) is [`Scene::is_god`], the pin's `Permissions.IsGod`
-    /// fold, and a god is left where they stand — which is also why the
-    /// caller alerts before this call: the alert (400-402) is not inside the
-    /// god test. The forced set is not written either, the early return
-    /// sitting above the add at 446.
+    /// fold, and it never answers from this caller: the exemptions
+    /// `IsBannedFromLand` (875-885) and `IsRestrictedFromLand` (906-916) read
+    /// that same instance, so a god is answered before the alert at 397-399 and
+    /// before this call. The check stays as the pin writes it, and the forced
+    /// set is not written when it answers — the early return sitting above the
+    /// add at 446. docs/found/Q653.md records the row's sentence against it.
     ///
     /// The move-to-target reset (439-440) is [`Body::reset_move_to_target`];
     /// the position, the velocity and the sit-stand writes follow the pin's
@@ -701,7 +707,7 @@ impl Scene {
         let Some(avatar) = self.presences.get_mut(&agent) else {
             return;
         };
-        // 439-440: `MovingToTarget` (444) and `ResetMoveToTarget`
+        // 439-440: `MovingToTarget` (439) and `ResetMoveToTarget`
         // (3311-3328).
         if avatar.body.move_to().is_some() {
             let now = clock_ms(Instant::now());
@@ -750,11 +756,11 @@ impl Scene {
     /// and the first restricted one at [`COLLISION_NOT_ON_ACCESS_LIST`], and
     /// one send per call (481, 486).
     ///
-    /// The pin's null and deleted-presence test (472-474) is Ferroan's
+    /// The pin's null and deleted-presence test (472-473) is Ferroan's
     /// membership test: the frame holds no deleted-presence state, as the
     /// server-teleport door's own note records (scene_state.rs 44-50). The
     /// pin's `SendLandProperties` NPC return (497-498) never fires from this
-    /// caller, the significant-movement leg having answered NPCs at 524-525.
+    /// caller, the significant-movement leg having answered NPCs at 525.
     fn send_out_nearest_ban_line(&mut self, agent: Uuid) {
         let Some(parcels) = self.parcels.clone() else {
             return;
@@ -791,7 +797,7 @@ impl Scene {
     /// `LAND_RESULT_SINGLE` (469-489's `(int)ParcelResult.Single`, 0). The
     /// sequence fold is [`Scene::land_sequence`]: a non-snap send stores its
     /// own sequence (510-519), so the status value becomes the parcel's last
-    /// sequence and the element carries it (521-527).
+    /// sequence and the element carries it (521-525).
     ///
     /// The pin's `Invulnerable` write beside the send (492-495) is not here:
     /// no land walk writes it in Ferroan, as frame.rs 13815-13826 records,
@@ -807,7 +813,7 @@ impl Scene {
 
     /// frame.rs's `parcel_element_with` (14949-14961) with the status carried
     /// in `RequestResult` instead of the fixed `LAND_RESULT_SINGLE`: the
-    /// element the line send writes (521-527), every other field the parcel's
+    /// element the line send writes (521-525), every other field the parcel's
     /// own.
     fn parcel_element_with_status(
         &self,
@@ -827,10 +833,10 @@ impl Scene {
         parcels.parcel_properties(local_id, &send)
     }
 
-    /// `LandManagementModule.ParcelsNearPoint` (320-355): the 5×5 samples at
+    /// `LandManagementModule.ParcelsNearPoint` (335-355): the 5×5 samples at
     /// 4 m steps from −8 m to 8 m, the parcel under each, distinct, in sample
     /// order. The pin's list holds land-object references and `Contains`
-    /// compares them (349-352); Ferroan's holds local ids, the same identity
+    /// compares them (345-347); Ferroan's holds local ids, the same identity
     /// the references carry, read back through `by_local_id`.
     fn parcels_near_point(&self, parcels: &ParcelMap, position: [f32; 3]) -> Vec<i32> {
         let mut near: Vec<i32> = Vec::new();
@@ -851,10 +857,10 @@ impl Scene {
         near
     }
 
-    /// `Scene.GetNearestAllowedPosition` (6156-6203), the walk the forced
+    /// `Scene.GetNearestAllowedPosition` (6156-6201), the walk the forced
     /// branch lands on. The pin's `excludeParcel` argument is null on this
     /// caller (411 calls the one-argument form, 6156-6159), so the walk has
-    /// no exclusion and its `dest != excludeParcel` test (6189) is the
+    /// no exclusion and its `dest != excludeParcel` test (6185) is the
     /// comparison against null: any parcel under the last allowed position
     /// answers, and none falls through to the edge.
     fn get_nearest_allowed_position(&self, agent: Uuid, map: Option<&Heightmap>) -> [f32; 3] {
@@ -872,7 +878,7 @@ impl Scene {
             )
         };
         let Some(index) = self.get_nearest_allowed_parcel(&parcels, agent, position) else {
-            // 6196-6202: no allowed parcel, the region edge.
+            // 6196-6200: no allowed parcel, the region edge.
             return self.nearest_region_edge_position(agent, map);
         };
         let parcel = &parcels.parcels()[index];
@@ -890,7 +896,7 @@ impl Scene {
             // 6179-6181: at avatar height or ground height.
             return self.position_at_avatar_height_or_ground(agent, map, point[0], point[1]);
         }
-        // 6184-6194: the ultimate backup — a parcel under the last allowed
+        // 6184-6191: the ultimate backup — a parcel under the last allowed
         // position (the exclusion is null) answers the position itself.
         if parcels.at_metres(last[0], last[1]).is_some() {
             return last;
@@ -898,7 +904,7 @@ impl Scene {
         self.nearest_region_edge_position(agent, map)
     }
 
-    /// `Scene.GetNearestAllowedParcel` (6216-6249): the nearest parcel that
+    /// `Scene.GetNearestAllowedParcel` (6216-6248): the nearest parcel that
     /// is neither banned nor restricted, ranked by centre distance with a
     /// strict `<`, so the first in map order wins a tie. The pin's
     /// `AllParcels()` is the land dictionary's values (309-314); Ferroan's is
@@ -999,7 +1005,7 @@ impl Scene {
 
     /// `ScenePresence.Appearance.AvatarHeight` (6293): the viewer's look for
     /// a served agent and the NPC seat's for one, `None` standing for the
-    /// pin's null appearance (6295-6297).
+    /// pin's null appearance (6292-6295).
     fn avatar_height(&self, agent: Uuid) -> Option<f32> {
         if let Some(viewer) = self.viewers.get(&agent) {
             return Some(viewer.link.look.height);

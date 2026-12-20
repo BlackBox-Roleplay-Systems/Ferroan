@@ -18,7 +18,7 @@
 //! Every case lands its avatar the way a login does — [`arrive_in`], the
 //! `CompleteMovement` port, which stamps `currentParcelUUID` (frame.rs
 //! 14987-15012) — because the pin's entry leg compares against that stamp
-//! (455-461) and a case that never set it would fire the leg on a move the
+//! (459-464) and a case that never set it would fire the leg on a move the
 //! pin answers with one enforcement. The two anchors are then written by
 //! hand: `posLastMove` five metres back opens the 0.25 m squared leg
 //! (4741-4744), and `posLastSignificantMove` five metres back opens the
@@ -157,7 +157,7 @@ fn alert_texts(feed: &Arc<ViewerFeed>) -> Vec<String> {
         .collect()
 }
 
-/// An access row, `expires` the stamp 981-982 and 897-898 compare.
+/// An access row, `expires` the stamp 982-983 and 897-898 compare.
 fn entry(agent: Uuid, flags: u32, expires: i32) -> LandAccess {
     LandAccess {
         agent,
@@ -196,10 +196,10 @@ fn stranger_facts() -> PresenceFacts {
 /// (358-432): a stranger over an access-list parcel they are not on, 2 m
 /// below the 100 m safe height and so within the 4 m the lift branch covers,
 /// is alerted `You do not have access to the parcel` (372) and lifted to
-/// `h + 4` (404-410) with the forced set taking it (446).
+/// `h + 4` (400-406) with the forced set taking it (446).
 ///
 /// One enforcement only: the lift leaves the avatar over the same parcel, so
-/// the stamp the entry leg compares against (455-461) still names it and the
+/// the stamp the entry leg compares against (459-464) still names it and the
 /// leg stays closed.
 #[test]
 fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
@@ -213,13 +213,13 @@ fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
     assert_eq!(
         alert_texts(&feed),
         [NO_ACCESS_ALERT.to_owned()],
-        "372's sentence"
+        "374's sentence"
     );
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(
         avatar.pose.position,
         [128.0, 128.0, 104.0],
-        "the lift to h + 4 (404-410); the ground is zero without a heightmap"
+        "the lift to h + 4 (400-406); the ground is zero without a heightmap"
     );
     assert_eq!(
         avatar.last_known_allowed,
@@ -233,11 +233,11 @@ fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
     );
 }
 
-/// The banned parcel's alert with forceful bans on (377-381, 400-402): a
+/// The banned parcel's alert with forceful bans on (378-383, 397-399): a
 /// stranger on the ban list is alerted `You are banned from parcel` and
 /// lifted. The parcel carries no access-list flag, so the restricted
 /// judgement answers false at 921-923 and the ban's reason is the one that
-/// fires; with both flags on, 379's assignment overwrites the restricted
+/// fires; with both flags on, 382's assignment overwrites the restricted
 /// reason, which the case below covers.
 #[test]
 fn the_banned_parcel_alerts_with_forceful_bans_on() {
@@ -248,7 +248,7 @@ fn the_banned_parcel_alerts_with_forceful_bans_on() {
 
     scene.ban_enforcement_movement(None);
 
-    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "379's sentence");
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "382's sentence");
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(avatar.pose.position, [128.0, 128.0, 104.0]);
     assert!(avatar.forced);
@@ -256,7 +256,7 @@ fn the_banned_parcel_alerts_with_forceful_bans_on() {
 
 /// Both flags on and the avatar on the access list as well: 372's reason is
 /// written first and 379's overwrites it, so the ban's sentence is the one
-/// that reaches the viewer and the alert is sent once (400-402).
+/// that reaches the viewer and the alert is sent once (397-399).
 #[test]
 fn the_ban_reason_overwrites_the_restricted_reason() {
     let parcels = one_parcel(
@@ -272,7 +272,7 @@ fn the_ban_reason_overwrites_the_restricted_reason() {
     assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "372 then 379");
 }
 
-/// Forceful bans off (382-396): a banned-and-not-restricted avatar who is
+/// Forceful bans off (384-392): a banned-and-not-restricted avatar who is
 /// already in the forced set is alerted `You are banned from parcel, please
 /// leave by your own will` (391), the set is cleared (393), the position is
 /// taken as it stands (394) and nothing is enforced. The set is seeded the
@@ -291,24 +291,24 @@ fn forceful_bans_off_alerts_the_forced_and_leaves_the_avatar() {
     assert_eq!(
         alert_texts(&feed),
         [BAN_LEAVE_OWN_WILL_ALERT.to_owned()],
-        "391's sentence, once the forced set holds the avatar"
+        "388's sentence, once the forced set holds the avatar"
     );
     let avatar = scene.presences.get(&STRANGER).unwrap();
-    assert!(!avatar.forced, "393: the set is cleared");
+    assert!(!avatar.forced, "389: the set is cleared");
     assert_eq!(
         avatar.pose.position,
         [128.0, 128.0, 98.0],
-        "392-395: the avatar is left where it stands"
+        "387-391: the avatar is left where it stands"
     );
     assert_eq!(
         avatar.last_known_allowed,
         [128.0, 128.0, 98.0],
-        "394: the position is taken as it stands"
+        "390: the position is taken as it stands"
     );
 }
 
 /// The same avatar with the forced set clear takes no alert and is not
-/// enforced either (386-388: the alert is the set's, and the leg returns at
+/// enforced either (387-388: the alert is the set's, and the leg returns at
 /// 395). The position is still taken as it stands, the one write this branch
 /// makes.
 #[test]
@@ -323,7 +323,7 @@ fn forceful_bans_off_without_the_forced_set_enforces_nothing() {
 
     assert!(
         alert_texts(&feed).is_empty(),
-        "386-388: the forced set is the alert's mark"
+        "387-388: the forced set is the alert's mark"
     );
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(avatar.pose.position, [128.0, 128.0, 98.0], "395");
@@ -331,7 +331,7 @@ fn forceful_bans_off_without_the_forced_set_enforces_nothing() {
     assert_eq!(
         avatar.last_known_allowed,
         [128.0, 128.0, 98.0],
-        "394: the position is taken as it stands"
+        "390: the position is taken as it stands"
     );
 }
 
@@ -383,7 +383,7 @@ fn a_god_is_exempt_and_neither_alerted_nor_moved() {
 
     scene.ban_enforcement_movement(None);
 
-    assert!(alert_texts(&feed).is_empty(), "873-885 exempts the god");
+    assert!(alert_texts(&feed).is_empty(), "873-888 exempts the god");
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(
         avatar.pose.position,
@@ -397,7 +397,7 @@ fn a_god_is_exempt_and_neither_alerted_nor_moved() {
 /// the 16 m squared anchor, with the show flag on and the estate not
 /// `TaxFree`, receives one properties element at the banned parcel's
 /// [`COLLISION_BANNED`] status. The element carries that status in
-/// `RequestResult` (521-527) and, because a non-snap send stores its own
+/// `RequestResult` (521-525) and, because a non-snap send stores its own
 /// sequence (510-519), in `SequenceID` too; the snap is 480's `false`.
 ///
 /// The avatar stands at 128 m, above the 100 m safe height, so the first leg
@@ -481,7 +481,7 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
     scene.ban_enforcement_movement(None);
     assert!(
         sent.lock().unwrap().is_empty(),
-        "527: a TaxFree estate sends no line"
+        "528: a TaxFree estate sends no line"
     );
 
     // The show flag off, the estate back at its default.
@@ -493,15 +493,15 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
     scene.ban_enforcement_movement(None);
     assert!(
         sent.lock().unwrap().is_empty(),
-        "526: the show flag off sends no line"
+        "528: the show flag off sends no line"
     );
 }
 
-/// The NPC gate (524-525) is the **second** leg's: an NPC is answered there,
+/// The NPC gate (525) is the **second** leg's: an NPC is answered there,
 /// so it never receives a line packet, while the first leg still runs for it
-/// — `EventManagerOnClientMovement` (537-539) checks the child flag alone.
+/// — `EventManagerOnClientMovement` (538-539) checks the child flag alone.
 /// The NPC lands below the safe height over a parcel that bans it, so the
-/// first leg lifts it (404-410, 446) and the second sends nothing. Its alert
+/// first leg lifts it (400-406, 446) and the second sends nothing. Its alert
 /// reaches no feed: an NPC has no viewer and `Scene::send` drops for one
 /// (frame.rs 12319-12323), as the pin's null `ControllingClient` would.
 #[test]
@@ -535,22 +535,22 @@ fn an_npc_gets_no_line_packet_but_is_enforced() {
 
     assert!(
         sent.lock().unwrap().is_empty(),
-        "524-525: an NPC is answered before the walk"
+        "525: an NPC is answered before the walk"
     );
     let avatar = scene.presences.get(&NPC).unwrap();
     assert_eq!(
         avatar.pose.position,
         [128.0, 128.0, 104.0],
-        "537-539: the first leg still runs for an NPC"
+        "538-539: the first leg still runs for an NPC"
     );
     assert!(avatar.forced, "446");
 }
 
 /// The owned-NPC judgement Q798 moved onto this row
-/// (`LandObject.cs` 955-975): a zero owner is restricted (970-971), a null
+/// (`LandObject.cs` 955-974): a zero owner is restricted (968-969), a null
 /// NPC client is restricted (962-964), the parcel owner's own entry allows
-/// (972-973), and an owned NPC otherwise answers `!IsInLandAccessList(owner)`
-/// (975) — the owner on the access list allows, the owner off it restricts.
+/// (971-972), and an owned NPC otherwise answers `!IsInLandAccessList(owner)`
+/// (974) — the owner on the access list allows, the owner off it restricts.
 /// The NPC branch sits behind the two earlier answers: group access (947) and
 /// the NPC's own membership (952) each allow before it runs.
 #[test]
@@ -561,27 +561,27 @@ fn the_owned_npc_is_judged_by_its_owner() {
         map.parcels()[0].clone()
     };
     let bare = parcel_of(USE_ACCESS_LIST, Vec::new());
-    // 970-971: a zero owner is restricted.
+    // 968-969: a zero owner is restricted.
     assert!(
         is_restricted_from_land_inner(&bare, NPC, now, &npc_facts(Some(Uuid::nil()))),
-        "970-971"
+        "968-969"
     );
     // 962-964: a null NPC client answers restricted.
     assert!(
         is_restricted_from_land_inner(&bare, NPC, now, &npc_facts(None)),
         "962-964"
     );
-    // 972-973: the parcel owner's own NPC is allowed.
+    // 971-972: the parcel owner's own NPC is allowed.
     assert!(
         !is_restricted_from_land_inner(&bare, NPC, now, &npc_facts(Some(OWNER))),
-        "972-973"
+        "971-972"
     );
-    // 975: an owned NPC off the access list is restricted.
+    // 974: an owned NPC off the access list is restricted.
     assert!(
         is_restricted_from_land_inner(&bare, NPC, now, &npc_facts(Some(NPC_OWNER))),
-        "975 with the owner off the list"
+        "974 with the owner off the list"
     );
-    // 975 with the owner on the list: allowed.
+    // 974 with the owner on the list: allowed.
     let listed_owner = parcel_of(USE_ACCESS_LIST, vec![live(NPC_OWNER, ACCESS)]);
     assert!(
         !is_restricted_from_land_inner(
@@ -590,7 +590,7 @@ fn the_owned_npc_is_judged_by_its_owner() {
             now,
             &npc_facts(Some(NPC_OWNER))
         ),
-        "975 with the owner on the list"
+        "974 with the owner on the list"
     );
     // 952: the NPC itself on the list allows, ahead of the owner's branch.
     let listed_npc = parcel_of(USE_ACCESS_LIST, vec![live(NPC, ACCESS)]);
@@ -603,14 +603,14 @@ fn the_owned_npc_is_judged_by_its_owner() {
         ),
         "952: the NPC itself on the list"
     );
-    // 947: group access allows ahead of both.
+    // 949-950: group access allows ahead of both.
     let grouped = PresenceFacts {
         group_access: true,
         ..npc_facts(Some(NPC_OWNER))
     };
     assert!(
         !is_restricted_from_land_inner(&bare, NPC, now, &grouped),
-        "947: group access"
+        "949-950: group access"
     );
     // 957-960: a presence that is not an NPC is restricted off the list, and
     // no presence at all is restricted.
@@ -630,11 +630,11 @@ fn the_owned_npc_is_judged_by_its_owner() {
                 group_access: false,
             }
         ),
-        "957-958"
+        "956-957"
     );
     // 921-923: with the access-list flag off the parcel answers not
     // restricted whatever the presence is, which is why a ban-only parcel
-    // never fires 372's sentence.
+    // never fires 374's sentence.
     let ban_only = parcel_of(USE_BAN_LIST, Vec::new());
     assert!(
         !is_restricted_from_land_inner(&ban_only, STRANGER, now, &stranger_facts()),
@@ -642,7 +642,7 @@ fn the_owned_npc_is_judged_by_its_owner() {
     );
 }
 
-/// The expiry (981-982, 897-898): the first row for the agent decides, and
+/// The expiry (982-983, 897-898): the first row for the agent decides, and
 /// an expired one answers as expired — `Expires == 0` never expires and
 /// `Expires > now` is the only survival.
 #[test]
@@ -659,7 +659,7 @@ fn an_expired_row_does_not_restrict_or_ban() {
             now,
             &stranger_facts()
         ),
-        "981-982: an expired access row answers restricted"
+        "982-983: an expired access row answers restricted"
     );
     assert!(
         !is_restricted_from_land_inner(
@@ -668,7 +668,7 @@ fn an_expired_row_does_not_restrict_or_ban() {
             now,
             &stranger_facts()
         ),
-        "981-982: a live one allows"
+        "982-983: a live one allows"
     );
     assert!(
         !is_banned_from_land_inner(
@@ -698,7 +698,7 @@ fn an_expired_row_does_not_restrict_or_ban() {
             STRANGER,
             now
         ),
-        "981-982: the first row for the agent decides"
+        "982-983: the first row for the agent decides"
     );
     assert!(
         !is_banned_from_land_inner(
@@ -727,7 +727,7 @@ fn the_exemptions_answer_before_the_lists() {
         "the stranger is restricted off the list"
     );
     assert!(is_banned_from_land_inner(&parcel, STRANGER, now), "and banned");
-    // The parcel owner is exempt (913-914 / 881-882).
+    // The parcel owner is exempt (915-916 / 884-885).
     assert!(
         !is_restricted_from_land(&map, &parcel, OWNER, now, &stranger_facts()),
         "the parcel owner is exempt"
@@ -759,7 +759,7 @@ fn the_exemptions_answer_before_the_lists() {
         !is_banned_from_land(&map, &foreign, ESTATE_MANAGER, now),
         "on the ban side too"
     );
-    // The administrator is exempt (909-910 / 877-878).
+    // The administrator is exempt (909-910 / 878-879).
     map.set_administrator(Arc::new(|agent| agent == NPC_OWNER));
     assert!(
         !is_banned_from_land(&map, &foreign, NPC_OWNER, now),
@@ -780,7 +780,7 @@ fn the_exemptions_answer_before_the_lists() {
 /// The deep ban's forced position (408-419): an avatar more than 4 m below
 /// the safe height whose last allowed position is inside the banned parcel
 /// takes the walk's answer. With the only parcel in the region banned the
-/// walk finds no allowed parcel and answers the region edge (6196-6202), at
+/// walk finds no allowed parcel and answers the region edge (6196-6200), at
 /// avatar height or ground height and never below the avatar's own Z
 /// (6289-6302): the 128 m avatar at 50 m goes to the far horizontal edge at
 /// the same height, 0.5 m inside it.
@@ -804,7 +804,7 @@ fn the_deep_ban_forces_to_the_region_edge_when_no_parcel_is_allowed() {
     assert_eq!(
         avatar.pose.position,
         [128.0, 255.5, 50.0],
-        "6196-6202 and 6279-6286: the far horizontal edge, 0.5 m inside it"
+        "6196-6200 and 6279-6286: the far horizontal edge, 0.5 m inside it"
     );
     assert_eq!(
         avatar.last_known_allowed, avatar.pose.position,
@@ -854,7 +854,7 @@ fn the_deep_ban_outside_the_parcel_forces_back_to_the_last_allowed() {
 /// 449-465), and the pin's own quirk it lands on: the first enforcement lifts
 /// the avatar to `h + 4`, the stamp still names the parcel it left, so the
 /// leg runs and `EnforceBans` reads the lifted position — 4 m above the safe
-/// height, which is **above** the gate at 362 — and clears the forced set at
+/// height, which is **above** the gate at 363 — and clears the forced set at
 /// 365 while keeping the position 410 wrote. The alert is sent once, at 401.
 #[test]
 fn a_crossing_into_a_banned_parcel_lifts_then_clears_the_forced_set() {
@@ -881,7 +881,7 @@ fn a_crossing_into_a_banned_parcel_lifts_then_clears_the_forced_set() {
 
     scene.ban_enforcement_movement(None);
 
-    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "401, once");
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
     let avatar = scene.presences.get(&STRANGER).unwrap();
     assert_eq!(
         avatar.pose.position,
