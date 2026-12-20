@@ -1806,16 +1806,16 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
         .get_avatar_picks(uuid(BLOB_CREATOR))
         .await
         .expect("a blob in a text column is text to the pin and to this store");
-    let seen: Vec<(String, String)> = records
+    let seen: Vec<(Option<String>, String)> = records
         .into_iter()
         .map(|record| (record.pick_uuid, record.name))
         .collect();
     assert_eq!(
         seen,
         vec![
-            (BLOB_PICK_ONE.to_string(), "pick-before".to_string()),
-            (BLOB_PICK_TWO.to_string(), "abc".to_string()),
-            (BLOB_PICK_THREE.to_string(), "é".to_string()),
+            (Some(BLOB_PICK_ONE.to_string()), "pick-before".to_string()),
+            (Some(BLOB_PICK_TWO.to_string()), "abc".to_string()),
+            (Some(BLOB_PICK_THREE.to_string()), "é".to_string()),
         ],
         "every row the pin answers, with each blob decoded as its UTF-8 text"
     );

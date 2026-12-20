@@ -1306,6 +1306,15 @@ fn ran_name(event: RanEvent) -> &'static str {
         RanEvent::Email => "EMAIL",
         RanEvent::OnRez => "ON_REZ",
         RanEvent::LinkMessage => "LINK_MESSAGE",
+        // Q372's, which arrived on the merge this round lands on and is the
+        // second time a variant main grew has left this match non-exhaustive:
+        // the row's own scripts never run one, and the arm is here for the same
+        // reason the rest are, so a variant the engine grows cannot reach a
+        // trace comparison unnamed. The word is the pin's own —
+        // `SupportedEventList.cs` 34 at Pin10 7dbaf74dd6 spells the event
+        // `HTTP_RESPONSE`, which is also what `events.rs`'s `kind_names`
+        // carries for the post, so the two vocabularies agree.
+        RanEvent::HttpResponse => "HTTP_RESPONSE",
     }
 }
 

@@ -456,7 +456,7 @@ mod tests {
         // The parcel also carries a music URL, and the packet has no field
         // for it: `LLClientView.SendParcelMediaUpdate` (13081-13083) takes
         // eight arguments and none of them is a music URL.
-        parcel.music_url = "http://example.test/not-in-the-packet".to_owned();
+        parcel.music_url = "http://example.test/not-in-the-packet".into();
         parcel.media_type = "audio/x-wav".to_owned();
         parcel.media_description = "the stored description".to_owned();
         parcel.media_size = [640, 480];
