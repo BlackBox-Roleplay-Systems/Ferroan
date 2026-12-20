@@ -16673,7 +16673,7 @@ impl Scene {
             // Q549's nine `bot*` bodies (P4.G26.1), each one the pin's Phlox
             // body over the session this crate's `BotSession` port carries.
             // Two are deferred returns — `SysReturn(m_itemID, retVal, 2000)`
-            // at `LSLSystemAPI.cs` 18581 for the create and the null with
+            // at `LSLSystemAPI.cs` 18580 for the create and the null with
             // 1000 at 18599 for the remove — and the other seven answer
             // inline. None runs `scene_gate`: no `OsslCheck` sits in any of
             // the pin's `bot*` bodies (18558-22470), so the nine entries of
@@ -26813,6 +26813,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod bot_create_remove_identity_replay;
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;

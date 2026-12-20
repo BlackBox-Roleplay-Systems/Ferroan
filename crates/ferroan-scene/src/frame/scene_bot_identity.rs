@@ -6,11 +6,11 @@
 //! [`crate::bot::BotSession`] port carries.
 //!
 //! The nine bodies are `LSLSystemAPI.cs` 18558-18655 and 18936-18945 at Pin10
-//! `7dbaf74dd6`, over the three helpers at 18535-18544 (`ParseBotID`,
-//! `GetBotManager` and the persistence read this row does not reach) and the
-//! compiler table `Defaults.cs` 3024-3219, whose return and parameter types
-//! are the ones a script sees. The manager the bodies ask for is
-//! `IBotManager`; the region side of it is Q631's session and Q628's NPC seat,
+//! `7dbaf74dd6`, over the two helpers at 18535-18544 (`ParseBotID` and
+//! `GetBotManager`), the persistence read at 18546-18555 this row does not
+//! reach, and the compiler table `Defaults.cs` 3024-3219, whose return and
+//! parameter types are the ones a script sees. The manager the bodies ask for
+//! is `IBotManager`; the region side of it is Q631's session and Q628's NPC seat,
 //! and the doors below run the frame's own ports of `BotManager.CreateBot`
 //! (423-431, 434-446, 486-556), `RemoveBot` (558-574), `IsBot` (576-580),
 //! `GetBotName` (582-588), `GetBotOwner` (590-594), `GetAllBots` (601-605),
@@ -45,8 +45,9 @@
 //! A gone host — the part the script belongs to no longer stored — is the
 //! pin's `NullReferenceException` on `m_host.OwnerID` (the bodies read it
 //! without the null test most LSL bodies carry), and Ferroan answers the zero
-//! id for it the way Q528's `npc_host_owner` does; the found doc records the
-//! divergence.
+//! id for it as every scene read and write has since Q432c; the two deferred
+//! bodies' `finally` posts the return on the exception's way out at the pin
+//! (18578-18581, 18597-18600), and the found doc records the divergence.
 
 use super::*;
 
@@ -54,9 +55,9 @@ impl Scene {
     // ── Q549 (P4.G26.1): the bot create, remove and identity doors ─────────
 
     /// `m_host.OwnerID` for one call: the calling part's owner, or the zero id
-    /// for a part the store no longer holds. The same read Q528's
-    /// `npc_host_owner` makes, and the value the create, remove, position and
-    /// my-bots bodies hand the session.
+    /// for a part the store no longer holds — the gone-host rule every scene
+    /// read and write runs since Q432c — and the value the create, remove,
+    /// position and my-bots bodies hand the session.
     fn bot_host_owner(&self, call: &SceneCall) -> Uuid {
         self.scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
@@ -68,15 +69,17 @@ impl Scene {
     /// body's "no such bot" answer, and the one text a script can hand a `key`
     /// parameter and fail the parse with is `NULL_KEY`; any other text the
     /// engine's strict parse refuses never reaches the frame, and the
-    /// defensive branch here is the same one Q528's `npc_call_key` rides.
+    /// defensive branch here is the same one Q515's `scene_agent_save_appearance`
+    /// rides, on the libomv parse behind the animation and parcel-key reads.
     fn bot_call_id(raw: &[u8]) -> Option<Uuid> {
         let id = crate::descendents::try_parse_uuid(&String::from_utf8_lossy(raw))?;
         (!id.is_nil()).then_some(id)
     }
 
-    /// The all-zeros key's text, `UUID.Zero.ToString()` (`UUID.cs` 1191): the
-    /// value the create body's `retVal` starts as (18560) and keeps on every
-    /// refusal path, delivered as the declared key the compiler table names
+    /// The all-zeros key's text: OpenMetaverse's `UUID.Zero.ToString()`, the
+    /// canonical thirty-six-character form the pin's own ids carry, which the
+    /// create body's `retVal` starts as (18561) and keeps on every refusal
+    /// path, delivered as the declared key the compiler table names
     /// (`Defaults.cs` 3026).
     fn bot_zero_key() -> SceneValue {
         SceneValue::Key(Uuid::nil().to_string().into_bytes())
@@ -92,8 +95,8 @@ impl Scene {
     /// wakes on the same 2000 ms with the all-zeros key. The `finally` posts
     /// the return on every path, the null manager's included (18578-18581) —
     /// and Ferroan's frame always holds the session, so the pin's
-    /// `GetBotManager() == null` branch has no counterpart here, as Q528 and
-    /// Q515 record for their rows.
+    /// `GetBotManager() == null` branch has no counterpart here, as Q515's
+    /// save-appearance entry records for the module's absence on that side.
     ///
     /// The create is the frame's `BotManager.CreateBot` port (Q631): the
     /// owned, sense-as-agent door (426) with the `bot_update` registration
@@ -132,7 +135,7 @@ impl Scene {
             last_name: String::from_utf8_lossy(last).into_owned(),
             position: *position,
             outfit_name: String::from_utf8_lossy(outfit).into_owned(),
-            // The pin's `m_itemID` (18567): the item the drive's context
+            // The pin's `m_itemID` (18569): the item the drive's context
             // carries, and the zero id for the drive without one — the door's
             // registration test reads it zero (428), and the record stores it
             // as given (545).

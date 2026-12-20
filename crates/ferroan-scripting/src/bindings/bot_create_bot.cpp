@@ -7,7 +7,7 @@
 // outfitName, Vector3 startPos, int options)` (`ISystemAPI.cs` 827 at Pin10
 // 7dbaf74dd6, the trailing "//Returns string via async return" comment) and
 // the compiler table declares `key botCreateBot(string, string, string,
-// vector, integer)` (`Defaults.cs` 3024-3032, TableIndex 428) — the table's
+// vector, integer)` (`Defaults.cs` 3024-3030, TableIndex 428) — the table's
 // return type is the one a script sees, and it is the deferred one: the body
 // (`LSLSystemAPI.cs` 18558-18582) answers through `m_itemID` and
 // `m_host.OwnerID` into `IBotManager.CreateBot` and posts the value with
@@ -47,7 +47,7 @@
 int bot_create_bot(lua_State *L) {
     FerroanSceneArgs args{};
     // The pin's body reads all three strings and hands them to the create
-    // door (18567): the first name, the last name and the outfit name. Each
+    // door (18569): the first name, the last name and the outfit name. Each
     // crosses through the text reader's chunk cap before the block copies it.
     scene_text(L, 1, args, 0);
     scene_text(L, 2, args, 1);
