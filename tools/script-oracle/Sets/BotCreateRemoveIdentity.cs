@@ -480,9 +480,16 @@ internal static partial class Program
     /// </summary>
     private static string RunBotCreateRemoveIdentity(string revision, bool yengine)
     {
+        // The clock is frozen from the first section's load and not warmed on the
+        // moving clock first: Base64's run and CodecBinding's drive both load one
+        // idle script before they flip, and this row was built to do the same
+        // after a first section came up with `allScripts=0 interpreter=none`.
+        // That reading was the script's own compile error and not the clock — the
+        // pin's front end has no `?` token, the loader dropped the load with the
+        // syntax errors and the harness's diagnose names neither — and frozen from
+        // the start the run records every section byte for byte as it did warmed.
         var clock = new BotCriClock { Now = (ulong)Environment.TickCount64 };
-        InWorldz.Phlox.Util.Clock.SetSourceForTesting(
-            () => clock.Frozen ? clock.Now : (ulong)Environment.TickCount64);
+        InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => clock.Now);
         try
         {
             var sb = new StringBuilder();
@@ -690,19 +697,14 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The engine clock's frozen value and whether it is frozen. The closure the
-    /// run installs reads both, so each section can bring its load pipeline up on
-    /// the moving clock and only then freeze at a fresh value — a lambda cannot
-    /// capture a `ref` parameter, and the freeze has to be released and taken
-    /// again per section rather than installed once for the run.
+    /// The engine clock's frozen value, which every section reads and the settle
+    /// loop moves. A lambda cannot capture a `ref` parameter, so the value has an
+    /// owner rather than being a local the run passes down.
     /// </summary>
     private sealed class BotCriClock
     {
         /// <summary>The frozen now, in the engine's own milliseconds.</summary>
         public ulong Now;
-
-        /// <summary>Whether the closure reads [`Now`] or the real clock.</summary>
-        public bool Frozen;
     }
 
     /// <summary>One section's description: its script, its two keys, its stance and what it seeds.</summary>
@@ -806,22 +808,6 @@ internal static partial class Program
                 bots.SaveOutfitToDatabase(c.OutfitOwner, c.OutfitName, out string saved);
                 Require(saved == null, "the " + c.Section + " section's outfit save refused: " + saved);
             }
-
-            // The load pipeline on the moving clock first, then the freeze: the
-            // order Base64's run and CodecBinding's drive both keep, and the one
-            // a cold freeze breaks. Frozen from before its first load, this run's
-            // first section never brought a script up at all — the harness's own
-            // diagnose read `allScripts=0 interpreter=none runState=(no
-            // interpreter)` — while both of those warm the pipeline with one idle
-            // script on the real clock before they flip. The idle script says
-            // nothing and the section's own lines are what the recording carries.
-            clock.Frozen = false;
-            UUID warm = h.RezScript("default { state_entry() { } }");
-            Require(
-                h.PumpUntil(() => h.RunStateOf(warm) == "Waiting", Cap),
-                "the " + c.Section + " section's warm-up script never loaded: " + h.Diagnose(warm));
-            clock.Now = (ulong)Environment.TickCount64;
-            clock.Frozen = true;
 
             Line(sb, "section " + c.Section);
             Line(sb, "engine " + h.Engine.Name);
