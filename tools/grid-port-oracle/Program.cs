@@ -17,6 +17,17 @@
 // fixtures/grid-port/measurements.txt, which
 // crates/ferroan-scene/src/grid_info.rs's port-grammar test reads.
 //
+// The `flag` section carries the same grammar's digit-count verdicts for the
+// llHTTPRequest flag parse (Q372, P4.F3.8): the flag text's parse
+// (LSLSystemAPI.cs 15092 at the pin, and the module's walk re-parsing what
+// the body accepted) is int.TryParse on script-supplied text with the parse
+// alone as its verdict - the i32 range is the only digit refusal, and a digit
+// run carries no length rule, so leading zeros never count against it. The
+// rows are the Q372 first-pass review's probe's (its log stays in .scratch;
+// its verdicts are committed here), and
+// crates/ferroan-scene/src/http_request.rs's flag-grammar test re-drives
+// every one of them through the production parse.
+//
 // New Ferroan code; it does not build Tranquillity. The verdict chain above
 // is the pin's own line over BCL calls alone - `int.TryParse` and the range
 // comparison - so the oracle runs it as transcribed, the way tools/time-oracle
@@ -53,6 +64,7 @@ CultureInfo.CurrentCulture = new CultureInfo("en-US", false);
 
 var sweep = new List<string>();
 var ports = new List<string>();
+var flags = new List<string>();
 
 // -- sweep: which characters around the digits the parse trims -------------
 // The boundary sweep the row's white-space probe ran: every character
@@ -97,6 +109,40 @@ foreach (string sport in portTexts)
         + $"verdict={verdict} in={Describe(sport)}");
 }
 
+// -- flag: the digit-count rule the flag parse rests on (Q372) -------------
+// The flag text's parse is int.TryParse on script-supplied text - the same
+// NumberStyles.Integer grammar the sections above record - and the pin's
+// flag verdict is the parse alone: LSLSystemAPI.cs 15092 at Pin10, where the
+// module's walk re-parses what the body accepted, so the i32 range is the
+// only digit refusal and leading zeros never count against it. These are the
+// rows the first-pass review's probe measured over the flag call sites; the
+// reviewer's own example leads, then the trailing-NUL flag the grammar's
+// frame run drives, then the digit-count and range rows.
+string[] flagTexts =
+{
+    "\u000B0",
+    "2\0",
+    "00000000007",
+    "-00000000007",
+    "00000000001",
+    "0000000000000000000000007",
+    "000000002147483647",
+    "000000002147483648",
+    "2147483647",
+    "-2147483648",
+    "-2147483649",
+    "2147483648",
+    "9223372036854775808",
+};
+foreach (string flag in flagTexts)
+{
+    int tmp;
+    bool parsed = int.TryParse(flag, out tmp);
+    flags.Add(
+        $"flag parsed={parsed} tmp={(parsed ? tmp.ToString(CultureInfo.InvariantCulture) : "-")} "
+        + $"in={Describe(flag)}");
+}
+
 var text = new StringBuilder();
 text.Append(
     "# The grid port parse's measured .NET runtime values (Q544, P4.G22.1). Written\n"
@@ -105,10 +151,13 @@ text.Append(
     + "# int.TryParse under NumberStyles.Integer and the pin's own range check\n"
     + "# (tmp < 0 || tmp > 65535) at the pin below. The values the pin's own engine\n"
     + "# answers end to end are in fixtures/script-oracle/grid-info.txt; the\n"
-    + "# literals in crates/ferroan-scene/src/grid_info.rs cite this file.\n"
+    + "# literals in crates/ferroan-scene/src/grid_info.rs and http_request.rs\n"
+    + "# cite this file.\n"
     + "# Sections: sweep - which characters around the digits the parse trims at\n"
     + "# each end, against Char.IsWhiteSpace; port - the white space, NUL, sign,\n"
-    + "# digit and range cases, each with the pin's verdict chain's answer.\n"
+    + "# digit and range cases, each with the pin's verdict chain's answer; flag -\n"
+    + "# the digit-count and range rows the llHTTPRequest flag parse (Q372) rests\n"
+    + "# on, each the parse alone's answer.\n"
     + "#\n");
 text.Append("# runtime: ").Append(description).Append('\n');
 text.Append("# pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a\n");
@@ -120,6 +169,11 @@ foreach (string line in sweep)
 }
 text.Append("# section port\n");
 foreach (string line in ports)
+{
+    text.Append(line).Append('\n');
+}
+text.Append("# section flag\n");
+foreach (string line in flags)
 {
     text.Append(line).Append('\n');
 }

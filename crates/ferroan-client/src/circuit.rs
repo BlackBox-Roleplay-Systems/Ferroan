@@ -110,7 +110,7 @@ use ferroan_protocol::msgs::{
     ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
     ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
     ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
-    ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
@@ -507,6 +507,15 @@ pub enum SceneCall {
     /// way `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them.
     /// One post, no answer: the pin sends nothing back on a refusal.
     ParcelDivide {
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
+    /// `ParcelJoin` (Q650). The selection's four bounds as whole metres, the
+    /// way `HandleParcelJoin` (`LLClientView.cs` 10892-10899) rounds them.
+    /// One post, no answer: the pin sends nothing back on a refusal.
+    ParcelJoin {
         west: i32,
         south: i32,
         east: i32,
@@ -1820,6 +1829,26 @@ impl State {
                 // field either, so the generated packet's defaults are the
                 // wire's and `encode_payload` needs no override.
                 AvatarPacket::AttachedSoundGainChange(change) => encode_payload(change)?,
+                // `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613):
+                // the same task category and no header field set either, so
+                // the generated packet's defaults are the wire's — reliable
+                // and not zero-coded, as the template's `Medium 13 Trusted
+                // Unencoded` and the capture's flag byte 64 record.
+                AvatarPacket::AttachedSound(sound) => encode_payload(sound)?,
+                // `SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): the
+                // sender sets `Header.Zerocoded` (3302), the one header field
+                // of the four sound senders it touches. The send path keeps
+                // the zero coding only when it is not longer and clears the
+                // flag otherwise (`LLUDPServer.cs` 774–792), so the circuit
+                // asks for `Coding::Zero` and `build_raw` decides, as the
+                // `ForceObjectSelect` arm below does — and the capture
+                // `fixtures/oracle/packet/PreloadSound.bin` carries flag 64,
+                // the cleared bit, on a UUID payload the coding does not help.
+                AvatarPacket::PreloadSound(sound) => {
+                    let mut payload = encode_payload(sound)?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
 
                 // `SendForceClientSelectObjects` (Q705): one chunk of the forced
                 // local ids, `LLClientView.cs` 6920-6962. The pin sets
@@ -2907,6 +2936,26 @@ impl State {
                 self.post_scene(
                     expect.agent_id,
                     SceneCall::ParcelDivide {
+                        west: divide_bound(data.west),
+                        south: divide_bound(data.south),
+                        east: divide_bound(data.east),
+                        north: divide_bound(data.north),
+                    },
+                );
+            }
+        } else if packet.id == ParcelJoin::ID {
+            // HandleParcelJoin (LLClientView.cs 10892-10899) casts each bound
+            // with `(int)MathF.Round(...)`, midpoint to even and saturating —
+            // all four of them, where the divide's East rides `Math.Round`
+            // over a double — and reads no AgentData id of its own:
+            // `NeedValidateIDs` already dropped a packet whose agent or
+            // session mismatched the circuit. The packet is `Unencoded` in
+            // the template, so `decode` reads its body as it arrived.
+            if let Ok(request) = packet.decode::<ParcelJoin>() {
+                let data = &request.parcel_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelJoin {
                         west: divide_bound(data.west),
                         south: divide_bound(data.south),
                         east: divide_bound(data.east),
@@ -4961,12 +5010,15 @@ fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool 
 }
 
 /// One bound of a `ParcelDivide` or `ParcelJoin` selection, as
-/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) rounds it:
-/// `(int)MathF.Round(value)`. `MathF.Round` is midpoint to even and the cast
-/// saturates, so a NaN bound answers 0 and an infinity an `i32` limit — the
-/// same two facts `ferroan-scene`'s `round_half_to_even` records for
-/// `ParcelPropertiesRequest`. A bound past the region edge is refused at the
-/// scene, where `GetLandObject` throws in the pin.
+/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) and
+/// `HandleParcelJoin` (10895-10898) round it: `(int)MathF.Round(value)`,
+/// with the divide's East riding `Math.Round` over a double, which answers
+/// the same integer for an `f32` input. `MathF.Round` is midpoint to even
+/// and the cast saturates, so a NaN bound answers 0 and an infinity an `i32`
+/// limit — the same two facts `ferroan-scene`'s `round_half_to_even` records
+/// for `ParcelPropertiesRequest`. A selection the region does not hold is
+/// refused at the scene — the divide's pre-walk bound or the join's sample
+/// walk — where the pin's `GetLandObject` throws.
 fn divide_bound(value: f32) -> i32 {
     value.round_ties_even() as i32
 }
@@ -7062,6 +7114,7 @@ mod tests {
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ParcelDwellRequest { .. }
                 | SceneCall::ParcelDivide { .. }
+                | SceneCall::ParcelJoin { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }

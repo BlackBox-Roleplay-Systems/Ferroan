@@ -61,6 +61,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_gate,
         estate_access_context,
         media,
+        experience_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -91,6 +92,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &caps,
         &fetch,
         &media,
+        &experience_caps,
         &meters,
         &object_backup,
     )
@@ -103,6 +105,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &caps,
         &region_info_gate,
         &estate_access_context,
+        &experience_caps,
         region_info_inbox,
         region_write_drive,
     )
@@ -531,6 +534,7 @@ async fn stage_caps(
         Arc<OnceLock<StaffGate>>,
         Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
         Arc<ferroan_region::object_media::ObjectMedia>,
+        Arc<ferroan_region::experience_caps::ExperienceCaps>,
     ),
     RunError,
 > {
@@ -634,6 +638,7 @@ async fn stage_caps(
         region_info_gate,
         estate_access_context,
         media,
+        experience_caps,
     ))
 }
 
@@ -652,6 +657,7 @@ async fn stage_workers(
     caps: &CapsRegistry,
     fetch: &Arc<FetchCaps>,
     media: &Arc<ferroan_region::object_media::ObjectMedia>,
+    experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     meters: &Arc<RegionMeters>,
     object_backup: &Option<LiveBackup>,
 ) -> Result<
@@ -713,6 +719,15 @@ async fn stage_workers(
     let teleport_hub = ServerTeleportHub::new();
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
+        // The `GetMetadata` capability's scene read (Q669): the frame-thread
+        // inventory read behind the trait, bound here where the media
+        // capability binds its own scene, so `GetMetadata` answers what the
+        // scene holds now (D6). A region without a frame keeps none, as the
+        // media capability does, and the cap answers the pin's absent-part
+        // document until the bind lands.
+        experience.bind_metadata_scene(Arc::new(
+            ferroan_region::experience_caps::FrameMetadataScene::new(Arc::clone(frame)),
+        ));
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();
@@ -1226,6 +1241,7 @@ async fn stage_estate(
     caps: &CapsRegistry,
     region_info_gate: &Arc<OnceLock<StaffGate>>,
     estate_access_context: &Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
+    experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>, RunError> {
@@ -1255,6 +1271,17 @@ async fn stage_estate(
     // and the circuit dispatch take. Until this runs the cap fails closed to
     // 501, and the listener does not serve until after it.
     let _ = region_info_gate.set(simulation.staff_gate());
+    // The acquire gate `CanAcquireExperience` 342-351 asks (Q669): the same
+    // staff gate, bound after the same estate load for the same reason — the
+    // estate owner and the manager list it answers from are what the store
+    // holds — over the policy the region config's `[Experience]
+    // ExperienceCreators` key carries, the read `Initialise` 61 makes. Until
+    // this runs the `AgentExperiences` POST creates nothing and its answer
+    // omits `purchase`, and the listener does not serve until after it.
+    experience.bind_acquire(ferroan_region::experience_caps::AcquireContext::new(
+        &config.server,
+        simulation.staff_gate(),
+    ));
     // The full estate row, which is the estate half of the region's live
     // model (Q616a). The access columns above are the narrower read the parcel
     // ban list and the staff gate use, and stay as they were; this one loads
