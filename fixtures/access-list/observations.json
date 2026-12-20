@@ -9054,5 +9054,1108 @@
         ]
       }
     }
+  ],
+  "buy_pass": [
+    {
+      "input": {
+        "id": "pass-hours-zero",
+        "actor": "stranger",
+        "passHours": 0,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "pass-hours-zero",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "owner-refused",
+        "actor": "owner",
+        "passHours": 2,
+        "passPrice": null,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "none",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "owner-refused",
+        "localId": 1,
+        "alerts": [],
+        "money": null,
+        "module_registered": false,
+        "balance_after": null,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "tax-free-refused",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": true,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "tax-free-refused",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "use-pass-list-unset",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671096907,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "use-pass-list-unset",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "unknown-parcel",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "none",
+        "landLocalId": 999
+      },
+      "observed": {
+        "id": "unknown-parcel",
+        "localId": 1,
+        "alerts": [],
+        "money": null,
+        "module_registered": false,
+        "balance_after": null,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "owner-group-owned-silent",
+        "actor": "owner",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": true,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "owner-group-owned-silent",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "tax-free-group-owned-silent",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": true,
+        "ownerId": null,
+        "taxFree": true,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "tax-free-group-owned-silent",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "tax-free-already-silent",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": true,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": null,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "tax-free-already-silent",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": null,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "group-owned-alert",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671096907,
+        "groupOwned": true,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "group-owned-alert",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "pass to group owned parcel not suported",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "already-has-access",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": null,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "already-has-access",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have access to parcel",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": null,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-hours",
+        "actor": "stranger",
+        "passHours": 3,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 9000,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-hours",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have a pass valid for 2.5 hours",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 9000,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-hours-repeating",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 4800,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-hours-repeating",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have a pass valid for 1.333 hours",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 4800,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-minutes",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 1800,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-minutes",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have a pass valid for 30 minutes",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 1800,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-minutes-boundary-over",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 901,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-minutes-boundary-over",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have a pass valid for 15.02 minutes",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 901,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-seconds",
+        "actor": "stranger",
+        "passHours": 0.05,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 50,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-seconds",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "You already have a pass valid for 50 seconds",
+            "modal": false
+          }
+        ],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 50,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "quarter-boundary-equal-grants",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 900,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "quarter-boundary-equal-grants",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 4500,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "both-row-not-access",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 3
+          },
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "both-row-not-access",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 3
+          },
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          },
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "ban-row-not-access",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 2
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "ban-row-not-access",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 2
+          },
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "price-zero-grants",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "price-zero-grants",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 7200,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "price-zero-no-module",
+        "actor": "stranger",
+        "passHours": 2,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "none",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "price-zero-no-module",
+        "localId": 1,
+        "alerts": [],
+        "money": null,
+        "module_registered": false,
+        "balance_after": null,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 7200,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "fractional-pass-hours-expires",
+        "actor": "stranger",
+        "passHours": 0.5,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "fractional-pass-hours-expires",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 1800,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "priced-no-module-grants",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "none",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "priced-no-module-grants",
+        "localId": 1,
+        "alerts": [],
+        "money": null,
+        "module_registered": false,
+        "balance_after": null,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "disabled-module-grants",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "disabled-module",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "disabled-module-grants",
+        "localId": 1,
+        "alerts": [],
+        "money": null,
+        "module_registered": false,
+        "balance_after": null,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "priced-shipped-moves-money",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "priced-shipped-moves-money",
+        "localId": 1,
+        "alerts": [],
+        "money": [
+          {
+            "method": "amount_covered",
+            "agent": "stranger",
+            "amount": 500
+          },
+          {
+            "method": "move_money",
+            "agent": "stranger",
+            "to": "parcelOwner",
+            "amount": 500,
+            "type": 5006,
+            "text": "Parcel \u0027Your Parcel\u0027 at region \u0027Fixture 1 hours access pass"
+          }
+        ],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "priced-shipped-fractional-description",
+        "actor": "stranger",
+        "passHours": 1.5,
+        "passPrice": 100,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "priced-shipped-fractional-description",
+        "localId": 1,
+        "alerts": [],
+        "money": [
+          {
+            "method": "amount_covered",
+            "agent": "stranger",
+            "amount": 100
+          },
+          {
+            "method": "move_money",
+            "agent": "stranger",
+            "to": "parcelOwner",
+            "amount": 100,
+            "type": 5006,
+            "text": "Parcel \u0027Your Parcel\u0027 at region \u0027Fixture 1.5 hours access pass"
+          }
+        ],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 5400,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "description-tie",
+        "actor": "stranger",
+        "passHours": 0.0625,
+        "passPrice": 100,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "description-tie",
+        "localId": 1,
+        "alerts": [],
+        "money": [
+          {
+            "method": "amount_covered",
+            "agent": "stranger",
+            "amount": 100
+          },
+          {
+            "method": "move_money",
+            "agent": "stranger",
+            "to": "parcelOwner",
+            "amount": 100,
+            "type": 5006,
+            "text": "Parcel \u0027Your Parcel\u0027 at region \u0027Fixture 0.063 hours access pass"
+          }
+        ],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 225,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "accumulate-remaining",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 300,
+            "flags": 1
+          },
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "accumulate-remaining",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          },
+          {
+            "agent": "stranger",
+            "expiresOffset": 3900,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "expired-row-no-accumulate",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 0,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": -600,
+            "flags": 1
+          },
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          }
+        ],
+        "money": "shipped",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "expired-row-no-accumulate",
+        "localId": 1,
+        "alerts": [],
+        "money": [],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "agentB",
+            "expiresOffset": 86400,
+            "flags": 1
+          },
+          {
+            "agent": "stranger",
+            "expiresOffset": 3600,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 1
+      }
+    },
+    {
+      "input": {
+        "id": "not-covered-alert",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 300,
+            "flags": 1
+          }
+        ],
+        "money": "not-covered",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "not-covered-alert",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "Insufficient funds in region \u0027Fixture\u0027 money system",
+            "modal": true
+          }
+        ],
+        "money": [
+          {
+            "method": "amount_covered",
+            "agent": "stranger",
+            "amount": 500
+          }
+        ],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [
+          {
+            "agent": "stranger",
+            "expiresOffset": 300,
+            "flags": 1
+          }
+        ],
+        "land_object_updated_events": 0
+      }
+    },
+    {
+      "input": {
+        "id": "move-failed-alert",
+        "actor": "stranger",
+        "passHours": 1,
+        "passPrice": 500,
+        "seedFlags": 671098955,
+        "groupOwned": false,
+        "ownerId": null,
+        "taxFree": false,
+        "seed": null,
+        "money": "move-failed",
+        "landLocalId": null
+      },
+      "observed": {
+        "id": "move-failed-alert",
+        "localId": 1,
+        "alerts": [
+          {
+            "text": "Sorry pass payment processing failed, please try again later",
+            "modal": true
+          }
+        ],
+        "money": [
+          {
+            "method": "amount_covered",
+            "agent": "stranger",
+            "amount": 500
+          },
+          {
+            "method": "move_money",
+            "agent": "stranger",
+            "to": "parcelOwner",
+            "amount": 500,
+            "type": 5006,
+            "text": "Parcel \u0027Your Parcel\u0027 at region \u0027Fixture 1 hours access pass"
+          }
+        ],
+        "module_registered": true,
+        "balance_after": 0,
+        "access": [],
+        "land_object_updated_events": 0
+      }
+    }
   ]
 }

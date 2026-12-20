@@ -17,7 +17,7 @@
 //!
 //! Every case lands its avatar the way a login does — [`arrive_in`], the
 //! `CompleteMovement` port, which stamps `currentParcelUUID` (frame.rs
-//! 15624-15655) — because the pin's entry leg compares against that stamp
+//! 15640-15671) — because the pin's entry leg compares against that stamp
 //! (459-464) and a case that never set it would fire the leg on a move the
 //! pin answers with one enforcement. The two anchors are then written by
 //! hand: `posLastMove` five metres back opens the 0.25 m squared leg
@@ -562,7 +562,7 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
 /// The NPC lands below the safe height over a parcel that bans it, so the
 /// first leg lifts it (400-406, 446) and the second sends nothing. Its alert
 /// reaches no feed: an NPC has no viewer and `Scene::send` drops for one
-/// (frame.rs 12960-12964). The pin's NPC does alert — the fixture's
+/// (frame.rs 12976-12980). The pin's NPC does alert — the fixture's
 /// `an-npc-is-enforced-but-gets-no-line` records `You are banned from
 /// parcel` with `npcClientNull: false` — so this is a Ferroan-side gap and
 /// not a match on the pin; `docs/found/Q653.md` records it.

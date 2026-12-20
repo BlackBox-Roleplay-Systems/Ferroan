@@ -109,13 +109,13 @@ use ferroan_protocol::msgs::{
     ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
     ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
     ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
-    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
-    start_ping_check,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDivide,
+    ParcelDwellRequest, ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest,
+    ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -551,6 +551,13 @@ pub enum SceneCall {
         local_id: i32,
         entries: Vec<(Uuid, i32)>,
     },
+    /// `ParcelBuyPass` (Q712). The parcel's local id, as
+    /// `HandleParcelBuyPass` (`LLClientView.cs` 8946-8956) reads it: the
+    /// handler invokes the scene with the circuit's own agent id as the
+    /// target — never the packet's `AgentData.AgentID` — and the packet's
+    /// `ParcelData.LocalID`. One post, no answer. The general id check
+    /// already covered the agent and the session.
+    ParcelBuyPass { local_id: i32 },
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
     /// circuit applied `HandlerModifyLand`'s rules already: an empty
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
@@ -3149,6 +3156,20 @@ impl State {
                             .iter()
                             .map(|block| (block.id, block.time))
                             .collect(),
+                    },
+                );
+            }
+        } else if packet.id == ParcelBuyPass::ID {
+            // HandleParcelBuyPass (LLClientView.cs 8946-8956) invokes the
+            // scene with the circuit's own agent id and the packet's
+            // ParcelData.LocalID; the packet's AgentData ids are the
+            // template's NeedValidateIDs pair, which `valid_packet_ids`
+            // above already ran, and the handler adds no second check.
+            if let Ok(request) = packet.decode::<ParcelBuyPass>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelBuyPass {
+                        local_id: request.parcel_data.local_id,
                     },
                 );
             }
@@ -7105,6 +7126,7 @@ mod tests {
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
+                | SceneCall::ParcelBuyPass { .. }
                 | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ObjectDeselect(_)

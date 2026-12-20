@@ -200,6 +200,14 @@ pub(super) enum Inbound {
         local_id: i32,
         entries: Vec<(Uuid, i32)>,
     },
+    /// `ParcelBuyPass` (Q712): the parcel's local id, as
+    /// `ClientParcelBuyPass` (LandManagementModule.cs 556-669) reads it. One
+    /// post, no answer: the handler's alerts ride the buyer's own feed, and
+    /// the grant stores through the parcel map.
+    ParcelBuyPass {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
     /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
     /// matching prims onto the requester
@@ -815,6 +823,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
+        Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {

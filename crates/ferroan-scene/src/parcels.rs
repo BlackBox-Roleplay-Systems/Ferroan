@@ -46,6 +46,7 @@
 
 pub mod access;
 pub mod buy;
+pub mod buy_pass;
 pub mod cap_body;
 pub mod divide;
 pub mod edit;

@@ -381,7 +381,7 @@ impl Scene {
     /// with no presence (851-866), caching the answer for
     /// `GROUPMEMBERCACHETIMEOUT` (836, 842). Ferroan's viewer carries the
     /// login membership map the region installs at attach
-    /// ([`DeleteRights::groups`], frame.rs 1755-1756), which is that
+    /// ([`DeleteRights::groups`], frame.rs 1758-1759), which is that
     /// client's own list; an agent with no viewer — an NPC — has no map here
     /// and answers false, the module-null answer the pin gives at 854.
     /// docs/found/Q653.md records the leg.
@@ -426,7 +426,7 @@ impl Scene {
     /// writes it (459-464).
     ///
     /// The child and `NeedInitialData` gates are `note_parcel_crossings`'
-    /// (frame.rs 28841-28850): the pin's `Update` returns for a child and
+    /// (frame.rs 29179-29188): the pin's `Update` returns for a child and
     /// before the movement check while the initial data is still waiting. The
     /// NPC gate is the second leg's own (525); the first leg runs for an
     /// NPC, as `EventManagerOnClientMovement` (538-539) checks the child flag
@@ -534,7 +534,7 @@ impl Scene {
     }
 
     /// `ScenePresence.posLastMove`'s read for the gate. The tick's
-    /// `note_parcel_crossings` owns the write (frame.rs 28871); this pass runs
+    /// `note_parcel_crossings` owns the write (frame.rs 29209); this pass runs
     /// before it and reads the same seam.
     fn last_move_of(&self, agent: Uuid) -> [f32; 3] {
         self.presences
@@ -813,7 +813,7 @@ impl Scene {
     /// every other land send's does.
     ///
     /// The pin's `Invulnerable` write beside the send (492-495) is not here:
-    /// no land walk writes it in Ferroan, as frame.rs 14459-14472 records,
+    /// no land walk writes it in Ferroan, as frame.rs 14475-14488 records,
     /// and this row opens no gap of its own.
     fn send_ban_line_properties(&mut self, agent: Uuid, local_id: i32, status: i32) {
         let sequence = self.land_sequence(local_id, status, false);
@@ -1223,7 +1223,7 @@ impl Scene {
 }
 
 /// The 0.25 m squared leg's gate, the shape
-/// `significant_move` (frame.rs 28814-28819) makes: the squared length of the
+/// `significant_move` (frame.rs 29152-29157) makes: the squared length of the
 /// difference, a NaN difference not passing. `ScenePresence.MOVEMENT` (190)
 /// and the `posLastMove` write (4743).
 fn significant_move_ban(from: [f32; 3], to: [f32; 3]) -> bool {
