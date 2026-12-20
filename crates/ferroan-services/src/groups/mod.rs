@@ -39,7 +39,9 @@
 //! the same `model` rows, because the plugins read the same eight tables with
 //! different statements and different readers; each has the pinned oracle and
 //! a two-way cross-read, and `docs/found/Q33b.md` records where the MySQL and
-//! SQLite stores differ.
+//! SQLite stores differ. The service runs on [`GroupsStoreBackend`], the enum
+//! of the three, so one service code answers `POST /groups` on whichever
+//! engine the ini names (Q33f).
 //!
 //! The service reads, `GroupRules` and `POST /groups` are P1.10d (Q33d):
 //! `service.rs` follows `GroupsService`'s read half, `rules.rs` follows
@@ -55,7 +57,18 @@
 //! past 4,096, because the body bound caps bytes and not the store statements
 //! each entry runs. The dispatcher's remaining unknown methods still answer
 //! as it answers any method it does not know.
+//!
+//! The change notices are P1.10f (Q33f): `change_notice.rs` is
+//! `GroupsChangeNotice.cs`, Robust's notifier telling the region servers of
+//! each change to a group when `[Groups] SecretKey` is set, and the key gate
+//! and the notifier branch it wires at `GroupsServiceRobustConnector.cs`
+//! 143-149, 173-179 and 84-111 join `http.rs` and `open.rs`. The region
+//! half of the file is ported with it and not mounted: the Ferroan region's
+//! client has no groups cache to forget from, and the cache wrapper and the
+//! region's `Listen` are P5.31b (Q770).
 
+mod backend;
+mod change_notice;
 mod http;
 mod model;
 mod mysql;
@@ -70,6 +83,12 @@ mod store;
 mod tests;
 mod wire;
 
+pub use backend::GroupsStoreBackend;
+pub use change_notice::{
+    ChangeNotifier, GATHER, GroupsCache, GroupsChangeNotifier, GroupsChangedHandler, KEY_HEADER,
+    NOTICE_REPLY_BYTES, NoticeReply, PATH, Poster, ServerLister, agents_of, body, changes_a_group,
+    forget, forget_groups, groups_of, key_matches, listen, register_cache,
+};
 pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,

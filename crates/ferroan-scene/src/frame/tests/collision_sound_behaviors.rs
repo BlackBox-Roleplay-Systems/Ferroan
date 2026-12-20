@@ -125,7 +125,7 @@ fn set_mute(scene: &mut Scene, agent: Uuid, flags: u8, sequence: u32) {
     let mut update = walking_update(1_000 + u64::from(sequence), sequence, 0);
     update.flags = flags;
     let avatar = scene.presences.get_mut(&agent).expect("the presence");
-    let _ = avatar.body.apply(&update, &mut avatar.pose);
+    let _ = avatar.body.apply(&update, 0, &mut avatar.pose);
 }
 
 fn contact(speed: f32, position: [f32; 3]) -> ferroan_physics::KeptContact {
@@ -433,7 +433,7 @@ fn a_dispatched_delivery_reaches_the_roots_as_a_triggered_sound() {
     login(&frame, agent, pose_at([2.0, 3.0, 4.0]));
     reuse(&frame, agent);
     frame
-        .set_sound(100.0, 0x611_0000_0001)
+        .set_sound(100.0, 0x611_0000_0001, true)
         .unwrap()
         .blocking_wait()
         .unwrap();
@@ -516,7 +516,7 @@ fn the_group_window_drops_a_second_strike_inside_it_on_the_live_frame() {
     login(&frame, agent, pose_at([2.0, 3.0, 4.0]));
     reuse(&frame, agent);
     frame
-        .set_sound(100.0, 0x611_0000_0002)
+        .set_sound(100.0, 0x611_0000_0002, true)
         .unwrap()
         .blocking_wait()
         .unwrap();

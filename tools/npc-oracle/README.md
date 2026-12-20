@@ -58,6 +58,22 @@ and the move and stop calls the module received, each argument on its own line.
 Every drawn value is recorded as a relation, never as a value; see
 [the fixture README](../../fixtures/npc/README.md).
 
+Q635 adds the sixth fixture, `movement.txt`: twenty-two scenarios that run the
+pinned `BotManager`'s wander, pause, resume, speed and rotation doors —
+`WanderWithin` (1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement`
+(1280–1298), `SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with
+the private `NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed
+stamps and teleport fallback (761, 781–802) under them, and record what each
+stage decided: the record's Q635 fields, the drawn point's relation to the box it
+came from, and the move and stop calls the module received, each argument on its
+own line. The point is drawn from `Random.Shared` per run, so the random-point
+stages carry relations and the zero-distance stages carry the origin's own answer
+as literals; the wall-clock stamps are pushed into the past on both sides — the
+double through a reflection write of `NavLastPoll` — and never recorded as
+values. The presence-level half is not recorded here either: `ScenePresence.cs`
+is not compiled, so the rotation setter's usability guard and the move's speed
+product are ported constants cited in the tests, as D193 records.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -70,8 +86,9 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `fixtures/npc/create.txt` and its `create-digest.txt`,
 `fixtures/npc/move-sit-stand.txt` and its
 `move-sit-stand-digest.txt`, `fixtures/npc/session.txt` and its
-`session-digest.txt`, and `fixtures/npc/navigation.txt` and its
-`navigation-digest.txt`; `verify` regenerates all five into memory, compares each
+`session-digest.txt`, `fixtures/npc/navigation.txt` and its
+`navigation-digest.txt`, and `fixtures/npc/movement.txt` and its
+`movement-digest.txt`; `verify` regenerates all six into memory, compares each
 byte for byte, names the first differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini

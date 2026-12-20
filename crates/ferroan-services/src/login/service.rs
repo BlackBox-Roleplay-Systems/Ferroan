@@ -16,7 +16,9 @@
 //! and the tests drive the handlers through a recording service the way
 //! `tools/login-oracle` does.
 
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 
 use ferroan_http::XmlValue;
 use ferroan_llsd::Llsd;
@@ -85,55 +87,71 @@ impl LoginReply {
     }
 }
 
+/// What the three methods answer, boxed.
+///
+/// The pin's `ILoginService` methods are synchronous: `LLLoginService.Login`
+/// blocks on its database and grid reads inside the handler
+/// (`LLLoginService.cs` 376–522). Ferroan's account, authentication,
+/// grid-user, grid and presence services are `async`, and the trait is used
+/// as `dyn LoginService` (`login/http.rs` 119), where an `async fn` in a trait
+/// is not dyn-compatible. So the methods return a boxed future, the way
+/// `presence::PresenceFuture` boxes the seven store operations
+/// (`crates/ferroan-services/src/presence/mod.rs` 127–128). Nothing is
+/// spawned and no thread is left running: the handler awaits the future it
+/// is handed.
+pub type LoginFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// `ILoginService`. `SetLevel` answers the pin's `Hashtable` — the reply
 /// mixes the string `"false"` with the bool `true` (LLLoginService.cs 303–352,
 /// the pin's own spelling, kept).
 pub trait LoginService: Send + Sync {
     /// The ten-argument `Login` (the interface's first overload).
-    fn login(&self, request: &LoginRequest) -> LoginReply;
+    fn login<'a>(&'a self, request: &'a LoginRequest) -> LoginFuture<'a, LoginReply>;
 
     /// The classified overload (the interface's second, 11 arguments). The
     /// default answers the first, as the interface default does; a service
     /// that chooses addresses per viewer overrides it.
-    fn login_classified(&self, request: &LoginRequest) -> LoginReply {
-        self.login(request)
+    fn login_classified<'a>(&'a self, request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
+        Box::pin(self.login(request))
     }
 
     /// `SetLevel` (303–352): the reply is the ordered struct the pin's
     /// `Hashtable` carries.
-    fn set_level(
-        &self,
-        first: &str,
-        last: &str,
-        passwd: &str,
+    fn set_level<'a>(
+        &'a self,
+        first: &'a str,
+        last: &'a str,
+        passwd: &'a str,
         level: i32,
         client_ip: SocketAddr,
-    ) -> XmlValue;
+    ) -> LoginFuture<'a, XmlValue>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_default_classified_overload_answers_the_first() {
+    #[tokio::test]
+    async fn the_default_classified_overload_answers_the_first() {
         struct Recorder;
         impl LoginService for Recorder {
-            fn login(&self, _request: &LoginRequest) -> LoginReply {
-                LoginReply::Failed(FailedLoginResponse::user_problem())
+            fn login<'a>(&'a self, _request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
+                Box::pin(std::future::ready(LoginReply::Failed(
+                    FailedLoginResponse::user_problem(),
+                )))
             }
-            fn set_level(
-                &self,
-                _first: &str,
-                _last: &str,
-                _passwd: &str,
+            fn set_level<'a>(
+                &'a self,
+                _first: &'a str,
+                _last: &'a str,
+                _passwd: &'a str,
                 _level: i32,
                 _client_ip: SocketAddr,
-            ) -> XmlValue {
-                XmlValue::struct_of(vec![(
+            ) -> LoginFuture<'a, XmlValue> {
+                Box::pin(std::future::ready(XmlValue::struct_of(vec![(
                     "success".to_string(),
                     XmlValue::Text("false".to_string()),
-                )])
+                )])))
             }
         }
         let service = Recorder;
@@ -151,8 +169,8 @@ mod tests {
             viewer_source: "192.0.2.10".parse().expect("address"),
         };
         assert_eq!(
-            service.login_classified(&request).to_hashtable(),
-            service.login(&request).to_hashtable()
+            service.login_classified(&request).await.to_hashtable(),
+            service.login(&request).await.to_hashtable()
         );
     }
 }

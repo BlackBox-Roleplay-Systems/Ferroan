@@ -40,12 +40,41 @@
 //! same epoch the thread's monotonic readings use, so a frozen recording
 //! reads exactly and a live region reads the thread's own clock.
 //!
+//! Q494 (P4.G11.2, detected pose and touch geometry) publishes a second
+//! per-session map through the same door, and for the same reason: the ten
+//! `llDetected*` pose and touch-surface reads answer from the running
+//! event's detect array (`LSLSystemAPI.cs` 5198's
+//! `m_thisScript?.ScriptState?.RunningEvent?.DetectVars`), which lives on
+//! the script thread with the posted queue and not with the scene. The
+//! thread publishes the array where a drive hands an object event's head to
+//! its handler and the frame answers the ten reads from it. The two maps
+//! differ in one rule that matters: a mark's absence is the internal
+//! mismatch [`SharedRuntime::runtime_s`] documents and the frame refuses,
+//! while a detect array's absence is the pin's own `RunningEvent == null`
+//! and the frame answers the invalid record
+//! (`DetectVars`' out-of-range defaults, `detect.rs`).
+//!
+//! Q372's review FIX adds the one cell here that runs the other way: the
+//! HTTP release hook the frame writes when it installs or removes the
+//! request door, and the script thread's reset reads in `apply_reset`. The
+//! pin's `OnScriptReset` releases the item's HTTP requests on its own
+//! thread (`LSLSystemAPI.cs` 693, 807-838 at Pin10 `7dbaf74dd6`), and the
+//! release has to run before the fresh `state_entry` can start a new
+//! request — a queued note or a polled drain would both let a request the
+//! reset did not see slip past, and the pin's `RemoveEvents` snapshots the
+//! outstanding set at the reset itself.
+//!
 //! The map is bounded by the session bounds it mirrors: a mark goes in
 //! where a session is admitted and comes out where the session comes out,
 //! so it holds no more entries than the thread holds sessions, and those
 //! are what `script.region-held` and `script.rezzed` bound
 //! (docs/LIMITS.md). The map carries no bound of its own and adds no
-//! limit id.
+//! limit id. The detect map is bounded the same way and by the post's own
+//! record cap beside it: [`SharedRuntime::publish_detect`] runs only for a
+//! live session's drive, [`SharedRuntime::forget`] and
+//! [`SharedRuntime::clear`] retire its entries, and each entry holds at most
+//! the `POST_DETECT_RECORDS` records one post admitted, the cap
+//! `ScriptThread::post_object` checks before it copies.
 //!
 //! The retiring paths, named, because the claim above is only as good as
 //! the list and "the derez" is not on it. A held (`SessionId::Item`) mark
@@ -83,6 +112,11 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
+use crate::detect::DetectVars;
+// The record the tests below build to publish; the production side of this
+// module moves the array and never names one of its records.
+#[cfg(test)]
+use crate::detect::DetectRecord;
 use crate::scene::SessionId;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
@@ -214,6 +248,15 @@ impl SharedClock {
     }
 }
 
+/// The HTTP release hook (Q372's review FIX): the region frame installs it
+/// when it installs the request door, and the script thread's reset calls
+/// it with the part's local id and the script's item — the pin's
+/// `HttpRequestPlugin.RemoveEvents(m_localID, m_itemID, stopInCore: false)`
+/// plus `StopHttpRequestsInCore` (`LSLSystemAPI.cs` 826, 829-836 at Pin10
+/// `7dbaf74dd6`), which the pin runs on its scheduler thread inside
+/// `OnScriptReset`. The two identities are the pin's core call's own.
+pub type HttpReleaseHook = Arc<dyn Fn(u32, Uuid) + Send + Sync>;
+
 /// The run-time marks and their clock, shared between the script thread
 /// (which publishes a mark where a session is admitted and retires it
 /// where the session ends) and the region frame (which answers the three
@@ -221,6 +264,24 @@ impl SharedClock {
 pub struct SharedRuntime {
     clock: SharedClock,
     marks: Mutex<HashMap<SessionId, RuntimeMark>>,
+    /// The held sessions' posted-event depths (Q372), published by the
+    /// script thread at each drive's start and read by the frame's
+    /// `llHTTPRequest` handler inside the call the drive is running — the
+    /// pin's `GetEventQueueFreeSpacePercentage` reads the scheduler's queue
+    /// at the call (`PhloxEngine.cs` 235-243), and the frame cannot ask the
+    /// blocked script thread for the figure, so the thread publishes it
+    /// ahead of the call. The lifecycle is the marks' own: a fresh start
+    /// replaces, a retire forgets, a stop clears.
+    depths: Mutex<HashMap<SessionId, usize>>,
+    detects: Mutex<HashMap<SessionId, Arc<DetectVars>>>,
+    /// The HTTP release hook (Q372's review FIX): the frame writes it when
+    /// it installs or removes the request door, and the script thread's
+    /// reset reads it in `apply_reset` — the one cell here the frame writes
+    /// and the thread reads, the wall clock's own shape. The hook runs on
+    /// the script thread, where the pin runs its reset release, and the
+    /// door's locks are short — the wire runs off both threads — so the
+    /// pin's synchronous shape needs no command round trip.
+    http_release: Mutex<Option<HttpReleaseHook>>,
 }
 
 impl SharedRuntime {
@@ -228,6 +289,9 @@ impl SharedRuntime {
         Arc::new(Self {
             clock: SharedClock::new(epoch),
             marks: Mutex::new(HashMap::new()),
+            depths: Mutex::new(HashMap::new()),
+            detects: Mutex::new(HashMap::new()),
+            http_release: Mutex::new(None),
         })
     }
 
@@ -269,6 +333,54 @@ impl SharedRuntime {
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
+        let mut depths = self.lock_depths();
+        depths.remove(&id);
+        // Q494's published detect array goes with the mark: the two maps
+        // hold the same session ids and are retired by the same calls, so a
+        // frame reads no dead session's records however the thread ended
+        // (the entry above's list).
+        self.lock_detects().remove(&id);
+    }
+
+    /// Publish the detect array the session's running event carries (Q494):
+    /// the thread calls this where a drive hands an object event's head to
+    /// its handler — and only there, because a drive that resumes a parked
+    /// handler delivers no head — and the frame answers the ten `llDetected*`
+    /// pose and touch-surface reads from it.
+    ///
+    /// The pin's own read is `m_thisScript?.ScriptState?.RunningEvent
+    /// ?.DetectVars` (`LSLSystemAPI.cs` 5198), and `RunningEvent` is set
+    /// when a handler starts (`RuntimeState.DoEvent` 468). It is cleared
+    /// when the script goes idle to wait for its next event
+    /// (`TransitionToWait`, `PhloxExecutionScheduler.cs` 1515, 1518-1519),
+    /// at a reset (429) and at a restore (200) — but **not** when its handler
+    /// finishes while the script still has work, and not across a sleep's
+    /// park and resume: the park goes through `TrackSleep` (3424) and the
+    /// resume through `CheckSleepingScripts`' plain-wake case, which puts
+    /// the script back on the run queue with `RunningEvent` untouched
+    /// (1588-1589), and `DoEvent` sets the next event only at the following
+    /// handler's start. So this publication replaces the previous one per
+    /// delivered object event and is left standing across everything else —
+    /// a sleep's park and resume, a slice, an event the state has no handler
+    /// for — exactly as the pin's read does. A session that has published
+    /// nothing answers the invalid record, which is what the pin answers with
+    /// `RunningEvent == null`.
+    ///
+    /// Bounded by the same session bounds the marks mirror: an entry goes in
+    /// where a live session's drive publishes one and comes out where
+    /// [`Self::forget`] retires it, and each entry holds at most the records
+    /// one post admitted (`POST_DETECT_RECORDS`, checked at the post before
+    /// the copy), so the map adds no bound and no limit id of its own.
+    pub fn publish_detect(&self, id: SessionId, detect: DetectVars) {
+        let mut detects = self.lock_detects();
+        detects.insert(id, Arc::new(detect));
+    }
+
+    /// The detect array the session's running event carries, or `None` when
+    /// it has published none — the pin's `RunningEvent == null`, which reads
+    /// as the invalid record and not as a refusal.
+    pub fn detect(&self, id: SessionId) -> Option<Arc<DetectVars>> {
+        self.lock_detects().get(&id).cloned()
     }
 
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
@@ -280,6 +392,9 @@ impl SharedRuntime {
     pub fn clear(&self) {
         let mut marks = self.lock_marks();
         marks.clear();
+        let mut depths = self.lock_depths();
+        depths.clear();
+        self.lock_detects().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -361,6 +476,47 @@ impl SharedRuntime {
         }
     }
 
+    /// Publish the session's posted-event depth at its drive's start
+    /// (Q372): the count the pin's `GetEventQueueFreeSpacePercentage`
+    /// divides by `MAX_EVENT_QUEUE_SIZE` when the script's own `llHTTPRequest`
+    /// asks how full the queue is (`PhloxEngine.cs` 235-243, read through
+    /// `HttpQueuePressureSleep`, `LSLSystemAPI.cs` 15225-15236). The thread
+    /// publishes what the drive was handed less the head the drive delivers —
+    /// the pin's queue has already taken the delivered event out when its
+    /// handler runs (`ProcessEventQueue` pops before dispatch, and a post
+    /// with no handler never queues at all, `PhloxExecutionScheduler.cs`
+    /// 1810-1813) — so the figure a scene call inside the drive reads is the
+    /// queue's own less that one. An id with no published depth reads
+    /// `None`: the pin answers 1.0 for a script the engine does not run, and
+    /// the frame's pressure sleep takes the same reading.
+    pub fn note_queue_depth(&self, id: SessionId, depth: usize) {
+        let mut depths = self.lock_depths();
+        depths.insert(id, depth);
+    }
+
+    /// The session's last published posted-event depth, or `None` when the
+    /// thread published none — the script the region does not hold, the
+    /// reading the pin answers 1.0 for (`PhloxEngine.cs` 237-238).
+    pub fn queue_depth(&self, id: SessionId) -> Option<usize> {
+        let depths = self.lock_depths();
+        depths.get(&id).copied()
+    }
+
+    /// Installs or removes the HTTP release hook (Q372's review FIX). The
+    /// frame calls this when it installs or removes the request door: the
+    /// hook is the door's `forget`, and a reset with no hook releases
+    /// nothing, as a world that never registered the module keeps no
+    /// requests (`HttpRequestModule.cs` 224-226 registers it on every
+    /// region the pin loads).
+    pub fn set_http_release_hook(&self, hook: Option<HttpReleaseHook>) {
+        *self.lock_http_release() = hook;
+    }
+
+    /// The installed hook, for the script thread's reset to call.
+    pub(crate) fn http_release_hook(&self) -> Option<HttpReleaseHook> {
+        self.lock_http_release().clone()
+    }
+
     /// The engine-side reading behind codes 9, 12 and 10001 for one
     /// group's LSL items (Q772): [`ScriptTotals`] documents the three
     /// figures and the pin's arithmetic behind each.
@@ -404,6 +560,23 @@ impl SharedRuntime {
 
     fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
         self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    fn lock_depths(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, usize>> {
+        self.depths
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_detects(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<DetectVars>>> {
+        self.detects
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_http_release(&self) -> std::sync::MutexGuard<'_, Option<HttpReleaseHook>> {
+        self.http_release
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -505,6 +678,69 @@ mod tests {
         assert_eq!(runtime.runtime_s(id), Some(0.0));
     }
 
+    /// The published detect array follows its session the way the marks do
+    /// (Q494), and both of its retirement paths are calls the thread's own
+    /// teardown makes: [`SharedRuntime::forget`] from `close_faulted` and the
+    /// derez routes, [`SharedRuntime::clear`] from the command loop's closing
+    /// arm. So this asserts the removal rather than a second implementation of
+    /// it, with a bystander session beside each one: a frame reading a retired
+    /// session's records would answer a touch that ended, and a map that kept
+    /// them would grow with every session the region ever held.
+    #[test]
+    fn the_detect_array_follows_its_session() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(494_001));
+        let b = SessionId::Rez(7);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "a session that published nothing answers none"
+        );
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        runtime.publish_detect(b, DetectVars::empty());
+        assert_eq!(runtime.detect(a).expect("the array").len(), 1);
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "an empty publication is an entry of its own and not an absence"
+        );
+        runtime.forget(a);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "forget left the retired session's records standing"
+        );
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "forget took a bystander's array out with it"
+        );
+        // The id comes back as a new session, and what it answers is what its
+        // own drive published: the key differs from the retired session's, so
+        // a stale entry would answer the old record instead of none.
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        let admitted = runtime.detect(a).expect("the re-admitted array");
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(
+            admitted.key(0),
+            "00000000-0000-0000-0000-000000000495",
+            "the re-admitted id answers the retired session's record"
+        );
+        runtime.clear();
+        assert_eq!(runtime.detect(a), None, "clear left the records standing");
+        assert_eq!(runtime.detect(b), None, "clear left the records standing");
+    }
+
     /// An id with no mark answers `None` on every read, and `forget` and
     /// `clear` retire what was published.
     #[test]
@@ -523,6 +759,31 @@ mod tests {
         assert_eq!(runtime.runtime_s(b), Some(1.0));
         runtime.clear();
         assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// The posted-event depths follow the sessions the way the marks do
+    /// (Q372): an id with no published depth reads `None` — the pin's 1.0
+    /// for a script the engine does not run (`PhloxEngine.cs` 237-238) — a
+    /// drive's publication replaces the previous one, and a retire or a stop
+    /// drops it, so a frame reading a retired session's depth answers the
+    /// not-run reading rather than a stale queue.
+    #[test]
+    fn the_queue_depths_follow_the_sessions() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(372_001));
+        let b = SessionId::Item(Uuid::from_u128(372_002));
+        assert_eq!(runtime.queue_depth(a), None);
+        runtime.note_queue_depth(a, 63);
+        runtime.note_queue_depth(b, 0);
+        assert_eq!(runtime.queue_depth(a), Some(63));
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.note_queue_depth(a, 12);
+        assert_eq!(runtime.queue_depth(a), Some(12));
+        runtime.forget(a);
+        assert_eq!(runtime.queue_depth(a), None);
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.clear();
+        assert_eq!(runtime.queue_depth(b), None);
     }
 
     /// The Q772 engine arithmetic against the pin's own formulas, which the

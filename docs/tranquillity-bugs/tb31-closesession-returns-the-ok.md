@@ -1,0 +1,5 @@
+# TB31
+
+| # | Found | C# file | What went wrong | Fixed in | Pin that brought it in | Regenerated |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB31 | 21 Nov 2026, Q13b | `Source/OpenSim.Framework.Console/RemoteConsole.cs` `HandleHttpCloseSession` (lines 462–507) and `BaseHttpServer.HandleRequest` (lines 804–822) (`c70fee205f`) | `CloseSession` returns the OK document for every id that parses, including one that is not in the connection map. `ReadResponses` is registered only for a live session (line 424). Any other id misses that map, and a form post that matches no handler does not call `SendHTML404`. The captured reply is 200 `text/html` with an empty body | [#528](https://github.com/OpenSim-NGC/OpenSim-Tranquillity/pull/528), merged on `develop` (Pin10 `7dbaf74dd6`; carried on `dev-build` since Pin8) | `c401bceecd` (Pin8, `dev-build`) | `cargo xtask console-forms` requires 404 `text/plain` with no body from both servers for an unknown `CloseSession` and `ReadResponses`; the remote console in `crates/ferroan-log/src/console.rs` answers so, also for a closed or expired session's poll |

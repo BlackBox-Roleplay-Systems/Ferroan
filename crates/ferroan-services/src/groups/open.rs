@@ -27,20 +27,27 @@
 //
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-90
-//   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs 49-78
+//   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
+//     49-80 and 84-111 (the key gate's config half and the change-notifier
+//     factory Q33f ports; the gate itself is in http.rs)
+//   Addons/OpenSim.Addons.Groups/GroupsChangeNotice.cs 217-221 (ServersOf)
+//   Source/OpenSim.Services.GridService/GridService.cs 845-870 (GetOnlineRegions)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs 150-161 (the ServerURI
+//     getter the list answers)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Which ini turns `POST /groups` on, and the two pools it opens.
+//! Which ini turns `POST /groups` on, the two pools it opens, and the change
+//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f).
 
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 
+use super::backend::GroupsStoreBackend;
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
-use super::store::GroupsStore;
 use crate::connector;
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 
@@ -83,7 +90,9 @@ impl GroupsHttp {
         }
         connector::require_http(config).map_err(GroupsOpenError::Config)?;
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
-        require_no_secret_key(config).map_err(GroupsOpenError::Config)?;
+        let secret_key = connector::nonempty(config, SECTION, "SecretKey")
+            .unwrap_or("")
+            .to_string();
 
         // `GroupsServiceBase` 46-92: `[Groups]` overrides `[DatabaseService]`,
         // and `[GridUserService]` then overrides what `[Groups]` left. A key
@@ -93,15 +102,142 @@ impl GroupsHttp {
         let backend = groups_backend(&provider)?;
         let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
         let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
-        let store = GroupsStore::new(pool, &realm)?;
+        let store = GroupsStoreBackend::open(pool, &realm)?;
 
         let user_backend = griduser_backend(&user_provider)?;
         let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
         let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
         let griduser = GridUserStore::new(user_pool, &user_realm)?;
 
-        Ok(Self::new(GroupsService::new(store, griduser)))
+        // `Initialise` 78-80: the notifier the key selects, built beside the
+        // service it tells of changes.
+        let (notifier, grid_closer) = change_notifier(config, &secret_key).await;
+        Ok(Self::with_key(
+            GroupsService::new(store, griduser),
+            secret_key,
+            notifier,
+            grid_closer,
+        ))
     }
+}
+
+/// `ChangeNotifier` (`GroupsServiceRobustConnector.cs` 84-111): the notifier
+/// telling the region servers of group changes, when a key is set; the
+/// regions take the notices only with it, so an empty key answers `None`
+/// without a line. The grid service it lists the region servers through is
+/// `[Groups] GridService` or else `[GridService] LocalServiceModule`; with
+/// neither, it warns and answers `None`, and so does a grid service that will
+/// not open, warning with the name. The pin `LoadPlugin`s the named DLL and
+/// constructs it with the whole config; Ferroan's one grid service opens from
+/// the same config, and the name decides whether it is the service this
+/// connector would tell (`docs/found/Q33f.md` records the mapping).
+async fn change_notifier(
+    config: &Config,
+    secret_key: &str,
+) -> (
+    Option<std::sync::Arc<dyn super::change_notice::ChangeNotifier>>,
+    Option<ferroan_db::PoolCloser>,
+) {
+    if secret_key.is_empty() {
+        return (None, None);
+    }
+    let grid_dll = {
+        let named = setting(config, SECTION, "GridService", "");
+        if named.is_empty() {
+            setting(config, "GridService", "LocalServiceModule", "")
+        } else {
+            named
+        }
+    };
+    if grid_dll.is_empty() {
+        tracing::warn!(
+            "[Groups.RobustConnector]: no grid service to list the region servers: regions will not be told of group changes"
+        );
+        return (None, None);
+    }
+    // The pin `LoadPlugin`s the named DLL and answers null for one that is
+    // not an `IGridService`; Ferroan's one grid service is the module
+    // `GridHttp::open` already names, and any other name is the load that
+    // fails.
+    if !matches!(
+        grid_dll.as_str(),
+        "GridService"
+            | "OpenSim.Services.GridService.dll"
+            | "OpenSim.Services.GridService.dll:GridService"
+    ) {
+        tracing::warn!(
+            "[Groups.RobustConnector]: could not load {grid_dll}: regions will not be told of group changes"
+        );
+        return (None, None);
+    }
+    match crate::grid::GridHttp::open(config).await {
+        Err(_) => {
+            tracing::warn!(
+                "[Groups.RobustConnector]: could not load {grid_dll}: regions will not be told of group changes"
+            );
+            (None, None)
+        }
+        Ok(grid) => {
+            tracing::info!("[Groups.RobustConnector]: telling the region servers of group changes");
+            let closer = grid.closer();
+            let service = grid.service().clone();
+            let servers: super::change_notice::ServerLister = std::sync::Arc::new(move || {
+                let service = service.clone();
+                Box::pin(async move { online_region_servers(&service).await })
+            });
+            let notifier = super::change_notice::GroupsChangeNotifier::new(
+                servers,
+                secret_key,
+                Some(super::change_notice::GroupsChangeNotifier::production_poster()),
+                None,
+            );
+            (Some(notifier), closer)
+        }
+    }
+}
+
+/// `ServersOf` (`GroupsChangeNotice.cs` 217-221) over the port of
+/// `GetOnlineRegions` (`GridService.cs` 845-870): the online region rows but
+/// the hyperlinks, each mapped the way `RegionData2RegionInfo` maps it, and
+/// the `ServerURI`s that are not empty. The pin also sorts more than one row
+/// by distance from the request's `(0, 0)` and cuts the list at `maxCount`
+/// (`int.MaxValue` here); neither moves the set this list feeds — the
+/// notifier deduplicates the servers and posts to each at once — so neither
+/// rides along (`docs/found/Q33f.md`).
+async fn online_region_servers(
+    service: &crate::grid::GridService<dyn crate::regions::RegionStore, crate::grid::SystemClock>,
+) -> Result<Vec<String>, String> {
+    use crate::regions::RegionFlag;
+    let rows = service
+        .store()
+        .get_flagged(RegionFlag::RegionOnline, uuid::Uuid::nil())
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut servers = Vec::new();
+    let mut mapped = 0;
+    for row in &rows {
+        // `Convert.ToInt32(r.Data["flags"])` (859): a null cell is 0 and a
+        // text that is not an integer throws, which takes the whole listing
+        // with it, as the pin's does.
+        let flags = match row.data().get("flags").and_then(Option::as_deref) {
+            None => 0,
+            Some(text) => text
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| format!("the flags cell is not an integer: {text:?}"))?,
+        };
+        if flags & RegionFlag::Hyperlink as i32 != 0 {
+            continue;
+        }
+        let region = crate::grid::GridRegion::from_row(row).map_err(|error| error.to_string())?;
+        mapped += 1;
+        let uri = region.server_uri_text();
+        if !uri.is_empty() {
+            servers.push(uri);
+        }
+    }
+    tracing::debug!("[GRID SERVICE]: online returned {mapped} regions");
+    Ok(servers)
 }
 
 /// `GroupsServiceBase` 46-92: the two plugins' `StorageProvider` and
@@ -155,17 +291,21 @@ fn setting(config: &Config, section: &str, key: &str, default: &str) -> String {
     }
 }
 
-/// The service reads over the concrete SQLite `GroupsStore`, so this maps
-/// SQLite only. `PgGroupsStore` (Q33c, P1.10c) exists with its own oracle
-/// and cross-read, but mounting it needs a store abstraction; the MySQL
-/// store is P1.10b. `GroupsStore::new` refuses another backend.
+/// The provider names the plugin class, and the three stores are the ports of
+/// the pin's three `IGroupsData` plugins: this maps each name to the engine
+/// its store opens, and an unknown provider is a configuration mistake that
+/// names what the service opens, as `griduser_backend` does. The mapping is
+/// the name only — each store's own `new` refuses a pool of another engine.
 fn groups_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
     if provider.contains("SQLite") {
         Ok(Backend::Sqlite)
+    } else if provider.contains("MySQL") {
+        Ok(Backend::Mysql)
+    } else if provider.contains("PGSQL") || provider.contains("Postgres") {
+        Ok(Backend::Postgres)
     } else {
         Err(GroupsOpenError::Config(
-            "this groups service opens a SQLite store; MySQL is P1.10b and PostgreSQL needs a store abstraction"
-                .to_string(),
+            "this groups service opens SQLite, MySQL and PostgreSQL stores".to_string(),
         ))
     }
 }
@@ -184,31 +324,12 @@ fn griduser_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
     }
 }
 
-/// `[Groups] SecretKey` selects the gate `ProcessRequest` 143-149 applies: the
-/// pin answers a 403 with an empty body when the key is set and the request
-/// does not carry `X-OpenSim-Groups-Key` (`GroupsSecretKey.Matches`,
-/// `GroupsSecretKey.cs` 44-52, a constant-time compare of the two UTF-8 byte
-/// sequences). This build does not implement that gate, so mounting the route
-/// with a key configured and unused would publish group membership, roles and
-/// notices to anyone who can reach the port while the operator believes a key
-/// protects it. A configured value this build cannot honour therefore refuses
-/// to start, as `AuthType BasicHttpAuthentication` and `https_main` do in
-/// [`crate::connector`], and the message does not echo the key. Q33f owns the
-/// key-conditional change notifier at 84-111 and 173-179 and is the row that
-/// would implement the gate; `docs/found/Q33d.md` records both.
-fn require_no_secret_key(config: &Config) -> Result<(), String> {
-    if connector::nonempty(config, SECTION, "SecretKey").is_some() {
-        return Err(
-            "[Groups] SecretKey is set and this build does not implement the pin's key gate"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore};
+    use std::path::PathBuf;
+    use uuid::Uuid;
 
     /// `[Groups]` overrides `[DatabaseService]`, and a `[GridUserService]` key
     /// of its own overrides what `[Groups]` left (`GroupsServiceBase.cs`
@@ -295,44 +416,309 @@ mod tests {
         assert_eq!(user_connection, "");
     }
 
-    /// A key that is set refuses to start, and the message does not carry the
-    /// key. An absent key and an empty one both open, which is what the pin's
-    /// `m_secretKey.Length > 0` guard does at 143.
-    #[test]
-    fn a_groups_secret_key_refuses_to_open_the_connector() {
-        let config = Config::parse("[Groups]\nSecretKey=0123456789abcdef\n").expect("config");
-        let error = require_no_secret_key(&config).expect_err("a key refuses");
-        assert!(error.contains("SecretKey"), "{error}");
-        assert!(
-            !error.contains("0123456789abcdef"),
-            "the message must not echo the key"
-        );
-        for ini in ["[Groups]\nRealm=os_groups\n", "[Groups]\nSecretKey=\n"] {
-            let config = Config::parse(ini).expect("config");
-            require_no_secret_key(&config).expect("no key set");
+    /// A migrated pair of stores in a temp directory, the way
+    /// `tests/groups_service.rs` seals them.
+    struct Stores {
+        dir: ferroan_testkit::TempDir,
+        groups_db: PathBuf,
+        user_db: PathBuf,
+    }
+
+    fn sealed_stores(name: &str) -> Stores {
+        let dir = ferroan_testkit::TempDir::new(name);
+        let groups_db = dir.path().join("os_groups_Store.db");
+        let user_db = dir.path().join("GridUserStore.db");
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
+        std::fs::copy(fixtures.join("os_groups_Store.db"), &groups_db)
+            .expect("copy groups fixture");
+        std::fs::copy(fixtures.join("GridUserStore.db"), &user_db).expect("copy grid user fixture");
+        Stores {
+            dir,
+            groups_db,
+            user_db,
         }
     }
 
-    /// `open` calls the refusal beside the two `connector` ones and before it
-    /// opens a database, so a key refuses without a store to connect to: the
-    /// connection string below names a file that does not exist, and reaching
-    /// it would fail a different way.
+    fn config_for(stores: &Stores, secret_key: Option<&str>) -> Config {
+        let mut config = Config::default();
+        config.set("Groups", "StorageProvider", "OpenSim.Data.SQLite.dll");
+        config.set(
+            "Groups",
+            "ConnectionString",
+            &format!("Data Source={};Version=3;", stores.groups_db.display()),
+        );
+        config.set("Groups", "Realm", "os_groups");
+        config.set(
+            "GridUserService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "GridUserService",
+            "ConnectionString",
+            &format!("Data Source={};Version=3;", stores.user_db.display()),
+        );
+        if let Some(key) = secret_key {
+            config.set("Groups", "SecretKey", key);
+        }
+        config
+    }
+
+    /// The key gate is ported (Q33f): a configured key no longer refuses to
+    /// start, and the connector opens carrying the key the gate at 143-149
+    /// compares. With no grid service named the connector opens without a
+    /// notifier — the pin's 100-105 warns and serves — and an absent and an
+    /// empty key both open, which is what the pin's `m_secretKey.Length > 0`
+    /// guard does.
     #[tokio::test]
-    async fn a_key_refuses_before_the_connector_opens() {
-        let config = Config::parse(
-            "[Groups]\n\
-             SecretKey=0123456789abcdef\n\
-             StorageProvider=OpenSim.Data.SQLite.dll\n\
-             ConnectionString=Data Source=never-opened.db;Version=3;\n",
-        )
-        .expect("config");
-        let error = match GroupsHttp::open(&config).await {
-            Ok(_) => panic!("a key refuses before the connector opens"),
-            Err(error) => error,
-        };
+    async fn a_key_opens_the_connector_and_selects_no_notifier_without_a_grid_service() {
+        let stores = sealed_stores("ferroan-groups-key");
+        let http = GroupsHttp::open(&config_for(&stores, Some("0123456789abcdef")))
+            .await
+            .expect("a key opens the connector");
+        assert_eq!(http.secret_key(), "0123456789abcdef");
+        assert!(http.notifier().is_none(), "no grid service is named");
+        http.close().await;
+        stores.dir.assert_removed();
+
+        for (name, key) in [
+            ("ferroan-groups-nokey", None),
+            ("ferroan-groups-emptykey", Some("")),
+        ] {
+            let stores = sealed_stores(name);
+            let http = GroupsHttp::open(&config_for(&stores, key))
+                .await
+                .expect("no key opens");
+            assert!(http.secret_key().is_empty());
+            assert!(http.notifier().is_none());
+            http.close().await;
+            stores.dir.assert_removed();
+        }
+    }
+
+    /// A key that names the grid service this build serves builds the
+    /// notifier (connector 107-110); a key naming any other module is the
+    /// load that fails, and the connector opens without a notifier
+    /// (101-105's sibling).
+    #[tokio::test]
+    async fn a_key_with_a_grid_service_builds_the_notifier() {
+        let stores = sealed_stores("ferroan-groups-grid");
+        let mut config = config_for(&stores, Some("the groups key"));
+        config.set(
+            "GridService",
+            "LocalServiceModule",
+            "OpenSim.Services.GridService.dll",
+        );
+        config.set("GridService", "StorageProvider", "OpenSim.Data.Null.dll");
+        // The `"!static"` connection string keeps the Null provider's own map
+        // (`grid/open.rs` 108-115): without it the open installs the
+        // process-wide instance, and `regions/tests.rs` asserts a local
+        // provider has none, its tests running in this same binary.
+        config.set("GridService", "ConnectionString", "!static");
+        let http = GroupsHttp::open(&config)
+            .await
+            .expect("the connector opens");
+        assert!(http.notifier().is_some(), "the notifier the key selects");
+        http.close().await;
+        stores.dir.assert_removed();
+
+        let stores = sealed_stores("ferroan-groups-foreign");
+        let mut config = config_for(&stores, Some("the groups key"));
+        config.set(
+            "Groups",
+            "GridService",
+            "SomeOther.GridService.dll:GridService",
+        );
+        let http = GroupsHttp::open(&config)
+            .await
+            .expect("the connector opens without a notifier");
         assert!(
-            matches!(&error, GroupsOpenError::Config(text) if text.contains("SecretKey")),
-            "{error:?}"
+            http.notifier().is_none(),
+            "a foreign grid service is the load that fails"
+        );
+        http.close().await;
+        stores.dir.assert_removed();
+    }
+
+    /// A region store for the server-listing test: it keeps rows in storage
+    /// order and `get_flagged` masks the flag bits the way the private
+    /// `Get(int regionFlags, UUID scopeID)` does (`MySQLRegionData.cs` 403).
+    /// The listing calls nothing else, and `unlisted` says so if that ever
+    /// changes. `NullRegionData` is not the fixture here: a local instance's
+    /// `get_flagged` reads the process instance (`NullRegionData.cs`
+    /// 286-289), so a test that installed one would change what every other
+    /// test in the binary sees — including the `NoNullInstance` assertion in
+    /// `regions/tests.rs`.
+    #[derive(Default)]
+    struct Listed {
+        rows: std::sync::Mutex<Vec<std::sync::Arc<RegionData>>>,
+    }
+
+    impl Listed {
+        fn put(&self, row: std::sync::Arc<RegionData>) {
+            self.rows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(row);
+        }
+    }
+
+    /// The error the store's unused methods answer when called: the server
+    /// listing reads the flag rows and nothing else, so a call to any other
+    /// method is a test bug, and the error surfaces through the `expect`.
+    fn unlisted<T: Send + 'static>() -> RegionFuture<'static, T> {
+        Box::pin(std::future::ready(Err(
+            crate::regions::RegionStoreError::Row,
+        )))
+    }
+
+    impl RegionStore for Listed {
+        fn store(&self, data: std::sync::Arc<RegionData>) -> RegionFuture<'_, bool> {
+            self.put(data);
+            Box::pin(std::future::ready(Ok(true)))
+        }
+
+        fn get_by_id(
+            &self,
+            _region_id: Uuid,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<std::sync::Arc<RegionData>>> {
+            unlisted()
+        }
+
+        fn get_by_name<'a>(
+            &'a self,
+            _pattern: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<Vec<std::sync::Arc<RegionData>>>> {
+            unlisted()
+        }
+
+        fn get_specific<'a>(
+            &'a self,
+            _name: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<std::sync::Arc<RegionData>>> {
+            unlisted()
+        }
+
+        fn get_at(
+            &self,
+            _pos_x: i32,
+            _pos_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<std::sync::Arc<RegionData>>> {
+            unlisted()
+        }
+
+        fn get_range(
+            &self,
+            _start_x: i32,
+            _start_y: i32,
+            _end_x: i32,
+            _end_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<std::sync::Arc<RegionData>>> {
+            unlisted()
+        }
+
+        fn delete(&self, _region_id: Uuid) -> RegionFuture<'_, bool> {
+            unlisted()
+        }
+
+        fn get_flagged(
+            &self,
+            flag: RegionFlag,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<std::sync::Arc<RegionData>>> {
+            let rows = self
+                .rows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            Box::pin(async move {
+                Ok(rows
+                    .into_iter()
+                    .filter(|row| {
+                        let bits = row
+                            .data()
+                            .get("flags")
+                            .and_then(Option::as_deref)
+                            .and_then(|text| text.trim().parse::<i32>().ok())
+                            .unwrap_or(0);
+                        bits & flag as i32 != 0
+                    })
+                    .collect())
+            })
+        }
+    }
+
+    /// `ServersOf` (GroupsChangeNotice.cs 217-221) over the port of
+    /// `GetOnlineRegions` (GridService.cs 845-870): the hyperlinks stay out
+    /// (859-861), the offline rows never reach the list, a stored URI answers
+    /// as the `ServerURI` setter leaves it, and an empty cell answers the
+    /// generated form the getter builds when the stored value is empty.
+    #[tokio::test]
+    async fn the_server_list_carries_the_online_regions_not_the_hyperlinks() {
+        use crate::grid::{GridService, GridSettings, SystemClock};
+        use std::collections::BTreeMap;
+
+        let listed = std::sync::Arc::new(Listed::default());
+        let store: std::sync::Arc<dyn RegionStore> = listed.clone();
+        let service = GridService::<dyn RegionStore, SystemClock>::new(
+            store,
+            std::sync::Arc::new(SystemClock),
+            GridSettings::default(),
+            Vec::new(),
+        );
+        let row = |last: u8, flags: &str, uri: Option<Option<&str>>| {
+            let mut data = BTreeMap::new();
+            data.insert("flags".to_string(), Some(flags.to_string()));
+            data.insert("serverURI".to_string(), uri.flatten().map(str::to_string));
+            let mut bytes = [0u8; 16];
+            bytes[15] = last;
+            RegionData::new(
+                Uuid::from_bytes(bytes),
+                Uuid::nil(),
+                format!("Region {last}"),
+                1024,
+                1024,
+                256,
+                256,
+                data,
+            )
+        };
+        // Online with a stored URI; online but a hyperlink; online with an
+        // empty cell; offline.
+        listed.put(std::sync::Arc::new(row(
+            1,
+            "4",
+            Some(Some("http://sim-a.example:9000")),
+        )));
+        listed.put(std::sync::Arc::new(row(
+            2,
+            "516",
+            Some(Some("http://sim-h.example:9001")),
+        )));
+        listed.put(std::sync::Arc::new(row(3, "4", Some(None))));
+        listed.put(std::sync::Arc::new(row(
+            4,
+            "0",
+            Some(Some("http://sim-o.example:9002")),
+        )));
+
+        let mut servers = online_region_servers(&service).await.expect("the list");
+        servers.sort();
+        // The setter appends the `/` the pin's stores keep, and the empty
+        // cell answers the generated form: no `serverIP` cell reads as
+        // 127.0.0.1 (`GridRegion::from_cells` 235-238) and no
+        // `serverHttpPort` cell as port 0, which the getter leaves off.
+        assert_eq!(
+            servers,
+            vec![
+                "http://127.0.0.1/".to_string(),
+                "http://sim-a.example:9000/".to_string()
+            ]
         );
     }
 
@@ -350,12 +736,20 @@ mod tests {
     }
 
     #[test]
-    fn a_backend_the_groups_store_refuses_is_named() {
-        assert!(groups_backend("OpenSim.Data.MySQL.dll").is_err());
+    fn the_three_provider_names_map_to_their_engines() {
         assert_eq!(
             groups_backend("OpenSim.Data.SQLite.dll").ok(),
             Some(Backend::Sqlite)
         );
+        assert_eq!(
+            groups_backend("OpenSim.Data.MySQL.dll").ok(),
+            Some(Backend::Mysql)
+        );
+        assert_eq!(
+            groups_backend("OpenSim.Data.PGSQL.dll").ok(),
+            Some(Backend::Postgres)
+        );
+        assert!(groups_backend("OpenSim.Data.InMemory.dll").is_err());
         assert!(griduser_backend("OpenSim.Data.PGSQL.dll").is_ok());
         assert!(griduser_backend("OpenSim.Data.InMemory.dll").is_err());
     }

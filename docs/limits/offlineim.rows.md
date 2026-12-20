@@ -1,0 +1,5 @@
+# `offlineim.rows`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `offlineim.rows` | 4,096 stored messages per principal | `crates/ferroan-services/src/offlineim/store.rs` (`MAX_ROWS`, `get`), `crates/ferroan-services/src/offlineim/open.rs` (`parse_max`) | hard | no | `OfflineIMService.GetMessages` reads every row the table holds for a principal and builds the reply from all of them, with no count bound (`OfflineIMService.cs` 107–114), and `[Messaging] MaxOfflineIMs` bounds the rows this service writes, not the rows another writer left or a cap lowered after they landed. Ferroan asks for one row more than the cap, streams the rows, refuses at the cap and leaves them in the database, and the refusal counts the table once more, so the readout is the row count the table held and not the cap plus one the query returned. Every write the service makes is inside it: `[Messaging] MaxOfflineIMs` defaults to 25, and `open.rs` refuses a cap above the bound rather than admit a write no read could deliver. |

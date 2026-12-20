@@ -7,9 +7,10 @@
 //! This row records and verifies the C# side only. The manager took that decision in #513:
 //! "record and verify the C# side here; the full Rust match against the file belongs to
 //! P4.13a. Do not implement P4.13a's behavior in this row." So nothing here claims a match
-//! against a Rust path: Ferroan's engine does not read `<Variables>` at all yet, and the
-//! coverage check at the end classifies every recorded line by its key and its count, so a
-//! line of a new kind cannot arrive unclaimed while P4.13a/Q247 owns the whole of it.
+//! against a Rust path: the Rust half is `tests/variables_restore.rs`, which P4.13a/Q247
+//! landed on 14 December 2026, and the coverage check at the end classifies every recorded
+//! line by its key and its count, so a line of a new kind cannot arrive unclaimed while
+//! P4.13a/Q247 owns the whole of it.
 //!
 //! What is checked is that the recording is a faithful record of the fixtures it was made
 //! from, and that its attributions agree with Ferroan's own port of the compiler's
@@ -363,9 +364,10 @@ fn the_variables_recording_is_what_the_row_names() {
     assert_eq!(sections[1].only("said-count"), "0");
 
     // Coverage. Every line the recording carries is one of the keys checked above, in the
-    // count checked, so a line of a new kind cannot arrive unclassified. None of them is
-    // matched by a Rust path: Ferroan's engine does not read <Variables> yet, and P4.13a/Q247
-    // takes this file as its pass rule, so the whole of it is that row's.
+    // count checked, so a line of a new kind cannot arrive unclassified. The Rust match is
+    // P4.13a/Q247's (`tests/variables_restore.rs`): this file takes the recording as that
+    // row's pass rule and keeps the C# side's own record of it, so the whole of it is that
+    // row's.
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for section in &sections {
         for line in &section.lines {

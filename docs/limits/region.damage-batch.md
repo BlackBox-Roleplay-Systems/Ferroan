@@ -1,0 +1,5 @@
+# `region.damage-batch`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.damage-batch` | 2,048 entries | `crates/ferroan-scene/src/health.rs` | hard | no | `ScenePresence.ApplyDamage` (`ScenePresence.cs` 5818) takes a `List<DamageEntry>` with no cap, and the only batch it builds is the physics frame's collision one, whose contact buffer `JoltScene._contactBufMax` caps at its own configured default of 2,048. A batch past this is refused whole: no `on_damage`, no amounts, no `HealthMessage` and no kill, with the readout carrying the entry count. The collision batch builder is charged at the same bound before it stores another entry, so a contact set past it is refused without growing a vector the door would turn away, and the walk still visits every contact so the readout carries the count the batch would have had. The bound is a Ferroan one against a C# cap that is a configuration value, so a deployment that raised `_contactBufMax` above 2,048 would land a batch Ferroan refuses. |
