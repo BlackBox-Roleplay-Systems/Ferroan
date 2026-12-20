@@ -62,8 +62,9 @@ pub use entity_feed::{
     triggered_sound,
 };
 pub use estate_owner_message::{
-    EstateAccessDeltaMessage, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
-    TerrainHeightsMessage, TerrainTextureMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
+    TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
