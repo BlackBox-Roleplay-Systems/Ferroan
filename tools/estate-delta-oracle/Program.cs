@@ -56,6 +56,36 @@
 // them, so the reply's shape is measured on the pin's packet and not rebuilt
 // here.
 //
+// The ban rows (Q618, P5.15) run the estate module's ban add (1067-1157)
+// and ban remove (1159-1200) branches the same way, in the three worlds
+// plus a fourth: `region_manager_is_god=true` makes the enforcing world's
+// fold answer the manager an administrator (PermissionsModule.cs 164-165,
+// 617-631), which is the one target read the ban add's first branch turns
+// on. Each row seeds the estate — owner, the one manager, the ban list, the
+// access list and the two stored deny bits — and records the alerts, the
+// flush's sends (SendEstateList for the allow list, SendBannedUserList for
+// the ban list, each with the arguments the flush passed, unfiltered), the
+// stored lists, and the live ban and access lists after the flush. The
+// handler's own rows stamp `Util.UnixTimeSinceEpoch()` (1132), which no
+// recording pins, so the ban-list forms exclude the stamp. The `ban-list`
+// packet rows run the pin's own `LLClientView.SendBannedUserList`
+// (6621-6633) over the same recording client view: the zero-id drop, and
+// the batch the filtered list feeds.
+//
+// The presence rows run the send-home leg on real presences: each case adds
+// the target through `SceneHelpers.AddScenePresence` — the pin's own login
+// harness — and bans it. The first case runs with no entity transfer module,
+// so `Scene.TeleportClientHome` (3854-3866) answers its no-module sentence
+// and false, and the handler kicks (1147) and closes (1148-1149); the
+// recording client overrides the virtual `Kick` (590) and counts the
+// `OnConnectionClosed` the real `Close` (1108-1113) fires. The later cases
+// register a recording `IEntityTransferModule` stub and re-run the scene's
+// public `SetModuleInterfaces` (1694-1708, the module assigned at 1704), so
+// the handler's `TeleportClientHome` reaches a module whose `TeleportHome`
+// the case answers: true records the queued teleport, false runs the kick
+// and close, and a child agent — the raw `IsChildAgent` flag (1001) flipped
+// after the login — is left (1141).
+//
 // generate writes fixtures/estate-delta/{cases.txt,digest.txt,revision.txt};
 // verify recomputes and compares. The culture is pinned to en-US, as the
 // region-write oracle pins it.
@@ -97,6 +127,14 @@ public static class Program
     // full-list cases seed their managers with (0x100 upward).
     const int ReplyIdSeed = 0x100;
     const int ReplyBitIdSeed = 0x200;
+    // The ban rows' seeds (0x300 upward) and the presence rows' targets:
+    // one per case, so a closed presence never meets the next case's
+    // lookup. Both clear of the fixed ids and the reply seeds.
+    const int BanIdSeed = 0x300;
+    static readonly UUID BanTargetA = UUID.Parse("00000000-0000-0000-0000-000000000030");
+    static readonly UUID BanTargetB = UUID.Parse("00000000-0000-0000-0000-000000000031");
+    static readonly UUID BanTargetC = UUID.Parse("00000000-0000-0000-0000-000000000032");
+    static readonly UUID BanTargetD = UUID.Parse("00000000-0000-0000-0000-000000000033");
 
     public static int Main(string[] args)
     {
@@ -122,17 +160,31 @@ public static class Program
             "# the permissions gates, the client-stack conversions and the reply",
             "# bytes. en-US culture pinned.",
             $"# pin {revision}",
-            $"# roles: owner={OwnerId} manager={ManagerId} stranger={StrangerId} added={AddedId} invoice={InvoiceId} zero={UUID.Zero} reply={ReplyAgentId} reply-session={ReplySessionId}",
+            $"# roles: owner={OwnerId} manager={ManagerId} stranger={StrangerId} added={AddedId} invoice={InvoiceId} zero={UUID.Zero} reply={ReplyAgentId} reply-session={ReplySessionId} ban-a={BanTargetA} ban-b={BanTargetB} ban-c={BanTargetC} ban-d={BanTargetD}",
             "# estate-list ids: `base=<12 hex digits>,count=<n>` names the n ids",
             "# 00000000-0000-0000-0000-<base plus i>, i from 0 - the seeded manager",
             "# words, so a row names a 127-id batch without writing 127 uuids.",
+            "# ban rows: seed_bans=none|stranger|500 seeds the estate's ban list -",
+            "#   `none` empty, `stranger` one row the stranger id, `500` the ids",
+            "#   000000000300 upward - every seeded row carries banner=owner,",
+            "#   stamp=1000, hosts 0.0.0.0, the shape the store's load writes;",
+            "#   `seed_access=none|stranger` the access list; the deny bits the",
+            "#   stored DenyAnonymous/DenyMinors, the two DoDeny factors true (the",
+            "#   scene never runs RegionLoaded, 118-124). A result's `bans=` carries",
+            "#   the live ban list - four rows or fewer as the raw <banned>by<banner>/",
+            "#   <host>/<mask> entries, above four as base=/count= over the ids after",
+            "#   the zero-id drop - and `users=` the access list. The handler's own",
+            "#   rows stamp the wall clock (1132), which no recording pins, so the",
+            "#   forms exclude the stamp.",
         };
-        World enforce, bypass, nomodule;
+        World enforce, bypass, nomodule, god, presence;
         try
         {
             enforce = new World("enforce");
             bypass = new World("bypass");
             nomodule = new World("nomodule");
+            god = new World("enforce-god");
+            presence = new World("enforce");
         }
         catch (Exception error)
         {
@@ -145,6 +197,10 @@ public static class Program
         Uuid260Cases(cases);
         ParamBytesCases(cases);
         EstateListCases(cases);
+        BanDeltaCases(cases, enforce, bypass, nomodule);
+        GodWorldCases(cases, god);
+        BanListCases(cases);
+        PresenceCases(cases, presence);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -202,6 +258,7 @@ public static class Program
         public List<string> Alerts { get; } = new();
         public List<string> Lists { get; } = new();
         public List<string> Stored { get; } = new();
+        public List<string> StoredLists { get; } = new();
 
         readonly FieldInfo mIsRunning;
         readonly FieldInfo runningDeltaExec;
@@ -222,6 +279,9 @@ public static class Program
                 {
                     case "StoreEstateSettings":
                         Stored.Add($"managers={IdList(((EstateSettings)args[0]).EstateManagers)}");
+                        StoredLists.Add(
+                            $"bans={BanListText(((EstateSettings)args[0]).EstateBans)} " +
+                            $"users={IdList(((EstateSettings)args[0]).EstateAccess)}");
                         return null;
                     case "GetEstatesByOwner":
                         return new List<int>();
@@ -262,19 +322,28 @@ public static class Program
 
         /// The permissions module's config: the empty source is enforcement
         /// (`serverside_object_permissions` defaults true, 158), the false
-        /// value is the bypass the console reaches (483).
+        /// value is the bypass the console reaches (483), and the god key is
+        /// enforcement with the estate manager an administrator (164-165,
+        /// read under the `Permissions` section the other keys come from).
         static IniConfigSource Config(string mode)
         {
             var source = new IniConfigSource();
             if (mode == "bypass")
                 source.AddConfig("Permissions").Set("serverside_object_permissions", "false");
+            if (mode == "enforce-god")
+                source.AddConfig("Permissions").Set("region_manager_is_god", "true");
             return source;
         }
 
         /// The recording client: the agent the worker's gates ask, the active
-        /// flag the worker checks before it processes (911-912), and the two
-        /// sends the manager delta's doors make — the alert (931, 1208, 1219)
-        /// and the flush's list reply (889).
+        /// flag the worker checks before it processes (911-912), and the
+        /// sends the delta's doors make — the alert (931, 1071, 1078, 1152,
+        /// 1194, 1208, 1219) and the flush's list replies: `SendEstateList`
+        /// (881, 889) with the arguments the flush passed, and
+        /// `SendBannedUserList` (882) with its raw ban array. The proxy
+        /// records arguments only: the packet's shape and the ban list's
+        /// zero-id drop belong to `LLClientView` and the `estate-list` and
+        /// `ban-list` rows measure them on the pin's own methods.
         public IClientAPI Client(UUID agent) => RecorderProxy.For<IClientAPI>((method, args) =>
         {
             switch (method.Name)
@@ -288,6 +357,9 @@ public static class Program
                     return null;
                 case "SendEstateList":
                     Lists.Add($"invoice={args[0]} code={args[1]} ids={IdList((UUID[])args[2])} estate={args[3]}");
+                    return null;
+                case "SendBannedUserList":
+                    Lists.Add($"invoice={args[0]} bans={BanListText((EstateBan[])args[1])} estate={args[2]}");
                     return null;
                 default:
                     return DefaultValue(method);
@@ -308,27 +380,146 @@ public static class Program
             Alerts.Clear();
             Lists.Clear();
             Stored.Clear();
+            StoredLists.Clear();
 
             if (!Scene.Permissions.CanIssueEstateCommand(actor, false))
                 return "gate=false";
 
             var client = Client(actor);
             handler.Invoke(Estate, new object[] { client, InvoiceId, bits, user });
+            WaitDelta(name);
 
-            // The worker flushes after its 500 ms idle TryTake (861) and
-            // clears runnigDeltaExec on the way out (901-906). The flag is
-            // set inside the handler call (828-835), so polling it is the
-            // completion signal; a case that never queued (the owner drop, a
-            // gate failure) finds it clear at once.
+            return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
+                   $"stored=[{string.Join("|", Stored)}] " +
+                   $"managers={IdList(Scene.RegionInfo.EstateSettings.EstateManagers)}";
+        }
+
+        /// One ban delta case (Q618): reset the estate to the seeded shape —
+        /// owner, the one manager, the ban list, the access list, the two
+        /// stored deny bits, and the two DoDeny factors back at their
+        /// initialisers (307-308; the scene never runs the estate module's
+        /// RegionLoaded (118-124), so the factors stay true and the
+        /// DenyAnonymous getter (156-159) answers the stored bit alone) —
+        /// clear the recordings, run the outer gate and the handler, and read
+        /// the result after the worker's flush finished.
+        public string RunBanDelta(string name, UUID actor, int bits, UUID user,
+            UUID[] seedBans, UUID[] seedAccess, bool denyAnonymous, bool denyMinors)
+        {
+            var estate = Scene.RegionInfo.EstateSettings;
+            estate.EstateOwner = OwnerId;
+            estate.EstateManagers = new[] { ManagerId };
+            estate.EstateBans = seedBans.Select(SeededBan).ToArray();
+            estate.EstateAccess = seedAccess;
+            estate.DenyAnonymous = denyAnonymous;
+            estate.DenyMinors = denyMinors;
+            estate.DoDenyAnonymous = true;
+            estate.DoDenyMinors = true;
+            Alerts.Clear();
+            Lists.Clear();
+            Stored.Clear();
+            StoredLists.Clear();
+
+            if (!Scene.Permissions.CanIssueEstateCommand(actor, false))
+                return "gate=false";
+
+            var client = Client(actor);
+            handler.Invoke(Estate, new object[] { client, InvoiceId, bits, user });
+            WaitDelta(name);
+
+            return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
+                   $"stored=[{string.Join("|", StoredLists)}] " +
+                   $"bans={BanListText(estate.EstateBans)} users={IdList(estate.EstateAccess)}";
+        }
+
+        /// The send-home leg's reading beside the ban result (Q618): the
+        /// target's recording client and the transfer stub's calls after the
+        /// delta ran. The client's recordings clear before the delta, so the
+        /// login harness's own sends never leak into the row.
+        public string RunPresenceDelta(string name, UUID actor, int bits, UUID user,
+            RecordingClient target, TransferStub transfer, UUID[] seedBans,
+            UUID[] seedAccess, bool denyAnonymous, bool denyMinors)
+        {
+            target.Kicks.Clear();
+            lock (target.TeleportFailedReasons)
+                target.TeleportFailedReasons.Clear();
+            target.CloseCalls = 0;
+            string result = RunBanDelta(name, actor, bits, user, seedBans, seedAccess,
+                denyAnonymous, denyMinors);
+            if (result == "gate=false")
+                return result;
+            ScenePresence presence = Scene.GetScenePresence(user);
+            string homes = transfer is null
+                ? "no-module"
+                : $"[{string.Join("|", transfer.Calls)}]";
+            return result +
+                   $" teleport-home={homes} kicks=[{string.Join("|", target.Kicks)}] " +
+                   $"teleport-failed=[{string.Join("|", target.TeleportFailedReasons)}] " +
+                   $"closed={target.CloseCalls} " +
+                   $"lifecycle={(presence is null ? "absent" : presence.LifecycleState.ToString())}";
+        }
+
+        /// The worker's completion signal: it flushes after its 500 ms idle
+        /// TryTake (861) and clears runnigDeltaExec on the way out (901-906).
+        /// The flag is set inside the handler call (828-835), so polling it
+        /// is the completion signal; a case that never queued (the owner
+        /// drop, a gate failure) finds it clear at once.
+        void WaitDelta(string name)
+        {
             var deadline = DateTime.UtcNow.AddSeconds(20);
             while ((bool)runningDeltaExec.GetValue(Estate) && DateTime.UtcNow < deadline)
                 Thread.Sleep(10);
             if ((bool)runningDeltaExec.GetValue(Estate))
                 throw new TimeoutException($"delta {name} never finished");
+        }
+    }
 
-            return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
-                   $"stored=[{string.Join("|", Stored)}] " +
-                   $"managers={IdList(Scene.RegionInfo.EstateSettings.EstateManagers)}";
+    /// The recording entity transfer stub (Q618): `TeleportHome` records the
+    /// target it was asked about and answers the case's flag; every other
+    /// member takes the proxy default. The constructor registers it and
+    /// re-runs the scene's public `SetModuleInterfaces` (`Scene.cs`
+    /// 1694-1708, the module assigned at 1704), the assignment the handler's
+    /// `TeleportClientHome` (3854-3866) reads.
+    sealed class TransferStub
+    {
+        public List<UUID> Calls { get; } = new();
+        public bool Answer { get; set; } = true;
+
+        public TransferStub(Scene scene)
+        {
+            IEntityTransferModule module = RecorderProxy.For<IEntityTransferModule>(
+                (method, args) =>
+                {
+                    if (method.Name == "TeleportHome")
+                    {
+                        Calls.Add((UUID)args[0]);
+                        return Answer;
+                    }
+                    return DefaultValue(method);
+                });
+            scene.RegisterModuleInterface(module);
+            scene.SetModuleInterfaces();
+        }
+    }
+
+    /// The presence rows' client (Q618): the pin's `TestClient` with the
+    /// virtual `Kick` (590) recorded, the `OnConnectionClosed` event the
+    /// real `Close` (1108-1113) fires counted, and `TeleportFailedReasons`
+    /// (721-728) the inherited `SendTeleportFailed` feeds.
+    sealed class RecordingClient : TestClient
+    {
+        public List<string> Kicks { get; } = new();
+        public int CloseCalls { get; set; }
+
+        public RecordingClient(AgentCircuitData data, Scene scene)
+            : base(data, scene)
+        {
+            OnConnectionClosed += _ => CloseCalls++;
+        }
+
+        public override void Kick(string message)
+        {
+            Kicks.Add(message);
+            base.Kick(message);
         }
     }
 
@@ -384,6 +575,24 @@ public static class Program
             {
                 throw new InvalidOperationException(
                     $"SendEstateList handed the server {Server.PacketsSent.Count} packets, "
+                    + $"{packets.Count} of them estate owner messages");
+            }
+            return packets;
+        }
+
+        /// One `SendBannedUserList` call (6621-6633): the pin's own zero-id
+        /// drop and batch, recorded the way `Send` records `SendEstateList`'s.
+        public List<EstateOwnerMessagePacket> SendBanned(UUID invoice, EstateBan[] bans, uint estateId)
+        {
+            packets.Clear();
+            Server.PacketsSent.Clear();
+            Server.CategoriesSent.Clear();
+            Client.SendBannedUserList(invoice, bans, estateId);
+            packets.AddRange(Server.PacketsSent.OfType<EstateOwnerMessagePacket>());
+            if (packets.Count != Server.PacketsSent.Count)
+            {
+                throw new InvalidOperationException(
+                    $"SendBannedUserList handed the server {Server.PacketsSent.Count} packets, "
                     + $"{packets.Count} of them estate owner messages");
             }
             return packets;
@@ -646,9 +855,282 @@ public static class Program
         }
     }
 
+    /// The ban cases (Q618): the add branch (1067-1157) and the remove
+    /// branch (1159-1200) in the three worlds, one row per shape the two
+    /// branches carry. The table's fields are the row's seed fields: the
+    /// estate each case resets to, in the order `RunBanDelta` reads them.
+    /// The rows the worlds answer differently are the interesting ones —
+    /// the administrator read at 1068 (enforce commits the manager target,
+    /// bypass and no-module refuse everyone), the recheck at 927-933 (the
+    /// stranger's ban dies at the outer gate in enforce and commits in the
+    /// other two, the divergence docs/found/Q617.md records) and the nil
+    /// target (refused nowhere by the administrator read's own nil rule at
+    /// 617-619 in the two module worlds, refused by the no-module world's
+    /// default true).
+    static void BanDeltaCases(List<string> cases, World enforce, World bypass, World nomodule)
+    {
+        (string Name, string Actor, int Bits, string User, string SeedBans, string SeedAccess,
+            bool DenyAnonymous, bool DenyMinors)[] table =
+        {
+            ("owner-adds-new", "owner", 64, "stranger", "none", "none", false, false),
+            ("owner-adds-duplicate", "owner", 64, "stranger", "stranger", "none", false, false),
+            ("owner-adds-full", "owner", 64, "added", "500", "none", false, false),
+            ("owner-adds-staff-target", "owner", 64, "manager", "none", "none", false, false),
+            ("owner-removes-existing", "owner", 128, "stranger", "stranger", "none", false, false),
+            ("owner-removes-absent", "owner", 128, "added", "none", "none", false, false),
+            ("owner-adds-with-access", "owner", 64, "stranger", "none", "stranger", false, false),
+            ("owner-deny-anonymous-no-access", "owner", 64, "stranger", "none", "none", true, false),
+            ("owner-deny-anonymous-with-access", "owner", 64, "stranger", "none", "stranger", true, false),
+            ("owner-deny-minors-no-access", "owner", 64, "stranger", "none", "none", false, true),
+            ("owner-adds-no-reply", "owner", 1088, "added", "none", "none", false, false),
+            ("owner-removes-no-reply", "owner", 1152, "stranger", "none", "none", false, false),
+            ("owner-both-bits", "owner", 192, "added", "none", "none", false, false),
+            ("manager-adds-ban", "manager", 64, "added", "none", "none", false, false),
+            ("ban-and-manager-add", "owner", 320, "added", "none", "none", false, false),
+            ("manager-ban-and-manager-add", "manager", 320, "added", "none", "none", false, false),
+            ("ban-and-manager-duplicate", "owner", 320, "stranger", "stranger", "none", false, false),
+            ("manager-ban-and-manager-duplicate", "manager", 320, "stranger", "stranger", "none", false, false),
+            ("owner-adds-nil", "owner", 64, "zero", "none", "none", false, false),
+            ("owner-removes-nil", "owner", 128, "zero", "none", "none", false, false),
+            ("stranger-adds-ban", "stranger", 64, "added", "none", "none", false, false),
+        };
+        (string World, World Run)[] worlds =
+        {
+            ("enforce", enforce), ("bypass", bypass), ("nomodule", nomodule),
+        };
+        foreach ((string world, World run) in worlds)
+        {
+            foreach ((string name, string actor, int bits, string user, string seedBans,
+                string seedAccess, bool denyAnonymous, bool denyMinors) in table)
+            {
+                cases.Add(BanRow(world, name, actor, bits, user, seedBans, seedAccess,
+                    denyAnonymous, denyMinors,
+                    run.RunBanDelta(name, Actor(actor), bits, Target(user),
+                        SeedBans(seedBans), SeedAccess(seedAccess), denyAnonymous, denyMinors)));
+            }
+        }
+    }
+
+    /// The god world's two rows: `region_manager_is_god=true` makes the
+    /// enforcing fold answer the estate manager an administrator, so the
+    /// ban add's first branch refuses the manager target (1068-1072), while
+    /// the stranger control commits — the fold's own manager arm
+    /// (`PermissionsModule.cs` 626-629), not the cap or the duplicate.
+    static void GodWorldCases(List<string> cases, World god)
+    {
+        cases.Add(BanRow("enforce-god", "owner-adds-manager-god", "owner", 64, "manager",
+            "none", "none", false, false,
+            god.RunBanDelta("owner-adds-manager-god", OwnerId, 64, ManagerId,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+        cases.Add(BanRow("enforce-god", "owner-adds-stranger-control", "owner", 64, "stranger",
+            "none", "none", false, false,
+            god.RunBanDelta("owner-adds-stranger-control", OwnerId, 64, StrangerId,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+    }
+
+    /// The ban list's packet rows: the pin's `SendBannedUserList` on the
+    /// real client view — the empty list, one id, the zero-id drop beside
+    /// two ids recorded raw, and the 67 raw rows with a zero at each end
+    /// whose filter provably runs before the batch split. Each row records
+    /// the ids in `BanListText`'s form and every packet, the estate-list
+    /// rows' fields.
+    static void BanListCases(List<string> cases)
+    {
+        var reply = new ReplyClient();
+        BanListRows(cases, reply, "empty", new EstateBan[0]);
+        BanListRows(cases, reply, "one", new[] { SeededBan(SeededBanId(0)) });
+        BanListRows(cases, reply, "zero-drop", new[]
+        {
+            SeededBan(UUID.Zero),
+            SeededBan(SeededBanId(0)),
+            SeededBan(UUID.Zero),
+            SeededBan(SeededBanId(1)),
+        });
+        var many = new List<EstateBan>();
+        for (int index = 0; index < 30; index++)
+            many.Add(SeededBan(SeededBanId(index)));
+        many.Add(SeededBan(UUID.Zero));
+        for (int index = 30; index < 65; index++)
+            many.Add(SeededBan(SeededBanId(index)));
+        many.Add(SeededBan(UUID.Zero));
+        BanListRows(cases, reply, "split65", many.ToArray());
+    }
+
+    /// One shape: run the pin's method, and record the row's inputs and
+    /// every packet it produced, the estate-list rows' fields.
+    static void BanListRows(
+        List<string> cases,
+        ReplyClient reply,
+        string shape,
+        EstateBan[] bans)
+    {
+        List<EstateOwnerMessagePacket> packets = reply.SendBanned(InvoiceId, bans, ReplyEstateId);
+        cases.Add(
+            $"ban-list {shape} estate={ReplyEstateId} bans={BanListText(bans)} " +
+            $"-> packets={packets.Count}");
+        for (int index = 0; index < packets.Count; index++)
+        {
+            EstateOwnerMessagePacket packet = packets[index];
+            cases.Add(
+                $"ban-list {shape} packet={index} agent={packet.AgentData.AgentID} " +
+                $"invoice={packet.MethodData.Invoice} " +
+                $"method={Convert.ToHexString(packet.MethodData.Method)} " +
+                $"category={reply.Category(index)} reliable={packet.Header.Reliable} " +
+                $"blocks={packet.ParamList.Length} " +
+                $"params={string.Join(",", packet.ParamList.Select(block => Convert.ToHexString(block.Parameter)))}");
+        }
+    }
+
+    /// The send-home leg on real presences (Q618), in the enforcing world's
+    /// scene: the target added through the pin's own login harness
+    /// (`SceneHelpers.AddScenePresence`, the root-agent form) and banned.
+    /// The first case runs with no entity transfer module on the scene — the
+    /// shape the pin's standalone build reaches only before the module
+    /// registers, and the shape `Scene.TeleportClientHome` (3854-3866)
+    /// answers its own sentence and false — so the handler kicks and closes.
+    /// The stub's cases then answer `TeleportHome` through the registered
+    /// module: true leaves the agent seated and sent, false runs the kick
+    /// and close, and the child case flips the presence's raw `IsChildAgent`
+    /// flag (1001) after the login, which the handler reads before the door
+    /// (1140-1141) and leaves.
+    static void PresenceCases(List<string> cases, World world)
+    {
+        var acdA = SceneHelpers.GenerateAgentData(BanTargetA);
+        var clientA = new RecordingClient(acdA, world.Scene);
+        SceneHelpers.AddScenePresence(world.Scene, clientA, acdA);
+        cases.Add(BanRow("presence", "no-module-root", "owner", 64, "target-a",
+            "none", "none", false, false,
+            world.RunPresenceDelta("no-module-root", OwnerId, 64, BanTargetA, clientA, null,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+
+        var transfer = new TransferStub(world.Scene);
+
+        var acdB = SceneHelpers.GenerateAgentData(BanTargetB);
+        var clientB = new RecordingClient(acdB, world.Scene);
+        SceneHelpers.AddScenePresence(world.Scene, clientB, acdB);
+        transfer.Calls.Clear();
+        cases.Add(BanRow("presence", "root-tp-ok", "owner", 64, "target-b",
+            "none", "none", false, false,
+            world.RunPresenceDelta("root-tp-ok", OwnerId, 64, BanTargetB, clientB, transfer,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+
+        transfer.Answer = false;
+        var acdC = SceneHelpers.GenerateAgentData(BanTargetC);
+        var clientC = new RecordingClient(acdC, world.Scene);
+        SceneHelpers.AddScenePresence(world.Scene, clientC, acdC);
+        transfer.Calls.Clear();
+        cases.Add(BanRow("presence", "root-tp-failed", "owner", 64, "target-c",
+            "none", "none", false, false,
+            world.RunPresenceDelta("root-tp-failed", OwnerId, 64, BanTargetC, clientC, transfer,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+        transfer.Answer = true;
+
+        var acdD = SceneHelpers.GenerateAgentData(BanTargetD);
+        var clientD = new RecordingClient(acdD, world.Scene);
+        ScenePresence spD = SceneHelpers.AddScenePresence(world.Scene, clientD, acdD);
+        spD.IsChildAgent = true;
+        transfer.Calls.Clear();
+        cases.Add(BanRow("presence", "child-left", "owner", 64, "target-d",
+            "none", "none", false, false,
+            world.RunPresenceDelta("child-left", OwnerId, 64, BanTargetD, clientD, transfer,
+                SeedBans("none"), SeedAccess("none"), false, false)));
+    }
+
     /// A seeded manager id for the full-list cases: the fixed ids never
     /// collide with the seeds (0x100..0x112 in the low word).
     static UUID Seeded(int index) => UUID.Parse($"00000000-0000-0000-0000-{(0x100 + index):x12}");
+
+    /// A seeded ban id for the 500-row seed and the ban-list packet rows:
+    /// the estate-list base/count convention's spelling (0x300 upward).
+    static UUID SeededBanId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(BanIdSeed + index):x12}");
+
+    /// A seeded ban row: the store's load shape — the host columns the pin's
+    /// read hardcodes (`SQLiteEstateData.cs` 291-292), the owner as banner,
+    /// a fixed stamp the rows never record.
+    static EstateBan SeededBan(UUID id) => new()
+    {
+        BannedUserID = id,
+        EstateID = 1,
+        BannedHostAddress = "0.0.0.0",
+        BannedHostIPMask = "0.0.0.0",
+        BanningUserID = OwnerId,
+        BanTime = 1000,
+    };
+
+    /// The ban list's recorded form: four rows or fewer as the raw rows —
+    /// `<banned>by<banner>@<host>/<mask>`, zeros and all, which is what the
+    /// flush passed and what `SendBannedUserList`'s drop works on — and
+    /// above four as the estate-list base/count convention over the ids the
+    /// viewer receives: the zero-id drop (6624-6631) applied first, so the
+    /// base names a uniform run the replay can rebuild (the seeds are
+    /// uniform, ids from 0x300 upward, banner the owner, hosts 0.0.0.0).
+    /// The stamp the handler's own rows carry (1132) is the wall clock and
+    /// no recording pins it, so the form excludes it.
+    static string BanListText(EstateBan[] bans)
+    {
+        if (bans.Length == 0)
+            return "";
+        if (bans.Length > 4)
+        {
+            var kept = bans.Where(ban => !ban.BannedUserID.IsZero()).ToArray();
+            if (kept.Length == 0)
+                return "";
+            return $"base={kept[0].BannedUserID.ToString().Replace("-", "")[20..]},count={kept.Length}";
+        }
+        return string.Join(",", bans.Select(ban =>
+            $"{ban.BannedUserID}by{ban.BanningUserID}@{ban.BannedHostAddress}/{ban.BannedHostIPMask}"));
+    }
+
+    static UUID[] SeedBans(string which) => which switch
+    {
+        "none" => new UUID[0],
+        "stranger" => new[] { StrangerId },
+        "500" => Enumerable.Range(0, 500).Select(SeededBanId).ToArray(),
+        _ => throw new InvalidOperationException($"unknown ban seed '{which}'"),
+    };
+
+    static UUID[] SeedAccess(string which) => which switch
+    {
+        "none" => new UUID[0],
+        "stranger" => new[] { StrangerId },
+        _ => throw new InvalidOperationException($"unknown access seed '{which}'"),
+    };
+
+    static UUID Actor(string name) => name switch
+    {
+        "owner" => OwnerId,
+        "manager" => ManagerId,
+        "stranger" => StrangerId,
+        "nil" => UUID.Zero,
+        _ => throw new InvalidOperationException($"unknown actor '{name}'"),
+    };
+
+    static UUID Target(string name) => name switch
+    {
+        "stranger" => StrangerId,
+        "added" => AddedId,
+        "manager" => ManagerId,
+        "zero" => UUID.Zero,
+        _ => throw new InvalidOperationException($"unknown target '{name}'"),
+    };
+
+    /// One ban row: the world and case names, the seed fields the estate was
+    /// reset to, and the result the flush left.
+    static string BanRow(
+        string world,
+        string name,
+        string actor,
+        int bits,
+        string user,
+        string seedBans,
+        string seedAccess,
+        bool denyAnonymous,
+        bool denyMinors,
+        string result) =>
+        $"bans {world} {name} actor={actor} bits={bits} user={user} " +
+        $"seed_bans={seedBans} seed_access={seedAccess} " +
+        $"deny_anonymous={denyAnonymous.ToString().ToLowerInvariant()} " +
+        $"deny_minors={denyMinors.ToString().ToLowerInvariant()} -> {result}";
 
     static string IdList(UUID[] ids) => string.Join(",", ids.Select(id => id.ToString()));
 

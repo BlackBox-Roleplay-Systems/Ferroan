@@ -1,0 +1,1586 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTextureModule.cs",
+    "Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Asset/LocalAssetServiceConnector.cs",
+    "Source/OpenSim.Region.Framework/Interfaces/IDynamicTextureManager.cs",
+    "Tests/OpenSim.Tests.Common/TestsAssetCache.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs"
+  ],
+  "culture": "invariant",
+  "content_type": "test-image",
+  "part": {
+    "uuid": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+    "name": "BlendFace",
+    "owner": "11111111-2222-4333-8444-555555555555"
+  },
+  "inputs": {
+    "red": {
+      "path": "red-8.png",
+      "sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+      "size_bytes": 74
+    },
+    "blue": {
+      "path": "blue-8.png",
+      "sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3",
+      "size_bytes": 73
+    },
+    "green": {
+      "path": "green-8.png",
+      "sha256": "dee7324b790ae631f96ddf402bbe939eb1dfa8b18b5ec02b9748d59c29120b3d",
+      "size_bytes": 73
+    },
+    "blue-small": {
+      "path": "blue-4.png",
+      "sha256": "99cfc1b94a1b4ba86537f590a89ec896ba2b01f4cbd805ab5c205cc5bab36040",
+      "size_bytes": 73
+    },
+    "j2k": {
+      "path": "../vector-render/codestream/pin-256.j2k",
+      "sha256": "ee0e614ae784e5ba861d6fb3de272f4c93fa4664cfa640fb98c87f1895673239",
+      "size_bytes": 142455
+    },
+    "text": {
+      "path": "../vector-render/formats/text.bin",
+      "sha256": "43d6ccfbeb55ce97556a0772dfd03e770da243a62b52d7de9b176e03fe376314",
+      "size_bytes": 37
+    },
+    "corrupt-png": {
+      "path": "../vector-render/formats/corrupt-png.bin",
+      "sha256": "c24d430c365d4260fa1487bad0643ba0b60435b119df789a7f51a4932b5f7b78",
+      "size_bytes": 86
+    },
+    "wbmp": {
+      "path": "../vector-render/formats/wbmp.bin",
+      "sha256": "254b9ed8d178fb222b0c8f21e25d000a7f278d2914d257521ddea7d18b7f296b",
+      "size_bytes": 5
+    }
+  },
+  "mask": {
+    "tokens": [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000003"
+    ],
+    "note": "the tokens replace the random dynamic texture ids (UUID.Random(), 525) in the order they were born \u2014 each generate call\u0027s asset, then the case call\u0027s; the name carries the constant suffix token DynamicImage{SUFFIX}, the C# asserting the observed suffix is inside the pin\u0027s Next(1, 10000) range; the fixed entry and cache-seed ids are recorded raw"
+  },
+  "cases": [
+    {
+      "name": "blend-mix-all-sides",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 288,
+        "data_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a700ac1a87fffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043"
+        }
+      }
+    },
+    {
+      "name": "blend-mix-alpha-255",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 255,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 289,
+        "data_sha256": "556442ae00c0889f4787d21efebceafd7943b41015eb383a3fbedf68b32c05ed",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc400150101010000000000000000000000000000080affc40014110100000000000000000000000000000000ffda000c03010002110311003f008e7017f02bbfffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "556442ae00c0889f4787d21efebceafd7943b41015eb383a3fbedf68b32c05ed"
+        }
+      }
+    },
+    {
+      "name": "blend-mix-alpha-0",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 0,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 289,
+        "data_sha256": "692be4010c696516a96fe8c2b578c61e2d0ec6708f3e10b164209b7cee621b11",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc4001500010100000000000000000000000000000009ffc40014100100000000000000000000000000000000ffc400150101010000000000000000000000000000090affc40014110100000000000000000000000000000000ffda000c03010002110311003f008be00a75fc3fffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "692be4010c696516a96fe8c2b578c61e2d0ec6708f3e10b164209b7cee621b11"
+        }
+      }
+    },
+    {
+      "name": "front-alpha-blend-off",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": false,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 289,
+        "data_sha256": "2c07646a0098722e91238afef369429e312dbe785100fdb7d72762be151098a4",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc400150101010000000000000000000000000000070affc40014110100000000000000000000000000000000ffda000c03010002110311003f00877014002f7fffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "2c07646a0098722e91238afef369429e312dbe785100fdb7d72762be151098a4"
+        }
+      }
+    },
+    {
+      "name": "front-alpha-255-raw-copy",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": false,
+        "alpha": 255,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 73,
+        "data_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3",
+        "data_head_hex": "89504e47"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3"
+        }
+      }
+    },
+    {
+      "name": "blend-no-old-asset",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 73,
+        "data_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3",
+        "data_head_hex": "89504e47"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3"
+        }
+      }
+    },
+    {
+      "name": "face-equal-to-default-reads-through",
+      "initial_entry_hex": "2323232334344545a6a7a8a9aaaaaaa10000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+          "image": "red",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": 0
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 288,
+        "data_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a700ac1a87fffd9"
+      },
+      "part_after": {
+        "entry_hex": "2323232334344545a6a7a8a9aaaaaaa101000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+        "faces": [
+          {
+            "index": 0,
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        ]
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "cache-seed-23232323-3434-4545-a6a7-a8a9aaaaaaa1": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043"
+        }
+      }
+    },
+    {
+      "name": "absent-face-reads-through-default",
+      "initial_entry_hex": "2323232334344545a6a7a8a9aaaaaaa10000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+          "image": "red",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": 5
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 288,
+        "data_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a700ac1a87fffd9"
+      },
+      "part_after": {
+        "entry_hex": "2323232334344545a6a7a8a9aaaaaaa120000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+        "faces": [
+          {
+            "index": 5,
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        ]
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "cache-seed-23232323-3434-4545-a6a7-a8a9aaaaaaa1": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043"
+        }
+      }
+    },
+    {
+      "name": "face-past-max",
+      "initial_entry_hex": "2323232334344545a6a7a8a9aaaaaaa10000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+          "image": "red",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": 45
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 73,
+        "data_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3",
+        "data_head_hex": "89504e47"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "cache-seed-23232323-3434-4545-a6a7-a8a9aaaaaaa1": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3"
+        }
+      }
+    },
+    {
+      "name": "no-face",
+      "initial_entry_hex": "2323232334344545a6a7a8a9aaaaaaa10000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+          "image": "red",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -9999
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 73,
+        "data_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3",
+        "data_head_hex": "89504e47"
+      },
+      "part_after": {
+        "entry_hex": "2323232334344545a6a7a8a9aaaaaaa10000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "23232323-3434-4545-a6a7-a8a9aaaaaaa1",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        },
+        "cache-seed-23232323-3434-4545-a6a7-a8a9aaaaaaa1": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "bfd3d8a99acf37f402d6a4a91d9c96878cf7daf768353eeec2039df8b3a9a6c3"
+        }
+      }
+    },
+    {
+      "name": "j2k-front-throws",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "j2k",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        }
+      }
+    },
+    {
+      "name": "undecodable-front-throws",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "text",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        }
+      }
+    },
+    {
+      "name": "j2k-back-throws",
+      "initial_entry_hex": "5c5c5c5c5d5d4e4e8f8f9090909090900000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "5c5c5c5c-5d5d-4e4e-8f8f-909090909090",
+          "image": "j2k",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "5c5c5c5c5d5d4e4e8f8f9090909090900000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "5c5c5c5c-5d5d-4e4e-8f8f-909090909090",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "ee0e614ae784e5ba861d6fb3de272f4c93fa4664cfa640fb98c87f1895673239"
+        },
+        "cache-seed-5c5c5c5c-5d5d-4e4e-8f8f-909090909090": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "ee0e614ae784e5ba861d6fb3de272f4c93fa4664cfa640fb98c87f1895673239"
+        }
+      }
+    },
+    {
+      "name": "undecodable-front-before-j2k-back",
+      "initial_entry_hex": "5c5c5c5c5d5d4e4e8f8f9090909090900000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "5c5c5c5c-5d5d-4e4e-8f8f-909090909090",
+          "image": "j2k",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "text",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "5c5c5c5c5d5d4e4e8f8f9090909090900000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "5c5c5c5c-5d5d-4e4e-8f8f-909090909090",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "ee0e614ae784e5ba861d6fb3de272f4c93fa4664cfa640fb98c87f1895673239"
+        },
+        "cache-seed-5c5c5c5c-5d5d-4e4e-8f8f-909090909090": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "ee0e614ae784e5ba861d6fb3de272f4c93fa4664cfa640fb98c87f1895673239"
+        }
+      }
+    },
+    {
+      "name": "size-mismatch-joint-is-back",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue-small",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 420,
+        "data_sha256": "32b4e0d4082094daf72692ef962f4854cd41c5f14306e461b68c3eb2b8e336a0",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc4001500010100000000000000000000000000000009ffc40020100002010109000000000000000000000012140006041316222442446264ffc400150101010000000000000000000000000000090affc4001f1100010402030101000000000000000000040305061402131215232407ffda000c03010002110311003f008634ad2b865fd7baeabc55ae9663d1683363a086e2ca888694de6f28fd1e50e73399b9f732579a5d939526e6eb3d73788d41fc6d4202023a4004543c054b66adaaf35b3514cef4e21108ec0a3add1389b77551f6ab7400b671d5ef1c53915f5391261aaed34c256f6254e1b35a7c12c134f1ffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "32b4e0d4082094daf72692ef962f4854cd41c5f14306e461b68c3eb2b8e336a0"
+        }
+      }
+    },
+    {
+      "name": "persistent-old-asset-survives",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 0,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": false,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 288,
+        "data_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a700ac1a87fffd9"
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000020000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000002",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043"
+        }
+      }
+    },
+    {
+      "name": "neighbour-face-untouched",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": 0,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "0c0c0c0c0d0d4e0e8f0f10101010101001000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "image": "green",
+          "blend": false,
+          "alpha": 255,
+          "disp": 0,
+          "face": 1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": false,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 73,
+            "data_sha256": "dee7324b790ae631f96ddf402bbe939eb1dfa8b18b5ec02b9748d59c29120b3d",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "0c0c0c0c0d0d4e0e8f0f101010101010020000000000004000800000000000000201000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": 0
+      },
+      "answer": {
+        "kind": "id",
+        "returned_id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        }
+      },
+      "asset": {
+        "cached": true,
+        "id_shape": {
+          "version": 4,
+          "variant_rfc4122": true
+        },
+        "name": "DynamicImage{SUFFIX}",
+        "description": "URL image : Local image",
+        "type": 0,
+        "local": true,
+        "temporary": true,
+        "creator": "11111111-2222-4333-8444-555555555555",
+        "flags": 0,
+        "data_bytes": 288,
+        "data_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043",
+        "data_head_hex": "ffd8ffe0",
+        "data_hex": "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803012200021101031101ffc400150001010000000000000000000000000000000affc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a700ac1a87fffd9"
+      },
+      "part_after": {
+        "entry_hex": "0c0c0c0c0d0d4e0e8f0f101010101010020000000000004000800000000000000201000000000000400080000000000000030000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "0c0c0c0c-0d0d-4e0e-8f0f-101010101010",
+        "faces": [
+          {
+            "index": 0,
+            "id": "00000000-0000-4000-8000-000000000003"
+          },
+          {
+            "index": 1,
+            "id": "00000000-0000-4000-8000-000000000002"
+          }
+        ]
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-1": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "dee7324b790ae631f96ddf402bbe939eb1dfa8b18b5ec02b9748d59c29120b3d"
+        },
+        "case": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c2d14635334269691fb49f8b5938399648c05274b480abc595e3cb61ce696043"
+        }
+      }
+    },
+    {
+      "name": "corrupt-png-front",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "corrupt-png",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        }
+      }
+    },
+    {
+      "name": "corrupt-png-back",
+      "initial_entry_hex": "6d6d6d6d6e6e4f4f8a8b9c9d0e0f10110000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [
+        {
+          "id": "6d6d6d6d-6e6e-4f4f-8a8b-9c9d0e0f1011",
+          "image": "corrupt-png",
+          "temporary": true,
+          "present": true
+        }
+      ],
+      "seeds": [],
+      "call": {
+        "image": "blue",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "6d6d6d6d6e6e4f4f8a8b9c9d0e0f10110000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "6d6d6d6d-6e6e-4f4f-8a8b-9c9d0e0f1011",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c24d430c365d4260fa1487bad0643ba0b60435b119df789a7f51a4932b5f7b78"
+        },
+        "cache-seed-6d6d6d6d-6e6e-4f4f-8a8b-9c9d0e0f1011": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "c24d430c365d4260fa1487bad0643ba0b60435b119df789a7f51a4932b5f7b78"
+        }
+      }
+    },
+    {
+      "name": "undecodable-front-blend-off",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "text",
+        "blend": false,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        }
+      }
+    },
+    {
+      "name": "wbmp-front",
+      "initial_entry_hex": "0c0c0c0c0d0d4e0e8f0f1010101010100000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+      "cache_seeds": [],
+      "seeds": [
+        {
+          "image": "red",
+          "blend": false,
+          "alpha": 255,
+          "disp": 3,
+          "face": -1,
+          "returned_zero": false,
+          "asset": {
+            "cached": true,
+            "id_shape": {
+              "version": 4,
+              "variant_rfc4122": true
+            },
+            "name": "DynamicImage{SUFFIX}",
+            "description": "URL image : Local image",
+            "type": 0,
+            "local": true,
+            "temporary": true,
+            "creator": "11111111-2222-4333-8444-555555555555",
+            "flags": 0,
+            "data_bytes": 74,
+            "data_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44",
+            "data_head_hex": "89504e47"
+          },
+          "entry_hex_after": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "call": {
+        "image": "wbmp",
+        "blend": true,
+        "alpha": 128,
+        "disp": 3,
+        "face": -1
+      },
+      "answer": {
+        "kind": "threw",
+        "exception": "System.ArgumentNullException: Value cannot be null. (Parameter \u0027codec\u0027)"
+      },
+      "asset": {
+        "cached": false
+      },
+      "part_after": {
+        "entry_hex": "000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000",
+        "default_id": "00000000-0000-4000-8000-000000000001",
+        "faces": []
+      },
+      "probes": {
+        "initial-default": {
+          "cache": false,
+          "service": false,
+          "service_sha256": null
+        },
+        "seed-0": {
+          "cache": true,
+          "service": true,
+          "service_sha256": "396f6aba97b0b4ac60a22cae643ef2df1676ab98050fa468bbcb1aadb69b9e44"
+        }
+      }
+    }
+  ]
+}

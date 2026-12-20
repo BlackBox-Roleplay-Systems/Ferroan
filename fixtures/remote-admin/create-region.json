@@ -975,7 +975,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid location for region file.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid location for region file.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1063,7 +1063,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid file type for region persistence.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid file type for region persistence.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1141,7 +1141,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid file type for region persistence.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid file type for region persistence.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1437,7 +1437,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception String \u0027yes\u0027 was not recognized as a valid Boolean.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception String \u0027yes\u0027 was not recognized as a valid Boolean.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1521,7 +1521,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity 1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity 1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1846,7 +1846,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity -1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity -1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -1930,7 +1930,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity 1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception cannot instantiate new region, server capacity 1 already reached; delete regions first   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2017,7 +2017,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception region name already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception region name already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2105,7 +2105,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception region UUID already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception region UUID already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2303,7 +2303,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception region location \u003C100,200\u003E already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception region location \u003C100,200\u003E already in use by region ExistingRegion, UUID aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee, \u003C100,200\u003E   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2506,7 +2506,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception listen_port is 0   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception listen_port is 0   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2589,7 +2589,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception An invalid IP address was specified.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception An invalid IP address was specified.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2668,7 +2668,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2844,7 +2844,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -2922,7 +2922,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027\u00A09000\u00A0\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027\u00A09000\u00A0\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3002,7 +3002,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027\u00A01\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027\u00A01\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3080,7 +3080,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Value was either too large or too small for a UInt32.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Value was either too large or too small for a UInt32.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3164,7 +3164,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter region_name   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter region_name   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3243,7 +3243,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception parameter estate_name is empty   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception parameter estate_name is empty   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3322,7 +3322,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter listen_ip   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter listen_ip   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3401,7 +3401,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception parameter external_address is empty   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception parameter external_address is empty   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3480,7 +3480,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter region_x   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter region_x   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3559,7 +3559,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter region_y   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter region_y   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3638,7 +3638,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter listen_port   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing integer parameter listen_port   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3717,7 +3717,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter region_name   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception missing string parameter region_name   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -3791,7 +3791,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -4576,7 +4576,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Specified user was not found.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Specified user was not found.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -4672,7 +4672,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Specified user was not found.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Specified user was not found.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -4768,7 +4768,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Estate owner details not provided.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Estate owner details not provided.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -4862,7 +4862,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Estate owner details not provided.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Estate owner details not provided.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -5083,7 +5083,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Invalid UUID   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -5177,7 +5177,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Failed to join estate.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Failed to join estate.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -6053,7 +6053,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -6513,7 +6513,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception terrain module not available   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception terrain module not available   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -6623,7 +6623,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception terrain module not available   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception terrain module not available   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [
@@ -6736,7 +6736,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception String \u0027yes\u0027 was not recognized as a valid Boolean.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception String \u0027yes\u0027 was not recognized as a valid Boolean.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
@@ -6819,7 +6819,7 @@
         },
         {
           "level": "Error",
-          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027abc\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass105_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 3679\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
+          "text": "[RADMIN]: Method admin_create_region failed.  Exception The input string \u0027abc\u0027 was not in a correct format.   at Program.\u003C\u003Ec__DisplayClass122_0.\u003CInvokeCreate\u003Eb__0(XmlRpcRequest req, XmlRpcResponse resp, IPEndPoint ep) in /_/tools/remote-admin-oracle/Program.cs:line 4214\n   at OpenSim.ApplicationPlugins.RemoteController.RemoteAdminPlugin.InvokeXmlRpcMethod(XmlRpcRequest request, IPEndPoint remoteClient, Action\u00603 method) in /_/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs:line 230"
         }
       ],
       "estate_calls": [],
