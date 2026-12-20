@@ -606,6 +606,22 @@ pub(super) struct Scene {
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     pub(super) notecard_cache: NotecardCache,
+    /// The reply channel of the scene call the frame is answering (Q376). The
+    /// frame's [`Request::ScriptScene`] arm sets it before the call and takes
+    /// it back after, answering with whatever the call returned; the one
+    /// handler that defers its answer — a synchronous notecard read whose card
+    /// the cache does not hold — takes it out and hands it to the fetch job,
+    /// so the script thread's wait ends when the fetch lands instead of when
+    /// the call returns. `None` outside a scene call, and `None` again after a
+    /// handler took it, which is how the arm knows not to answer.
+    pub(super) scene_reply_slot: Option<Sender<SceneAnswer>>,
+    /// The reply of the one synchronous notecard read whose fetch is in flight
+    /// (Q376), with the asker's part and the asker's item it belongs to. At
+    /// most one entry: the script thread blocks for a deferred answer, so a
+    /// second synchronous read cannot start while the first waits, and the
+    /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
+    /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
+    pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
@@ -635,6 +651,19 @@ pub(super) struct Scene {
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
     /// ini value.
     pub(super) sound_max_distance: f32,
+    /// `SoundModule.Enabled`, the `[Sounds] Module` gate
+    /// (`SoundModule.cs` 75–78: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name). A module whose name does not match never
+    /// registers — `RegionLoaded` 89–98 returns before the interface
+    /// registration and the `OnNewClient` subscription — so the module's own
+    /// doors here answer the pin's null-module case and do nothing; the gain
+    /// change is the pin's one exception — `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+    /// module check — and rides past a closed gate (docs/found/Q613.md F7).
+    /// True until the region installs the ini's answer, the shipped file's
+    /// name matching (`RegionServerDefaults.ini` 2957–2962). (Q613)
+    pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
@@ -674,10 +703,12 @@ pub(super) struct Scene {
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's
     /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
-    /// pin them while the body is Q613's. The same [`Arc`] the frame's
-    /// handle holds, as `wall_override` is shared. Tests only: the
-    /// production build carries no field and no write, so nothing bounds
-    /// the sink from outside — its bound is the test's own post count.
+    /// pin them — the record is the call site's proof for `position`, which
+    /// the ported body never reads and the wire never carries (Q613). The
+    /// same [`Arc`] the frame's handle holds, as `wall_override` is shared.
+    /// Tests only: the production build carries no field and no write, so
+    /// nothing bounds the sink from outside — its bound is the test's own
+    /// post count.
     #[cfg(test)]
     pub(super) attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// The land-sale seam's record sink (Q713's first-pass review, check 4):

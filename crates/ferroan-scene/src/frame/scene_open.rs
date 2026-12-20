@@ -400,6 +400,8 @@ impl TerrainFrame {
             notecard_cfg,
             chat_throttle,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
@@ -408,6 +410,11 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            // The region installs the ini's `[Sounds] Module` answer through
+            // `set_sound` at startup; until then the enabled side stands, as
+            // `SoundModule.Initialise` 70–71 does for a config with no
+            // section. (Q613)
+            sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
