@@ -118,11 +118,17 @@ impl ProfilesService {
         ))
     }
 
-    /// `AvatarPicksRequest` (100-104): one map per row, both members strings —
-    /// `GetAvatarPicks` reads `pickuuid` through a hard `(string)` cast
-    /// (`SQLiteUserProfilesData.cs` 311-312), so the zero UUID stays its text
-    /// and the writer keeps it, as the capture's "avatarpicksrequest after
-    /// delete" step records.
+    /// `AvatarPicksRequest` (100-104): one map per row. The name is always a
+    /// string; the uuid member is whatever the backend's `GetAvatarPicks` adds.
+    /// SQLite and MySQL read it through a hard `(string)` cast
+    /// (`SQLiteUserProfilesData.cs` 311-312, `MySQLUserProfilesData.cs`
+    /// 336-337), so the zero UUID stays its text and the writer keeps it, as
+    /// the SQLite capture's "avatarpicksrequest after delete" step records;
+    /// PostgreSQL adds `OSD.FromUUID` (`PGSQLUserProfilesData.cs` 330), whose
+    /// writer drops the zero UUID and keeps the canonical spelling of the rest,
+    /// as the postgres capture's same-named step records. The `None` is that
+    /// drop; the postgres capture is what tells the two wrong implementations
+    /// apart.
     pub async fn avatar_picks_request(&self, creator_id: Uuid) -> Result<Osd, StoreError> {
         let records = self.store.get_avatar_picks(creator_id).await?;
         Ok(Osd::Array(
@@ -130,7 +136,9 @@ impl ProfilesService {
                 .iter()
                 .map(|record: &PickRecord| {
                     let mut row = Osd::map();
-                    row.insert("pickuuid", Osd::String(record.pick_uuid.clone()));
+                    if let Some(pick_uuid) = &record.pick_uuid {
+                        row.insert("pickuuid", Osd::String(pick_uuid.clone()));
+                    }
                     row.insert("name", Osd::String(record.name.clone()));
                     row
                 })

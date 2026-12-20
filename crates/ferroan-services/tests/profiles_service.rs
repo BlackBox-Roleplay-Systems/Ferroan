@@ -19,7 +19,27 @@
 //! in that step's reply; the test pins the store's clock to it before the step
 //! runs, so the stamped bytes compare exactly rather than by the seconds the
 //! two runs took (the oracle records the field for exactly this,
-//! `ServiceCases.cs` 236-238).
+//! `ServiceCases.cs` 252-258).
+//!
+//! The relaxation is keyed on what the variable names, not on its presence
+//! ([`capture_guard`]): the task writes three captures into
+//! `.scratch/profiles-oracle/`, each named for the store its oracle run
+//! recorded on, and a named capture must record the store its name names. The
+//! committed path keeps asserting the SQLite recording, so a fixture swapped
+//! for a MySQL or PostgreSQL recording is refused rather than replayed over a
+//! store the recording never saw.
+//!
+//! The capture's `backend` field picks the store the replay runs over (Q34f):
+//! SQLite over copies of the committed fixtures, MySQL and PostgreSQL over the
+//! one dedicated database the `cargo xtask profiles service-verify mysql|postgres`
+//! task recorded on, whose connection string the task carries in
+//! `FERROAN_PROFILES_SERVICE_MYSQL` or `FERROAN_PROFILES_SERVICE_POSTGRES`.
+//! Every server-backed test shares that database, so each one's `fresh` first
+//! empties the six tables the oracle's `Clear` starts a recording from — the
+//! state the recording began in — and the task runs the target single-threaded
+//! so one test's clear cannot land inside another test's replay. The account
+//! service stays the SQLite fixture copy on all three backends: the oracle
+//! records against an empty one there too.
 //!
 //! The tests below the replay cover the paths the capture does not: the trust
 //! gate from a caller outside the trust list (every captured call comes from
@@ -49,11 +69,77 @@ use std::path::{Path, PathBuf};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Method, Request, header};
 use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
 use ferroan_services::ProfilesError;
 use ferroan_services::ProfilesHttp;
 use ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+/// The backend a named capture must record, read off the file name the task
+/// gave it. `cargo xtask profiles service-verify` and its `mysql`/`postgres`
+/// legs write exactly three captures into `.scratch/profiles-oracle/`, each
+/// named for the store its oracle run recorded on
+/// (`asset_oracle.rs`'s `service-fresh.json`, `service-mysql-fresh.json` and
+/// `service-postgres-fresh.json`). A name outside those three is not a fresh
+/// recording of this repository's tasks, so the replay refuses it rather than
+/// opening the store the recording's own `backend` field happens to name.
+fn named_backend(path: &Path) -> Result<&'static str, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    match name {
+        "service-fresh.json" => Ok("sqlite"),
+        "service-mysql-fresh.json" => Ok("mysql"),
+        "service-postgres-fresh.json" => Ok("postgres"),
+        other => Err(format!(
+            "{} is not one of the three captures `cargo xtask profiles service-verify` \
+             writes (service-fresh.json, service-mysql-fresh.json, \
+             service-postgres-fresh.json), so FERROAN_PROFILES_SERVICE_CAPTURE names no \
+             fresh recording of this run (got {other:?})",
+            path.display()
+        )),
+    }
+}
+
+/// The guard `capture()` applies to the recording it is about to replay, as a
+/// decision rather than an assertion so a test can read it case by case
+/// ([`the_capture_guard_reads_the_name_and_the_recording`]).
+///
+/// Without a named capture the committed fixture is the SQLite recording and
+/// nothing else. With one, the recording must be the fresh capture the task
+/// wrote for the store its file name names: the variable's presence relaxes
+/// nothing by itself, so the committed path cannot be talked into accepting a
+/// MySQL or PostgreSQL recording — which would otherwise pick the store `fresh`
+/// opens from a field of the file the variable replaced.
+fn capture_guard(named: Option<&Path>, backend: &str) -> Result<(), String> {
+    let Some(path) = named else {
+        return if backend == "sqlite" {
+            Ok(())
+        } else if backend.is_empty() {
+            Err("the committed capture names no backend".to_string())
+        } else {
+            Err(format!(
+                "the committed capture records the {backend} store and not sqlite"
+            ))
+        };
+    };
+    let expected = named_backend(path)?;
+    if backend.is_empty() {
+        return Err(format!(
+            "{} names no backend, and its name says {expected}",
+            path.display()
+        ));
+    }
+    if backend != expected {
+        return Err(format!(
+            "{} records the {backend} store and its name says {expected}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// The committed capture: the 61 pairs `fixtures/profiles/service.json`
 /// records from the pin, or — when the task sets it — the fresh capture
@@ -61,12 +147,14 @@ use tower::ServiceExt;
 /// capture that is named and missing is a failure, not a skip: the task reads
 /// a zero exit as the replay having run.
 fn capture() -> Value {
-    let path = match std::env::var("FERROAN_PROFILES_SERVICE_CAPTURE") {
-        Ok(path) => PathBuf::from(path),
-        Err(_) => {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/profiles/service.json")
-        }
-    };
+    // The variable is read once and turned into a path once, so the file the
+    // replay reads and the file the guard judges are the same value.
+    let named = std::env::var("FERROAN_PROFILES_SERVICE_CAPTURE")
+        .ok()
+        .map(PathBuf::from);
+    let path = named.clone().unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/profiles/service.json")
+    });
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{} unreadable: {error}", path.display()));
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|error| {
@@ -78,12 +166,10 @@ fn capture() -> Value {
         "{} was recorded at another pin",
         path.display()
     );
-    assert_eq!(
-        value["backend"].as_str(),
-        Some("sqlite"),
-        "{}",
-        path.display()
-    );
+    let backend = value["backend"].as_str().unwrap_or_default();
+    if let Err(error) = capture_guard(named.as_deref(), backend) {
+        panic!("{error}");
+    }
     value
 }
 
@@ -103,25 +189,37 @@ fn config(profiles_db: &Path, accounts_db: &Path) -> Config {
 /// the degradation `open_accounts` documents, and the connection string beside
 /// it is then never read.
 fn config_with_accounts(profiles_db: &Path, accounts_db: &Path, account_provider: &str) -> Config {
+    store_config(
+        "OpenSim.Data.SQLite.dll",
+        &connection(profiles_db),
+        accounts_db,
+        account_provider,
+    )
+}
+
+/// The section the oracle's `ServiceCases.Run` builds: enabled, the plugin
+/// name, the profiles store on the provider and connection the caller names —
+/// the SQLite fixture file on the sqlite capture, the task's dedicated database
+/// on the server captures (Q34f) — and the account service the profiles service
+/// loads for the empty-email lookups over the SQLite fixture copy on all three.
+fn store_config(
+    profiles_provider: &str,
+    profiles_connection: &str,
+    accounts_db: &Path,
+    account_provider: &str,
+) -> Config {
     let mut config = Config::default();
-    // The section the oracle's `ServiceCases.Run` builds: enabled, the plugin
-    // name, the SQLite provider and connection, and the account service the
-    // profiles service loads for the empty-email lookups.
     config.set("UserProfilesService", "Enabled", "true");
     config.set(
         "UserProfilesService",
         "LocalServiceModule",
         "OpenSim.Services.UserProfilesService.dll:UserProfilesService",
     );
-    config.set(
-        "UserProfilesService",
-        "StorageProvider",
-        "OpenSim.Data.SQLite.dll",
-    );
+    config.set("UserProfilesService", "StorageProvider", profiles_provider);
     config.set(
         "UserProfilesService",
         "ConnectionString",
-        &connection(profiles_db),
+        profiles_connection,
     );
     config.set(
         "UserProfilesService",
@@ -203,27 +301,121 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// A fresh service over copies of the committed schema fixtures: migrated and
-/// empty, the state the oracle's fresh temp files reach through the plugins'
-/// own migrations. The guard drops last, after the caller closes the pools.
+/// A fresh service over the store the capture's `backend` names: SQLite over a
+/// copy of the committed schema fixture, MySQL and PostgreSQL over the one
+/// dedicated database the `cargo xtask profiles service-verify mysql|postgres`
+/// task recorded on. Every server-backed test shares that database, so this
+/// empties the six tables first — the state the oracle's `Clear` starts each
+/// recording from, and the state the task's pre-replay clear leaves; a replay
+/// that ran over another test's leftover rows would upsert over rows the
+/// recording never saw. The task runs the target single-threaded so one test's
+/// clear cannot land inside another test's replay. All three start migrated and
+/// empty, and the account service stays the SQLite fixture copy. The guard
+/// drops last, after the caller closes the pools.
 async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
     let dir = ferroan_testkit::TempDir::new(prefix);
-    let profiles_db = dir.path().join("UserProfiles.db");
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserProfiles.db"),
-        &profiles_db,
-    )
-    .unwrap();
     let accounts_db = dir.path().join("UserAccount.db");
     std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserAccount.db"),
         &accounts_db,
     )
     .unwrap();
-    let http = ProfilesHttp::open(&config(&profiles_db, &accounts_db))
-        .await
-        .unwrap();
+    let config = match capture()["backend"].as_str() {
+        Some("sqlite") => {
+            let profiles_db = dir.path().join("UserProfiles.db");
+            std::fs::copy(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/db/sqlite/UserProfiles.db"),
+                &profiles_db,
+            )
+            .unwrap();
+            config(&profiles_db, &accounts_db)
+        }
+        Some("mysql") => {
+            let connection = server_connection("FERROAN_PROFILES_SERVICE_MYSQL");
+            clear_server_store("OpenSim.Data.MySQL.dll", &connection).await;
+            server_config("OpenSim.Data.MySQL.dll", &connection, &accounts_db)
+        }
+        Some("postgres") => {
+            let connection = server_connection("FERROAN_PROFILES_SERVICE_POSTGRES");
+            clear_server_store("OpenSim.Data.PGSQL.dll", &connection).await;
+            server_config("OpenSim.Data.PGSQL.dll", &connection, &accounts_db)
+        }
+        other => panic!("the capture records the unknown backend {other:?}"),
+    };
+    let http = ProfilesHttp::open(&config).await.unwrap();
     (dir, http)
+}
+
+/// The server-backed replay's config: the profiles store on the provider the
+/// caller names, over the connection the task's dedicated database carries in
+/// the named variable, and the account service on the SQLite fixture copy.
+fn server_config(provider: &str, connection: &str, accounts_db: &Path) -> Config {
+    store_config(provider, connection, accounts_db, "OpenSim.Data.SQLite.dll")
+}
+
+/// The task's dedicated-database connection string, from the variable the
+/// server verify task carries it in.
+fn server_connection(connection_var: &str) -> String {
+    std::env::var(connection_var).unwrap_or_else(|error| {
+        panic!(
+            "{connection_var} is unset: the server-backed replay runs over the \
+             task's dedicated database ({error})"
+        )
+    })
+}
+
+/// The six tables the oracle's `Clear` empties before every recording
+/// (`ServiceCases.cs`), emptied here before every server-backed replay: the
+/// recording's steps encode transitions from that empty state, and on the
+/// server backends the tests share one database, so a later test would
+/// otherwise replay over the rows an earlier one wrote — a MySQL picks upsert
+/// over an existing row drops the five columns the recording's insert set
+/// (`docs/found/Q34.md`), which is how the 61-step replay first failed when
+/// the untrusted-caller test ran before it.
+const CLEARED_TABLES: [&str; 6] = [
+    "classifieds",
+    "userpicks",
+    "usernotes",
+    "userprofile",
+    "userdata",
+    "usersettings",
+];
+
+/// Empty the six tables over the task's dedicated database, then close the
+/// pool again: the replay's own `ProfilesHttp` opens its own.
+async fn clear_server_store(provider: &str, connection: &str) {
+    let backend = match provider {
+        "OpenSim.Data.MySQL.dll" => Backend::Mysql,
+        "OpenSim.Data.PGSQL.dll" => Backend::Postgres,
+        other => panic!("clear_server_store has no backend for {other:?}"),
+    };
+    let pool = Pool::connect(backend, connection)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("the {backend:?} replay cannot reach its database: {error}")
+        });
+    if let Some(raw) = pool.mysql() {
+        for table in CLEARED_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(raw)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("the {backend:?} replay cannot clear {table}: {error}")
+                });
+        }
+    } else {
+        let raw = pool.postgres().expect("a server pool");
+        for table in CLEARED_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(raw)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("the {backend:?} replay cannot clear {table}: {error}")
+                });
+        }
+    }
+    pool.close().await;
 }
 
 /// One call through the real router from one peer: the status, the content
@@ -1035,4 +1227,153 @@ async fn a_body_past_the_cap_is_refused_with_the_500() {
     accounts_closer.close().await;
     closer.close().await;
     dir.assert_removed();
+}
+
+/// The guard's decision, case by case: the committed path takes the SQLite
+/// recording and nothing else, and a named capture must record the store its
+/// file name names — the three names the task writes and no fourth, the
+/// committed fixture's own name included, so pointing the variable at the
+/// committed file relaxes nothing.
+#[test]
+fn the_capture_guard_reads_the_name_and_the_recording() {
+    // The committed path: the variable unset, the recording must be SQLite.
+    assert!(capture_guard(None, "sqlite").is_ok());
+    for backend in ["mysql", "postgres", ""] {
+        assert!(
+            capture_guard(None, backend).is_err(),
+            "the committed path is not relaxed by a {backend:?} recording"
+        );
+    }
+    // The three names the task writes: each with the store it names, and each
+    // refusing another store's recording — and no recording at all — under it.
+    for (name, backend) in [
+        ("service-fresh.json", "sqlite"),
+        ("service-mysql-fresh.json", "mysql"),
+        ("service-postgres-fresh.json", "postgres"),
+    ] {
+        let path = Path::new(".scratch/profiles-oracle").join(name);
+        assert_eq!(named_backend(&path), Ok(backend), "{name}");
+        assert!(
+            capture_guard(Some(&path), backend).is_ok(),
+            "{name} recording the {backend} store"
+        );
+        let other = if backend == "sqlite" {
+            "mysql"
+        } else {
+            "sqlite"
+        };
+        assert!(
+            capture_guard(Some(&path), other).is_err(),
+            "{name} recording the {other} store"
+        );
+        assert!(
+            capture_guard(Some(&path), "").is_err(),
+            "{name} recording no store"
+        );
+    }
+    // A name the task does not write is refused whatever it records.
+    for name in [
+        "service.json",
+        "service-mysql.json",
+        "service-postgres.json",
+        "trust-fresh.json",
+        "service-fresh.json.bak",
+    ] {
+        let path = Path::new("fixtures/profiles").join(name);
+        assert!(named_backend(&path).is_err(), "{name}");
+        assert!(
+            capture_guard(Some(&path), "sqlite").is_err(),
+            "{name} under the sqlite store"
+        );
+    }
+}
+
+/// The child of the witness below: it reads the capture the parent pointed
+/// `FERROAN_PROFILES_SERVICE_CAPTURE` at and nothing else, so the guard is
+/// witnessed inside `capture()` — the function the replay runs — and not only
+/// in the decision table above. The suite's own run reaches it with the
+/// variable unset and reads the committed fixture, the recording the replay's
+/// own test reads.
+#[test]
+fn the_child_reads_the_named_capture() {
+    let capture = capture();
+    let backend = capture["backend"]
+        .as_str()
+        .expect("the capture names its backend");
+    assert!(
+        ["sqlite", "mysql", "postgres"].contains(&backend),
+        "the capture records the unknown backend {backend:?}"
+    );
+}
+
+/// Run the child above against one named capture: whether it came back clean,
+/// and everything it printed. The child reads one JSON file and asserts, so the
+/// wait needs no budget of its own.
+fn run_capture_child(exe: &Path, capture: &Path) -> (bool, String) {
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("the_child_reads_the_named_capture")
+        .arg("--nocapture")
+        .arg("--test-threads=1")
+        .env("FERROAN_PROFILES_SERVICE_CAPTURE", capture)
+        .output()
+        .expect("run the capture child");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    (output.status.success(), text)
+}
+
+/// The guard where it is consumed rather than in the table: a child run of this
+/// binary with the variable pointed at the MySQL recording parked under the
+/// SQLite leg's file name is refused, and the same child with the committed
+/// SQLite recording under that name comes back clean. The control is what tells
+/// the refusal apart from a child that fails for any reason, and the refusal is
+/// what fails when `capture` stops applying `capture_guard` — the shape the
+/// first-pass review named, where the variable's presence alone relaxed the
+/// check and a swapped committed fixture was replayed unnoticed.
+#[test]
+fn the_named_capture_must_record_the_backend_its_name_names() {
+    let exe = std::env::current_exe().expect("the test binary path");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/profiles");
+
+    // The mismatch: the MySQL recording under the name the SQLite leg writes.
+    let mismatched = ferroan_testkit::TempDir::new("ferroan-profiles-guard-mismatch");
+    std::fs::copy(
+        fixtures.join("service-mysql.json"),
+        mismatched.path().join("service-fresh.json"),
+    )
+    .unwrap();
+    let (clean, text) = run_capture_child(&exe, &mismatched.path().join("service-fresh.json"));
+    assert!(
+        !clean,
+        "the child replayed a MySQL recording under the SQLite leg's name: {text}"
+    );
+    assert!(
+        text.contains("records the mysql store and its name says sqlite"),
+        "the child named the mismatch: {text}"
+    );
+
+    // The control: the committed SQLite recording under the same name passes.
+    let matched = ferroan_testkit::TempDir::new("ferroan-profiles-guard-match");
+    std::fs::copy(
+        fixtures.join("service.json"),
+        matched.path().join("service-fresh.json"),
+    )
+    .unwrap();
+    let (clean, text) = run_capture_child(&exe, &matched.path().join("service-fresh.json"));
+    assert!(clean, "the control child failed: {text}");
+
+    // The committed fixture under its own name is not a fresh recording, so
+    // pointing the variable at it is refused rather than accepted.
+    let (clean, text) = run_capture_child(&exe, &fixtures.join("service.json"));
+    assert!(
+        !clean,
+        "the child accepted the committed fixture as a fresh recording: {text}"
+    );
+    assert!(
+        text.contains("names no fresh recording of this run"),
+        "the child named the refusal: {text}"
+    );
+    mismatched.assert_removed();
+    matched.assert_removed();
 }
