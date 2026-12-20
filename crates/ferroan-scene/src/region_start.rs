@@ -368,9 +368,14 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Ten arguments: the arrival is the fourth, the gate facts the ninth and
-/// the completion callback the tenth, and every one of them names a
-/// different part of the frame's view of one item's start.
+/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
+/// the part local the tenth and the completion callback the eleventh, and
+/// every one of them names a different part of the frame's view of one
+/// item's start.
+///
+/// `local` is the part's local id the frame resolved at the admission
+/// (Q372's review FIX), which the session carries for its reset's HTTP
+/// release; `None` when the scene no longer holds the part.
 ///
 /// The URL module is `None` until the region opens one with the
 /// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
@@ -386,6 +391,7 @@ pub(crate) fn decide_async(
     flags: u32,
     layout: EngineLayout,
     facts: Option<GateFacts>,
+    local: Option<u32>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -404,6 +410,7 @@ pub(crate) fn decide_async(
         sink,
         routing,
         facts,
+        local,
         None,
         Box::new(move |start| {
             let outcome = match start {
@@ -644,6 +651,7 @@ mod tests {
             0,
             layout(),
             Some(facts),
+            None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -674,6 +682,7 @@ mod tests {
             sink(),
             0,
             layout(),
+            None,
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
