@@ -109,13 +109,13 @@ use ferroan_protocol::msgs::{
     ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
     ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
     ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
-    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
-    start_ping_check,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDivide,
+    ParcelDwellRequest, ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest,
+    ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -557,6 +557,13 @@ pub enum SceneCall {
         local_id: i32,
         entries: Vec<(Uuid, i32)>,
     },
+    /// `ParcelBuyPass` (Q712). The parcel's local id, as
+    /// `HandleParcelBuyPass` (`LLClientView.cs` 8946-8956) reads it: the
+    /// handler invokes the scene with the circuit's own agent id as the
+    /// target — never the packet's `AgentData.AgentID` — and the packet's
+    /// `ParcelData.LocalID`. One post, no answer. The general id check
+    /// already covered the agent and the session.
+    ParcelBuyPass { local_id: i32 },
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
     /// circuit applied `HandlerModifyLand`'s rules already: an empty
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
@@ -749,6 +756,40 @@ pub enum SceneCall {
     /// queues the `estateupdateinfo` packet and the four `setaccess` lists onto
     /// this viewer's own feed, so a refused post waits on nothing.
     EstateInfoRequest { invoice: Uuid },
+    /// `EstateOwnerMessage` with the method `simulatormessage`
+    /// (LLClientView.cs 11165–11174, Q664): the region's blue-box text,
+    /// converted at the circuit. One post, no answer: the region gates it on
+    /// `CanIssueEstateCommand` and its arm is `SendSimulatorBlueBoxMessage`
+    /// (`EstateManagementModule.cs` 1618–1625), the dialog module's
+    /// `SendNotificationToUsersInRegion` walk (`DialogModule.cs` 189–195) —
+    /// the non-modal `AgentAlert` to every root client, the two from-fields
+    /// dropped by the pin's method. A refused post waits on nothing, as the
+    /// pin's silent return does.
+    SimulatorBlueBox(crate::estate_owner_message::SimulatorBlueBoxMessage),
+    /// `EstateOwnerMessage` with the method `instantmessage`
+    /// (LLClientView.cs 11175–11201, Q664): the estate's blue-box text,
+    /// converted at the circuit under the case's two forms. The region gates
+    /// it on `CanIssueEstateCommand` and its arm is
+    /// `SendEstateBlueBoxMessage` (`EstateManagementModule.cs` 1627–1631),
+    /// which raises `OnEstateMessage` through `TriggerEstateMessage`
+    /// (2407–2410); the in-process delivery is ferroan-region's Q663
+    /// `on_estate_message` and the connector's post to the estate's other
+    /// regions is P5.17c's. Unlike [`SceneCall::SimulatorBlueBox`], whose
+    /// arm posts the frame walk and answers at once, this one is awaited on
+    /// the circuit's task: the raise runs the handler's delivery, and
+    /// `post_scene` would drop the answer's future before it ran, as
+    /// [`SceneCall::SetRegionDebug`]'s is.
+    EstateBlueBox(crate::estate_owner_message::EstateBlueBoxMessage),
+    /// `EstateOwnerMessage` with the method `estatechangeinfo` (Q716,
+    /// LLClientView.cs 11264–11271): the viewer's estate floater wrote the
+    /// estate's flags. The two words of 11267–11268 are converted here, as
+    /// every other (260) case's are, and the post carries the invoice the
+    /// reply echoes. One post, no answer: the region gates it on
+    /// `CanIssueEstateCommand` (11265) and the frame writes the nine settings,
+    /// clears the parcel environments the override guard names and queues the
+    /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
+    /// post waits on nothing.
+    EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -3148,6 +3189,20 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelBuyPass::ID {
+            // HandleParcelBuyPass (LLClientView.cs 8946-8956) invokes the
+            // scene with the circuit's own agent id and the packet's
+            // ParcelData.LocalID; the packet's AgentData ids are the
+            // template's NeedValidateIDs pair, which `valid_packet_ids`
+            // above already ran, and the handler adds no second check.
+            if let Ok(request) = packet.decode::<ParcelBuyPass>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelBuyPass {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
         } else if packet.id == RegionHandshakeReply::ID {
             if let Ok(reply) = packet.decode::<RegionHandshakeReply>() {
                 self.forward_handshake_reply(expect, reply.region_info.flags);
@@ -3774,6 +3829,28 @@ impl State {
                 if let Some(delta) = crate::estate_owner_message::estate_access_delta(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
                 }
+                // Q664: `simulatormessage` (11165–11174) and `instantmessage`
+                // (11175–11201) are the two blue-box cases that follow the
+                // estate delta cases in the pin's switch, and both gate on the
+                // region's `CanIssueEstateCommand` (11166, 11176) — a refusal
+                // there is the pin's silent return, no alert and no event.
+                // The two posts differ in shape because the region's two arms
+                // do: `simulator_blue_box` completes its post before it
+                // returns — the frame thread runs the walk, and the answer is
+                // `Ready` the moment the call is made, so there is no future
+                // for `post_scene` to drop — while `estate_blue_box`'s answer
+                // is the raise itself, a future that must run for the
+                // delivery and its warn log to happen, so `instantmessage`
+                // waits on the circuit's task as the `setregiondebug` case
+                // below says of its own.
+                if let Some(bluebox) = crate::estate_owner_message::simulator_blue_box(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SimulatorBlueBox(bluebox));
+                }
+                if let Some(bluebox) =
+                    crate::estate_owner_message::estate_blue_box(&message, expect.agent_id)
+                {
+                    self.forward_estate_blue_box(expect, bluebox).await?;
+                }
                 // Q739: `terrain`/`bake` (11235-11262) reads the method name
                 // and the first parameter block only, and the gate at 11236
                 // is the region's, as the other gated cases' are. The pin's
@@ -3784,6 +3861,24 @@ impl State {
                 // Q738's and post nothing here until they land.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
+                }
+                // Q716: `estatechangeinfo` (11264–11271) is the pin's next
+                // gated estate write in the same switch, and the only one that
+                // converts with `Convert.ToUInt32`. It reads
+                // `MethodData.Invoice` and the two parameter words of
+                // 11267–11268 and raises `OnEstateChangeInfo`, which
+                // `EstateManagementModule` subscribes at 2343. The gate at
+                // 11265 is the region's, as the other cases' are. A packet
+                // with fewer than three parameter blocks, or a word that will
+                // not convert, posts nothing: the pin's
+                // `IndexOutOfRangeException` or `FormatException`/
+                // `OverflowException` escapes to the job queue, which logs and
+                // continues (JobEngine.cs 218–252), and the write does not
+                // happen. The names are mutually exclusive and each case
+                // returns, so this is a fourth recognizer and not a fourth
+                // link in the chain below.
+                if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -4134,6 +4229,29 @@ impl State {
             return Ok(());
         };
         let _ = scene(expect.agent_id, SceneCall::SetRegionDebug(debug))
+            .reply()
+            .await;
+        Ok(())
+    }
+
+    /// The (260) `instantmessage` raise (Q664). The region's arm runs
+    /// `SendEstateBlueBoxMessage`'s `TriggerEstateMessage`
+    /// (`EstateManagementModule.cs` 1627–1631, 2407–2410): the
+    /// `OnEstateMessage` event's in-process delivery, which awaits the frame's
+    /// root walk. The pin's delegate returns void, so nothing goes back to the
+    /// viewer and the answer is dropped; a refused post is the pin's dropped
+    /// job, and the connection lives. No scene changes nothing — and neither
+    /// does the event's absent subscriber, the estate module off, which the
+    /// region answers the same way.
+    async fn forward_estate_blue_box(
+        &mut self,
+        expect: &CircuitExpect,
+        bluebox: crate::estate_owner_message::EstateBlueBoxMessage,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let _ = scene(expect.agent_id, SceneCall::EstateBlueBox(bluebox))
             .reply()
             .await;
         Ok(())
@@ -7119,6 +7237,7 @@ mod tests {
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
+                | SceneCall::ParcelBuyPass { .. }
                 | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ObjectDeselect(_)
@@ -7148,7 +7267,10 @@ mod tests {
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
-                | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
+                | SceneCall::EstateInfoRequest { .. }
+                | SceneCall::SimulatorBlueBox(_)
+                | SceneCall::EstateBlueBox(_)
+                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,

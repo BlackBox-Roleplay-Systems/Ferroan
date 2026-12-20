@@ -163,6 +163,14 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                 Ok(SceneReply::Applied)
             })
         }
+        SceneCall::EstateChangeInfo(_) => {
+            // The login-scene closure routes this call to
+            // `ferroan_region::estate_change_info::estate_change_write`, which
+            // asks the pin's 11265 gate before the write; the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // there is no gate to ask and no staff state to ask it with.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
@@ -284,6 +292,7 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             local_id,
             entries,
         } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
+        SceneCall::ParcelBuyPass { local_id } => queued(frame.parcel_buy_pass(agent, local_id)),
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
@@ -421,6 +430,17 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             // handler before it reaches the frame (Q617); the arm keeps the
             // match exhaustive and refuses if it is reached directly, where
             // the gate and the manager list are not in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::SimulatorBlueBox(_) | SceneCall::EstateBlueBox(_) => {
+            // The login-scene closure routes the two (260) blue-box cases to
+            // `ferroan_region::estate_messages` before they reach the frame
+            // (Q664): the packet's `CanIssueEstateCommand` gate
+            // (LLClientView.cs 11166, 11176) runs there, where the staff
+            // state lives, and the `instantmessage` raise needs the estate
+            // handler the dispatcher does not carry. The arms keep the match
+            // exhaustive and refuse if reached directly, where neither the
+            // gate nor the handler is in hand.
             SceneAnswer::Ready(Err(SceneRefused))
         }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
