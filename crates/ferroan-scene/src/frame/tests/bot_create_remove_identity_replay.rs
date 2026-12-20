@@ -1367,12 +1367,11 @@ fn the_lists_answer_sorted_where_the_pin_answers_insertion_order() {
         item,
     );
     let ids = bot_cri_list_ids(&all, "the region list");
-    assert_eq!(ids.len(), 3, "the region list holds {} bots", ids.len());
-    let mut sorted = ids.clone();
-    sorted.sort();
+    let mut want_all = vec![third, first, second];
+    want_all.sort();
     assert_eq!(
-        ids, sorted,
-        "the region list is not sorted: the pin's order is its dictionary's"
+        ids, want_all,
+        "the region list is not the three seeds sorted, which is the order this row's handler answers and not the pin's dictionary's"
     );
     assert_ne!(
         ids,
@@ -1387,16 +1386,15 @@ fn the_lists_answer_sorted_where_the_pin_answers_insertion_order() {
         SceneArgs::default(),
         item,
     );
-    let mut owned = bot_cri_list_ids(&mine, "the owner's list");
-    owned.sort();
+    // The answer as it comes, not sorted by the test: sorting it here would pass
+    // a handler that answered the session's own order, which is the one thing
+    // this test is here to refuse.
+    let owned = bot_cri_list_ids(&mine, "the owner's list");
+    let mut want_mine = vec![first, second];
+    want_mine.sort();
     assert_eq!(
-        owned,
-        {
-            let mut want = vec![first, second];
-            want.sort();
-            want
-        },
-        "the owner's list is not the owner's two bots, sorted"
+        owned, want_mine,
+        "the owner's list is not the owner's two bots in the sorted order"
     );
     assert!(
         !owned.contains(&third),
