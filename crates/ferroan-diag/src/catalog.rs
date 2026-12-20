@@ -497,6 +497,11 @@ pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
 /// thread pool with no bound; a full queue answers the read the fetch-failure
 /// shape — the query key, the fetch's pause and the miss shout — and reports here.
 pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
+/// One notecard pattern walk's whole-card deadline (Q376): the two pattern
+/// finds walk a card's lines on the frame thread under one 250 ms, reported
+/// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
+/// script regex calls that keep the pin's per-match shape.
+pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -764,6 +769,17 @@ pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
 /// of. The parse's own field cap sits above any body the bound admits, so the
 /// byte bound is the reachable one.
 pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
+/// The estate ban list's cap (Q618): `Constants.EstateAccessLimits.EstateBans`
+/// 500 at the pin, the count the worker's ban-add branch tests before it adds
+/// (`EstateManagementModule.cs` 1074-1081) and `EstateSettings.AddBan`
+/// re-tests inside the fold (`EstateSettings.cs` 435-441). Ferroan refuses the
+/// add at the cap exactly where the pin does - the row is not stored and the
+/// viewer gets the pin's `Estate Ban list is full` alert - and reports the hit
+/// under this id, the observed value being the count the list would have
+/// reached. The hard kind marks the refused add, as `region.npc-cap` marks a
+/// refused create; the sibling manager cap stays under docs/found/Q617.md's
+/// exemption, which docs/found/Q618.md records beside this id's row.
+pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
