@@ -367,6 +367,23 @@ pub const EXPERIENCE_PERMISSION_CACHE: &str = "region.experience-permission-cach
 /// store reads and covers neither the remote connector's replies nor these
 /// writes.
 pub const EXPERIENCE_PERMISSION_ROWS: &str = "region.experience-permission-rows";
+/// The `ExperiencePreferences` PUT body `HandlePutExperiencePreferences` 242
+/// reads whole and deserialises (Q669). The pin caps nothing:
+/// `OSDParser.DeserializeLLSDXml` reads the request stream to its end, and the
+/// transport bound is `region.cap-body-bytes`. Ferroan charges 64 KiB — the
+/// count `region.object-media-whitelist-bytes` keeps — before the parse builds
+/// a tree from the bytes, and refuses past it.
+pub const EXPERIENCE_PREFERENCES_BODY: &str = "region.experience-preferences-body";
+/// The `UpdateExperience` POST body `UpdateExperiencePostHandler` 1043 reads
+/// through `ReadFully` (1520–1537) and sniffs (1045) (Q669). The same transport
+/// bound and the same uncapped read; Ferroan charges `http.post-body`'s 1 MiB
+/// before the parse.
+pub const EXPERIENCE_UPDATE_BODY: &str = "region.experience-update-body";
+/// The `GetMetadata` POST body `GetMetadataPostHandler` 974 reads through the
+/// same `ReadFully` and parses with `DeserializeLLSDXml` (978) (Q669). Its
+/// content is two ids, so Ferroan charges 16 KiB — the count
+/// `region.object-media-url-bytes` keeps — before the parse.
+pub const EXPERIENCE_METADATA_BODY: &str = "region.experience-metadata-body";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -497,6 +514,11 @@ pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
 /// thread pool with no bound; a full queue answers the read the fetch-failure
 /// shape — the query key, the fetch's pause and the miss shout — and reports here.
 pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
+/// One notecard pattern walk's whole-card deadline (Q376): the two pattern
+/// finds walk a card's lines on the frame thread under one 250 ms, reported
+/// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
+/// script regex calls that keep the pin's per-match shape.
+pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -764,6 +786,17 @@ pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
 /// of. The parse's own field cap sits above any body the bound admits, so the
 /// byte bound is the reachable one.
 pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
+/// The estate ban list's cap (Q618): `Constants.EstateAccessLimits.EstateBans`
+/// 500 at the pin, the count the worker's ban-add branch tests before it adds
+/// (`EstateManagementModule.cs` 1074-1081) and `EstateSettings.AddBan`
+/// re-tests inside the fold (`EstateSettings.cs` 435-441). Ferroan refuses the
+/// add at the cap exactly where the pin does - the row is not stored and the
+/// viewer gets the pin's `Estate Ban list is full` alert - and reports the hit
+/// under this id, the observed value being the count the list would have
+/// reached. The hard kind marks the refused add, as `region.npc-cap` marks a
+/// refused create; the sibling manager cap stays under docs/found/Q617.md's
+/// exemption, which docs/found/Q618.md records beside this id's row.
+pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
