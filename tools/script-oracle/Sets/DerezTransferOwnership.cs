@@ -65,10 +65,13 @@
 //   2938-2939 (`RemoveScriptInstances(true)`), so `own-void` and `present-take`
 //   record whether the script survived its own call (`Waiting`), the removal
 //   stopped it (`Killed`), or the interpreter is already gone (`(no
-//   interpreter)`). Those two blocks carry no `queue` line: the queue read
-//   needs the interpreter the removal may have taken. The other fourteen blocks
-//   require `Waiting` and carry the queue line and no state line, as every
-//   other set's blocks do.
+//   interpreter)`). The settle accepts exactly those three outcomes and no
+//   other, and each of the two is held after the settle to the channel-0 count
+//   its own script says — `own-void`'s two markers, `present-take`'s silence —
+//   so a run that said nothing cannot certify either block. Those two blocks
+//   carry no `queue` line: the queue read needs the interpreter the removal may
+//   have taken. The other fourteen blocks require `Waiting` and carry the queue
+//   line and no state line, as every other set's blocks do.
 // - `queue <n>` — the script's own event queue after the run, as the scale
 //   recording's is.
 //
@@ -211,20 +214,25 @@ internal static partial class Program
     /// <summary>
     /// One harness of the recording: the section it is recorded under, the file
     /// its script is written to, the script text itself, the channel-0 line
-    /// count a settled run must say exactly (null for a block whose call can
-    /// remove the calling script, which records its state and no queue instead),
-    /// the box whose temp bit the block records (null when it records none), and
-    /// the seeding that stands the scene up.
+    /// count a settled run must say exactly — asserted after the settle in both
+    /// shapes, so the two blocks whose call can remove the calling script are
+    /// held to the lines they say before the removal takes them (`own-void`'s
+    /// two markers, `present-take`'s silence) and a run that said nothing cannot
+    /// certify either — whether the block records its state and no queue
+    /// (<see cref="RecordsState"/>) or its queue and no state, the box whose
+    /// temp bit the block records (null when it records none), and the seeding
+    /// that stands the scene up.
     /// </summary>
     private sealed class DtoRig
     {
-        public DtoRig(string section, string file, string script, int? says,
-            (string Name, UUID Key)? tempBox, Action<DtoScene> setup)
+        public DtoRig(string section, string file, string script, int says,
+            (string Name, UUID Key)? tempBox, Action<DtoScene> setup, bool recordsState = false)
         {
             Section = section;
             File = file;
             Script = script;
             Says = says;
+            RecordsState = recordsState;
             TempBox = tempBox;
             Setup = setup;
         }
@@ -232,7 +240,8 @@ internal static partial class Program
         public string Section { get; }
         public string File { get; }
         public string Script { get; }
-        public int? Says { get; }
+        public int Says { get; }
+        public bool RecordsState { get; }
         public (string Name, UUID Key)? TempBox { get; }
         public Action<DtoScene> Setup { get; }
     }
@@ -256,7 +265,7 @@ internal static partial class Program
         rigs.Add(new DtoRig("own", "derez-transfer-ownership-own-void.lsl", DtoVoidScript(
             "own_void_before", "own_void_after",
             "llDerezObject(" + DtoKey(DtoHostPart) + ");"),
-            null, null, s => s.EnterHost()));
+            2, null, s => s.EnterHost(), recordsState: true));
         // The two-argument form tests the target's rezzer (21630): the scripted
         // prim enters with the rezzer its constructor gave it — the script
         // owner's uuid — which is neither its own part uuid nor its group uuid,
@@ -351,7 +360,7 @@ internal static partial class Program
             {
                 ("present_take", "llTransferOwnership(" + DtoKey(DtoTarget) + ", 2, [])"),
             }),
-            null, null, s => s.SeedTarget(present: true)));
+            0, null, s => s.SeedTarget(present: true), recordsState: true));
         // The transfer gate (10629-10630): the scripted prim enters with the
         // transfer bit cleared from both of its masks, so the effective word
         // answers without it and the call refuses with -6.
@@ -478,7 +487,7 @@ internal static partial class Program
             using var h = DtoHarness(yengine);
             var scene = new DtoScene(h);
             rig.Setup(scene);
-            var run = RunDtoSection(h, scene, script, rig.Says);
+            var run = RunDtoSection(h, scene, script, rig.Says, rig.RecordsState);
 
             Line(sb, "section " + rig.Section);
             Line(sb, "engine " + h.Engine.Name);
@@ -535,32 +544,39 @@ internal static partial class Program
     /// the queue and the post-run readings.
     /// </summary>
     private static (List<(int Channel, string Message)> Said, string State, int? Queue) RunDtoSection(
-        SchedulerHarness h, DtoScene scene, string script, int? says)
+        SchedulerHarness h, DtoScene scene, string script, int says, bool recordsState)
     {
         UUID item = h.RezScriptInto(scene.Part, script);
         var tap = new EventTap(h, item);
         string state = null;
         int? queue = null;
-        if (says == null)
+        if (recordsState)
         {
             // The block whose call can remove the calling script's instances:
             // settle on the state the removal leaves — `Killed` when it stopped
             // the script, `Waiting` when the running execution carried on, the
-            // harness's no-interpreter readings when the removal already took
-            // it — then settle for two seconds so the holder is accounted for
-            // before the next harness is built. No queue line: the read needs
-            // the interpreter the removal may have taken.
+            // harness's `(no interpreter)` reading when the removal already
+            // took it — the three outcomes the recording's `state` line names
+            // and no other, then settle for two seconds so the holder is
+            // accounted for before the next harness is built, then hold the run
+            // to the channel-0 count the block's script says before the removal
+            // takes it (`own-void`'s two markers, `present-take`'s silence) — a
+            // block that said nothing fails here instead of certifying an empty
+            // section. No queue line: the read needs the interpreter the
+            // removal may have taken.
             if (!tap.PumpUntil(() =>
                 {
                     string st = h.RunStateOf(item);
-                    return st == "Killed" || st == "Waiting"
-                        || st == "(no interpreter)" || st == "(no state)";
+                    return st == "Killed" || st == "Waiting" || st == "(no interpreter)";
                 }, Cap))
             {
                 throw new InvalidOperationException(
                     "the derez-transfer-ownership script did not settle: " + h.Diagnose(item));
             }
             tap.PumpFor(TimeSpan.FromSeconds(2));
+            if (DtoMarkers(h) != says)
+                throw new InvalidOperationException(
+                    $"the derez-transfer-ownership run said {DtoMarkers(h)} lines on channel 0, not {says}");
             state = h.RunStateOf(item);
         }
         else
