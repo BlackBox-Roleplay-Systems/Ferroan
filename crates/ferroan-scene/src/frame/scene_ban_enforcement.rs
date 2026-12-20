@@ -113,10 +113,13 @@
 //! properties at [`COLLISION_BANNED`] or the first restricted parcel's at
 //! [`COLLISION_NOT_ON_ACCESS_LIST`], `false` snap and `Single` result, and
 //! returns after one ("Only send one", 481 and 486). The properties packet is
-//! the parcel element [`Scene::parcel_element_with_status`] builds with the
-//! status in `RequestResult`, at the sequence [`Scene::land_sequence`] folds
-//! (490-527: a non-snap send stores its own sequence, so the status value
-//! becomes the parcel's last sequence).
+//! the element [`Scene::parcel_element_with`] builds at the sequence
+//! [`Scene::land_sequence`] folds (490-527: a non-snap send stores its own
+//! sequence), so the collision status — 480 and 485's first argument into
+//! 490's `sequence_id` parameter — becomes the parcel's last sequence and
+//! rides `SequenceID` (`LLClientView.cs` 6828), while `RequestResult` stays
+//! `ParcelResult.Single` (6824) and `Status` the parcel's own stored value
+//! (6836).
 //!
 //! The nearest-allowed-position walk is [`Scene::get_nearest_allowed_position`]
 //! (`Scene.cs` 6156-6201): the nearest parcel that is neither banned nor
@@ -126,10 +129,11 @@
 //! region edge when no parcel is allowed (6259-6287). The march is
 //! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-320) over the
 //! cell grid, and the centre it walks toward is [`Scene::centre_point`], the
-//! same running average `UpdateGeometryValues` (1203-1278) stores.
+//! same running average `UpdateGeometryValues` (1203-1331) stores.
 //!
-//! Four divergences from the pin are recorded in
-//! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here:
+//! The divergences from the pin are recorded in
+//! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here. Four
+//! are this row's own:
 //!
 //! - The teleport-home leg at 412-416 is unreachable at the pin. Its test is
 //!   `pos is null` over a `Vector3?` assigned from `GetNearestAllowedPosition`,
@@ -155,6 +159,12 @@
 //!   pin's own crash leg — `newover` null after an enforcement that left every
 //!   parcel, 548-551 — answers here with no entry, as the pin's null check at
 //!   456 would.
+//!
+//! Two more are shared with the merged land walks rather than opened here, and
+//! [docs/found/Q653.md](../../../docs/found/Q653.md) records them with the
+//! rest: the `Invulnerable` write beside the line send (492-495), which no land
+//! walk in Ferroan makes, and the group-member cache `HasGroupAccess` keeps
+//! (836, 842), which this port re-reads live instead.
 
 use super::*;
 
@@ -168,9 +178,9 @@ use std::sync::Arc;
 /// already in the forced set when forceful bans are off.
 pub(super) const BAN_LEAVE_OWN_WILL_ALERT: &str =
     "You are banned from parcel, please leave by your own will";
-/// 372: the restricted parcel's reason.
+/// 374: the restricted parcel's reason, the test at 372.
 pub(super) const NO_ACCESS_ALERT: &str = "You do not have access to the parcel";
-/// 379: the banned parcel's reason, forceful bans on.
+/// 382: the banned parcel's reason, forceful bans on, the test at 378.
 pub(super) const BANNED_ALERT: &str = "You are banned from parcel";
 
 /// `ParcelPropertiesStatus.CollisionBanned`, the value the pin passes as the

@@ -525,8 +525,8 @@ fn the_restricted_line_packet_carries_its_status() {
 
 /// Lines stay off (522-529): `TaxFree` and the show flag each answer the
 /// walk before it runs, so neither sends a packet however the lists stand.
-/// The estate flag is the live model's, read at 553, and the show flag is the
-/// module's field the ini read writes, which is Q704's row.
+/// The estate flag is the live model's, read at the pin's 528 gate, and the
+/// show flag is the module's field the ini read writes, which is Q704's row.
 #[test]
 fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
     let parcels = one_parcel(USE_BAN_LIST, vec![live(STRANGER, BAN)]);
