@@ -153,6 +153,19 @@ pub(super) enum Inbound {
         east: i32,
         north: i32,
     },
+    /// `ParcelJoin` (Q650): merge every parcel the selection samples into the
+    /// largest of them. The four bounds are whole metres, as `HandleParcelJoin`
+    /// (LLClientView.cs 10892-10899) rounds them. The frame stores the union
+    /// on the master and sends the master's properties to the avatars over the
+    /// result and the overlay to every client
+    /// (`LandManagementModule.cs` 1412-1413).
+    ParcelJoin {
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -186,6 +199,14 @@ pub(super) enum Inbound {
         transaction_id: Uuid,
         local_id: i32,
         entries: Vec<(Uuid, i32)>,
+    },
+    /// `ParcelBuyPass` (Q712): the parcel's local id, as
+    /// `ClientParcelBuyPass` (LandManagementModule.cs 556-669) reads it. One
+    /// post, no answer: the handler's alerts ride the buyer's own feed, and
+    /// the grant stores through the parcel map.
+    ParcelBuyPass {
+        agent: Uuid,
+        local_id: i32,
     },
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
     /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
@@ -760,6 +781,13 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             east,
             north,
         } => scene.apply_parcel_divide(agent, west, south, east, north),
+        Inbound::ParcelJoin {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        } => scene.apply_parcel_join(agent, west, south, east, north),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -777,6 +805,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
+        Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {
