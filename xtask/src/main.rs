@@ -564,6 +564,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask experience caps-generate|caps-verify
        cargo xtask experience preferences-generate|preferences-verify
+       cargo xtask experience write-generate|write-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -671,6 +672,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dynamic-texture generate|verify
        cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
+       cargo xtask dynamic-texture-blend generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
@@ -858,6 +860,12 @@ fn main() -> ExitCode {
             "vector-render",
             false,
         ),
+        ["dynamic-texture-blend", "generate"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", true)
+        }
+        ["dynamic-texture-blend", "verify"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -1227,6 +1235,20 @@ fn main() -> ExitCode {
             "ExperienceCapsOracle",
             "experience",
             "preferences",
+            false,
+        ),
+        ["experience", "write-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
+            true,
+        ),
+        ["experience", "write-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
             false,
         ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
