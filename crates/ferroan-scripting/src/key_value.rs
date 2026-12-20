@@ -1199,6 +1199,42 @@ mod tests {
         assert_eq!(answer, "0,11", "the create's non-delta pre-check refuses");
     }
 
+    /// A store whose reported size is smaller than the pair it returns for
+    /// the key — the projection's two reaches (20431-20438 read
+    /// `DataSizeKeyValue` then `ReadKeyValue`) straddling a concurrent grow
+    /// of that key, or a backend whose size basis differs from the pair's —
+    /// makes `used - old_pair` negative. The pin's C# computes that negative
+    /// and answers no-refusal, and Rust's `i64` holds a negative without
+    /// panicking — subtraction overflows only past `i64::MIN`, and the
+    /// production size arrives as the store's own `i32` count through the
+    /// door (`ferroan-region` `experience.rs` 649, `i64::from` at
+    /// `service_door.rs` 229), with the pair capped by the key and value
+    /// gates — so the projection stays far inside the range on every
+    /// reachable input. It therefore neither panics nor invents a quota
+    /// refusal: the call proceeds to the store's own status, as the pin's
+    /// does.
+    #[test]
+    fn an_inconsistent_store_size_neither_panics_nor_refuses() {
+        let door = MockDoor::new();
+        let (create_body, update_body) = (create(&door, EXP), update(&door, EXP));
+        // Write the pair honestly first: a=1234 holds 5 units.
+        let (_, answer) = ask(&create_body, vec![s("a"), s("1234")]);
+        assert_eq!(answer, "1,1234");
+        // The store now reports 2 held — smaller than the 5-unit pair it
+        // returns for `a`, the inconsistent-read case — and the swap to a
+        // same-size value projects to 2, nowhere near the quota. The
+        // intermediate `used - old_pair` is -3, a valid i64 the debug build's
+        // overflow checks pass without a panic.
+        door.set_knobs(-3, i64::MAX, false);
+        let (_, answer) = ask(&update_body, vec![s("a"), s("5678"), flag(0), s("")]);
+        assert_eq!(
+            answer, "1,5678",
+            "a negative projection is the pin's no-refusal, not a quota error"
+        );
+        // The write landed: the store holds the new value.
+        assert_eq!(door.data(EXP).get("a").map(String::as_str), Some("5678"));
+    }
+
     /// The store's own quota answers `full` → `0,11` for the wiki create, and
     /// the update's projection answers it too (the pin's
     /// `QuotaExceededFromPhloxsLimitAndFromTheStore`, its NGC half).
