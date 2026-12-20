@@ -1,0 +1,41 @@
+# The pin's HandleAgentSit explicit-target seat pose: m_pos, the seat Rotation and the
+# seated world position, recorded from a real TestScene presence sitting a real part
+# with a sit target through HandleAgentRequestSit (ScenePresence.cs 3569-3605 over
+# SendSitResponse 3483-3567 and the explicit-target pose 3817-3910; the world column is
+# the seated AbsolutePosition getter 786-822). Every case ran the explicit branch: the
+# oracle fails if the physics actor survived, the sit claim was not taken or the seat
+# did not parent, and the sit-active range is 0 so the distance checks stay out.
+# Regenerate with `cargo xtask sit-pose generate`; verify with `cargo xtask sit-pose verify`.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# columns: name kind legacy height rootX rootY rootZ rootQX rootQY rootQZ rootQW childQX childQY childQZ childQW childX childY childZ tgtX tgtY tgtZ tgtQX tgtQY tgtQZ tgtQW seatX seatY seatZ seatQX seatQY seatQZ seatQW worldX worldY worldZ presX presY presZ presW landed
+# kind 1 = the seat is the root part, 2 = the seat is a child part; the child columns
+# carry the child's stored RotationOffset and OffsetPosition (identity and zero for
+# kind 1). Inputs are read back from the pin's objects before the sit ran; outputs are
+# the presence's OffsetPosition, Rotation and AbsolutePosition after it, then the
+# rotation it carried before the sit: the Rotation setter (965-992) ignores a pose
+# rotation that is not finite or whose squared length is under 1e-6 and keeps the
+# previous one, so a degenerate target's row records that retained rotation as its
+# seat rotation. A non-finite target's row records the NaN seat offset and world
+# position the pin's lift arithmetic produced alongside that retained rotation.
+# landed is 1 when the presence's Rotation after the sit differs from the one it
+# carried before — the setter accepted the composed pose — and 0 when it kept the
+# previous one, so the consuming tests key the accepted-or-retained branch on the
+# recording and not on Ferroan's own pose value.
+legacy-root-up-z 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 1 0 0 1.35 0 0 0 1 128 128 31.35 0 0 0.021197397 0.9997753 1
+legacy-root-up-x 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0.75 -1.5 2.25 0.5 0.5 0.5 0.5 0.7 -1.5 2.65 0.5 0.5 0.5 0.5 128.7 126.5 32.65 0 0 0.021197397 0.9997753 1
+legacy-root-pitch90 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0.70710677 0 0 0.70710677 0 0.05 1.4 0.70710677 0 0 0.70710677 128 128.05 31.4 0 0 0.021197397 0.9997753 1
+legacy-root-unnormalized 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 1 2 3 1 1 1 1 0.95 2 3.4 1 1 1 1 128.95 130 33.4 0 0 0.021197397 0.9997753 1
+legacy-root-tiny-norm 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0.0001 0 0 0 0 0 1.4 0 0 0.021197397 0.9997753 128 128 31.4 0 0 0.021197397 0.9997753 0
+nonlegacy-root-up-z 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 1 0 0 1.450122 0 0 0 1 128 128 31.450123 0 0 0.021197397 0.9997753 1
+nonlegacy-root-tilt40 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0.34202015 0 0 0.9396926 0 -0.032217804 1.4383956 0.34202015 0 0 0.9396926 128 127.96778 31.438396 0 0 0.021197397 0.9997753 1
+nonlegacy-root-height-tilted 1 0 2.5 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0.75 -1.5 2.25 0.5 0.5 0.5 0.5 0.81595 -1.5 2.65 0.5 0.5 0.5 0.5 128.81595 126.5 32.65 0 0 0.021197397 0.9997753 1
+nonlegacy-root-unnormalized 1 0 2 128 128 30 0 0 0 1 0 0 0 1 0 0 0 1 2 3 1 1 1 1 1.05276 2 3.4 1 1 1 1 129.05276 130 33.4 0 0 0.021197397 0.9997753 1
+nonlegacy-root-zero-quat 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1.450122 0 0 0.021197397 0.9997753 128 128 31.450123 0 0 0.021197397 0.9997753 0
+nonlegacy-root-near-unit 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 1.00002 0 0 1.450122 0 0 0 1.00002 128 128 31.450123 0 0 0.021197397 0.9997753 1
+legacy-root-rotated-root 1 1 1.9 128 128 30 0 0 0.70710677 0.70710677 0 0 0 1 0 0 0 0 0 1 0 0 0 1 0 0 1.35 0 0 0 1 128 128 31.35 0 0 0.021197397 0.9997753 1
+legacy-child-pitch90 2 1 1.9 128 128 30 0 0 0 1 0.7071068 0 0 0.7071068 2 3 4 0 0 1 0 0 0 1 2 1.6499999 3.9999998 0.7071068 0 0 0.7071068 130 129.65 34 0 0 0.021197397 0.9997753 1
+nonlegacy-child-pitch30 2 0 2 128 128 30 0 0 0 1 0.25881904 0 0 0.9659259 1 -2 0.5 0 0 1 0 0 0 1 1 -2.7263799 1.758127 0.25881904 0 0 0.9659259 129 125.27362 31.758127 0 0 0.021197397 0.9997753 1
+nonlegacy-child-tilted-under-yaw-root 2 0 2.5 128 128 30 0 0 0.70710677 0.70710677 0 0 0.38268343 0.92387956 0.5 1.5 -0.25 0.75 -1.5 2.25 0.5 0.5 0.5 0.5 2.1376238 1.0163035 2.4 0.27059805 0.6532815 0.6532815 0.27059805 126.983696 130.13762 32.4 0 0 0.021197397 0.9997753 1
+legacy-child-tiny-target 2 1 1.9 128 128 30 0 0 0 1 0.7071068 0 0 0.7071068 2 3 4 0 0 1 0.0001 0 0 0 2 1.5999999 3.9999998 0 0 0.021197397 0.9997753 130 129.6 34 0 0 0.021197397 0.9997753 0
+legacy-root-inf-target 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 Infinity 0 0 0 NaN NaN NaN 0 0 0.021197397 0.9997753 NaN NaN NaN 0 0 0.021197397 0.9997753 0
+nonlegacy-root-nan-target 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 NaN 1 NaN NaN NaN 0 0 0.021197397 0.9997753 NaN NaN NaN 0 0 0.021197397 0.9997753 0

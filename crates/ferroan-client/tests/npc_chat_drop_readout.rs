@@ -31,10 +31,11 @@ fn drop_hits(limit: &str) -> u64 {
 
 /// One NPC line past the listen's text bound, through the real chat door.
 ///
-/// 1101 one-byte characters are 1101 UTF-16 code units — one past the
-/// viewer's cut trigger, `ChatModule.DeliverChatToAvatars` keeping 1000 past
-/// 1100 (260–261) — and 1101 bytes, past `script.listen-text-bytes`'s 1024,
-/// so `ListenManager::deliver_chat` drops the line before its filters. The
+/// `LISTEN_TEXT_BYTES + 1` one-byte characters are past the viewer's cut
+/// trigger, `ChatModule.DeliverChatToAvatars` keeping 1000 past 1100
+/// UTF-16 code units (260–261), and past `script.listen-text-bytes`'s
+/// 3072 — the densest line `llRegionSay`'s `CapCharacters` leaves — so
+/// `ListenManager::deliver_chat` drops the line before its filters. The
 /// drop leaves exactly one readout, and the line reaches no listen.
 #[test]
 fn the_npc_chat_drop_leaves_exactly_one_readout() {
@@ -52,7 +53,7 @@ fn the_npc_chat_drop_leaves_exactly_one_readout() {
     );
     let chat = NpcChat {
         channel: 0,
-        message: "c".repeat(1101),
+        message: "c".repeat(ferroan_scripting::LISTEN_TEXT_BYTES + 1),
         kind: NpcChatKind::Shout,
         name: "Speaker Npc".to_owned(),
         agent: npc,

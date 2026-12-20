@@ -73,9 +73,9 @@ use ferroan_services::inventory::FolderBase;
 use ferroan_services::library::Library;
 use ferroan_services::login::response::{Destination, ReplyInputs, Vector3};
 use ferroan_services::login::{
-    Appended, BuddyList, FailedLoginResponse, HashValue, LLLoginHandlers, LoginReply, LoginRequest,
-    LoginService, Reply, build, convert_friend_list_item, friends_list, to_hashtable, to_osd_map,
-    welcome_message,
+    Appended, BuddyList, FailedLoginResponse, HashValue, LLLoginHandlers, LoginFuture, LoginReply,
+    LoginRequest, LoginService, Reply, build, convert_friend_list_item, friends_list, to_hashtable,
+    to_osd_map, welcome_message,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -1071,8 +1071,8 @@ fn the_two_forms_share_every_member_they_both_write() {
 
 /// The reply reaches the wire through the two registered login handlers, not
 /// only through the serializers directly.
-#[test]
-fn the_reply_reaches_the_wire_through_the_real_handlers() {
+#[tokio::test]
+async fn the_reply_reaches_the_wire_through_the_real_handlers() {
     let (_dir, library) = recorded_library();
     let call = parse_call(&fixture("request.xml")).expect("the bot's login call parses");
     let llsd_request = from_xml(&fixture("request-llsd.xml")).expect("the LLSD form parses");
@@ -1085,6 +1085,7 @@ fn the_reply_reaches_the_wire_through_the_real_handlers() {
 
         let value = handlers
             .handle_xmlrpc_login(&call.params, peer(), &appended())
+            .await
             .expect("the XML-RPC handler answers");
         assert_eq!(
             serialize_reply(&ReplyBody::Param(value)),
@@ -1094,6 +1095,7 @@ fn the_reply_reaches_the_wire_through_the_real_handlers() {
 
         let osd = handlers
             .handle_llsd_login(&llsd_request, peer())
+            .await
             .expect("the LLSD handler answers");
         assert_eq!(
             fold_osd(&osd),
@@ -1112,22 +1114,24 @@ fn the_reply_reaches_the_wire_through_the_real_handlers() {
 struct SuccessService<'a>(&'a Reply);
 
 impl LoginService for SuccessService<'_> {
-    fn login(&self, _request: &LoginRequest) -> LoginReply {
-        LoginReply::Success(Box::new(self.0.clone()))
+    fn login<'a>(&'a self, _request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
+        Box::pin(std::future::ready(LoginReply::Success(Box::new(
+            self.0.clone(),
+        ))))
     }
 
-    fn set_level(
-        &self,
-        _first: &str,
-        _last: &str,
-        _passwd: &str,
+    fn set_level<'a>(
+        &'a self,
+        _first: &'a str,
+        _last: &'a str,
+        _passwd: &'a str,
         _level: i32,
         _client_ip: SocketAddr,
-    ) -> XmlValue {
-        XmlValue::struct_of(vec![(
+    ) -> LoginFuture<'a, XmlValue> {
+        Box::pin(std::future::ready(XmlValue::struct_of(vec![(
             "success".to_owned(),
             XmlValue::Text("false".to_owned()),
-        )])
+        )])))
     }
 }
 

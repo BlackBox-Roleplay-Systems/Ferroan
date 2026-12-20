@@ -212,6 +212,17 @@ pub struct ObjectPart {
     /// restored part is 0. XML2 keeps the element.
     pub sound_radius: f64,
     pub sound_flags: u8,
+    /// `SceneObjectPart.SoundQueueing` (`SceneObjectPart.cs` 278): whether
+    /// sounds played from this prim queue. The object XML carries it
+    /// (`SceneObjectSerializer.cs` 534, 897–900 and 1817, read through
+    /// `Util.ReadBoolean` at `Util.cs` 3829–3838), no database column does, and
+    /// `SoundModule.LoopSound` (335–336, 357–358) reads it to set the `QUEUE`
+    /// flag bit. Its only writer in the pin is `SetSoundQueueing`
+    /// (`SoundModule.cs` 456–460), which Q613 ports as
+    /// `TerrainFrame::set_sound_queueing`; until a script row (`llSetSoundQueueing`,
+    /// P4.S10) calls the door every part answers the value its archive carried,
+    /// false for one with no element.
+    pub sound_queueing: bool,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,
     pub camera_eye: [f32; 3],
@@ -1004,6 +1015,10 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sound_gain: f64::from(required_f32(row, "LoopedSoundGain")?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: base64_cell(row, "TextureAnimation")?,
         particles: base64_cell(row, "ParticleSystem")?,
         camera_eye: vec3(
@@ -1905,6 +1920,10 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sound_gain: f64::from(mysql_f32(row, "LoopedSoundGain", 0.0)?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: mysql_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: mysql_blob(row, "ParticleSystem")?.unwrap_or_default(),
         camera_eye: mysql_vec3(
@@ -2652,6 +2671,10 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sound_gain: f64::from(pg_f32_req(row, "LoopedSoundGain")?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: pg_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: pg_blob(row, "ParticleSystem")?.unwrap_or_default(),
         camera_eye: pg_vec3_req(

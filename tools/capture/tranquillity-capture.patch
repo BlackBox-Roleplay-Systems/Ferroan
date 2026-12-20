@@ -1,6 +1,6 @@
 diff --git a/Source/OpenSim.Region.ClientStack.LindenUDP/DatagramCapture.cs b/Source/OpenSim.Region.ClientStack.LindenUDP/DatagramCapture.cs
 new file mode 100644
-index 0000000000..428a250413
+index 0000000000..048d99b580
 --- /dev/null
 +++ b/Source/OpenSim.Region.ClientStack.LindenUDP/DatagramCapture.cs
 @@ -0,0 +1,93 @@
@@ -98,7 +98,7 @@ index 0000000000..428a250413
 +    }
 +}
 diff --git a/Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs b/Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs
-index 6edab9ce22..2c22725e07 100755
+index 7918c96e2a..a563ffdf18 100755
 --- a/Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs
 +++ b/Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs
 @@ -422,6 +422,7 @@ public class LLUDPServer : OpenSimUDPBase
@@ -176,33 +176,282 @@ index aff9357362..9069174aef 100644
              m_udpSocket.SendTo(
                  buf.Data,
                  0,
+diff --git a/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/ScriptTeleportProbeModule.cs b/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/ScriptTeleportProbeModule.cs
+new file mode 100644
+index 0000000000..8ad75103ed
+--- /dev/null
++++ b/Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/ScriptTeleportProbeModule.cs
+@@ -0,0 +1,240 @@
++/*
++ * Copyright (c) 2026 Ferroan contributors
++ * SPDX-License-Identifier: MIT
++ *
++ * New file added by tools/capture/tranquillity-capture.patch.
++ * Applied only to a local Tranquillity build. Not part of upstream.
++ *
++ * When [ScriptTeleportProbe] Mode is "home" or "away", the module fires the
++ * harness's server-initiated teleport legs once the first settled root agent
++ * appears, mirroring the pin's own LSL bodies:
++ *
++ * - home mode mirrors llTeleportAgentHome (LSLSystemAPI.cs 4452-4473 at
++ *   Pin10 7dbaf74dd6): SendTeleportStart(DisableCancel), then
++ *   Scene.TeleportClientHome.
++ * - away mode mirrors the empty-landmark leg of llTeleportAgent
++ *   (4599-4611) for the within-region leg: RequestTeleportLocation with
++ *   this region's own handle and ViaLocation, and no pre-start. Once the
++ *   agent has moved and settled again, five seconds after that leg, it
++ *   mirrors llTeleportAgentGlobalCoords (4638-4652) for the cross-back
++ *   leg: SendTeleportStart(DisableCancel), then RequestTeleportLocation
++ *   with the CrossHandle key and ViaLocation.
++ *
++ * The mode is off by default, so an unpatched config changes nothing. The
++ * module polls the scene's presence list from a timer thread; the pin's own
++ * script engine calls these entries from script threads, and the transfer
++ * module carries its own state-machine locks.
++ */
++
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Reflection;
++using System.Threading;
++using Microsoft.Extensions.Logging;
++using Nini.Config;
++using OpenMetaverse;
++using OpenSim.Framework;
++using OpenSim.Framework.Servers;
++using OpenSim.Region.Framework.Interfaces;
++using OpenSim.Region.Framework.Scenes;
++
++namespace OpenSim.Region.CoreModules.Framework.EntityTransfer;
++
++public class ScriptTeleportProbeModule : ISharedRegionModule
++{
++    private static readonly ILogger m_log = LoggerProvider.CreateLogger(MethodBase.GetCurrentMethod().DeclaringType);
++
++    private const int PollMs = 500;
++
++    /// Four stable polls at the cadence above: two seconds before a leg fires.
++    private const int SettleSamples = 4;
++
++    /// The away mode's cross leg waits this long after the within leg fired,
++    /// the way the pin's script-side legs are spaced in the harness runs.
++    private const long LegDelayMs = 5000;
++
++    /// After this long the module disarms; a run with no agent by then has
++    /// nothing left to fire for.
++    private const long LifetimeMs = 300_000;
++
++    /// The harness's targets: the within and cross-back legs both land at
++    /// (40, 200, 30) looking (1, 0, 0), the landing the teleport scenario's
++    /// compare constants carry. The default neighbour terrain peaks at 25 m,
++    /// below the 30 m request, so the pin's ground clamp never moves it.
++    private static readonly Vector3 s_Target = new(40, 200, 30);
++    private static readonly Vector3 s_LookAt = new(1, 0, 0);
++
++    private string m_Mode;
++    private ulong m_CrossHandle;
++    private Scene m_Scene;
++    private Timer m_Timer;
++    private long m_ArmedMs = -1;
++    private readonly HashSet<string> m_Fired = new();
++    private readonly Dictionary<string, AgentTrack> m_Track = new();
++
++    private sealed class AgentTrack
++    {
++        public Vector3 Position;
++        public int Stable;
++        public long WithinFiredMs = -1;
++        public Vector3 WithinFrom;
++    }
++
++    public void Initialise(IConfigSource config)
++    {
++        IConfig probe = config.Configs["ScriptTeleportProbe"];
++        string mode = probe?.GetString("Mode", string.Empty).Trim().ToLowerInvariant();
++        if (mode == "home")
++        {
++            m_Mode = mode;
++            return;
++        }
++        if (mode != "away")
++        {
++            if (!string.IsNullOrEmpty(mode))
++                m_log.LogWarning("[SCRIPT TELEPORT PROBE]: unknown Mode; the probe stays off");
++            return;
++        }
++        string handle = probe.GetString("CrossHandle", string.Empty).Trim();
++        if (handle.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
++            handle = handle.Substring(2);
++        if (!ulong.TryParse(handle, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong cross))
++        {
++            m_log.LogWarning("[SCRIPT TELEPORT PROBE]: away mode needs a hex CrossHandle; the probe stays off");
++            return;
++        }
++        m_CrossHandle = cross;
++        m_Mode = mode;
++    }
++
++    public void PostInitialise()
++    {
++    }
++
++    public void Close()
++    {
++        m_Timer?.Dispose();
++        m_Timer = null;
++    }
++
++    public Type ReplaceableInterface
++    {
++        get { return null; }
++    }
++
++    public string Name
++    {
++        get { return "ScriptTeleportProbeModule"; }
++    }
++
++    public void AddRegion(Scene scene)
++    {
++    }
++
++    public void RemoveRegion(Scene scene)
++    {
++    }
++
++    public void RegionLoaded(Scene scene)
++    {
++        // The harness runs one region per process; a second scene would need
++        // its own timer, so the module stays on the first and says so.
++        if (m_Mode is null || m_Timer is not null)
++            return;
++        if (m_Scene is not null)
++        {
++            m_log.LogWarning("[SCRIPT TELEPORT PROBE]: a second region will not be probed");
++            return;
++        }
++        m_Scene = scene;
++        m_ArmedMs = Environment.TickCount64;
++        m_Timer = new Timer(Poll, null, PollMs, PollMs);
++        m_log.LogInformation("[SCRIPT TELEPORT PROBE]: {0} mode armed", m_Mode);
++    }
++
++    private void Poll(object state)
++    {
++        Scene scene = m_Scene;
++        if (scene is null)
++            return;
++        if (Environment.TickCount64 - m_ArmedMs > LifetimeMs)
++        {
++            m_log.LogInformation("[SCRIPT TELEPORT PROBE]: the lifetime passed; the probe disarms");
++            Timer timer = Interlocked.Exchange(ref m_Timer, null);
++            timer?.Dispose();
++            return;
++        }
++        try
++        {
++            // GetScenePresences hands back the copy-on-write list, which is
++            // stable to walk; a presence the scene graph has already dropped
++            // answers IsDeleted.
++            foreach (ScenePresence presence in scene.GetScenePresences())
++                Tick(scene, presence);
++        }
++        catch (Exception e)
++        {
++            m_log.LogDebug("[SCRIPT TELEPORT PROBE]: poll skipped: {0}", e.GetType().Name);
++        }
++    }
++
++    private void Tick(Scene scene, ScenePresence presence)
++    {
++        if (presence is null || presence.IsDeleted || presence.IsChildAgent)
++            return;
++        IClientAPI client = presence.ControllingClient;
++        if (client is null)
++            return;
++        string agent = presence.UUID.ToString();
++        if (!m_Track.TryGetValue(agent, out AgentTrack track))
++        {
++            m_Track[agent] = new AgentTrack { Position = presence.AbsolutePosition };
++            return;
++        }
++        Vector3 now = presence.AbsolutePosition;
++        if (track.Position == now)
++            track.Stable++;
++        else
++        {
++            track.Position = now;
++            track.Stable = 0;
++        }
++        if (presence.IsInTransit || track.Stable < SettleSamples)
++            return;
++        if (m_Mode == "home")
++        {
++            if (m_Fired.Add(agent + ":home"))
++            {
++                m_log.LogInformation("[SCRIPT TELEPORT PROBE]: the home leg fires for {0}", agent);
++                client.SendTeleportStart((uint)OpenMetaverse.TeleportFlags.DisableCancel);
++                bool queued = scene.TeleportClientHome(presence.UUID, client);
++                m_log.LogDebug("[SCRIPT TELEPORT PROBE]: home accepted: {0}", queued);
++            }
++            return;
++        }
++        if (track.WithinFiredMs < 0)
++        {
++            if (!m_Fired.Add(agent + ":within"))
++                return;
++            track.WithinFiredMs = Environment.TickCount64;
++            track.WithinFrom = track.Position;
++            m_log.LogInformation("[SCRIPT TELEPORT PROBE]: the within leg fires for {0}", agent);
++            scene.RequestTeleportLocation(client, scene.RegionInfo.RegionHandle, s_Target, s_LookAt,
++                (uint)OpenMetaverse.TeleportFlags.ViaLocation);
++            return;
++        }
++        if (m_Fired.Contains(agent + ":cross"))
++            return;
++        if (Environment.TickCount64 - track.WithinFiredMs >= LegDelayMs
++            && track.Position != track.WithinFrom
++            && track.Stable >= SettleSamples)
++        {
++            m_Fired.Add(agent + ":cross");
++            m_log.LogInformation("[SCRIPT TELEPORT PROBE]: the cross leg fires for {0} to {1:X16}", agent, m_CrossHandle);
++            client.SendTeleportStart((uint)OpenMetaverse.TeleportFlags.DisableCancel);
++            scene.RequestTeleportLocation(client, m_CrossHandle, s_Target, s_LookAt,
++                (uint)OpenMetaverse.TeleportFlags.ViaLocation);
++        }
++    }
++}
+\ No newline at end of file
 diff --git a/Source/OpenSim.Region.CoreModules/PluginRegistration.cs b/Source/OpenSim.Region.CoreModules/PluginRegistration.cs
-index 5cbe2c41f5..1e4eca048c 100644
+index 5cbe2c41f5..1483027bc4 100644
 --- a/Source/OpenSim.Region.CoreModules/PluginRegistration.cs
 +++ b/Source/OpenSim.Region.CoreModules/PluginRegistration.cs
-@@ -94,6 +94,7 @@ public class PluginRegistration : IPluginRegistryProvider
+@@ -94,6 +94,8 @@ public class PluginRegistration : IPluginRegistryProvider
          RegisterByName(registry, "/OpenSim/RegionModules", "InventoryServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Inventory.InventoryServiceInConnectorModule", "InventoryServiceInConnectorModule");
          RegisterByName(registry, "/OpenSim/RegionModules", "LandServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Land.LandServiceInConnectorModule", "LandServiceInConnectorModule");
          RegisterByName(registry, "/OpenSim/RegionModules", "LLLoginServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Login.LLLoginServiceInConnectorModule", "LLLoginServiceInConnectorModule");
 +        RegisterByName(registry, "/OpenSim/RegionModules", "ServiceProbeConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Presence.ServiceProbeConnectorModule", "ServiceProbeConnectorModule");
++        RegisterByName(registry, "/OpenSim/RegionModules", "ScriptTeleportProbeModule", "OpenSim.Region.CoreModules.Framework.EntityTransfer.ScriptTeleportProbeModule", "ScriptTeleportProbeModule");
          RegisterByName(registry, "/OpenSim/RegionModules", "MapImageServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.MapImage.MapImageServiceInConnectorModule", "MapImageServiceInConnectorModule");
          RegisterByName(registry, "/OpenSim/RegionModules", "NeighbourServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Neighbour.NeighbourServiceInConnectorModule", "NeighbourServiceInConnectorModule");
          RegisterByName(registry, "/OpenSim/RegionModules", "SimulationServiceInConnectorModule", "OpenSim.Region.CoreModules.ServiceConnectorsIn.Simulation.SimulationServiceInConnectorModule", "SimulationServiceInConnectorModule");
 diff --git a/Source/OpenSim.Region.CoreModules/Resources/OpenSim.Region.CoreModules.addin.xml b/Source/OpenSim.Region.CoreModules/Resources/OpenSim.Region.CoreModules.addin.xml
-index 961c694cbe..618b150f71 100644
+index 961c694cbe..ecb18321cc 100644
 --- a/Source/OpenSim.Region.CoreModules/Resources/OpenSim.Region.CoreModules.addin.xml
 +++ b/Source/OpenSim.Region.CoreModules/Resources/OpenSim.Region.CoreModules.addin.xml
-@@ -72,6 +72,7 @@
+@@ -72,6 +72,8 @@
          <RegionModule id="InventoryServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Inventory.InventoryServiceInConnectorModule" />
          <RegionModule id="LandServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Land.LandServiceInConnectorModule" />
          <RegionModule id="LLLoginServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Login.LLLoginServiceInConnectorModule" />
 +        <RegionModule id="ServiceProbeConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Presence.ServiceProbeConnectorModule" />
++        <RegionModule id="ScriptTeleportProbeModule" class="OpenSim.Region.CoreModules.Framework.EntityTransfer.ScriptTeleportProbeModule" />
          <RegionModule id="MapImageServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.MapImage.MapImageServiceInConnectorModule" />
          <RegionModule id="NeighbourServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Neighbour.NeighbourServiceInConnectorModule" />
          <RegionModule id="SimulationServiceInConnectorModule" class="OpenSim.Region.CoreModules.ServiceConnectorsIn.Simulation.SimulationServiceInConnectorModule" />
 diff --git a/Source/OpenSim.Region.CoreModules/ServiceConnectorsIn/Presence/ServiceProbeConnectorModule.cs b/Source/OpenSim.Region.CoreModules/ServiceConnectorsIn/Presence/ServiceProbeConnectorModule.cs
 new file mode 100644
-index 0000000000..3b146006ea
+index 0000000000..71a9623fab
 --- /dev/null
 +++ b/Source/OpenSim.Region.CoreModules/ServiceConnectorsIn/Presence/ServiceProbeConnectorModule.cs
 @@ -0,0 +1,77 @@

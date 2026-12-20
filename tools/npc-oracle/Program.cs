@@ -77,6 +77,8 @@ static class NpcOracle
     const string SayDigestFile = "say-digest.txt";
     const string NavigationFile = "navigation.txt";
     const string NavigationDigestFile = "navigation-digest.txt";
+    const string MovementFile = "movement.txt";
+    const string MovementDigestFile = "movement-digest.txt";
 
     static int Main(string[] args)
     {
@@ -116,11 +118,12 @@ static class NpcOracle
         string session = RenderSession(revision);
         string say = RenderSay(revision);
         string navigation = RenderNavigation(revision);
+        string movement = RenderMovement(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, config, create, moveSitStand, session, say, navigation);
+        WriteAll(scratch, config, create, moveSitStand, session, say, navigation, movement);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -129,7 +132,8 @@ static class NpcOracle
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
             + SayScenarios().Count + " say, shout and whisper scenarios, "
-            + NavigationScenarios().Count + " navigation and follow scenarios");
+            + NavigationScenarios().Count + " navigation and follow scenarios and "
+            + MovementScenarios().Count + " wander, pause, speed and teleport scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -150,13 +154,21 @@ static class NpcOracle
             NavigationDigestFile,
             ReadNavigation(directory),
             RenderNavigation(revision));
+        Compare(
+            directory,
+            MovementFile,
+            MovementDigestFile,
+            ReadMovement(directory),
+            RenderMovement(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
-            + SayScenarios().Count + " say, shout and whisper scenarios and "
-            + NavigationScenarios().Count + " navigation and follow scenarios match the pin");
+            + SayScenarios().Count + " say, shout and whisper scenarios, "
+            + NavigationScenarios().Count + " navigation and follow scenarios and "
+            + MovementScenarios().Count
+            + " wander, pause, speed and teleport scenarios match the pin");
     }
 
     /// <summary>
@@ -191,7 +203,8 @@ static class NpcOracle
         string moveSitStand,
         string session,
         string say,
-        string navigation)
+        string navigation,
+        string movement)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -205,6 +218,8 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, SayDigestFile), Sha256Line(say));
         File.WriteAllText(Path.Combine(directory, NavigationFile), navigation);
         File.WriteAllText(Path.Combine(directory, NavigationDigestFile), Sha256Line(navigation));
+        File.WriteAllText(Path.Combine(directory, MovementFile), movement);
+        File.WriteAllText(Path.Combine(directory, MovementDigestFile), Sha256Line(movement));
     }
 
     static string Sha256Line(string text)
@@ -243,6 +258,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, NavigationFile));
     }
 
+    static string ReadMovement(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, MovementFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -261,6 +281,8 @@ static class NpcOracle
                 SayDigestFile,
                 NavigationFile,
                 NavigationDigestFile,
+                MovementFile,
+                MovementDigestFile,
             }
         )
         {
@@ -4065,6 +4087,1029 @@ static class NpcOracle
         text.Append("sender BotManager.SetBotNavigationPoints BotManager.StartFollowingAvatar BotManager.NavPollTick NPCModule.MoveToTarget NPCModule.StopMoveToTarget NPCModule.DeleteNPC\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in NavigationScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q635 (P5.46a): wander, pause, speed and the teleport fallback --------
+
+    /// <summary>
+    /// One public field of a `BotData`, written by name. The teleport scenarios
+    /// push the wall-clock stamp `NavLastPoll` into the past, which is the only
+    /// way to reach the timeout without waiting a minute for it; a field that
+    /// moved or was renamed stops the run rather than answering null, as the
+    /// readers do.
+    /// </summary>
+    static void BotDataSetField(object data, string name, object value)
+    {
+        if (data is null)
+            throw new InvalidOperationException("the session holds no record for the bot");
+        FieldInfo field = data.GetType().GetField(name);
+        if (field is null)
+            throw new InvalidOperationException(
+                $"the pin's BotData.{name} field moved or was renamed");
+        field.SetValue(data, value);
+    }
+
+    /// <summary>
+    /// The Q635 fields of the pinned record under a prefix: the pause flag, the
+    /// speed the door stored, the wander state and the box the door was given
+    /// (its inputs, so literals). The speed is recorded through the invariant
+    /// format, so the NaN stage carries the word `NaN` and the comparison reads
+    /// it as one. The elapsed stamps (113-114) are the wall clock's and are
+    /// never recorded as values; the scenarios carry their behaviour as the
+    /// relations beside them.
+    /// </summary>
+    static void Q635State(CreateRun run, BotWorld world, UUID bot, string prefix, ScenePresence botSp)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "record_present", data != null);
+        if (data is null)
+            return;
+        run.Flag(prefix + "movement_paused", (bool)BotDataField(data, "MovementPaused"));
+        Metres(run, prefix + "speed_multiplier", (float)BotDataField(data, "SpeedMultiplier"));
+        Metres(run, prefix + "presence_speed", botSp.SpeedModifier);
+        run.Flag(prefix + "is_wandering", (bool)BotDataField(data, "IsWandering"));
+        run.Num(prefix + "wander_mode", (int)(TravelMode)BotDataField(data, "WanderMode"));
+        Metres(run, prefix + "wander_wait", (float)BotDataField(data, "WanderWait"));
+        Vec3(run, prefix + "wander_origin", (Vector3)BotDataField(data, "WanderOrigin"));
+        Vec3(run, prefix + "wander_distances", (Vector3)BotDataField(data, "WanderDistances"));
+    }
+
+    /// <summary>
+    /// The pinned record's navigation state under a prefix for the movement
+    /// fixture: the shape, the flags and the teleport-after, whose values are
+    /// deterministic, and not the current target — a wander stage's target is
+    /// the drawn point, which the fixture carries as the relations
+    /// [`WanderPoint`] records, never as a value. The fixed-point stages
+    /// (pause, resume, speed, rotation, the teleport fallback) read the
+    /// navigation fixture's [`NavState`], target included.
+    /// </summary>
+    static void MovementNavState(CreateRun run, BotWorld world, UUID bot, string prefix)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "record_present", data != null);
+        if (data is null)
+            return;
+        var points = BotDataField(data, "NavPoints") as List<Vector3>;
+        var modes = BotDataField(data, "NavModes") as List<TravelMode>;
+        run.Flag(prefix + "points_null", points is null);
+        run.Num(prefix + "points", points?.Count ?? -1);
+        run.Num(prefix + "modes", modes?.Count ?? -1);
+        run.Num(prefix + "index", (int)BotDataField(data, "NavIndex"));
+        run.Flag(prefix + "in_flight", (bool)BotDataField(data, "NavInFlight"));
+        run.Flag(prefix + "waiting", (bool)BotDataField(data, "NavWaiting"));
+        run.Flag(prefix + "follow_indefinitely", (bool)BotDataField(data, "NavFollowIndefinitely"));
+        run.Long(prefix + "teleport_after_ms", (long)BotDataField(data, "NavTeleportAfterMs"));
+        run.Flag(prefix + "nav_no_fly", (bool)BotDataField(data, "NavNoFly"));
+        run.Flag(prefix + "nav_running", (bool)BotDataField(data, "NavRunning"));
+    }
+
+    /// <summary>
+    /// The wander point the door drew, under a prefix. `exact` records the
+    /// point's three components — the zero-distance scenarios, where the draw
+    /// is the origin itself and the clamp and the terrain decide the answer
+    /// deterministically. Otherwise the point is relations: inside the box the
+    /// distances allow on each axis, inside the pin's clamp, and at the higher
+    /// of the origin's height and the terrain under it. The module's move
+    /// argument is not compared here — the doubled presence keeps the last
+    /// argument across a stop, where Ferroan's stored move ends with it — so a
+    /// stage that stopped the move reads through [`MoveCounts`]' zero instead.
+    /// </summary>
+    static void WanderPoint(
+        CreateRun run,
+        BotWorld world,
+        UUID bot,
+        string prefix,
+        Vector3 origin,
+        Vector3 distances,
+        bool exact)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        var points = BotDataField(data, "NavPoints") as List<Vector3>;
+        if (points is null || points.Count == 0)
+        {
+            run.Flag(prefix + "point_present", false);
+            return;
+        }
+        run.Flag(prefix + "point_present", true);
+        Vector3 point = points[0];
+        if (exact)
+        {
+            Vec3(run, prefix + "point", point);
+        }
+        else
+        {
+            run.Flag(
+                prefix + "point_x_within",
+                Math.Abs(point.X - origin.X) <= distances.X + 1e-3f);
+            run.Flag(
+                prefix + "point_y_within",
+                Math.Abs(point.Y - origin.Y) <= distances.Y + 1e-3f);
+        }
+        // 1350-1351's clamp, as a relation the draw cannot leave.
+        run.Flag(
+            prefix + "point_clamped",
+            point.X >= 0.5f && point.X <= 255.5f && point.Y >= 0.5f && point.Y <= 255.5f);
+        // 1354-1359: the origin's height, raised onto the terrain under the
+        // drawn point when below it. The comparison is exact — the pin stores
+        // one of the two without arithmetic.
+        float terrain = world.Scene.Heightmap[(int)point.X, (int)point.Y];
+        run.Flag(
+            prefix + "point_z_lifted",
+            point.Z == Math.Max(origin.Z, terrain));
+    }
+
+    /// <summary>
+    /// What the doubled module's move recorder saw, counts and flags only — for
+    /// a stage whose drawn point is random, where the position is a relation on
+    /// the Ferroan side and not a literal here.
+    /// </summary>
+    static void MoveCounts(CreateRun run, ScenePresence botSp, string prefix)
+    {
+        run.Num(prefix + "move_calls", botSp.MoveToTargetCalls);
+        run.Num(prefix + "reset_move_calls", botSp.ResetMoveCalls);
+        run.Flag(prefix + "move_no_fly", botSp.LastMoveNoFly);
+        run.Flag(prefix + "move_running", botSp.LastMoveRunning);
+    }
+
+    /// <summary>
+    /// The Q635 scenarios. Each runs the pinned manager's real wander, pause,
+    /// resume, speed, rotation and teleport fallback over the doubled region —
+    /// `WanderWithin` (1311-1337), `NewWanderPath` (1341-1373),
+    /// `PauseBotMovement` (1270-1278), `ResumeBotMovement` (1280-1298),
+    /// `SetBotSpeed` (1300-1309), `SetBotRotation` (1397-1405) and the poll's
+    /// pause skip, elapsed stamps and teleport fallback (761, 781-802) driven
+    /// by hand through `NavPoll` — and records what each stage decided. The
+    /// wander point is drawn per run, so a random-point stage records its
+    /// relations and a zero-distance stage records the origin's own answer as
+    /// literals; the wall-clock stamps are pushed into the past by reflection
+    /// and never recorded as values.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> MovementScenarios() => new()
+    {
+        // The wander door over a real box (1311-1337): the stop ran (1317),
+        // the flag and the box are stored (1319-1321), the options default
+        // (1327-1328: Walk, 0), the first point is drawn inside the box and
+        // clamped (1345-1351), and the bot is sent at it at the door (1335-
+        // 1336) with Walk's flags (710-711).
+        ("wander-basic", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                // The origin stands well off the bot's axis: the draw is
+                // random, and a point inside the move's close-enough window
+                // (0.5 m across, 3090-3100) would end the stored move on the
+                // real presence's first update, which the double has no update
+                // to do (Q634's great-height finding).
+                Vector3 origin = new(200, 200, 25);
+                Vector3 distances = new(10, 10, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, distances, Opts(), owner));
+                MoveCounts(run, botSp, "start_");
+                MovementNavState(run, world, bot, "start_");
+                Q635State(run, world, bot, "start_", botSp);
+                WanderPoint(run, world, bot, "start_", origin, distances, exact: false);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The zero-distance draw (1345-1347): the offsets are zero whatever
+        // the uniforms answer, so the point is the origin itself and every
+        // stage's literal is exact. The terrain is the doubled scene's default
+        // zero, so nothing lifts (1354-1359) and the move carries the point
+        // unchanged (the double records the argument; no lift runs on either
+        // side at these heights).
+        ("wander-zero-distance", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                MoveState(run, botSp, "start_");
+                MovementNavState(run, world, bot, "start_");
+                Q635State(run, world, bot, "start_", botSp);
+                WanderPoint(run, world, bot, "start_", origin, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The clamp's two sides (1350-1351): an origin outside the region on
+        // both axes draws to the clamp's bounds exactly, with zero distances so
+        // the draw adds nothing. The move's own extent clamp (3244-3251) bounds
+        // at the same 0.5 and 255.5 over a 256 m region, so the stored move
+        // carries the clamped point unchanged.
+        ("wander-clamp", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(300, -5, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                MoveState(run, botSp, "start_");
+                MovementNavState(run, world, bot, "start_");
+                WanderPoint(run, world, bot, "start_", origin, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The terrain lift (1354-1359): the doubled terrain is set to 30 m, an
+        // origin at 5 m draws a point lifted onto it, and a second wander from
+        // an origin at 40 m keeps its own height — the lift only raises. The
+        // move's position is not recorded for the lifted stage: the double
+        // records the module's raw argument while Ferroan's move door applies
+        // the presence's own lift (3253-3260) on top of the point, the same
+        // recorder limitation Q634's great-height finding names. The origins
+        // stand two metres off the bot's axis for the same finding's reason:
+        // the real presence's first update ends a move whose target sits
+        // directly overhead on the XY tolerance (3090-3100, 3303-3305), and
+        // the double has no update to end it.
+        ("wander-terrain", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                world.Scene.Heightmap = new StubTerrain(30f);
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 zero = new(0, 0, 0);
+                Vector3 low = new(130, 128, 5);
+                Vector3 high = new(130, 128, 40);
+                Probe(() => world.Bots.WanderWithin(bot, low, zero, Opts(), owner));
+                MoveCounts(run, botSp, "lifted_");
+                WanderPoint(run, world, bot, "lifted_", low, zero, exact: true);
+                Probe(() => world.Bots.WanderWithin(bot, high, zero, Opts(), owner));
+                MoveCounts(run, botSp, "kept_");
+                WanderPoint(run, world, bot, "kept_", high, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The wait option (1332-1333, 1363-1367): a 5-second wait appends the
+        // Wait node after the point, so the path is two nodes and the door's
+        // first move is still the point. Arriving at the drawn point (read back
+        // from the record, the draw being random) ends the walk into the wait:
+        // the move stops, the hold runs for the node's seconds and the index
+        // moves on with no move call (721-729).
+        ("wander-wait", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 distances = new(10, 10, 0);
+                Probe(() => world.Bots.WanderWithin(
+                    bot, origin, distances, Opts((2, 5)), owner));
+                MoveCounts(run, botSp, "start_");
+                MovementNavState(run, world, bot, "start_");
+                Q635State(run, world, bot, "start_", botSp);
+                WanderPoint(run, world, bot, "start_", origin, distances, exact: false);
+                // The drawn point, read back: the scenario places the bot on it
+                // so the arrival is the poll's, not the placement's.
+                var points = BotDataField(BotDataOf(world.Bots, bot), "NavPoints") as List<Vector3>;
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveCounts(run, botSp, "arrived_");
+                MovementNavState(run, world, bot, "arrived_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64
+                    < (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                // The bot stands back at the seat the create gave it before the
+                // re-wander, as the Rust stage does. The re-wander draws into
+                // the same box the point the bot is standing on came from, and
+                // inside the real move door's 0.5 m window the synchronous
+                // first update (`ScenePresence.cs` 3303-3305 at 0.5) ends the
+                // stored move on the spot; this double is a pure recorder and
+                // keeps the argument, so the recording answers the count and
+                // not the ending (docs/found/Q635.md). Left in place the two
+                // sides would disagree on an unrelated draw about one run in
+                // 500. The seat is 88 m off the box's nearest corner, and
+                // neither the draw (1345-1347 reads the origin and the
+                // distances, never the bot) nor anything recorded below reads
+                // the position, so the recording is unchanged.
+                botSp.AbsolutePosition = ScenarioPosition;
+                // The wait's float form. The script binding boxes the LSL
+                // variant's own data (`LSLSystemAPI.cs` 19094) and
+                // `BotOptionTypesOk` (19070-19075) admits an Integer or a
+                // Float, so 1332-1333's `Convert.ToSingle` reads both; the
+                // stage above stages the integer this scenario records from.
+                // Re-wandering with a boxed float records the same five seconds
+                // from its own input, so each form of the read has a recording
+                // produced from that form.
+                Probe(() => world.Bots.WanderWithin(
+                    bot, origin, distances, Opts((2, 5.0f)), owner));
+                MoveCounts(run, botSp, "float_");
+                Q635State(run, world, bot, "float_", botSp);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The mode option's type test and range (1329-1331): an integer 5 (the
+        // Wait mode, outside the Walk-through-Teleport range), an integer 0 and
+        // a float 3 all fail the test and keep the Walk default; an integer 3 is
+        // Fly and sends the bot without the walk's no-fly. The Fly stage runs
+        // last: the move door's fly rule keeps a bot already flying flying
+        // (3266-3272), so a stage after it would enter flying and the raw
+        // no-fly argument would no longer read as the flight state's inverse —
+        // the comparison Q634's navigation fixture documents.
+        ("wander-mode", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 5)), owner));
+                MoveState(run, botSp, "wait_mode_");
+                Q635State(run, world, bot, "wait_mode_", botSp);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 0)), owner));
+                MoveState(run, botSp, "zero_");
+                Q635State(run, world, bot, "zero_", botSp);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 3.0f)), owner));
+                MoveState(run, botSp, "float_");
+                Q635State(run, world, bot, "float_", botSp);
+                // The two in-range integers no stage above boxes: 1, which the
+                // range test (1330) admits and the cast (1331) takes as Walk —
+                // the mode the three stages above answer only as the default
+                // (1327) — and 2, Run. Run is the one mode that reaches the
+                // door with `running` true (710-711: `noFly` is Walk or Run,
+                // `running` is Run alone), so before these two every
+                // `move_running` line the fixture carried was false and
+                // neither arm of Ferroan's match was ever read from its own
+                // input. Both go before `fly_`, which stays last: the fly rule
+                // keeps an already-flying bot flying (3266-3272).
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 1)), owner));
+                MoveState(run, botSp, "walk_");
+                Q635State(run, world, bot, "walk_", botSp);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 2)), owner));
+                MoveState(run, botSp, "run_");
+                Q635State(run, world, bot, "run_", botSp);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 3)), owner));
+                MoveState(run, botSp, "fly_");
+                Q635State(run, world, bot, "fly_", botSp);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The new point at the path's end (677-684): arriving at the drawn
+        // point does not report the move complete — a new path is picked and
+        // held for one poll, so the hold is due at the next one, which ends it
+        // and starts the new path's first node. With zero distances the new
+        // point is the same origin, so every stage is literal.
+        ("wander-new-path", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                MoveCounts(run, botSp, "start_");
+                MovementNavState(run, world, bot, "start_");
+                // The bot stands one metre off the drawn point: inside the
+                // arrival window (1.5 m, 778-780) so the poll's arrival is the
+                // scenario's, and outside the move's close-enough window
+                // (0.5 m, 3090-3100) so the relaunched move — the new point is
+                // the same origin at zero distances — stays stored on the real
+                // presence's first update instead of ending on it (Q634's
+                // great-height finding; the doubled presence has no update).
+                botSp.AbsolutePosition = origin + new Vector3(1, 0, 0);
+                NavPoll(world);
+                // The arrival poll: the list ended, the wander branch picked a
+                // new path and held it to this poll's end.
+                MoveCounts(run, botSp, "ended_");
+                MovementNavState(run, world, bot, "ended_");
+                run.Flag("hold_due_now", Environment.TickCount64
+                    >= (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                NavPoll(world);
+                // The next poll ends the due hold and starts the new point.
+                MoveCounts(run, botSp, "relaunched_");
+                MovementNavState(run, world, bot, "relaunched_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The teleport mode (1329-1331's 4, 713-720): the drawn point is
+        // written onto the bot at once — the stop, the velocity at zero, the
+        // pose — and the recursion at the list's end picks the next point and
+        // holds it, so a wander by teleport goes one point at a time. The
+        // velocity is set before the door so the zeroing is observable.
+        ("wander-teleport", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Velocity = new Vector3(3, 0, 0);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 4)), owner));
+                run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                run.Flag("pose_is_the_point", botSp.AbsolutePosition == origin);
+                MoveCounts(run, botSp, "tele_");
+                MovementNavState(run, world, bot, "tele_");
+                Q635State(run, world, bot, "tele_", botSp);
+                WanderPoint(run, world, bot, "tele_", origin, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The stop's `IsWandering` clear (339): a wander followed by a
+        // navigation set leaves the record no longer wandering, and the set's
+        // path ends at its last node instead of drawing a new wander point —
+        // the arrival poll reports the end (695-696, P5.47b's event) by leaving
+        // the bot out of flight with no hold.
+        ("wander-stops-prior", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                List<Vector3> points = Points((130, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveCounts(run, botSp, "set_");
+                MovementNavState(run, world, bot, "set_");
+                Q635State(run, world, bot, "set_", botSp);
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveCounts(run, botSp, "done_");
+                MovementNavState(run, world, bot, "done_");
+                Q635State(run, world, bot, "done_", botSp);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The wander path's reset of the bound (1368-1372): a navigation set
+        // carrying the option's two-second bound (636, 641-642), then a wander
+        // over it. The pair tells a reset apart from a bound the wander never
+        // saw — the set records 2000 and the wander records the default — so a
+        // wander cannot inherit a teleport-after a previous set configured.
+        ("wander-teleport-after", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, 2)), owner));
+                MoveState(run, botSp, "bounded_");
+                MovementNavState(run, world, bot, "bounded_");
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                MoveState(run, botSp, "wandered_");
+                MovementNavState(run, world, bot, "wandered_");
+                Q635State(run, world, bot, "wandered_", botSp);
+                WanderPoint(run, world, bot, "wandered_", origin, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate (1314-1315): a caller the permission predicate refuses runs
+        // no wander — the flag stays down and no path is stored — and a bot the
+        // session does not hold answers the same way, with no record to read.
+        ("wander-gate", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID stranger = UUID.Random();
+                Vector3 origin = new(128, 128, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), stranger));
+                MoveCounts(run, botSp, "refused_");
+                MovementNavState(run, world, bot, "refused_");
+                Q635State(run, world, bot, "refused_", botSp);
+                UUID missing = UUID.Random();
+                Probe(() => world.Bots.WanderWithin(missing, origin, zero, Opts(), owner));
+                run.Flag("missing_record_absent", BotDataOf(world.Bots, missing) is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The pause (1270-1278): the flag goes up, the move in flight stops,
+        // and the waypoints stay — the record still holds the list, the index
+        // and the in-flight flag. The poll skips the bot whole (761): with the
+        // step clock pushed 61 s into the past, a paused bot neither advances
+        // nor teleports, and its elapsed count stays at the zero the node's
+        // start stamped (737).
+        ("pause-basic", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                NavState(run, world, bot, "set_");
+                MoveState(run, botSp, "set_");
+                Probe(() => world.Bots.PauseBotMovement(bot, owner));
+                NavState(run, world, bot, "paused_");
+                MoveState(run, botSp, "paused_");
+                Q635State(run, world, bot, "paused_", botSp);
+                BotDataSetField(BotDataOf(world.Bots, bot), "NavLastPoll",
+                    Environment.TickCount64 - 61_000);
+                NavPoll(world);
+                NavState(run, world, bot, "polled_");
+                MoveState(run, botSp, "polled_");
+                run.Flag("pose_unchanged", botSp.AbsolutePosition == new Vector3(128, 128, 25));
+                run.Flag("elapsed_zero",
+                    (long)BotDataField(BotDataOf(world.Bots, bot), "NavElapsedMs") == 0);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The pause survives a new navigation set: `StopAllMovement` (329-343)
+        // clears no pause flag, so the set's door still sends the move (645-
+        // 646) while the record stays paused and the poll keeps skipping it.
+        ("pause-survives-set", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Probe(() => world.Bots.PauseBotMovement(bot, owner));
+                Q635State(run, world, bot, "paused_", botSp);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "set_");
+                Q635State(run, world, bot, "set_", botSp);
+                NavPoll(world);
+                MoveState(run, botSp, "polled_");
+                run.Flag("pose_unchanged", botSp.AbsolutePosition == new Vector3(128, 128, 25));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The resume's clock restart (1288-1295): a move in flight is re-sent
+        // toward its stored target with the stored flags, and `NavLastPoll` is
+        // stamped at the door's reading — which is what keeps the 90 s pushed
+        // into the past (and any paused interval) out of the teleport count.
+        // The poll after the resume finds the elapsed near zero and neither
+        // advances nor teleports; without the restart the same poll would
+        // accumulate the pushed span and teleport (793-802).
+        ("resume-restart", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                Probe(() => world.Bots.PauseBotMovement(bot, owner));
+                BotDataSetField(BotDataOf(world.Bots, bot), "NavLastPoll",
+                    Environment.TickCount64 - 90_000);
+                // The paused poll: the skip (761) keeps the pushed span out of
+                // the elapsed count.
+                NavPoll(world);
+                run.Flag("paused_elapsed_zero",
+                    (long)BotDataField(BotDataOf(world.Bots, bot), "NavElapsedMs") == 0);
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.ResumeBotMovement(bot, owner));
+                NavState(run, world, bot, "resumed_");
+                MoveState(run, botSp, "resumed_");
+                Q635State(run, world, bot, "resumed_", botSp);
+                run.Flag("last_poll_reset",
+                    (long)BotDataField(BotDataOf(world.Bots, bot), "NavLastPoll") >= before);
+                run.Flag("resume_elapsed_zero",
+                    (long)BotDataField(BotDataOf(world.Bots, bot), "NavElapsedMs") == 0);
+                NavPoll(world);
+                NavState(run, world, bot, "polled_");
+                MoveState(run, botSp, "polled_");
+                run.Flag("pose_unchanged", botSp.AbsolutePosition == new Vector3(128, 128, 25));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The resume's wait branch (1296): a bot holding at a wait is not
+        // re-sent and does not take the next-node branch — the `!NavWaiting`
+        // test excludes it — and the poll's wait pass (763-772) ends the due
+        // hold and starts the node after it. The zero-duration hold is due at
+        // the first poll, so one poll after the resume carries the whole
+        // sequence.
+        ("resume-waiting", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((0, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                NavState(run, world, bot, "hold_");
+                MoveState(run, botSp, "hold_");
+                Probe(() => world.Bots.PauseBotMovement(bot, owner));
+                NavState(run, world, bot, "paused_");
+                MoveState(run, botSp, "paused_");
+                Probe(() => world.Bots.ResumeBotMovement(bot, owner));
+                NavState(run, world, bot, "resumed_");
+                MoveState(run, botSp, "resumed_");
+                NavPoll(world);
+                NavState(run, world, bot, "polled_");
+                MoveState(run, botSp, "polled_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The pause's follow filter (813): a following bot that is paused does
+        // not step — the follow pass collects `IsFollowing && !MovementPaused`
+        // — and the resume does not re-send it either (a follow sets no
+        // in-flight move and stores no waypoints, so both resume branches
+        // answer), leaving the next poll's follow pass to step it.
+        ("pause-follow-filter", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID target = UUID.Random();
+                SeatTarget(world, target, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, target, null, owner));
+                MoveCounts(run, botSp, "following_");
+                FollowState(run, world, bot, "following_", target);
+                Probe(() => world.Bots.PauseBotMovement(bot, owner));
+                NavPoll(world);
+                MoveCounts(run, botSp, "polled_");
+                Probe(() => world.Bots.ResumeBotMovement(bot, owner));
+                NavPoll(world);
+                MoveCounts(run, botSp, "resumed_polled_");
+                FollowState(run, world, bot, "resumed_polled_", target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The speed door (1300-1309): the record's multiplier and the
+        // presence's `SpeedModifier` take every value as it is — 2.5, zero,
+        // negative one and a NaN — the pin's property carrying no guard
+        // (1149-1153). A refused caller runs no write, so both fields stay at
+        // what the stage before it left: the NaN.
+        ("speed-basic", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Probe(() => world.Bots.SetBotSpeed(bot, 2.5f, owner));
+                Q635State(run, world, bot, "two_and_half_", botSp);
+                Probe(() => world.Bots.SetBotSpeed(bot, 0f, owner));
+                Q635State(run, world, bot, "zero_", botSp);
+                Probe(() => world.Bots.SetBotSpeed(bot, -1f, owner));
+                Q635State(run, world, bot, "minus_one_", botSp);
+                Probe(() => world.Bots.SetBotSpeed(bot, float.NaN, owner));
+                Q635State(run, world, bot, "nan_", botSp);
+                UUID stranger = UUID.Random();
+                Probe(() => world.Bots.SetBotSpeed(bot, 7.5f, stranger));
+                Q635State(run, world, bot, "refused_", botSp);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The rotation door (1397-1405): the presence's `Rotation` takes the
+        // quaternion as it is — a unit quaternion with exactly representable
+        // components (0.5, 0.5, 0.5, 0.5), recorded component by component so
+        // a swapped pair cannot match and the invariant format is the same
+        // word on both sides — and the identity again after it. The setter's
+        // usability guard (ScenePresence.cs 958-968) is not the doubled
+        // presence's: the double is a plain property, so the guard's
+        // kept-previous answer is Ferroan's unit test's against the cited
+        // lines, not this fixture's (docs/found/Q635.md).
+        ("rotation-basic", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Quaternion turn = new(0.5f, 0.5f, 0.5f, 0.5f);
+                Probe(() => world.Bots.SetBotRotation(bot, turn, owner));
+                run.Flag("written_is_the_quaternion", botSp.Rotation == turn);
+                Metres(run, "rot_x", botSp.Rotation.X);
+                Metres(run, "rot_y", botSp.Rotation.Y);
+                Metres(run, "rot_z", botSp.Rotation.Z);
+                Metres(run, "rot_w", botSp.Rotation.W);
+                Probe(() => world.Bots.SetBotRotation(bot, Quaternion.Identity, owner));
+                run.Flag("back_to_identity", botSp.Rotation == Quaternion.Identity);
+                UUID stranger = UUID.Random();
+                Probe(() => world.Bots.SetBotRotation(bot, turn, stranger));
+                run.Flag("refused_keeps_identity", botSp.Rotation == Quaternion.Identity);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The teleport fallback at the 60 s default (781-802): with the step
+        // clock pushed 61 s into the past and the bot 2 m from its node, the
+        // poll finds the elapsed past the default, teleports the bot onto the
+        // unreached node — the stop, the velocity at zero, the pose — and moves
+        // on from the node after it (801), the index already past the one not
+        // reached (739). The two events the fallback raises (799-800) are
+        // P5.47b's and the bot has no registered script.
+        ("teleport-fallback", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                botSp.Velocity = new Vector3(3, 0, 0);
+                BotDataSetField(BotDataOf(world.Bots, bot), "NavLastPoll",
+                    Environment.TickCount64 - 61_000);
+                NavPoll(world);
+                NavState(run, world, bot, "teleported_");
+                MoveState(run, botSp, "teleported_");
+                run.Flag("pose_is_the_target", botSp.AbsolutePosition == points[0]);
+                run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                // A second poll with no new push. The node the fallback started
+                // (801 into 730-740) reset the elapsed and last-poll stamps
+                // (737-738), so this pass accumulates one poll's cadence and
+                // neither arrives nor times out: the pose stays on the first
+                // point, the bot is still in flight toward the second, and no
+                // further move is sent. Without that reset the elapsed is still
+                // past the bound and the fallback runs a second time here, onto
+                // the node after the one it just teleported onto.
+                NavPoll(world);
+                NavState(run, world, bot, "polled_again_");
+                MoveState(run, botSp, "polled_again_");
+                run.Flag("second_poll_did_not_teleport",
+                    botSp.AbsolutePosition == points[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fallback's option (636, 641-642, 784): `BOT_MOVEMENT_TELEPORT_AFTER`
+        // at 2 seconds is stored as 2000 ms, and the boundary pair tells the
+        // option's read apart from the default — a bot pushed 3 s past its node
+        // teleports, one pushed 1 s past does not, the elapsed near the 2000 ms
+        // bound on one side and under it on the other.
+        ("teleport-fallback-option", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID late = CreateOne(world, owner);
+                UUID early = CreateOne(world, owner);
+                ScenePresence lateSp = world.Scene.GetScenePresence(late);
+                ScenePresence earlySp = world.Scene.GetScenePresence(early);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    late, points, Modes(), Opts((1, 2)), owner));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    early, points, Modes(), Opts((1, 2)), owner));
+                NavState(run, world, late, "option_");
+                BotDataSetField(BotDataOf(world.Bots, late), "NavLastPoll",
+                    Environment.TickCount64 - 3_000);
+                BotDataSetField(BotDataOf(world.Bots, early), "NavLastPoll",
+                    Environment.TickCount64 - 1_000);
+                NavPoll(world);
+                NavState(run, world, late, "teleported_");
+                run.Flag("late_pose_is_the_target", lateSp.AbsolutePosition == points[0]);
+                NavState(run, world, early, "not_yet_");
+                run.Flag("early_pose_unchanged",
+                    earlySp.AbsolutePosition == new Vector3(128, 128, 25));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The arrival test runs before the timeout (778-794): a bot inside the
+        // 1.5 m window with the elapsed past the bound arrives — the node is
+        // done, the next one starts and the pose is untouched — and does not
+        // teleport. A fallback that tested the timeout first would write the
+        // node onto the pose here.
+        ("teleport-fallback-arrives-first", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                // Exactly 1.5 m across: the arrival test's inclusive bound
+                // (780), inside the window.
+                botSp.AbsolutePosition = new Vector3(131.5f, 128, 25);
+                BotDataSetField(BotDataOf(world.Bots, bot), "NavLastPoll",
+                    Environment.TickCount64 - 61_000);
+                NavPoll(world);
+                NavState(run, world, bot, "arrived_");
+                MoveState(run, botSp, "arrived_");
+                run.Flag("pose_unchanged",
+                    botSp.AbsolutePosition == new Vector3(131.5f, 128, 25));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fallback at the last node (793-802 into 675-697): the single
+        // node is teleported onto, the path ends — the completion event is
+        // P5.47b's — and the bot leaves flight with no further move.
+        ("teleport-fallback-last", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                BotDataSetField(BotDataOf(world.Bots, bot), "NavLastPoll",
+                    Environment.TickCount64 - 61_000);
+                NavPoll(world);
+                NavState(run, world, bot, "teleported_");
+                MoveState(run, botSp, "teleported_");
+                run.Flag("pose_is_the_target", botSp.AbsolutePosition == points[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q635 fixture text: the stack, the doubled world, the senders, and
+    /// one block per scenario. The wander point is drawn per run and the
+    /// elapsed stamps are the wall clock's, so the recording carries the
+    /// point's relations and the stamps' behaviour — flags, counts and pushed
+    /// readings — and never a drawn value or a timestamp.
+    /// </summary>
+    static string RenderMovement(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor StubPhysicsActor SceneObjectPart SceneObjectGroup EntityIntersection scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole ITerrainChannel StubTerrain\n");
+        text.Append("sender BotManager.WanderWithin BotManager.PauseBotMovement BotManager.ResumeBotMovement BotManager.SetBotSpeed BotManager.SetBotRotation BotManager.SetBotNavigationPoints BotManager.StartFollowingAvatar BotManager.NavPollTick NPCModule.MoveToTarget NPCModule.StopMoveToTarget\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in MovementScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);

@@ -1410,49 +1410,56 @@
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": null
     },
     "shipped_shape": {
       "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "custom_distance": {
       "threw": false,
       "enabled": true,
       "max_distance": "42.5",
       "max_distance_bits": "422a0000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "no_max_distance_key": {
       "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "other_module": {
       "threw": false,
       "enabled": false,
       "max_distance": "25",
       "max_distance_bits": "41c80000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:OtherModule"
     },
     "default_module_name": {
       "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
-      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": null
     },
     "garbage": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027abc\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "abc"
+      "value": "abc",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "infinity": {
       "threw": false,
@@ -1460,7 +1467,8 @@
       "max_distance": "Infinity",
       "max_distance_bits": "7f800000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "Infinity"
+      "value": "Infinity",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "negative_infinity": {
       "threw": false,
@@ -1468,7 +1476,8 @@
       "max_distance": "-Infinity",
       "max_distance_bits": "ff800000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "-Infinity"
+      "value": "-Infinity",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "nan": {
       "threw": false,
@@ -1476,7 +1485,8 @@
       "max_distance": "NaN",
       "max_distance_bits": "ffc00000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "NaN"
+      "value": "NaN",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "lowercase_nan": {
       "threw": false,
@@ -1484,7 +1494,8 @@
       "max_distance": "NaN",
       "max_distance_bits": "ffc00000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "nan"
+      "value": "nan",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "out_of_range": {
       "threw": false,
@@ -1492,7 +1503,8 @@
       "max_distance": "Infinity",
       "max_distance_bits": "7f800000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "1E\u002B40"
+      "value": "1E\u002B40",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "lowercase_exponent": {
       "threw": false,
@@ -1500,7 +1512,8 @@
       "max_distance": "Infinity",
       "max_distance_bits": "7f800000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "1e40"
+      "value": "1e40",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "lowercase_infinity": {
       "threw": false,
@@ -1508,56 +1521,330 @@
       "max_distance": "Infinity",
       "max_distance_bits": "7f800000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "infinity"
+      "value": "infinity",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "bare_inf": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027inf\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "inf"
+      "value": "inf",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "plus_inf": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027\u002Binf\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "\u002Binf"
+      "value": "\u002Binf",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "minus_inf": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027-inf\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "-inf"
+      "value": "-inf",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "upper_inf": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027INF\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "INF"
+      "value": "INF",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "empty": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": ""
+      "value": "",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "whitespace": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "   "
+      "value": "   ",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "double_formatted": {
       "threw": true,
       "exception": "System.FormatException",
       "message": "The input string \u0027100.0d\u0027 was not in a correct format.",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
-      "value": "100.0d"
+      "value": "100.0d",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_thousands": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1000",
+      "max_distance_bits": "447a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,000",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_decimal": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1000.5",
+      "max_distance_bits": "447a2000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,000.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_short": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "15",
+      "max_distance_bits": "41700000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_two_digits": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,00",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_double_separator": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1024",
+      "max_distance_bits": "44800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,,024",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_grouped_large": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1000000",
+      "max_distance_bits": "49742400",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "10,00,000",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_trailing": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1",
+      "max_distance_bits": "3f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_leading": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027,5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": ",5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_repeated": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "123",
+      "max_distance_bits": "42f60000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,2,3",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_bare": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027,\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": ",",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_empty_middle": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "1",
+      "max_distance_bits": "3f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,,",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_in_exponent": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u00271e1,0\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1e1,0",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_after_decimal": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u00271.5,5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1.5,5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "comma_before_exponent": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "15000",
+      "max_distance_bits": "466a6000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1,5e3",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nbsp_prefix": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u00A042.5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u00A042.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nbsp_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "42.5\u00A0",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nul_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "42.5\u0000",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nul_prefix": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u000042.5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u000042.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "tab_prefix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\t42.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "tab_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "42.5\t",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "en_space_prefix": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u200242.5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u200242.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "en_space_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "42.5\u2002",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "leading_space": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": " 42.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "vt_prefix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u000B42.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nel_prefix": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u008542.5\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u008542.5",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "nel_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "42.5\u0085",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "module_nbsp_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule\u00A0"
+    },
+    "module_nul_suffix": {
+      "threw": false,
+      "enabled": false,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule\u0000"
+    },
+    "module_tab_prefix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "\tOpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "module_nbsp_prefix": {
+      "threw": false,
+      "enabled": false,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "\u00A0OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "module_en_space_suffix": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "module_value": "OpenSim.Region.CoreModules.dll:SoundModule\u2002"
     }
   },
   "sound_trigger_packet": [
@@ -1622,5 +1909,739 @@
       "payload_hex": "1ddeadbeefdeadbeefdeadbeefdeadbeefcafe00000000000000000000000000000000000000000000000000000000000300000000000000000000000000000004ffffffffffffffffffff7f7fffff7fff9ec97f7f0000803f"
     }
   ],
+  "sound_flags": {
+    "underlying_type": "Byte",
+    "none": 0,
+    "loop": 1,
+    "sync_master": 2,
+    "sync_slave": 4,
+    "sync_pending": 8,
+    "queue": 16,
+    "stop": 32,
+    "sync_mask": 14
+  },
+  "volume_clamp": {
+    "cases": [
+      {
+        "value": "-2",
+        "value_bits": "c000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "-1",
+        "value_bits": "bff0000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "-0",
+        "value_bits": "8000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "8000000000000000",
+        "utils": "0",
+        "util": "-0"
+      },
+      {
+        "value": "0",
+        "value_bits": "0000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "0.25",
+        "value_bits": "3fd0000000000000",
+        "utils_bits": "3fd0000000000000",
+        "util_bits": "3fd0000000000000",
+        "utils": "0.25",
+        "util": "0.25"
+      },
+      {
+        "value": "0.5",
+        "value_bits": "3fe0000000000000",
+        "utils_bits": "3fe0000000000000",
+        "util_bits": "3fe0000000000000",
+        "utils": "0.5",
+        "util": "0.5"
+      },
+      {
+        "value": "1",
+        "value_bits": "3ff0000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "1.5",
+        "value_bits": "3ff8000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "2",
+        "value_bits": "4000000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "NaN",
+        "value_bits": "fff8000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "1",
+        "util": "0"
+      },
+      {
+        "value": "Infinity",
+        "value_bits": "7ff0000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "-Infinity",
+        "value_bits": "fff0000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "1.7976931348623157E\u002B308",
+        "value_bits": "7fefffffffffffff",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "-1.7976931348623157E\u002B308",
+        "value_bits": "ffefffffffffffff",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "1E-300",
+        "value_bits": "01a56e1fc2f8f359",
+        "utils_bits": "01a56e1fc2f8f359",
+        "util_bits": "01a56e1fc2f8f359",
+        "utils": "1E-300",
+        "util": "1E-300"
+      },
+      {
+        "value": "-1E-300",
+        "value_bits": "81a56e1fc2f8f359",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "5E-324",
+        "value_bits": "0000000000000001",
+        "utils_bits": "0000000000000001",
+        "util_bits": "0000000000000001",
+        "utils": "5E-324",
+        "util": "5E-324"
+      },
+      {
+        "value": "-5E-324",
+        "value_bits": "8000000000000001",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "0.9999999999999999",
+        "value_bits": "3fefffffffffffff",
+        "utils_bits": "3fefffffffffffff",
+        "util_bits": "3fefffffffffffff",
+        "utils": "0.9999999999999999",
+        "util": "0.9999999999999999"
+      },
+      {
+        "value": "1.0000000000000002",
+        "value_bits": "3ff0000000000001",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      }
+    ],
+    "differ": 2,
+    "limits": "0, 1"
+  },
+  "gain_change_packet": [
+    {
+      "name": "half",
+      "object_id": "11111111-2222-3333-4444-555555555555",
+      "gain": "0.5",
+      "gain_bits": "3f000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e111111112222333344445555555555550000003f"
+    },
+    {
+      "name": "one",
+      "object_id": "deadbeef-dead-beef-dead-beefdeadbeef",
+      "gain": "1",
+      "gain_bits": "3f800000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0edeadbeefdeadbeefdeadbeefdeadbeef0000803f"
+    },
+    {
+      "name": "zero",
+      "object_id": "00000000-0000-0000-0000-000000000001",
+      "gain": "0",
+      "gain_bits": "00000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e0000000000000000000000000000000100000000"
+    },
+    {
+      "name": "max-float",
+      "object_id": "00000000-0000-0000-0000-000000000002",
+      "gain": "3.4028235E\u002B38",
+      "gain_bits": "7f7fffff",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e00000000000000000000000000000002ffff7f7f"
+    },
+    {
+      "name": "negative",
+      "object_id": "00000000-0000-0000-0000-000000000003",
+      "gain": "-0.25",
+      "gain_bits": "be800000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e00000000000000000000000000000003000080be"
+    },
+    {
+      "name": "nan",
+      "object_id": "00000000-0000-0000-0000-000000000004",
+      "gain": "NaN",
+      "gain_bits": "ffc00000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e000000000000000000000000000000040000c0ff"
+    },
+    {
+      "name": "neg-zero",
+      "object_id": "00000000-0000-0000-0000-000000000005",
+      "gain": "-0",
+      "gain_bits": "80000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e0000000000000000000000000000000500000080"
+    }
+  ],
+  "attachment_points": {
+    "underlying_type": "Byte",
+    "points": {
+      "Default": 0,
+      "Chest": 1,
+      "Skull": 2,
+      "LeftShoulder": 3,
+      "RightShoulder": 4,
+      "LeftHand": 5,
+      "RightHand": 6,
+      "LeftFoot": 7,
+      "RightFoot": 8,
+      "Spine": 9,
+      "Pelvis": 10,
+      "Mouth": 11,
+      "Chin": 12,
+      "LeftEar": 13,
+      "RightEar": 14,
+      "LeftEyeball": 15,
+      "RightEyeball": 16,
+      "Nose": 17,
+      "RightUpperArm": 18,
+      "RightForearm": 19,
+      "LeftUpperArm": 20,
+      "LeftForearm": 21,
+      "RightHip": 22,
+      "RightUpperLeg": 23,
+      "RightLowerLeg": 24,
+      "LeftHip": 25,
+      "LeftUpperLeg": 26,
+      "LeftLowerLeg": 27,
+      "Stomach": 28,
+      "LeftPec": 29,
+      "RightPec": 30,
+      "HUDCenter2": 31,
+      "HUDTopRight": 32,
+      "HUDTop": 33,
+      "HUDTopLeft": 34,
+      "HUDCenter": 35,
+      "HUDBottomLeft": 36,
+      "HUDBottom": 37,
+      "HUDBottomRight": 38,
+      "Neck": 39,
+      "Root": 40,
+      "Center": 40,
+      "LefHandRing1": 41,
+      "RightHandRing1": 42,
+      "TailBase": 43,
+      "TailTip": 44,
+      "LeftWing": 45,
+      "RightWing": 46,
+      "FaceJaw": 47,
+      "FaceLeftEar": 48,
+      "FaceRightEar": 49,
+      "FaceLeftEye": 50,
+      "FaceRightEye": 51,
+      "FaceTongue": 52,
+      "Groin": 53,
+      "HIndLeftFoot": 54,
+      "HindRightFoot": 55,
+      "LastValid": 55
+    },
+    "private_from": 31,
+    "private_to": 38
+  },
+  "utils_clamp_overloads": {
+    "assembly": "OpenMetaverse.Types, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null",
+    "overloads": [
+      {
+        "parameters": [
+          "Double",
+          "Double",
+          "Double"
+        ],
+        "returns": "Double"
+      },
+      {
+        "parameters": [
+          "Int32",
+          "Int32",
+          "Int32"
+        ],
+        "returns": "Int32"
+      },
+      {
+        "parameters": [
+          "Single",
+          "Single",
+          "Single"
+        ],
+        "returns": "Single"
+      }
+    ],
+    "send_sound_volume_parameters": [
+      "Double",
+      "Double"
+    ],
+    "probe_arguments": "0.5, 0, 1",
+    "probe_returns": "Double",
+    "probe_value": "0.5"
+  },
+  "attached_sound_packet": [
+    {
+      "name": "plain",
+      "sound_id": "11111111-2222-3333-4444-555555555555",
+      "object_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "owner_id": "12345678-9abc-def0-1234-56789abcdeff",
+      "gain": "0.75",
+      "gain_bits": "3f400000",
+      "packet_flags": 0,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d11111111222233334444555555555555aaaaaaaabbbbccccddddeeeeeeeeeeee123456789abcdef0123456789abcdeff0000403f00"
+    },
+    {
+      "name": "master",
+      "sound_id": "22222222-3333-4444-5555-666666666666",
+      "object_id": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+      "owner_id": "23456789-abcd-ef01-2345-6789abcdef01",
+      "gain": "0.5",
+      "gain_bits": "3f000000",
+      "packet_flags": 2,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d22222222333344445555666666666666bbbbbbbbccccddddeeeeffffffffffff23456789abcdef0123456789abcdef010000003f02"
+    },
+    {
+      "name": "slave-queued",
+      "sound_id": "33333333-4444-5555-6666-777777777777",
+      "object_id": "cccccccc-dddd-eeee-ffff-000000000000",
+      "owner_id": "3456789a-bcde-f012-3456-789abcdef012",
+      "gain": "1",
+      "gain_bits": "3f800000",
+      "packet_flags": 20,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d33333333444455556666777777777777ccccccccddddeeeeffff0000000000003456789abcdef0123456789abcdef0120000803f14"
+    },
+    {
+      "name": "both-queued",
+      "sound_id": "44444444-5555-6666-7777-888888888888",
+      "object_id": "dddddddd-eeee-ffff-0000-111111111111",
+      "owner_id": "456789ab-cdef-0123-4567-89abcdef0123",
+      "gain": "0.25",
+      "gain_bits": "3e800000",
+      "packet_flags": 22,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d44444444555566667777888888888888ddddddddeeeeffff0000111111111111456789abcdef0123456789abcdef01230000803e16"
+    },
+    {
+      "name": "queue-only",
+      "sound_id": "55555555-6666-7777-8888-999999999999",
+      "object_id": "eeeeeeee-ffff-0000-1111-222222222222",
+      "owner_id": "56789abc-def0-1234-5678-9abcdef01234",
+      "gain": "0",
+      "gain_bits": "00000000",
+      "packet_flags": 16,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d55555555666677778888999999999999eeeeeeeeffff0000111122222222222256789abcdef0123456789abcdef012340000000010"
+    },
+    {
+      "name": "nan-gain",
+      "sound_id": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+      "object_id": "ffffffff-0000-1111-2222-333333333333",
+      "owner_id": "6789abcd-f012-3456-789a-bcdef0123456",
+      "gain": "NaN",
+      "gain_bits": "ffc00000",
+      "packet_flags": 0,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d66666666777788889999aaaaaaaaaaaaffffffff0000111122223333333333336789abcdf0123456789abcdef01234560000c0ff00"
+    },
+    {
+      "name": "neg-zero-gain",
+      "sound_id": "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+      "object_id": "00000000-1111-2222-3333-444444444444",
+      "owner_id": "789abcde-0123-4567-89ab-cdef01234567",
+      "gain": "-0",
+      "gain_bits": "80000000",
+      "packet_flags": 18,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d7777777788889999aaaabbbbbbbbbbbb00000000111122223333444444444444789abcde0123456789abcdef012345670000008012"
+    },
+    {
+      "name": "max-float-gain",
+      "sound_id": "88888888-9999-aaaa-bbbb-cccccccccccc",
+      "object_id": "11111111-2222-3333-4444-555555555556",
+      "owner_id": "89abcdef-1234-5678-9abc-def012345678",
+      "gain": "3.4028235E\u002B38",
+      "gain_bits": "7f7fffff",
+      "packet_flags": 6,
+      "length": 61,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0d888888889999aaaabbbbcccccccccccc1111111122223333444455555555555689abcdef123456789abcdef012345678ffff7f7f06"
+    }
+  ],
+  "preload_sound_packet": [
+    {
+      "name": "preload",
+      "object_id": "12345678-9abc-def0-1234-56789abcdeff",
+      "owner_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "sound_id": "11111111-2222-3333-4444-555555555555",
+      "length": 57,
+      "flags": 192,
+      "reliable": true,
+      "zerocoded": true,
+      "payload_hex": "ff0f01123456789abcdef0123456789abcdeffaaaaaaaabbbbccccddddeeeeeeeeeeee11111111222233334444555555555555"
+    },
+    {
+      "name": "zero-ids",
+      "object_id": "00000000-0000-0000-0000-000000000000",
+      "owner_id": "00000000-0000-0000-0000-000000000000",
+      "sound_id": "00000000-0000-0000-0000-000000000001",
+      "length": 57,
+      "flags": 192,
+      "reliable": true,
+      "zerocoded": true,
+      "payload_hex": "ff0f01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+    }
+  ],
+  "preload_radius": {
+    "cases": [
+      {
+        "name": "zero-becomes-the-limit",
+        "part_radius": "0",
+        "part_radius_bits64": "0000000000000000",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": true,
+        "writeback_bits64": "4059000000000000",
+        "narrowed_bits": "42c80000",
+        "limit_bits": "471c4000",
+        "four_squared_bits": "471c4000",
+        "double_limit_bits64": "40e3880000000000"
+      },
+      {
+        "name": "negative-zero-becomes-the-limit",
+        "part_radius": "-0",
+        "part_radius_bits64": "8000000000000000",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": true,
+        "writeback_bits64": "4059000000000000",
+        "narrowed_bits": "42c80000",
+        "limit_bits": "471c4000",
+        "four_squared_bits": "471c4000",
+        "double_limit_bits64": "40e3880000000000"
+      },
+      {
+        "name": "set-radius",
+        "part_radius": "7.5",
+        "part_radius_bits64": "401e000000000000",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "40f00000",
+        "limit_bits": "43610000",
+        "four_squared_bits": "43610000",
+        "double_limit_bits64": "406c200000000000"
+      },
+      {
+        "name": "narrowing-33.3",
+        "part_radius": "33.3",
+        "part_radius_bits64": "4040a66666666666",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "42053333",
+        "limit_bits": "458a9c7a",
+        "four_squared_bits": "458a9c7a",
+        "double_limit_bits64": "40b1538f4ed70a40"
+      },
+      {
+        "name": "narrowing-0.1",
+        "part_radius": "0.1",
+        "part_radius_bits64": "3fb999999999999a",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "3dcccccd",
+        "limit_bits": "3d23d70b",
+        "four_squared_bits": "3d23d70b",
+        "double_limit_bits64": "3fa47ae151eb8520"
+      },
+      {
+        "name": "nan-is-not-zero",
+        "part_radius": "NaN",
+        "part_radius_bits64": "fff8000000000000",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "ffc00000",
+        "limit_bits": "ffc00000",
+        "four_squared_bits": "ffc00000",
+        "double_limit_bits64": "fff8000000000000"
+      },
+      {
+        "name": "negative-radius",
+        "part_radius": "-2",
+        "part_radius_bits64": "c000000000000000",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "c0000000",
+        "limit_bits": "41800000",
+        "four_squared_bits": "41800000",
+        "double_limit_bits64": "4030000000000000"
+      },
+      {
+        "name": "custom-limit",
+        "part_radius": "0",
+        "part_radius_bits64": "0000000000000000",
+        "max_distance": "42.5",
+        "max_distance_bits": "422a0000",
+        "written": true,
+        "writeback_bits64": "4045400000000000",
+        "narrowed_bits": "422a0000",
+        "limit_bits": "45e1c800",
+        "four_squared_bits": "45e1c800",
+        "double_limit_bits64": "40bc390000000000"
+      },
+      {
+        "name": "fractional-limit",
+        "part_radius": "0",
+        "part_radius_bits64": "0000000000000000",
+        "max_distance": "0.1",
+        "max_distance_bits": "3dcccccd",
+        "written": true,
+        "writeback_bits64": "3fb99999a0000000",
+        "narrowed_bits": "3dcccccd",
+        "limit_bits": "3d23d70b",
+        "four_squared_bits": "3d23d70b",
+        "double_limit_bits64": "3fa47ae151eb8520"
+      },
+      {
+        "name": "overflow",
+        "part_radius": "1E\u002B20",
+        "part_radius_bits64": "4415af1d78b58c40",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "60ad78ec",
+        "limit_bits": "7f800000",
+        "four_squared_bits": "7f800000",
+        "double_limit_bits64": "485d632a05866400"
+      },
+      {
+        "name": "tiny",
+        "part_radius": "1E-20",
+        "part_radius_bits64": "3bc79ca10c924223",
+        "max_distance": "100",
+        "max_distance_bits": "42c80000",
+        "written": false,
+        "writeback_bits64": "",
+        "narrowed_bits": "1e3ce508",
+        "limit_bits": "00045b0a",
+        "four_squared_bits": "00045b08",
+        "double_limit_bits64": "37c16c2614ea0800"
+      }
+    ],
+    "boundaries": [
+      {
+        "name": "exact-limit",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100,
+          0,
+          0
+        ],
+        "limit_bits": "461c4000",
+        "squared_bits": "461c4000",
+        "served": false
+      },
+      {
+        "name": "one-step-inside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          99.99999237060547,
+          0,
+          0
+        ],
+        "limit_bits": "461c4000",
+        "squared_bits": "461c3ffe",
+        "served": true
+      },
+      {
+        "name": "one-step-outside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100.00000762939453,
+          0,
+          0
+        ],
+        "limit_bits": "461c4000",
+        "squared_bits": "461c4002",
+        "served": false
+      },
+      {
+        "name": "nan-limit",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0,
+          0
+        ],
+        "limit_bits": "ffc00000",
+        "squared_bits": "00000000",
+        "served": false
+      },
+      {
+        "name": "at-the-origin",
+        "a": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "b": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "limit_bits": "461c4000",
+        "squared_bits": "00000000",
+        "served": true
+      }
+    ]
+  },
+  "null_group_throw": {
+    "bit_or": {
+      "threw": true,
+      "exception": "System.NullReferenceException"
+    },
+    "bit_or_or": {
+      "threw": false,
+      "value": true
+    }
+  },
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }

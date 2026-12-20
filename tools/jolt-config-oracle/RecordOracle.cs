@@ -113,9 +113,37 @@
 // force, the angular push and the ordinary angular impulse), and a free-fall
 // box takes an ordinary angular request past LimitTorque's cut (
 // PushScaleOracle.cs).
+// It also writes angular-lock.txt (Q125): the six axis-lock and unlock controls
+// at Pin9 - ten wood boxes in free flight under setup locks take impulses,
+// unlocks and a stop-the-spin lock, and three cylinders take the same impulse
+// with their locks mapped through the axis correction (AngularLockOracle.cs).
 // It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
 // rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
 // integrated channel and the pin's own summary figures (BoatOracle.cs).
+// It also writes script-force.txt: the pin's script-force path on a real
+// JoltScene - the region-axes vectors through the engine's capped
+// ApplyForce/ApplyTorque, the prim-axes vectors through the
+// ScriptForceStepProvider's per-slice impulses, the clear that detaches it,
+// the two recreations that drop and re-arm it, and the absurd vectors both
+// paths cut to the speed-cap impulses, each beat carrying the live backend
+// state, the provider count, the collision-slice count, the armed flag, the
+// body handle and the awake flag (ScriptForceOracle.cs).
+// It also writes carturn.txt (Q162, P3.20c): the harness carturn scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz car with
+// its motor and angular motor held for the hold and released, the angular
+// motor's integrated ramp and decay, and the pin's own summary figures
+// (CarTurnOracle.cs).
+// It also writes attract-roll.txt and attract-pitch.txt (Q164, P3.21b): the
+// harness attract scenarios at physics rate 0 with the shipped [Jolt] section
+// - the stock InWorldz balloon rolled, then pitched, 30 degrees at the
+// release, the vertical attractor's integrated return over the scenario's own
+// 30 s, the run's effective vehicle parameters as the exact corrective
+// commands, and the pin's own summary figures (AttractOracle.cs).
+// It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
+// the flat 20 m map and the vertical ray the recording's default case casts -
+// answered by the pin's own five-argument RaycastWorld, the three terrain-hit
+// bit groups the script-oracle stand-in scripts taken from the pin's capture
+// (CastRayTerrainOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -320,6 +348,7 @@ static partial class RecordOracle
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
         manifest.Append("push-scale").Append('\n');
+        manifest.Append("angular-lock").Append('\n');
         // Q109b (P3.13a2): the marker after the bind — the open table's query
         // marker and the full table's refusal, the backend driven directly.
         manifest.Append("avatar-marker").Append('\n');
@@ -327,7 +356,23 @@ static partial class RecordOracle
         // live backend, the new descriptor, the new mass and the query at the
         // new radius with the old shape gone.
         manifest.Append("avatar-size").Append('\n');
+        // Q150 (P3.14d): the avatar position set — the pin's
+        // SetCharacterTransform and ReGroundCharacter against a live backend,
+        // the velocity carry and clear through steps, the stand-up set-out
+        // inside the harness's own cube, the rotation lane, the five refusals
+        // and the actor's three position laws.
+        manifest.Append("avatar-position").Append('\n');
         manifest.Append("boat").Append('\n');
+        manifest.Append("script-force").Append('\n');
+        // Q162 (P3.20c): the carturn recording — the angular motor and banking's
+        // integrated channel, shared with P3.22a (Q165).
+        manifest.Append("carturn").Append('\n');
+        // Q164 (P3.21b): the attract recordings — the roll, then the pitch,
+        // perturbation of a buoyant balloon under the stock InWorldz vertical
+        // attractor, and its integrated return.
+        manifest.Append("attract-roll").Append('\n');
+        manifest.Append("attract-pitch").Append('\n');
+        manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -561,16 +606,41 @@ static partial class RecordOracle
         string pushScale = PushScaleText();
         RejectMachinePaths(pushScale, reference);
         File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
+        string angularLock = AngularLockText();
+        RejectMachinePaths(angularLock, reference);
+        File.WriteAllText(Path.Combine(directory, "angular-lock.txt"), angularLock);
         string avatarMarker = AvatarMarkerText();
         RejectMachinePaths(avatarMarker, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
         string avatarSize = AvatarSizeText();
         RejectMachinePaths(avatarSize, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-size.txt"), avatarSize);
+        // Q150 (P3.14d): the avatar position set.
+        string avatarPosition = AvatarPositionText();
+        RejectMachinePaths(avatarPosition, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-position.txt"), avatarPosition);
         // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
         string boat = BoatText();
         RejectMachinePaths(boat, reference);
         File.WriteAllText(Path.Combine(directory, "boat.txt"), boat);
+        string scriptForce = ScriptForceText();
+        RejectMachinePaths(scriptForce, reference);
+        File.WriteAllText(Path.Combine(directory, "script-force.txt"), scriptForce);
+        // Q162 (P3.20c): the carturn channel, the angular motor's integrated run.
+        string carturn = CarTurnText();
+        RejectMachinePaths(carturn, reference);
+        File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        // Q164 (P3.21b): the attract channels, the vertical attractor's
+        // integrated return under the two perturbations the row names.
+        string attractRoll = AttractRollText();
+        RejectMachinePaths(attractRoll, reference);
+        File.WriteAllText(Path.Combine(directory, "attract-roll.txt"), attractRoll);
+        string attractPitch = AttractPitchText();
+        RejectMachinePaths(attractPitch, reference);
+        File.WriteAllText(Path.Combine(directory, "attract-pitch.txt"), attractPitch);
+        string castRayTerrain = CastRayTerrainText();
+        RejectMachinePaths(castRayTerrain, reference);
+        File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
     }
 
 

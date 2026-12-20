@@ -70,8 +70,9 @@
 // The coercion behavior itself is measured, not read: the pin links the
 // NuGet UtopiaSkye.OpenMetaverse.StructuredData 1.2.9 (its
 // Directory.Build.props), and that assembly's OSDString overrides differ
-// from the source copy above. fixtures/region-write/cases.txt records
-// every row the coercions answer, generated from the pin's own assemblies.
+// from the source copy above. fixtures/region-write/cases/coerce.txt
+// records every row the coercions answer, generated from the pin's own
+// assemblies.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -117,9 +118,15 @@
 //! `LLClientView.cs` 11059 and 11077 fires one event per parameter block, so
 //! one packet is several writes, each with its own save and handshake, and
 //! [`TERRAIN_BLOCKS_PER_PACKET`] bounds how many one packet may carry onto
-//! this worker. [`RegionWriteJob`] is what the queue carries; the module keeps
-//! its name because the worker, the bound and the row are the region-info
-//! write's.
+//! this worker. The (260) `estatechangecovenantid` method joins the same queue
+//! and worker (Q724): [`HandleChangeEstateCovenantRequest` 787-796] assigns
+//! the same object's `Covenant` and `CovenantChangedDateTime` and runs `Save()`
+//! and `TriggerRegionInfoChange()` — no handshake — so a covenant write on a
+//! second worker would read-modify-write the one row against the other three
+//! paths. [`COVENANT_BLOCKS_PER_PACKET`] bounds how many ids one packet may
+//! carry onto it. [`RegionWriteJob`] is what the queue carries; the module
+//! keeps its name because the worker, the bound and the row are the
+//! region-info write's.
 //!
 //! # Divergences
 //!
@@ -148,11 +155,15 @@ use ferroan_client::{
     CapAnswer, CapExchange, CapService, SetRegionInfoMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-use ferroan_diag::{Action, Hit, Kind, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit, refuse};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_COVENANT_BLOCKS, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit,
+    refuse,
+};
 use ferroan_llsd::{Llsd, Map, from_binary, from_notation, from_xml};
 use ferroan_scene::{
-    RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame, TerrainSettings, TerrainWrite,
-    open_region_settings, store_region_settings_on,
+    RegionInfoSettings, RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame,
+    TerrainSettings, TerrainWrite, WaterApplied, WaterWrite, open_region_settings,
+    store_region_settings_on,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -229,6 +240,57 @@ pub fn cut_terrain_writes(writes: Vec<TerrainWrite>) -> Vec<TerrainWrite> {
     writes.into_iter().take(TERRAIN_BLOCKS_PER_PACKET).collect()
 }
 
+/// Converted ids one (260) `estatechangecovenantid` packet may put on the
+/// queue, with the `region.covenant-blocks` readout (`docs/LIMITS.md`, D257).
+///
+/// [`WRITE_QUEUE`] bounds the *jobs* on this worker and one packet is one
+/// job, so it says nothing about how much work one job carries. The pin's
+/// `foreach` fires one event per parameter block (`LLClientView.cs`
+/// 11140-11144) and each handler stores the row (`EstateManagementModule.cs`
+/// 793-795), so one packet is N writes and N saves here too, and the pin's
+/// only bound on N is the wire: `udp.datagram` (4096 bytes) leaves about 100
+/// converting hyphenated-id blocks ([docs/found/Q724.md]'s block-count
+/// bullet). Each of Ferroan's ids costs this worker one settings-row
+/// read-modify-write, where the pin's `Save()` writes from memory, so the
+/// unbounded packet queues ahead of the region-info and terrain writes behind
+/// it.
+///
+/// A viewer's covenant dialog sends one block; this bound is sixty-four times
+/// that and below the wire's worst case of about a hundred, so it never
+/// reaches a packet a viewer sends, and a packet past it costs the worker the
+/// bound's sixty-four writes and saves whatever the wire carried — the cut's
+/// readout reporting the wire's own count. It is Ferroan's own, as
+/// [`WRITE_QUEUE`] and [`TERRAIN_BLOCKS_PER_PACKET`] are: the pin has no
+/// bound here.
+pub const COVENANT_BLOCKS_PER_PACKET: usize = 64;
+
+/// Cut one packet's converted ids to [`COVENANT_BLOCKS_PER_PACKET`], keeping
+/// the packet's order, and report the cut under `region.covenant-blocks`.
+///
+/// The cut runs before the job is queued, so the worker never sees a packet
+/// past the bound and every id a job carries is one it writes and saves. A
+/// packet the bound does not reach is returned untouched and reports nothing.
+/// The readout's observed value is the count the packet carried rather than
+/// the bound, and the action is [`Action::Truncate`]: the packet's prefix
+/// survives and its tail is cut, the pin's own prefix semantics at the throw
+/// (`docs/found/Q621.md`'s one-packet-is-several-writes bullet) applied to a
+/// packet the bound refuses to carry whole.
+pub fn cut_covenant_ids(ids: Vec<Uuid>) -> Vec<Uuid> {
+    if ids.len() <= COVENANT_BLOCKS_PER_PACKET {
+        return ids;
+    }
+    hit(&Hit {
+        id: REGION_COVENANT_BLOCKS,
+        kind: Kind::Hard,
+        configured: COVENANT_BLOCKS_PER_PACKET as u64,
+        observed: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "covenant",
+        agent_id: None,
+    });
+    ids.into_iter().take(COVENANT_BLOCKS_PER_PACKET).collect()
+}
+
 /// One queued write.
 pub struct RegionInfoWriteJob {
     /// The fields to move, already clamped and bucketed.
@@ -242,14 +304,49 @@ pub struct RegionInfoWriteJob {
 }
 
 /// One job on the region's write queue (Q621): the region-info write Q616
-/// added, or one (260) terrain packet. Both paths mutate the same
-/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker
-/// serves both and the two cannot interleave a read-modify-write.
+/// added, one (260) terrain packet, one (260) `setregionterrain` packet
+/// (Q622), one (260) `estatechangecovenantid` packet (Q724), or one estate
+/// console setter (Q727). All five paths mutate the same
+/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker serves
+/// all five and they cannot interleave a read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
     /// One `texturedetail` or `textureheights` packet (260).
     Terrain(TerrainWriteJob),
+    /// One `setregionterrain` packet (260, Q622): the three arguments
+    /// `SetRegionTerrainSettings` (`EstateManagementModule.cs` 720-723) writes,
+    /// already converted at the circuit. One packet is one event, so one job is
+    /// one write and one fan-out — unlike the two terrain methods, whose
+    /// `foreach` fires one event per block.
+    Water(WaterWrite),
+    /// One `estatechangecovenantid` packet (260, Q724).
+    Covenant(CovenantWriteJob),
+    /// One estate console setter (Q727): `EstateManagementCommands.cs`
+    /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
+    /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
+    /// (189-243), past its argument parses and its region-coordinate filter.
+    /// One command is one assignment and one tail, and the tail runs whatever
+    /// the corner switch assigned — the console switches have no `default:`
+    /// case, so a corner they carry none for still saves and still resends the
+    /// handshake (122-124, 160-162, 183-185, 238-240).
+    Console(ferroan_scene::ConsoleWrite),
+}
+
+/// One (260) `estatechangecovenantid` packet (Q724): the converted covenant
+/// ids, in the packet's order, and the one Unix-seconds stamp the pin's
+/// `foreach` would have read. The pin fires one event per block and each
+/// handler stamps `Util.UnixTimeSinceEpoch()` itself (`LLClientView.cs`
+/// 11140-11144, `EstateManagementModule.cs` 794), so the walk's stamps all
+/// fall inside the one instant the packet was processed; Ferroan takes that
+/// instant once, when the region's gate handler runs, and every block of the
+/// packet carries it (docs/found/Q724.md).
+pub struct CovenantWriteJob {
+    /// The ids the packet's walk converted, cut to
+    /// [`COVENANT_BLOCKS_PER_PACKET`] before the job was queued.
+    pub ids: Vec<Uuid>,
+    /// The stamp, Unix seconds, for every block of this packet.
+    pub at: i32,
 }
 
 /// One (260) terrain packet: the writes of its parameter blocks, in the
@@ -324,7 +421,135 @@ async fn run_job(
                 tracing::warn!("ferroan-region: the terrain write failed: {error}");
             }
         }
+        RegionWriteJob::Covenant(job) => {
+            // The (260) covenant path has no answer either, for the same
+            // reason (Q724).
+            if let Err(error) = write_covenant_job(frame, &job, store, region).await {
+                tracing::warn!("ferroan-region: the covenant write failed: {error}");
+            }
+        }
+        RegionWriteJob::Water(write) => {
+            // The same silence as the terrain path: `setregionterrain` (260)
+            // has no answer channel, and the pin's packet queue drops a failed
+            // job with a log line (`JobEngine.cs` 246-250).
+            if let Err(error) = write_water_job(frame, write, store, region).await {
+                tracing::warn!("ferroan-region: the water write failed: {error}");
+            }
+        }
+        RegionWriteJob::Console(write) => {
+            // The same silence again, and for a stronger reason than the three
+            // packet paths: the pin's console handler prints nothing at all
+            // (122-124, 160-162, 183-185, 238-240 are assignments and a
+            // fan-out, with no `Output` call), so there is no line a refusal
+            // could join.
+            if let Err(error) = write_console_job(frame, write, store, region).await {
+                tracing::warn!("ferroan-region: the estate console write failed: {error}");
+            }
+        }
     }
+}
+
+/// One estate console setter end to end (Q727): the model write on the frame
+/// thread, then the handler's own tail in the handler's own order —
+/// `RegionSettings.Save()` (122, 160, 183, 238) and
+/// `sendRegionHandshakeToAll()` (124, 162, 185, 240).
+///
+/// `TriggerRegionInfoChange()` (123, 161, 184, 239) is not here: it fires
+/// `OnRegionInfoChange`, whose only subscriber is the covenant check
+/// [docs/found/Q616.md] records as inert on a write that never touches
+/// `Covenant`, and the three viewer paths already leave it out.
+///
+/// The order is the console handlers' and **not** the viewer water path's
+/// (753-755): this one stores before it fans out, like the two terrain methods
+/// (681-683, 710-712), and it resends the handshake where that path sends
+/// `RegionInfo` to every client instead. A console water command therefore
+/// reaches the viewers through the handshake, which Q622's path does not.
+async fn write_console_job(
+    frame: &TerrainFrame,
+    write: ferroan_scene::ConsoleWrite,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    let moved = frame
+        .write_console(write)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    // 122, 160, 183, 238: `RegionSettings.Save()`, the read-modify-write the
+    // other four jobs run. A console water command assigns `WaterHeight` alone
+    // (181), so only that job takes the water row; the three terrain setters
+    // never reach the water model and take the four terrain fields.
+    if let Some(water) = moved.water.as_ref() {
+        save_water_row(store, region, water).await?;
+    } else {
+        save_terrain_row(store, region, &moved.terrain).await?;
+    }
+    // 124, 162, 185, 240: `sendRegionHandshakeToAll()` (205-208), the walk over
+    // every open client. The packet is built from the terrain settings, so the
+    // water command resends the terrain it did not move.
+    frame
+        .send_region_handshake_to_all(moved.terrain)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// One (260) water packet end to end (Q622): the model write and the
+/// `SetWaterLevel` decision on the frame thread, then the pin's own tail in
+/// the method's own order — `SendRegionInfoPacketToAll()` (753),
+/// `RegionSettings.Save()` (754) and `TriggerRegionInfoChange()` (755), the
+/// last of which is the covenant-only trigger [docs/found/Q616.md] records as
+/// inert and which this path, like the two terrain methods, leaves out.
+///
+/// The order is the method's and **not** the terrain methods' (681-683,
+/// 710-712): this path fans out before it stores. An argument that is not
+/// finite returns at 728-729 and runs none of the three.
+async fn write_water_job(
+    frame: &TerrainFrame,
+    write: WaterWrite,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    let applied = frame
+        .write_water(write)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    let WaterApplied::Done(done) = applied else {
+        // 728-729: the method returned before the first assignment, so there
+        // is no packet to send and no row to store.
+        return Ok(());
+    };
+    // 753: `SendRegionInfoPacketToAll()` (2202-2209), the `RegionInfo` packet
+    // carrying the three fields the write just moved, to every open client.
+    frame
+        .send_region_info_to_all()
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    // 754: `RegionSettings.Save()`.
+    save_water_row(store, region, &done.settings).await?;
+    Ok(())
+}
+
+/// `RegionSettings.Save()` (754) for the water write: the row takes the three
+/// fields the live model now holds.
+async fn save_water_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    settings: &RegionInfoSettings,
+) -> Result<(), String> {
+    save_settings_row(store, region, "water", |row| {
+        row.water_height = settings.water_height;
+        row.terrain_raise_limit = settings.terrain_raise_limit;
+        row.terrain_lower_limit = settings.terrain_lower_limit;
+    })
+    .await
 }
 
 /// One (260) terrain packet end to end: every block in the packet's order,
@@ -363,16 +588,40 @@ async fn write_terrain_job(
 }
 
 /// `RegionSettings.Save()` (681, 710) for the terrain write: the row takes the
-/// four terrain fields the live settings hold. The same read-modify-write as
-/// the region-info save in [`write_job`], on the same worker, and with the
-/// same two refusals — no store configured is the pin's `OnSave?.Invoke` with
-/// no subscriber, and a store with no row for this region has nothing to
-/// modify, so the save is skipped and logged and the handshake below still
-/// goes out (the pin's settings object is never missing).
+/// four terrain fields the live settings hold.
 async fn save_terrain_row(
     store: Option<&ObjectStore>,
     region: Uuid,
     terrain: &TerrainSettings,
+) -> Result<(), String> {
+    save_settings_row(store, region, "terrain", |row| {
+        row.terrain_textures = terrain.textures;
+        row.terrain_pbr = terrain.pbr;
+        row.terrain_start_heights = terrain.start_heights;
+        row.terrain_height_ranges = terrain.height_ranges;
+    })
+    .await
+}
+
+/// The read-modify-write every `RegionSettings.Save()` on this worker is:
+/// open the region's row, hand it to `apply`, and store it (Q621's terrain
+/// write at 681 and 710, Q616's region-info write at 565 and 628, Q622's
+/// water write at 754). The pin persists the whole in-memory object, so the
+/// row takes the model's values — including a field an earlier write left in
+/// memory and this one never named — and not the job's own.
+///
+/// Two refusals, and both let the caller's fan-out run: no store configured
+/// is the pin's `OnSave?.Invoke` with no subscriber, and a store with no row
+/// for this region has nothing to modify — the read returned `None`, and a
+/// row cannot be invented here — so the save is skipped and logged rather
+/// than answered as a failure the model did not earn. The pin's settings
+/// object is never missing (a lazy getter over fresh C# initialisers), so its
+/// fan-out runs unconditionally (docs/found/Q616.md).
+async fn save_settings_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    what: &str,
+    apply: impl FnOnce(&mut ferroan_scene::RegionSettings),
 ) -> Result<(), String> {
     let Some(store) = store else {
         return Ok(());
@@ -381,7 +630,7 @@ async fn save_terrain_row(
         Ok(SettingsSource::Row(Some(row))) => Some(*row),
         Ok(SettingsSource::Row(None)) => {
             tracing::warn!(
-                "ferroan-region: the terrain write skipped its save, the store has no row for {region}"
+                "ferroan-region: the {what} write skipped its save, the store has no row for {region}"
             );
             None
         }
@@ -390,10 +639,69 @@ async fn save_terrain_row(
     let Some(mut row) = row else {
         return Ok(());
     };
-    row.terrain_textures = terrain.textures;
-    row.terrain_pbr = terrain.pbr;
-    row.terrain_start_heights = terrain.start_heights;
-    row.terrain_height_ranges = terrain.height_ranges;
+    apply(&mut row);
+    store_region_settings_on(&store.connection, store.kind, &row)
+        .await
+        .map_err(|error| format!("the settings store write failed: {error}"))
+}
+
+/// One (260) `estatechangecovenantid` packet end to end (Q724): every id in
+/// the packet's order, each with the pin's tail — the model move and
+/// `Save()` (`EstateManagementModule.cs` 793-795). The pin's third step,
+/// `TriggerRegionInfoChange()`, fires `OnRegionInfoChange`, whose only
+/// subscriber is `EstateModule.OnRegionInfoChange`'s covenant check
+/// (`EstateModule.cs` 164-185), and that check's only effect is the estate
+/// connector's post to the estate's other regions — P5.17c, which Ferroan
+/// does not have yet. The trigger is therefore inert here, and unlike the
+/// region-info and terrain tails nothing is fanned out: viewers in the region
+/// are not pushed, the row's own words. A failing id stops the walk, as the
+/// pin's escaping exception does: the ids behind it are not written.
+async fn write_covenant_job(
+    frame: &TerrainFrame,
+    job: &CovenantWriteJob,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    for id in job.ids.iter().copied() {
+        let settings = frame
+            .write_covenant(id, job.at)
+            .map_err(|error| error.to_string())?
+            .wait()
+            .await
+            .map_err(|error| error.to_string())?;
+        save_covenant_row(store, region, &settings).await?;
+    }
+    Ok(())
+}
+
+/// `RegionSettings.Save()` (795) for the covenant write: the row takes the
+/// model's twelve fields, the same read-modify-write as the region-info save
+/// in [`write_job`], on the same worker, and with the same two refusals — no
+/// store configured is the pin's `OnSave?.Invoke` with no subscriber, and a
+/// store with no row for this region has nothing to modify, so the save is
+/// skipped and logged (the pin's settings object is never missing).
+async fn save_covenant_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    settings: &RegionInfoSettings,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    let row = match open_region_settings(&store.connection, region, store.kind).await {
+        Ok(SettingsSource::Row(Some(row))) => Some(*row),
+        Ok(SettingsSource::Row(None)) => {
+            tracing::warn!(
+                "ferroan-region: the covenant write skipped its save, the store has no row for {region}"
+            );
+            None
+        }
+        Err(error) => return Err(format!("the settings store read failed: {error}")),
+    };
+    let Some(mut row) = row else {
+        return Ok(());
+    };
+    settings.apply_row(&mut row);
     store_region_settings_on(&store.connection, store.kind, &row)
         .await
         .map_err(|error| format!("the settings store write failed: {error}"))
@@ -426,36 +734,10 @@ async fn write_job(
     // `RegionSettings.Save()` (565, 628). The pin persists the whole
     // in-memory object, so the row takes the model's ten fields — not the
     // job's own: a throwing write left its prefix in the model, and this
-    // save is where the pin would store it. A region with no store configured
-    // is the pin's `OnSave?.Invoke` with no subscriber: nothing persists and
-    // the write still answers. A store with no row for this region has
-    // nothing to modify — the read returned `None`, and a row cannot be
-    // invented here — so the save is skipped and logged rather than answered
-    // as a failure the model did not earn, and the write falls through to the
-    // fan-out below: the pin's settings object is never missing (a lazy
-    // getter over fresh C# initialisers) and its fan-out at 631 runs
-    // unconditionally, so the packet reaches every client here too
-    // (docs/found/Q616.md).
-    if let Some(store) = store {
-        let row = match open_region_settings(&store.connection, region, store.kind).await {
-            Ok(SettingsSource::Row(Some(row))) => Some(*row),
-            Ok(SettingsSource::Row(None)) => {
-                tracing::warn!(
-                    "ferroan-region: the region info write skipped its save, the store has no row for {region}"
-                );
-                None
-            }
-            Err(error) => {
-                return Err(format!("the settings store read failed: {error}"));
-            }
-        };
-        if let Some(mut row) = row {
-            settings.apply_row(&mut row);
-            store_region_settings_on(&store.connection, store.kind, &row)
-                .await
-                .map_err(|error| format!("the settings store write failed: {error}"))?;
-        }
-    }
+    // save is where the pin would store it. The two refusals and the fall
+    // through to the fan-out are [`save_settings_row`]'s, and the fan-out at
+    // 631 runs unconditionally below (docs/found/Q616.md).
+    save_settings_row(store, region, "region info", |row| settings.apply_row(row)).await?;
     // `SendRegionInfoPacketToAll()` (568, 631): every client gets the new
     // `RegionInfo` packet. The count is the frame's own answer and nothing
     // reads it here; a region with no clients fans out to nobody.
@@ -647,7 +929,11 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 /// pin parses with LitJson and Ferroan does not: those bodies answer 400
 /// here (docs/found/Q616.md). A body shorter than the header fails every
 /// test and lands in the same 400, as the pin's does.
-fn parse_body(body: &[u8]) -> Option<Llsd> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads a body through the
+/// same call; the refusal a `None` answers is each cap's own, the pin's
+/// handler throwing differently in the two places.
+pub(crate) fn parse_body(body: &[u8]) -> Option<Llsd> {
     if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
     {
         from_xml(body).ok()
@@ -666,17 +952,18 @@ fn parse_body(body: &[u8]) -> Option<Llsd> {
 /// a binary shorter than four bytes throws `IndexOutOfRangeException` out
 /// of `SetRegionInfobyCap` and the handler's catch answers 500.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CoercionThrow {
+pub(crate) enum CoercionThrow {
     IndexOutOfRange,
 }
 
 /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides the
-/// variants carry. Every row is measured in fixtures/region-write/cases.txt
-/// (`coerce bool` lines), taken from the assemblies the pin links. The
-/// pin's `OSDUTF8` variant has no ferroan form and coerces identically to
-/// `String` here (the two cases differ only in casing comparison, and both
-/// reject the empty string, `"0"` and `"false"`).
-fn osd_bool(value: &Llsd) -> bool {
+/// variants carry. Every row is measured in
+/// fixtures/region-write/cases/coerce.txt (`coerce bool` lines), taken from
+/// the assemblies the pin links. The pin's `OSDUTF8` variant has no ferroan
+/// form and coerces identically to `String` here (the two cases differ only
+/// in casing comparison, and both reject the empty string, `"0"` and
+/// `"false"`).
+pub(crate) fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
         Llsd::Integer(number) => *number != 0,
@@ -698,13 +985,16 @@ fn osd_bool(value: &Llsd) -> bool {
 }
 
 /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides. Every
-/// row is measured in fixtures/region-write/cases.txt (`coerce int`
+/// row is measured in fixtures/region-write/cases/coerce.txt (`coerce int`
 /// lines). The pin's `OSDLong` has no ferroan form — `Llsd::Integer` is
 /// 32-bit — so its unchecked `(int)value` wrap (1224; fixture rows
 /// `Long:max` and `Long:min`) is unreachable here; a body carrying a
 /// 64-bit integer is a divergence of the parsers, recorded in
 /// docs/found/Q616.md.
-fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads `maturity` and
+/// `properties` through the same `OSD.AsInteger()` (1053–1054).
+pub(crate) fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
     match value {
         Llsd::Boolean(flag) => Ok(i32::from(*flag)),
         Llsd::Integer(number) => Ok(*number),
@@ -774,10 +1064,10 @@ fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
 }
 
 /// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides. Every row
-/// is measured in fixtures/region-write/cases.txt (`coerce real` lines).
-/// No clamping and no NaN handling: the Real variant passes through, the
-/// String variant parses or answers 0, and Date, Binary, Map, UUID, Uri
-/// and Undef fall to the default.
+/// is measured in fixtures/region-write/cases/coerce.txt (`coerce real`
+/// lines). No clamping and no NaN handling: the Real variant passes
+/// through, the String variant parses or answers 0, and Date, Binary, Map,
+/// UUID, Uri and Undef fall to the default.
 fn osd_f64(value: &Llsd) -> f64 {
     match value {
         Llsd::Boolean(flag) => {
@@ -811,7 +1101,7 @@ fn is_dotnet_white(character: char) -> bool {
 /// [`str::trim`] takes every Unicode `White_Space` character. The number
 /// grammar trims with this; the symbol words [`parse_symbol_word`] retry on
 /// `value.Trim()`, which is [`str::trim`]'s own set.
-fn dotnet_trim(text: &str) -> &str {
+pub(crate) fn dotnet_trim(text: &str) -> &str {
     text.trim_matches(is_dotnet_white)
 }
 
@@ -852,8 +1142,8 @@ fn parse_symbol_word(text: &str) -> Option<f64> {
 /// `Double.TryParse` with `NumberStyles.Float | NumberStyles.AllowThousands`
 /// under the en-US culture, as the pin's String coercions measure: the
 /// `coerce int String` and `coerce real String` rows of
-/// fixtures/region-write/cases.txt, generated from the assemblies the pin
-/// links. The pin's coercion runs under the *current* culture; Ferroan
+/// fixtures/region-write/cases/coerce.txt, generated from the assemblies
+/// the pin links. The pin's coercion runs under the *current* culture; Ferroan
 /// parses en-US always and records the difference in docs/found/Q616.md.
 ///
 /// .NET runs this in two stages, and the fixture measures both. The number
@@ -880,7 +1170,7 @@ fn parse_symbol_word(text: &str) -> Option<f64> {
 /// integer part and only after a digit, so
 /// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
 /// least one digit is required.
-fn parse_double_en_us(text: &str) -> Option<f64> {
+pub(crate) fn parse_double_en_us(text: &str) -> Option<f64> {
     // The symbol retry runs first: the two stages are disjoint, so the
     // order is unobservable, and the fixture pins both sides of it.
     if let Some(symbol) = parse_symbol_word(text) {
@@ -1103,6 +1393,26 @@ pub fn terrain_height_writes(heights: &[TerrainHeightsMessage]) -> Vec<TerrainWr
         .collect()
 }
 
+/// The mutex the two tests that move the `region.info-writes` refusal counter
+/// share. `ferroan-diag`'s counter is keyed by limit and action alone, so the
+/// route label that tells the cap path (`region-info`) from the estate console
+/// (`console`) is in the log line and not readable back from `metrics()`; both
+/// refuse under `("region.info-writes", "refuse")`. The two full-queue tests —
+/// `a_full_queue_is_refused_with_the_readout` here and
+/// `a_full_queue_is_refused_and_the_console_prints_nothing` in `estate_console`
+/// — are the only ones in this crate's lib-test binary that move it, and libtest
+/// runs their bodies in parallel against one process-global counter, so a
+/// refusal from one landing between the other's `before` snapshot and its
+/// re-read would satisfy an exact delta even when that read never reported. Each
+/// holds this guard for its whole body, as the terrain and covenant bound
+/// tests' guards do, which makes the console test's `before + 1` a claim about
+/// its own refusal and not about whichever test happened to report last. It is
+/// `tokio`'s mutex and not `std`'s because the cap test holds it across an
+/// `.await`, where a `std` guard would trip `clippy::await_holding_lock`.
+#[cfg(test)]
+pub(crate) static INFO_WRITES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1255,7 +1565,7 @@ mod tests {
 
     /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides, row
     /// by row against the `coerce bool` lines of
-    /// fixtures/region-write/cases.txt, measured from the
+    /// fixtures/region-write/cases/coerce.txt, measured from the
     /// OpenMetaverse.StructuredData 1.2.9 the pin links. Every row here is
     /// one fixture line.
     #[test]
@@ -1307,7 +1617,7 @@ mod tests {
 
     /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides, row
     /// by row against the `coerce int` lines of
-    /// fixtures/region-write/cases.txt. The pin's `OSDLong` rows (the
+    /// fixtures/region-write/cases/coerce.txt. The pin's `OSDLong` rows (the
     /// unchecked `(int)value` wrap at 1224) have no ferroan form and are
     /// unreachable; `Llsd::Integer` is 32-bit.
     #[test]
@@ -1425,11 +1735,11 @@ mod tests {
     }
 
     /// The String rows of the integer table, against the `coerce int
-    /// String:*` rows of fixtures/region-write/cases.txt: `Double.TryParse`
-    /// then `(int)Math.Floor`, the .NET 10 saturating cast, and a failed
-    /// parse at 0. The floor is not the Real path's rounding: 3.5 floors to
-    /// 3 and 2.5 to 2. Rows beyond the fixture's set (`5.`, `.5`, `+5`,
-    /// `1e300`, `1e-2`, …) follow the same rules.
+    /// String:*` rows of fixtures/region-write/cases/coerce.txt:
+    /// `Double.TryParse` then `(int)Math.Floor`, the .NET 10 saturating
+    /// cast, and a failed parse at 0. The floor is not the Real path's
+    /// rounding: 3.5 floors to 3 and 2.5 to 2. Rows beyond the fixture's
+    /// set (`5.`, `.5`, `+5`, `1e300`, `1e-2`, …) follow the same rules.
     #[test]
     fn the_string_integer_table_matches_the_pin() {
         let cases: Vec<(&str, i32)> = vec![
@@ -1509,8 +1819,8 @@ mod tests {
 
     /// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides, row by
     /// row against the `coerce real` lines of
-    /// fixtures/region-write/cases.txt. No clamping and no NaN handling:
-    /// the Real variant passes through and the default is 0.
+    /// fixtures/region-write/cases/coerce.txt. No clamping and no NaN
+    /// handling: the Real variant passes through and the default is 0.
     #[test]
     fn the_real_table_matches_the_pin() {
         let cases: Vec<(&str, Llsd, f64)> = vec![
@@ -2656,6 +2966,504 @@ mod tests {
         drop(dir);
     }
 
+    /// Three estate console commands end to end through the worker (Q727): each
+    /// one moves the frame's live model, `Save()` (122, 160, 183, 238) puts it on
+    /// the stored row, and `sendRegionHandshakeToAll()` (124, 162, 185, 240)
+    /// offers every open viewer a `RegionHandshake` carrying the post-write
+    /// terrain. Two viewers, because that tail is a walk over
+    /// `Scene.ForEachClient` (`EstateManagementModule.cs` 205-208) and one viewer
+    /// would not tell a walk from a single send.
+    ///
+    /// One handshake per **command** and not per corner: the second job is corner
+    /// −1, which assigns all four corners (210-219) and still runs the tail once.
+    /// That is the console's own difference from the two (260) terrain methods,
+    /// whose `foreach` fires one event per block and so one handshake per block —
+    /// and the reason a corner count cannot be read off the fan-out here.
+    ///
+    /// The third job is the water command, and it is the row's water claim read
+    /// off the store: 181 assigns `WaterHeight` and nothing clamps it to the
+    /// viewer panel's 100 m, so 250 is stored as 250 and the property's own 0 to
+    /// 8000 is the only bound (`RegionSettings.cs` 225-254's water setter). The
+    /// packet it resends carries the terrain it did not move, which is the
+    /// comment on [`write_console_job`]'s fan-out.
+    ///
+    /// The fourth job is a terrain setter on purpose, and it is the one that
+    /// makes the row read at the end a claim about more than 181. Its save is
+    /// the read-modify-write [`save_settings_row`] runs over the row it opened,
+    /// and it runs **after** the water command's, so the stored water height has
+    /// to still be 250 when the test reads it: the pin's `Save()` (122, 160,
+    /// 183, 238) persists the whole `RegionSettings` object, and a terrain
+    /// command that wrote a row of its own would take the water column with it.
+    /// With the three jobs this test carried before, no assertion could see that
+    /// — the water command ran last and wrote 250 over whatever the two terrain
+    /// saves left.
+    ///
+    /// What this test does not do is prove the save runs before the fan-out. Both
+    /// steps happening is; their order is the code's and is cited to 122 and 124,
+    /// and swapping the two leaves this test green — measured, with the fan-out
+    /// moved above the save `cargo test -p ferroan-region --locked` still answered
+    /// 974 passed and 0 failed.
+    /// [`a_console_write_whose_save_fails_fans_out_nothing`] is the test that
+    /// proves it, by failing the save and asserting the fan-out never ran; the
+    /// reverse order the (260) water path takes (753 then 754) is what
+    /// [`a_water_packet_moves_the_row_and_fans_out_without_a_handshake`] proves by
+    /// reading the row as the barrier for the fan-out.
+    #[tokio::test]
+    async fn a_console_command_moves_the_row_and_resends_the_handshake() {
+        let (dir, connection) = scratch_store("console-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed_one = open_viewer(&frame, Uuid::from_u128(7271)).await;
+        let feed_two = open_viewer(&frame, Uuid::from_u128(7272)).await;
+
+        // The row as the region loaded it, installed as the live terrain and as
+        // the live water model, which is what the region's startup does.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        frame
+            .set_terrain_settings(TerrainSettings::from_stored(&before))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut model = ferroan_scene::RegionInfoModel::default();
+        model.settings.water_height = before.water_height;
+        model.settings.terrain_raise_limit = before.terrain_raise_limit;
+        model.settings.terrain_lower_limit = before.terrain_lower_limit;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // A stand-in for the region's builder, so an empty feed is the walk
+        // having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(|_agent: Uuid, settings: &TerrainSettings| {
+                let mut packet = ferroan_protocol::msgs::RegionHandshake::default();
+                packet.region_info.terrain_detail0 = settings.pbr[0];
+                packet.region_info.terrain_start_height00 = settings.start_heights[0] as f32;
+                packet
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        let corner_zero = Uuid::from_u128(0x7270);
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Texture {
+                corner: 0,
+                texture: corner_zero,
+                pbr: true,
+            },
+        ))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Water { height: 250.0 },
+        ))
+        .unwrap();
+        // The fourth command: the same terrain setter as the second, queued
+        // after the water command so that its save — the read-modify-write over
+        // the stored row — runs with the water column already at 250.
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+
+        let mut seen_one = Vec::new();
+        let mut seen_two = Vec::new();
+        wait_for(|| {
+            seen_one.extend(handshakes(&feed_one));
+            seen_two.extend(handshakes(&feed_two));
+            (seen_one.len() == 4 && seen_two.len() == 4).then_some(())
+        })
+        .await;
+
+        // One per command per viewer, in the queue's order, each carrying the
+        // terrain that command left behind.
+        for seen in [&seen_one, &seen_two] {
+            assert_eq!(seen.len(), 4, "one handshake per command, not per corner");
+            assert_eq!(
+                seen[0].region_info.terrain_detail0, corner_zero,
+                "the texture command's own resend carries it"
+            );
+            assert_eq!(
+                seen[1].region_info.terrain_start_height00, 2.0,
+                "corner -1 wrote every corner and the resend carries the first"
+            );
+            assert_eq!(
+                seen[2].region_info.terrain_detail0, corner_zero,
+                "the water command resends the terrain it did not move"
+            );
+            assert_eq!(seen[2].region_info.terrain_start_height00, 2.0);
+            assert_eq!(
+                seen[3].region_info.terrain_detail0, corner_zero,
+                "the fourth command resends the terrain it did not move"
+            );
+            assert_eq!(
+                seen[3].region_info.terrain_start_height00, 2.0,
+                "the fourth command's own resend carries corner -1's first height"
+            );
+        }
+
+        // `Save()` put the four commands' assignments on the row, and the water
+        // command's 250 is stored as 250 and not clamped to the viewer panel's
+        // 100 m — and it is still 250 after the fourth command's terrain save
+        // ran over the row, which is the column that claim is about.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the store still carries a row");
+        };
+        assert_eq!(row.terrain_pbr[0], corner_zero);
+        assert_eq!(
+            row.terrain_textures, before.terrain_textures,
+            "a PBR command leaves the classic set alone"
+        );
+        for index in 0..4 {
+            assert_eq!(
+                row.terrain_start_heights[index], 2.0,
+                "corner -1 at {index}"
+            );
+            assert_eq!(
+                row.terrain_height_ranges[index], 30.0,
+                "corner -1 at {index}"
+            );
+        }
+        assert_eq!(
+            row.water_height, 250.0,
+            "181 assigns the number, and the terrain command after it left it"
+        );
+        assert_eq!(row.terrain_raise_limit, before.terrain_raise_limit);
+        assert_eq!(row.terrain_lower_limit, before.terrain_lower_limit);
+        drop(dir);
+    }
+
+    /// A console write whose save fails fans out nothing, which is the pin's
+    /// 122 before 124 made observable rather than cited.
+    ///
+    /// [`a_console_command_moves_the_row_and_resends_the_handshake`] counts the
+    /// fan-out and reads the final row, so a worker that fanned out first would
+    /// answer both the same. That is measured, not assumed: moving
+    /// [`write_console_job`]'s `send_region_handshake_to_all` above its save
+    /// leaves `cargo test -p ferroan-region --locked` at 974 passed, 0 failed
+    /// over 19 result sections. This test tells the two orders apart, because a
+    /// `Save()` that throws escapes the handler before 124 runs and the pin's
+    /// viewer is then offered nothing.
+    ///
+    /// The store is a file that exists and is not a database, so
+    /// `open_region_settings` takes neither the missing-file leg — which
+    /// answers `Row(None)` and skips the save with a warning — nor a readable
+    /// row: SQLite refuses it, which is the `Err` [`save_settings_row`] returns
+    /// at its read and which [`run_job`] logs and drops, as the other four
+    /// paths do. The worker is **awaited** rather than polled, so an empty feed
+    /// is the walk having run and sent nothing and not a fan-out that had not
+    /// happened yet; dropping the sender is the worker's stop, and the join is
+    /// the point at which no handshake can still be on its way.
+    ///
+    /// Witness: the fan-out moved above the save reddens this test with one
+    /// handshake on the feed.
+    #[tokio::test]
+    async fn a_console_write_whose_save_fails_fans_out_nothing() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-info-write-console-save-failed");
+        let path = dir.path().join("RegionStore.db");
+        std::fs::write(&path, b"this file is not a SQLite database").unwrap();
+        let store = ObjectStore {
+            connection: format!("URI=file:{};UseUTF16Encoding=True", path.display()),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed = open_viewer(&frame, Uuid::from_u128(7279)).await;
+        // A stand-in for the region's builder, so an empty feed is the walk
+        // having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+        drop(jobs);
+        worker.await.unwrap();
+
+        // One take: `handshakes` is destructive, and a second call would read
+        // the empty queue the first left behind.
+        let served = handshakes(&feed);
+        assert!(
+            served.is_empty(),
+            "the save failed, so 124 must not have run: {} handshake(s) on the feed",
+            served.len()
+        );
+        drop(dir);
+    }
+
+    /// One take of a feed, split into the `RegionInfo` packets and the
+    /// `RegionHandshake` packets it holds, each in queue order (Q622).
+    ///
+    /// `take_avatar_packets` is destructive, so a test cannot read the two
+    /// kinds with two calls on one feed: the second sees the empty queue the
+    /// first left behind, and an assertion on it can never fail. A water write
+    /// that reused Q621's `sendRegionHandshakeToAll` tail — the one departure
+    /// the row's criterion forbids — would then pass a test that read the two
+    /// kinds one at a time. Taking the feed once and classifying the whole
+    /// batch is what makes "753-755 send no handshake on this path" a claim
+    /// this test can lose.
+    fn fan_out(
+        feed: &ferroan_scene::terse::ViewerFeed,
+    ) -> (
+        Vec<ferroan_protocol::msgs::RegionInfo>,
+        Vec<ferroan_protocol::msgs::RegionHandshake>,
+    ) {
+        let mut infos = Vec::new();
+        let mut handshakes = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::RegionInfo(info) => infos.push(*info),
+                AvatarPacket::RegionHandshake(handshake) => handshakes.push(*handshake),
+                _ => {}
+            }
+        }
+        (infos, handshakes)
+    }
+
+    /// The stored row once it satisfies `wanted`, read afresh on every pass.
+    ///
+    /// The water path needs it because its tail runs in the pin's order — 753
+    /// fans the packet out and only then 754 stores the row — so seeing a
+    /// `RegionInfo` is **not** a barrier for the row, unlike the terrain
+    /// methods, which store first (681, 710) and whose tests read the row as
+    /// soon as the handshake arrives.
+    async fn stored_row_matching(
+        connection: &str,
+        region: Uuid,
+        wanted: impl Fn(&ferroan_scene::RegionSettings) -> bool,
+    ) -> ferroan_scene::RegionSettings {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let SettingsSource::Row(Some(row)) =
+                    open_region_settings(connection, region, ObjectStoreKind::Sqlite)
+                        .await
+                        .unwrap()
+                else {
+                    panic!("the store still carries a row");
+                };
+                if wanted(&row) {
+                    return *row;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker stored the row")
+    }
+
+    /// One (260) water packet end to end through the worker (Q622): the three
+    /// fields land on the frame's live model, `Save()` (754) puts them on the
+    /// stored row, and every open viewer is offered a `RegionInfo` carrying
+    /// them — and **no** `RegionHandshake`, which is the row's own criterion
+    /// and the one thing that tells this path apart from Q621's two terrain
+    /// methods (681-683, 710-712). Two viewers, because 753 is
+    /// `Scene.ForEachClient` (2202-2209) and one viewer would not tell a walk
+    /// from a single send.
+    ///
+    /// The order is the method's and not the terrain methods': the packet goes
+    /// out before the row is stored (753 then 754), so the fan-out is what the
+    /// first wait reaches and [`stored_row_matching`] is what the row waits
+    /// for. Reading the row when a packet arrives would race the save.
+    ///
+    /// The last two jobs are a refusal and then a real write, and the real
+    /// write's row is the proof the refusal stored nothing: this path has no
+    /// answer channel, so the test reads what the fan-out and the row say
+    /// rather than a reply.
+    #[tokio::test]
+    async fn a_water_packet_moves_the_row_and_fans_out_without_a_handshake() {
+        let (dir, connection) = scratch_store("water-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed_one = open_viewer(&frame, Uuid::from_u128(6221)).await;
+        let feed_two = open_viewer(&frame, Uuid::from_u128(6222)).await;
+
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        // The model the region installs at startup: the stored row's three
+        // fields, which the write below moves.
+        let mut model = ferroan_scene::RegionInfoModel::default();
+        model.settings.water_height = before.water_height;
+        model.settings.terrain_raise_limit = before.terrain_raise_limit;
+        model.settings.terrain_lower_limit = before.terrain_lower_limit;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // A stand-in for the region's builder, so an empty `handshakes` feed is
+        // the walk having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        // 250 is past the panel's 100 m, so the clamp and the assignment are
+        // told apart, and the two limits are inside the method's ranges so the
+        // row shows the write and not the seed.
+        jobs.try_send(RegionWriteJob::Water(WaterWrite {
+            water_height: 250.0,
+            terrain_raise_limit: 20.0,
+            terrain_lower_limit: -30.0,
+        }))
+        .unwrap();
+        let mut seen_one = Vec::new();
+        let mut seen_two = Vec::new();
+        let mut hand_one = 0_usize;
+        let mut hand_two = 0_usize;
+        // One take per feed per pass, classifying the whole batch: a second
+        // read of the same feed would see the empty queue the first left
+        // behind, and the handshake count would be a claim nothing could lose.
+        wait_for(|| {
+            let (infos, sent) = fan_out(&feed_one);
+            seen_one.extend(infos);
+            hand_one += sent.len();
+            let (infos, sent) = fan_out(&feed_two);
+            seen_two.extend(infos);
+            hand_two += sent.len();
+            (seen_one.len() == 1 && seen_two.len() == 1).then_some(())
+        })
+        .await;
+
+        // `Save()` (754) put all of it on the row, and the fields the write
+        // does not name keep the row's values.
+        let row = stored_row_matching(&connection, stored_region(), |row| {
+            row.water_height == 100.0
+                && row.terrain_raise_limit == 20.0
+                && row.terrain_lower_limit == -30.0
+        })
+        .await;
+        assert_eq!(row.water_height, 100.0);
+        assert_eq!(row.terrain_raise_limit, 20.0);
+        assert_eq!(row.terrain_lower_limit, -30.0);
+        assert_eq!(row.terrain_textures, before.terrain_textures);
+        assert_eq!(
+            row.terrain_start_heights, before.terrain_start_heights,
+            "the water write leaves the elevations alone"
+        );
+
+        // The packet claims, on the data one take per feed produced. 754 runs
+        // after 753 on the same job, so the row above is a barrier for the
+        // fan-out, and this last take closes the window a 5 ms poll leaves
+        // between `send_region_info_to_all`'s two sends: a handshake that
+        // landed one poll late is counted here rather than missed by both
+        // readers.
+        let (extra_one, late_one) = fan_out(&feed_one);
+        let (extra_two, late_two) = fan_out(&feed_two);
+        seen_one.extend(extra_one);
+        seen_two.extend(extra_two);
+        hand_one += late_one.len();
+        hand_two += late_two.len();
+        for (seen, hand) in [(&seen_one, hand_one), (&seen_two, hand_two)] {
+            assert_eq!(seen.len(), 1, "one packet per open client");
+            assert_eq!(
+                seen[0].region_info.water_height, 100.0,
+                "730 clamps to the panel maximum, not the property's 8000"
+            );
+            assert_eq!(seen[0].region_info.terrain_raise_limit, 20.0);
+            assert_eq!(seen[0].region_info.terrain_lower_limit, -30.0);
+            assert_eq!(hand, 0, "753-755 send no handshake on this path");
+        }
+
+        // 728-729: a value that is not a number returns before the first
+        // assignment, so it neither stores nor fans out. The job behind it is
+        // the barrier: its 754 puts 10.0 on the row only after its own 753 has
+        // gone out, so once the row reads 10.0 the feed holds exactly the one
+        // packet the refusal did not produce.
+        jobs.try_send(RegionWriteJob::Water(WaterWrite {
+            water_height: f32::NAN,
+            terrain_raise_limit: 20.0,
+            terrain_lower_limit: -30.0,
+        }))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Water(WaterWrite {
+            water_height: 10.0,
+            terrain_raise_limit: 20.0,
+            terrain_lower_limit: -30.0,
+        }))
+        .unwrap();
+        let row =
+            stored_row_matching(&connection, stored_region(), |row| row.water_height == 10.0).await;
+        assert_eq!(row.water_height, 10.0);
+        assert_eq!(
+            row.terrain_raise_limit, 20.0,
+            "the refusal stored nothing and the write after it changed only the water"
+        );
+        let (refused, refused_sent) = fan_out(&feed_one);
+        assert_eq!(refused.len(), 1, "the refusal fanned out no packet");
+        assert_eq!(refused[0].region_info.water_height, 10.0);
+        assert!(
+            refused_sent.is_empty(),
+            "the write after the refusal carries no handshake either"
+        );
+        drop(dir);
+    }
+
     /// How many times a limit id has reported in this process, read from
     /// `ferroan_diag::metrics()`, in the shape the crate's groups tests use
     /// (`groups.rs`'s own helper). The rendered ring is not the evidence:
@@ -2752,6 +3560,322 @@ mod tests {
         );
     }
 
+    /// A (260) `estatechangecovenantid` packet end to end through the worker
+    /// (Q724): the ids land on the frame's live model, `Save()` (795) puts
+    /// them on the stored row — the packet's last id wins, carrying the one
+    /// stamp the region took when the pin's `foreach` would have run — and no
+    /// packet goes out to any open viewer. The pin's tail is `Save()` and
+    /// `TriggerRegionInfoChange()` (795-796) and no handshake: the row's own
+    /// words are "Viewers already in the region are not pushed", and the
+    /// trigger's only subscriber is `EstateModule`'s covenant check
+    /// (`EstateModule.cs` 164-185), whose only effect is the connector post
+    /// to the estate's other regions — P5.17c, which Ferroan does not have
+    /// yet. The (203) reply after the write reads the same model, so it
+    /// carries the stored id and stamp back: the write and the read wired
+    /// through the real path, the two halves the row closes on.
+    #[tokio::test]
+    async fn a_covenant_packet_stores_the_last_id_and_pushes_nobody() {
+        let (dir, connection) = scratch_store("covenant-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let viewer = Uuid::from_u128(131);
+        let feed = open_viewer(&frame, viewer).await;
+
+        // The row as the region loaded it, installed as the live model — the
+        // estate the fresh defaults give: "My Estate", no owner.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        frame
+            .set_region_info_model(ferroan_scene::RegionInfoModel::new(
+                "Write Fixture",
+                "Basic",
+                CAPACITY,
+                15_000,
+                Some(&before),
+                None,
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_ne!(before.covenant, Uuid::from_u128(0x72401));
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        // A two-id packet: the pin's `foreach` fires one event per block, so
+        // the worker writes and saves each, and the last id is what remains.
+        let first = Uuid::from_u128(0x72401);
+        let last = Uuid::from_u128(0x72402);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first, last],
+            at: 1_700_000_123,
+        }))
+        .unwrap();
+
+        let row = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let SettingsSource::Row(Some(row)) =
+                    open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                        .await
+                        .unwrap()
+                    && row.covenant == last
+                {
+                    break *row;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker stored the covenant");
+        assert_eq!(row.covenant, last, "the packet's last id won the row");
+        assert_eq!(
+            row.covenant_datetime, 1_700_000_123,
+            "the save carried the stamp the region took when the pin's walk \
+             would have run, not the seed's"
+        );
+
+        // Nobody was pushed: the write's tail has no fan-out, and the feed of
+        // an open viewer holds nothing after the job is done.
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "viewers already in the region are not pushed"
+        );
+
+        // The (203) reply reads the same model the write moved: the stored
+        // id, the stamp, and the estate's fresh defaults.
+        frame.estate_covenant_request(viewer).unwrap();
+        let reply = wait_for(|| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+        })
+        .await;
+        assert_eq!(
+            reply.data.covenant_id, last,
+            "the reply answers the stored covenant"
+        );
+        assert_eq!(
+            reply.data.covenant_timestamp, 1_700_000_123,
+            "the reply's timestamp is the stored stamp"
+        );
+        assert_eq!(
+            reply.data.estate_owner_id,
+            Uuid::nil(),
+            "the estate's fresh owner, as the model holds it"
+        );
+        assert_eq!(
+            reply.data.estate_name, b"My Estate\0",
+            "the estate's fresh name through the one-byte-length cut"
+        );
+        drop(dir);
+    }
+
+    /// Poll the stored row until a covenant write has stamped it `stamp`, and
+    /// answer the covenant that write left (Q724). Only `save_covenant_row`
+    /// moves that column, so a job that wrote nothing — or that wrote and
+    /// skipped its save — times out here instead of letting the test describe a
+    /// row the worker never finished.
+    async fn wait_covenant_row(connection: &str, stamp: i32) -> (Uuid, i32) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let SettingsSource::Row(Some(row)) =
+                    open_region_settings(connection, stored_region(), ObjectStoreKind::Sqlite)
+                        .await
+                        .unwrap()
+                    && row.covenant_datetime == stamp
+                {
+                    break (row.covenant, row.covenant_datetime);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker stored the covenant")
+    }
+
+    /// The two covenant rows the fixture records that no other covenant test
+    /// here reaches (Q724): `covenant260 write zero_id` and
+    /// `covenant260 write same_id` (`fixtures/region-write/cases/covenant260.txt`), each
+    /// `saves=1` with `saved_covenant` equal to the id that was written. The
+    /// pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns, saves and triggers
+    /// unconditionally: it carries no zero-id guard, unlike the terrain writes'
+    /// `if (texture.IsZero()) return;` at 637-638, and it never compares the
+    /// incoming id against the covenant the settings already hold. The test
+    /// above walks two non-nil ids that differ from the seed, so a mutant that
+    /// added either guard — a refusal of the nil id, or an early-out when the
+    /// held id equals the new one — would leave it green, and these three jobs
+    /// are what redden it.
+    ///
+    /// The oracle re-seeds before every row (`Program.cs` 1078-1092), so its
+    /// three write rows are three facts read independently; this walks one live
+    /// model in the fixture's order and reads each off the stored row, which is
+    /// the pin's `Save()` (795) landing every time. The first job's id differs
+    /// from the seed's, which makes the second — the same id the model now
+    /// holds — the `same_id` case, and the third writes zero over that non-nil
+    /// id, the `zero_id` case.
+    #[tokio::test]
+    async fn a_covenant_packet_stores_a_zero_id_and_re_stamps_a_repeat() {
+        let (dir, connection) = scratch_store("covenant-zero-and-same");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let viewer = Uuid::from_u128(132);
+        let feed = open_viewer(&frame, viewer).await;
+
+        // The seed the pin's own cases start from: a covenant and a stamp that
+        // no job below writes first, so each of the three is a change.
+        let mut model = ferroan_scene::RegionInfoModel::default();
+        model.settings.covenant = Uuid::from_u128(0x72400);
+        model.settings.covenant_changed = 1_234_567;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        // `new_id`: the packet's id replaces the seed's.
+        let moved = Uuid::from_u128(0x72401);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![moved],
+            at: 1_700_000_100,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_100).await;
+        assert_eq!(covenant, moved, "the packet's id won the row");
+        assert_eq!(
+            stamp, 1_700_000_100,
+            "the stamp the region took for the packet"
+        );
+
+        // `same_id`: the id the model already holds, written again. The handler
+        // does not compare, so the row is saved a second time and carries the
+        // new stamp; an early-out would leave it at 1_700_000_100 and time out.
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![moved],
+            at: 1_700_000_101,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_101).await;
+        assert_eq!(covenant, moved, "the held id is what the row still holds");
+        assert_eq!(stamp, 1_700_000_101, "the repeat re-stamped and saved");
+
+        // `zero_id`: a nil covenant over that non-nil id. The handler has no
+        // zero guard, so the nil lands like any other id.
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![Uuid::nil()],
+            at: 1_700_000_102,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_102).await;
+        assert_eq!(covenant, Uuid::nil(), "a zero covenant stores");
+        assert_eq!(stamp, 1_700_000_102, "and it carries its own stamp");
+
+        // The (204) reply reads the model those writes left, so the stored row
+        // and the reply agree on both fields.
+        frame.estate_covenant_request(viewer).unwrap();
+        let reply = wait_for(|| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+        })
+        .await;
+        assert_eq!(reply.data.covenant_id, Uuid::nil());
+        assert_eq!(reply.data.covenant_timestamp, 1_700_000_102);
+        drop(dir);
+    }
+
+    /// A covenant packet past [`COVENANT_BLOCKS_PER_PACKET`] is cut to the
+    /// bound before it is queued and the cut reports (Q724, D257). The pin's
+    /// `foreach` (11140-11144) fires one event per parameter block and each
+    /// handler stores the row (`EstateManagementModule.cs` 793-795), with no
+    /// bound on the count beyond the wire, so one 4096-byte datagram can carry
+    /// about 100 converting hyphenated-id blocks and each would cost this
+    /// worker a settings read-modify-write while the region-info and terrain
+    /// writes queued behind it wait. The kept ids are the packet's own prefix
+    /// in its own order.
+    #[test]
+    fn a_covenant_packet_past_the_bound_is_cut_and_reports() {
+        let _serial = lock_covenant_blocks_serial();
+        let packet: Vec<Uuid> = (1..=100).map(Uuid::from_u128).collect();
+        let expected: Vec<Uuid> = (1..=COVENANT_BLOCKS_PER_PACKET as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let before = limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate");
+        let kept = cut_covenant_ids(packet);
+        assert_eq!(
+            kept.len(),
+            COVENANT_BLOCKS_PER_PACKET,
+            "the cut leaves the bound's worth of ids, not the packet's"
+        );
+        assert_eq!(
+            kept, expected,
+            "the kept ids are the packet's own prefix in its own order"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate") > before,
+            "the cut reports through region.covenant-blocks"
+        );
+    }
+
+    /// A covenant packet the bound does not reach is kept whole and reports
+    /// nothing, so the bound is a capacity and not a charge every packet
+    /// pays. The case is the bound's own size, and a viewer's covenant dialog
+    /// sends one block, well inside it.
+    #[test]
+    fn a_covenant_packet_within_the_bound_is_kept_whole_and_silent() {
+        let _serial = lock_covenant_blocks_serial();
+        let packet: Vec<Uuid> = (1..=COVENANT_BLOCKS_PER_PACKET as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let expected = packet.clone();
+        let before = limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate");
+        let kept = cut_covenant_ids(packet);
+        assert_eq!(kept, expected, "a packet at the bound is kept whole");
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate"),
+            before,
+            "a packet at the bound reports nothing"
+        );
+    }
+
+    /// The tests above are the only ones in this crate that move the
+    /// `region.covenant-blocks` counter, and libtest runs their bodies in
+    /// parallel against one process-global diagnostics state, so they share
+    /// this mutex, as the terrain bound's does: a cut from one landing
+    /// between another's `before` snapshot and its re-read would satisfy the
+    /// counter delta even when that read never reported. Each holds the guard
+    /// for its whole body.
+    static COVENANT_BLOCKS_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_covenant_blocks_serial() -> std::sync::MutexGuard<'static, ()> {
+        COVENANT_BLOCKS_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// The pin's `Save()` (565, 628) persists the whole in-memory
     /// `RegionSettings`, so a throwing write's prefix — the keys the model
     /// holds and the store never saw — is stored by the next successful
@@ -2836,6 +3960,11 @@ mod tests {
     /// and has no such bound; this is Ferroan's (docs/LIMITS.md).
     #[tokio::test]
     async fn a_full_queue_is_refused_with_the_readout() {
+        // Holds the `region.info-writes` refusal mutex for the whole body: the
+        // console's full-queue test reads this counter exactly under the same
+        // guard, and a refusal from either landing in the other's window would
+        // satisfy that delta. See `INFO_WRITES_SERIAL`.
+        let _serial = INFO_WRITES_SERIAL.lock().await;
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
@@ -2969,7 +4098,7 @@ mod tests {
     // The row closes on a viewer region-info write and the same store
     // reopened, in both directions, with the viewer seeing the same region
     // flags. The pin's side of the flags is the `flags` group of
-    // fixtures/region-write/cases.txt: the pin's own
+    // fixtures/region-write/cases/flags.txt: the pin's own
     // `EstateManagementModule.HandleRegionInfoRequest`
     // (EstateManagementModule.cs 1894-1920) through a capturing client, the
     // args `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) writes into
@@ -3030,8 +4159,9 @@ mod tests {
         dump
     }
 
-    /// One `flags` line of `fixtures/region-write/cases.txt`, parsed into its
-    /// fields. The file is digest-pinned and re-run by
+    /// One `flags` line of `fixtures/region-write/cases/flags.txt`, parsed
+    /// into its fields. The file is digest-pinned by
+    /// `fixtures/region-write/digests/flags.txt` and re-run by
     /// `cargo xtask region-write verify`, and the reopen gate now pins it
     /// itself before the proofs run, so what these compares carry is the
     /// pin's own sender's recorded answer, not a transcription of it. A token
@@ -3042,7 +4172,7 @@ mod tests {
     /// on it.
     fn flags_row(name: &str) -> Vec<(String, String)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/region-write/cases.txt");
+            .join("../../fixtures/region-write/cases/flags.txt");
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("the fixture: {error}"));
         let prefix = format!("flags {name} -> ");

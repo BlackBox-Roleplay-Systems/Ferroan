@@ -55,14 +55,25 @@
 //!
 //! [`save_oar`] is the other direction: `ArchiveWriteRequest.ArchiveRegion`, the
 //! control file, the member layout and the tar and gzip writer. The bodies of
-//! the `settings/`, `landdata/`, `terrains/` and `objects/` members belong to
-//! P5.64, P5.65 and P5.66, so the writer takes each one from the caller and
-//! [`member_plan`] is the layout on its own.
+//! the `settings/`, `landdata/` and `objects/` members belong to P5.64 and
+//! P5.66, so the writer takes each one from the caller and [`member_plan`] is
+//! the layout on its own. The `assets/` members are P5.65:
+//! [`UuidGatherer`] collects the ids the archived objects reach and
+//! [`request_assets`] fetches them, and [`member_plan`] names the members last,
+//! after every region's, as `ArchiveWriteRequest.Save` does.
 
-mod assets;
+// The IAR load shares this module's object-asset reader: the pin calls the
+// same `SceneObjectSerializer.ModifySerializedObject` from both archive reads
+// (`InventoryArchiveReadRequest.cs` 536 and `ArchiveReadRequest.cs` 1151), and
+// only the modifier each read hands it differs.
+pub(crate) mod assets;
 pub(crate) mod console;
 mod control;
 mod save;
+// `pub(crate)` since Q685: the IAR save gathers with this module's
+// `UuidGatherer`, `AssetData` and `asset_member_path` (row P5.68a's brief names
+// this file as the gatherer's home), and `iar` is a sibling module, not a child.
+pub(crate) mod save_assets;
 mod save_bodies;
 mod save_console;
 mod settings;
@@ -80,6 +91,10 @@ pub use save::{
     SETTINGS_PATH, SaveError, SaveMember, SaveObject, SaveRegion, SaveReport, ScenesGroup,
     TERRAINS_PATH, create_control_file, land_data_path, member_plan, object_filename, object_path,
     save_oar, save_oar_to_file,
+};
+pub use save_assets::{
+    AssetData, AssetReport, AssetWrite, ParcelAssets, RegionAssets, SavedAsset, UuidGatherer,
+    asset_member_id, asset_member_path, asset_naming, gather_region_assets, request_assets,
 };
 pub use save_bodies::{
     ArchiveCandidate, ArchivePermissions, PermissionClass, archivable, can_archive_object,

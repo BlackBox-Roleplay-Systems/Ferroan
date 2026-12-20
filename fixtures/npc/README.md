@@ -58,7 +58,8 @@ from a `>=`.
 newline, `create-digest.txt` the same of `create.txt`,
 `move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
 `session-digest.txt` the same of `session.txt`, `say-digest.txt` the same of
-`say.txt` and `navigation-digest.txt` the same of `navigation.txt`. The
+`say.txt`, `navigation-digest.txt` the same of `navigation.txt` and
+`movement-digest.txt` the same of `movement.txt`. The
 fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
@@ -164,6 +165,56 @@ part neither side's storage can hold: Ferroan's admission clamps it to the
 skips that stage and `the_sight_height_test_is_strict` covers the strict
 comparison at the height the oracle sets.
 
+`movement.txt` is Q635's: twenty-two scenarios that run the pinned
+`BotManager`'s wander, pause, resume, speed and rotation doors — `WanderWithin`
+(1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement` (1280–1298),
+`SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with the private
+`NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed stamps and
+teleport fallback (761, 781–802) under them, over the Q634 doubles extended with
+a reflection write of `NavLastPoll` — the pin's own stamp, which no door sets
+from outside — and a doubled `ITerrainChannel` whose indexer answers the
+scenario's height. Each stage records the record's Q635 fields — the pause flag,
+the speed multiplier and the presence's own modifier, the wander flag with its
+resolved mode and wait, the origin and the box — beside the navigation state
+Q634's fixture records, the move and stop calls the module received, and, for the
+drawn point, its relation to the box it came from: within on each axis, clamped
+inside the region, and lifted onto the terrain only where the stage's ground is
+above it. The zero-distance stages carry the origin's own answer as literals,
+two zeros leaving nothing to relate, and the teleport stages record the pose
+written onto the bot and the velocity the stop zeroed. Four shapes work around
+the doubled presence, which has no move update and keeps the last argument across
+a stop: the terrain stage's origins stand two metres off the bot's axis, the
+new-path stage's bot stands one metre off the drawn point — inside the 1.5 m
+arrival window (778–780), outside the 0.5 m move window — the lifted stage
+records counts and flags only, the double's raw argument being the module's
+pre-lift target while Ferroan's move door applies the presence's own lift
+(`ScenePresence.cs` 3253–3260) on top, and the wait stage's float form puts the
+bot back on the seat the create gave it before it re-wanders. That last is the
+one shape whose divergence is a draw rather than a placement, and so the only
+one of the four that was a rare red rather than a certainty: the arrival leaves
+the bot standing on the first draw, the re-wander draws into the same 20 m box,
+and the two draws meet inside the move window about one run in 500. The seat is
+88 m off the box's nearest corner and nothing the stage records reads the
+position, so the recording is unchanged by the reset. The mode stage boxes
+the two in-range integers no other stage reaches — `1`, which the default
+answers but never from that input, and `2`, Run — so the one mode whose move
+carries `running` true (`BotManager.cs` 710–711) is recorded from its own
+input; before those two every `move_running` line in the file was false.
+The mode stage's fly
+scenario runs last
+for the same family of reasons: the fly rule keeps a bot already flying flying
+(3266–3272). The wall-clock stamps are pushed into the past on both sides and
+never recorded as values, so the 60 s default and the option's own bound are
+reached without waiting for them. A stamp the code writes therefore has to be
+carried by its consequence: the node start's reset (737–738) is recorded by the
+fallback scenario's second poll with no new push, which answers that the
+fallback does not run again and leaves the index, the in-flight flag, the current
+target and the module's move as they were, and the wander path's own reset of the
+bound (1368–1372) by a pair of stages in `wander-teleport-after` — the set
+carrying the option answers 2000 ms and the wander over it answers the default
+60000 — since a reset is distinguishable from a bound the wander never saw only
+beside the bound it replaced.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -229,8 +280,14 @@ one stage the clamp removes; six dedicated tests beside it cover the waypoint
 bound at the door, the frame tick's poll hook, the strict sight height, the
 runtime layer the sight walk reads, the extreme hold's wrapped deadline and
 the follow step's map extent.
-The findings
+`movement_verdicts_match_the_movement_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `movement.txt`, its doc comment naming the three statements
+the doubles cannot record — the module's raw move argument kept across a stop,
+the `Rotation` setter's usability guard and the move's speed product — and two
+dedicated tests beside it cover the two guards the fixture cannot reach. The
+findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
-[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md) and
-[docs/found/Q634.md](../../docs/found/Q634.md).
+[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
+[docs/found/Q634.md](../../docs/found/Q634.md) and
+[docs/found/Q635.md](../../docs/found/Q635.md).

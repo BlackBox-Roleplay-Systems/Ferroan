@@ -474,10 +474,14 @@ pub fn attractor_push(
 
 /// The share of the roll and pitch angular velocity InWorldz's vertical
 /// attractor takes away each step: e^(efficiency / e) - 1, held between 0 and 1.
+/// The pin casts the power to single precision before it subtracts one
+/// (`(float)Math.Pow(...) - 1.0f`, HalcyonVehicleLaws.cs); subtracting in double
+/// and casting once rounds a ulp differently, which a step's product with the
+/// rate can carry into the written velocity.
 #[must_use]
 pub fn attractor_damping_share(efficiency: f32) -> f32 {
     om::clamp(
-        (f64::powf(std::f64::consts::E, efficiency as f64 / std::f64::consts::E) - 1.0) as f32,
+        f64::powf(std::f64::consts::E, efficiency as f64 / std::f64::consts::E) as f32 - 1.0,
         0.0,
         1.0,
     )

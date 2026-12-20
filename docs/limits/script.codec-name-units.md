@@ -1,0 +1,5 @@
+# `script.codec-name-units`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.codec-name-units` | 524,288 UTF-16 code units | `crates/ferroan-scripting/src/halcyon.rs` | hard | no | The codec name and each `input codec` key and value are equally script-supplied: `Lower` copies them (`HalcyonStringCodec.cs` 400-402) into every codec match, and the unknown-codec arms echo the name verbatim into the `"…" is not a valid codec for iwStringCodec!` shout (392) and the value into the `"Invalid input codec: "` shout (116), so an arbitrarily long one allocates and is spoken with no cap. On the same 1024 KiB heap at two bytes per unit (`XMREngine.cs` 219, `XMRHeapTracker.cs` 300-303) the largest string one script holds is 524,288 units, the same count as `script.codec-source-units`. Ferroan refuses a longer name or param before it is lowered, under this id and the route `script.codec`. The pin has no such refusal, so the recording does not carry it. |

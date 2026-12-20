@@ -256,7 +256,7 @@ impl<'a> LLLoginHandlers<'a> {
     /// `fault-login-no-params.xml` records the text — while a wire list of
     /// two or three puts `request.Url` or the caller at `Params[3]`, whose
     /// `(string)` cast at 61 fails on either.
-    pub fn handle_xmlrpc_login(
+    pub async fn handle_xmlrpc_login(
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
@@ -340,7 +340,7 @@ impl<'a> LLLoginHandlers<'a> {
                     .get("scope_id")
                     .filter(|scope| !matches!(scope, XmlValue::Nil))
                 {
-                    scope_id = parse_scope_uuid(&scope.clr_string())?;
+                    scope_id = parse_pin_uuid(&scope.clr_string())?;
                 }
                 // 110–111 stringifies `start` without a null check, and a
                 // whitespace-only `start` deserializes to null
@@ -371,7 +371,7 @@ impl<'a> LLLoginHandlers<'a> {
                     client_ip: recorded,
                     viewer_source,
                 };
-                let reply: LoginReply = self.service.login_classified(&request);
+                let reply: LoginReply = self.service.login_classified(&request).await;
                 return Ok(reply.to_hashtable());
             }
         }
@@ -399,7 +399,7 @@ impl<'a> LLLoginHandlers<'a> {
     /// `HandleXMLRPCSetLoginLevel` (157–191). A level `Int32.Parse` refuses
     /// answers `Err` with the runtime's own text, which the dispatch layer
     /// turns into the recorded fault.
-    pub fn handle_xmlrpc_set_login_level(
+    pub async fn handle_xmlrpc_set_login_level(
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
@@ -436,7 +436,8 @@ impl<'a> LLLoginHandlers<'a> {
                 // 175–180: the service's reply, serialized as its Hashtable.
                 let reply = self
                     .service
-                    .set_level(&first, &last, &passwd, level, remote);
+                    .set_level(&first, &last, &passwd, level, remote)
+                    .await;
                 return Ok(reply);
             }
         }
@@ -450,7 +451,11 @@ impl<'a> LLLoginHandlers<'a> {
     /// `HandleLLSDLogin` (193–227). `Err` carries the exception text the
     /// pinned runtime produced; `BaseHttpServer.HandleLLSDLogin` answers a
     /// 400 with no body for it (1497–1521).
-    pub fn handle_llsd_login(&self, request: &Llsd, remote: SocketAddr) -> Result<Llsd, String> {
+    pub async fn handle_llsd_login(
+        &self,
+        request: &Llsd,
+        remote: SocketAddr,
+    ) -> Result<Llsd, String> {
         // The handler's own non-map answer. BaseHttpServer answers 400
         // with no body before the handler for a non-map (1507–1508); the
         // recording notes both.
@@ -471,7 +476,7 @@ impl<'a> LLLoginHandlers<'a> {
             // 211–214: the scope.
             let mut scope_id = Uuid::nil();
             if let Some(scope) = map.get("scope_id") {
-                scope_id = parse_scope_uuid(&scope.to_osd_string())?;
+                scope_id = parse_pin_uuid(&scope.to_osd_string())?;
             }
 
             tracing::info!(
@@ -498,7 +503,7 @@ impl<'a> LLLoginHandlers<'a> {
                 client_ip: remote,
                 viewer_source: remote.ip(),
             };
-            let reply: LoginReply = self.service.login(&request);
+            let reply: LoginReply = self.service.login(&request).await;
             return Ok(reply.to_osd_map());
         }
 
@@ -583,13 +588,20 @@ fn cast_message(actual: &str, target: &str) -> String {
     format!("Unable to cast object of type '{actual}' to type '{target}'.")
 }
 
-/// `new UUID(string)` (109). The OpenMetaverse `UUID` trims its input and
-/// takes the dashed and the plain 32-hex forms in either case; the braced,
-/// the `urn:` and the junk forms throw `Invalid UUID`, and
-/// `request-credentials.json`'s scope cases record the braced refusal. The
-/// uuid crate would take the braced and `urn:` forms and would not trim,
-/// so the trim and the refusals are explicit.
-fn parse_scope_uuid(text: &str) -> Result<Uuid, String> {
+/// `new UUID(string)` (109), and the grammar OpenMetaverse's `UUID.TryParse`
+/// follows too: it trims its input and takes the dashed and the plain 32-hex
+/// forms in either case, and the braced, the `urn:` and the junk forms throw
+/// `Invalid UUID`. `request-credentials.json`'s scope cases record the braced
+/// refusal for the constructor, and `fixtures/login/flow/admission.json`'s
+/// `braced-token` and `urn-token` record it for `TryParse` at
+/// `LLLoginService.cs` 490–495, which answers `UserProblem` to both. The uuid
+/// crate would take the braced and `urn:` forms and would not trim, so the
+/// trim and the refusals are explicit.
+///
+/// Shared with the admission's token rule (490–495) and `SetLevel`'s (333–336)
+/// through [`super::native`], because all three read one grammar and a
+/// `Uuid::parse_str` there would accept a token the pin refuses.
+pub(crate) fn parse_pin_uuid(text: &str) -> Result<Uuid, String> {
     let trimmed = text.trim();
     if trimmed.starts_with('{') || trimmed.starts_with("urn:") {
         return Err("Invalid UUID".to_string());
@@ -612,28 +624,31 @@ fn int32_message(text: &str, error: Int32Error) -> String {
 mod tests {
     use super::*;
     use crate::login::failed::FailedLoginResponse;
+    use crate::login::service::LoginFuture;
 
     struct Recorder;
 
     impl LoginService for Recorder {
-        fn login(&self, request: &LoginRequest) -> LoginReply {
+        fn login<'a>(&'a self, request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
             // The echoed request is what the tests compare against the
             // recordings; the service slot itself is Q36b's.
             let _ = request;
-            LoginReply::Failed(FailedLoginResponse::user_problem())
+            Box::pin(std::future::ready(LoginReply::Failed(
+                FailedLoginResponse::user_problem(),
+            )))
         }
-        fn set_level(
-            &self,
-            _first: &str,
-            _last: &str,
-            _passwd: &str,
+        fn set_level<'a>(
+            &'a self,
+            _first: &'a str,
+            _last: &'a str,
+            _passwd: &'a str,
             _level: i32,
             _client_ip: SocketAddr,
-        ) -> XmlValue {
-            XmlValue::struct_of(vec![(
+        ) -> LoginFuture<'a, XmlValue> {
+            Box::pin(std::future::ready(XmlValue::struct_of(vec![(
                 "success".to_string(),
                 XmlValue::Text("false".to_string()),
-            )])
+            )])))
         }
     }
 
@@ -656,8 +671,8 @@ mod tests {
         Appended { marked: true, xff }
     }
 
-    #[test]
-    fn the_credential_rule_follows_the_pin() {
+    #[tokio::test]
+    async fn the_credential_rule_follows_the_pin() {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         // A request without `first` answers the XML-RPC failure.
         let bad = XmlValue::struct_of(vec![(
@@ -665,7 +680,9 @@ mod tests {
             XmlValue::Text("Resident".to_string()),
         )]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[bad], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[bad], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
         // A nil `first` too.
@@ -675,7 +692,9 @@ mod tests {
             ("passwd".to_string(), XmlValue::Text("pw".to_string())),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[nil_first], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[nil_first], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
         // The zero-UUID key fails; anything else becomes "$1$" plus the key.
@@ -688,7 +707,9 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[zero], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[zero], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
     }
@@ -717,17 +738,21 @@ mod tests {
         assert_eq!(client_ip_from_xff("\t203.0.113.9"), None);
     }
 
-    #[test]
-    fn a_non_struct_param_is_a_cast_fault() {
+    #[tokio::test]
+    async fn a_non_struct_param_is_a_cast_fault() {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         let text = XmlValue::Text("oops".to_string());
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[text], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[text], remote, &appended())
+                .await,
             Err(cast_message("System.String", HASHTABLE))
         );
         // No wire param: BaseHttpServer appended the caller endpoint at 0.
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[], remote, &appended())
+                .await,
             Err(cast_message(END_POINT, HASHTABLE))
         );
         // The same call on a request that carried the script marker names the
@@ -735,11 +760,13 @@ mod tests {
         // (ScriptRequestEndPoint.cs 47–53).
         let marked = marked_appended(None);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, &marked),
+            handlers().handle_xmlrpc_login(&[], remote, &marked).await,
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
         assert_eq!(
-            handlers().handle_xmlrpc_set_login_level(&[], remote, &marked),
+            handlers()
+                .handle_xmlrpc_set_login_level(&[], remote, &marked)
+                .await,
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
     }
@@ -820,32 +847,32 @@ mod tests {
         // braced form fault with the runtime's own text, the plain 32-hex
         // form and the dashed form parse.
         assert_eq!(
-            parse_scope_uuid("not-a-uuid"),
+            parse_pin_uuid("not-a-uuid"),
             Err("Invalid UUID".to_string())
         );
         assert_eq!(
-            parse_scope_uuid("{00000000-0000-0000-0000-000000000000}"),
+            parse_pin_uuid("{00000000-0000-0000-0000-000000000000}"),
             Err("Invalid UUID".to_string())
         );
         assert_eq!(
-            parse_scope_uuid("00000000000000000000000000000001").ok(),
+            parse_pin_uuid("00000000000000000000000000000001").ok(),
             Some(Uuid::from_u128(1))
         );
-        assert_eq!(parse_scope_uuid(ZERO_UUID).ok(), Some(Uuid::nil()));
+        assert_eq!(parse_pin_uuid(ZERO_UUID).ok(), Some(Uuid::nil()));
         // The probe's forms: upper case and padded inputs parse, the urn
         // form refuses like the braced one.
         assert_eq!(
-            parse_scope_uuid(" 6BA7B8109DAD11D180B400C04FD430C8 ").ok(),
+            parse_pin_uuid(" 6BA7B8109DAD11D180B400C04FD430C8 ").ok(),
             Some(Uuid::parse_str("6ba7b810-9dad-11d1-80b4-00c04fd430c8").expect("uuid"))
         );
         assert_eq!(
-            parse_scope_uuid("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+            parse_pin_uuid("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
             Err("Invalid UUID".to_string())
         );
     }
 
-    #[test]
-    fn a_blank_start_faults_with_the_runtime_text() {
+    #[tokio::test]
+    async fn a_blank_start_faults_with_the_runtime_text() {
         // request-credentials.json's start-blank case: a whitespace-only
         // start deserializes to null and 110-111 stringifies it without a
         // null check.
@@ -857,7 +884,9 @@ mod tests {
             ("start".to_string(), XmlValue::Nil),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[blank_start], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[blank_start], remote, &appended())
+                .await,
             Err(NULL_REFERENCE.to_string())
         );
         // The pin reads the scope before the start, so a garbage scope
@@ -873,7 +902,9 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[both], remote, &appended()),
+            handlers()
+                .handle_xmlrpc_login(&[both], remote, &appended())
+                .await,
             Err("Invalid UUID".to_string())
         );
     }

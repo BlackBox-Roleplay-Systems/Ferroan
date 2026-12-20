@@ -65,10 +65,19 @@
     <Compile Remove="ShapeTypeOracle.cs" />
     <Compile Remove="ForcesOracle.cs" />
     <Compile Remove="PushScaleOracle.cs" />
+    <Compile Remove="AngularLockOracle.cs" />
     <Compile Remove="AngularTargetOracle.cs" />
     <!-- The boat recorder (Q161). It runs the harness's own boat scenario and
          reads the run's Summary; only the record project references the harness. -->
     <Compile Remove="BoatOracle.cs" />
+    <Compile Remove="ScriptForceOracle.cs" />
+    <!-- The carturn recorder (Q162). Same reason: it runs the harness's carturn
+         scenario and reads the run's Summary. -->
+    <Compile Remove="CarTurnOracle.cs" />
+    <!-- The attract recorders (Q164). Same reason: they run the harness's
+         attract scenarios and read the run's Summary. -->
+    <Compile Remove="AttractOracle.cs" />
+    <Compile Remove="CastRayTerrainOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

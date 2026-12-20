@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 
 #[path = "object_cross_capture.rs"]
 pub(super) mod object_cross;
+#[path = "script_teleport_capture.rs"]
+pub(super) mod script_teleport;
 #[path = "seated_cross_capture.rs"]
 pub(super) mod seated_cross;
 #[path = "seeded_sit_capture.rs"]

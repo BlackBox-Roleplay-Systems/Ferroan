@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<methodCall><methodName>grid_instant_message</methodName><params><param><value><struct>
+<member><name>binary_bucket</name><value><string>AA==</string></value></member>
+<member><name>dialog</name><value><string>+g==</string></value></member>
+<member><name>from_agent_id</name><value><string>6571e388-6218-4574-87db-f9379718315e</string></value></member>
+<member><name>from_agent_name</name><value><string>GRID</string></value></member>
+<member><name>from_agent_session</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member>
+<member><name>from_group</name><value><string>FALSE</string></value></member>
+<member><name>im_session_id</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member>
+<member><name>message</name><value><string>New login detected</string></value></member>
+<member><name>message_key</name><value><string>grid-key</string></value></member>
+<member><name>offline</name><value><string>AA==</string></value></member>
+<member><name>parent_estate_id</name><value><string>0</string></value></member>
+<member><name>position_x</name><value><string>0</string></value></member>
+<member><name>position_y</name><value><string>0</string></value></member>
+<member><name>position_z</name><value><string>0</string></value></member>
+<member><name>region_handle</name><value><i4>0</i4></value></member>
+<member><name>region_id</name><value><string>00000000-0000-4000-8000-0000000000bb</string></value></member>
+<member><name>timestamp</name><value><string>1796000000</string></value></member>
+<member><name>to_agent_id</name><value><string>00000000-0000-4000-8000-0000000000aa</string></value></member>
+</struct></value></param></params></methodCall>
