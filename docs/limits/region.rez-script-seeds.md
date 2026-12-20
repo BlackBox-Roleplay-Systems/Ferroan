@@ -1,0 +1,5 @@
+# `region.rez-script-seeds`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.rez-script-seeds` | 256 script seeds per rez | `crates/ferroan-region/src/rez_drive.rs` | hard | no | The pin's door starts every LSL item the rezzed object's task inventory carries — `CreateScriptInstances` (`InventoryAccessModule.cs` 1114) — and caps nothing; `object.task-items` allows 10,000 items per part and one rez can build a linkset, so one rez packet can otherwise drive one asset fetch and one script session per item on the region's single rez worker. Ferroan starts the seeds in the object's inventory order past 256 — the count `inventory.fetch-items` puts on one inventory answer's items — and refuses the rest under this id, the shape `iar.load-items` uses: the seeds before the refusal point start. The rez itself and the consumed item's delete are not the bound's to refuse. The readout's observed value is the seed count the answer carried. |

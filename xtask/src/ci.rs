@@ -4,13 +4,20 @@
 //! Pull-request scope, the live-job gate, and the sqlite3 install step.
 //!
 //! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` to
-//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A push, a
-//! schedule, a manual run, a missing base, and a fetch or diff failure are
-//! not documentation-only, so the full suite still runs.
+//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A `pull_request`
+//! and a `merge_group` batch are classified the same way, each against the
+//! base the event carries. A push, a schedule, a manual run, a missing base,
+//! and a fetch or diff failure are not documentation-only, so the full suite
+//! still runs.
 //!
-//! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. It
-//! fails unless every parallel live job succeeded. A documentation-only run
-//! succeeds only when those jobs were skipped.
+//! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
+//! `merge_group` batch, a push to `main`, a schedule and a manual run it
+//! fails unless every parallel live job succeeded, and a documentation-only
+//! run succeeds only when those jobs were skipped. On a `pull_request` the
+//! nine work jobs are skipped by design and the full harness runs in the
+//! merge queue and after the landing, so the gate takes a quick path: it
+//! succeeds when the scope job succeeded and every work job was skipped, and
+//! prints the note the job summary carries.
 //!
 //! `cargo xtask ci ensure-sqlite` installs the `sqlite3` command when it is
 //! missing and `apt-get` is on `PATH`. When `sqlite3` is already present it
@@ -21,10 +28,20 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{Command, ExitCode};
 
-/// Markdown a program reads. A search of `xtask/src` on 20 November 2026
-/// found these and no others: the pin and the Tranquillity cache key, the
-/// limit-id check (and `crates/ferroan-diag`), and the root readme.
-const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md", "docs/LIMITS.md"];
+/// Markdown a program reads. A search of `xtask/src` and the crates' test code
+/// on 15 December 2026 (D-Q790 moved the shared lists into entry folders)
+/// found these and no others: the pin and the Tranquillity cache key, the root
+/// readme, and the five entry folders — the limit-id gate and the crates that
+/// pin bounds to rows read `docs/limits/<id>.md`, and `cargo xtask docs` prints
+/// all five (its real-tree test parses the limits and decisions tables).
+const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md"];
+const PROGRAM_READ_FOLDERS: &[&str] = &[
+    "docs/limits/",
+    "docs/decisions/",
+    "docs/tranquillity-bugs/",
+    "docs/testing/oracles/",
+    "notice/",
+];
 
 /// True when every path is Markdown and none is a file a program reads.
 /// An empty list is false.
@@ -36,17 +53,23 @@ pub(crate) fn paths_are_docs_only(paths: &str) -> bool {
             continue;
         }
         found = true;
-        if !path.ends_with(".md") || PROGRAM_READ.contains(&path) {
+        if !path.ends_with(".md")
+            || PROGRAM_READ.contains(&path)
+            || PROGRAM_READ_FOLDERS
+                .iter()
+                .any(|folder| path.starts_with(folder))
+        {
             return false;
         }
     }
     found
 }
 
-/// `pull_request` plus a base revision can be documentation-only. Anything
-/// else, including a diff that could not be read, is not.
+/// A `pull_request` or a `merge_group` batch plus a base revision can be
+/// documentation-only. Anything else, including a diff that could not be
+/// read, is not.
 pub(crate) fn documentation_only(event: &str, base_sha: &str, diff: Result<&str, ()>) -> bool {
-    if event != "pull_request" || !is_full_sha(base_sha) {
+    if !matches!(event, "pull_request" | "merge_group") || !is_full_sha(base_sha) {
         return false;
     }
     match diff {
@@ -62,7 +85,8 @@ fn is_full_sha(text: &str) -> bool {
 pub(crate) fn scope() -> ExitCode {
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let base = env::var("BASE_SHA").unwrap_or_default();
-    let docs_only = if event == "pull_request" && is_full_sha(&base) {
+    let scoped = matches!(event.as_str(), "pull_request" | "merge_group") && is_full_sha(&base);
+    let docs_only = if scoped {
         match changed_paths(&base) {
             Ok(paths) => documentation_only(&event, &base, Ok(&paths)),
             Err(error) => {
@@ -81,7 +105,10 @@ pub(crate) fn scope() -> ExitCode {
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
-/// from code to Markdown does not look like a documentation-only change.
+/// from code to Markdown does not look like a documentation-only change. On a
+/// `merge_group` run the checkout is the batch merge commit, so `HEAD` is the
+/// batch head (`github.event.merge_group.head_sha`) and `base HEAD` is the
+/// batch diff.
 fn changed_paths(base: &str) -> Result<String, String> {
     let fetch = Command::new("git")
         .args(["fetch", "--no-tags", "--depth=1", "origin", base])
@@ -117,8 +144,16 @@ fn write_docs_only(docs_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-const LIVE_JOBS: [&str; 7] = [
-    "SCENARIOS",
+/// The direct dependencies of the required live gate, one entry per parallel
+/// work job. Q591c split the old `scenarios` job into `scenarios_region`,
+/// `scenarios_services` and `scenarios_harness`; the gate env names are the
+/// job ids upper-cased, which is the pairing
+/// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
+/// checks against the workflow.
+const LIVE_JOBS: [&str; 9] = [
+    "SCENARIOS_REGION",
+    "SCENARIOS_SERVICES",
+    "SCENARIOS_HARNESS",
     "FERROBOT",
     "MEMORY",
     "SERVICES_REGION",
@@ -145,17 +180,71 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
     Ok(())
 }
 
+/// The note the pull-request quick path prints and puts in the job summary.
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the nine live jobs were skipped here.";
+
+/// The quick path on a `pull_request`: the scope job must have succeeded and
+/// every work job must have been skipped, because a pull request never runs
+/// the full harness. Any other result means a work job ran where it should
+/// not have, or the gate misread its inputs.
+fn evaluate_pull_request(scope: &str, jobs: &[(&str, String)]) -> Result<(), String> {
+    if scope != "success" {
+        return Err(format!("live scope result: {scope}"));
+    }
+    for (name, actual) in jobs {
+        if actual != "skipped" {
+            return Err(format!(
+                "{name} result: {actual} (expected skipped on a pull request)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The gate's dispatch on the workflow event name: the quick path on a
+/// `pull_request`, the strict path on any other event. A missing `EVENT_NAME`
+/// arrives here as the empty string and takes the strict path, so a hand run
+/// fails closed instead of guessing the quick path.
+fn evaluate_for_event(
+    event: &str,
+    scope: &str,
+    docs_only: &str,
+    jobs: &[(&str, String)],
+) -> Result<(), String> {
+    if event == "pull_request" {
+        evaluate_pull_request(scope, jobs)
+    } else {
+        evaluate(scope, docs_only, jobs)
+    }
+}
+
 pub(crate) fn gate() -> ExitCode {
     let read = |name: &str| env::var(name).map_err(|_| format!("{name} is not set"));
+    // A missing EVENT_NAME takes the strict path, so a hand run fails closed
+    // instead of guessing the quick path.
+    let event = env::var("EVENT_NAME").unwrap_or_default();
     let result = (|| {
         let mut jobs = Vec::with_capacity(LIVE_JOBS.len());
         for name in LIVE_JOBS {
             jobs.push((name, read(name)?));
         }
-        evaluate(&read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
+        evaluate_for_event(&event, &read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
     })();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if event == "pull_request" {
+                println!("{QUICK_PATH_NOTE}");
+                // Best effort: a summary that cannot be written never fails
+                // the required check.
+                if let Err(error) = crate::memory::publish_summary(
+                    "Live gate (pull request)",
+                    &[QUICK_PATH_NOTE.to_string()],
+                ) {
+                    eprintln!("ci gate: {error}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -289,7 +378,7 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 mod tests {
     use super::{
         LIVE_JOBS, SqliteInstall, db_client_install, documentation_only, evaluate,
-        paths_are_docs_only, sqlite_install,
+        evaluate_for_event, evaluate_pull_request, paths_are_docs_only, sqlite_install,
     };
 
     #[test]
@@ -299,7 +388,12 @@ mod tests {
         assert!(!paths_are_docs_only(""));
         assert!(!paths_are_docs_only("README.md\n"));
         assert!(!paths_are_docs_only("docs/REFERENCES.md\n"));
-        assert!(!paths_are_docs_only("docs/LIMITS.md\n"));
+        assert!(paths_are_docs_only("docs/LIMITS.md\n"));
+        assert!(!paths_are_docs_only("docs/limits/avatar.rows.md\n"));
+        assert!(!paths_are_docs_only("notice/q256-tools-script-oracle.md\n"));
+        assert!(!paths_are_docs_only(
+            "docs/decisions/D-Q790-docs-one-file-per-entry.md\n"
+        ));
         assert!(!paths_are_docs_only("docs/TESTING.md\nxtask/src/main.rs\n"));
         assert!(!paths_are_docs_only(
             "docs/TESTING.md\n.github/workflows/live.yml\n"
@@ -316,6 +410,20 @@ mod tests {
         assert!(!documentation_only("pull_request", "", Ok(paths)));
         assert!(!documentation_only("pull_request", &sha, Err(())));
         assert!(documentation_only("pull_request", &sha, Ok(paths)));
+    }
+
+    #[test]
+    fn a_merge_group_batch_is_classified_like_a_pull_request() {
+        let paths = "docs/TESTING.md\n";
+        let sha = "a".repeat(40);
+        assert!(documentation_only("merge_group", &sha, Ok(paths)));
+        assert!(!documentation_only("merge_group", "", Ok(paths)));
+        assert!(!documentation_only("merge_group", &sha, Err(())));
+        assert!(!documentation_only(
+            "merge_group",
+            &sha,
+            Ok("docs/TESTING.md\nxtask/src/ci.rs\n")
+        ));
     }
 
     #[test]
@@ -338,6 +446,84 @@ mod tests {
         assert!(evaluate("success", "true", &skipped).is_ok());
         skipped[0].1 = "success".into();
         assert!(evaluate("success", "true", &skipped).is_err());
+    }
+
+    #[test]
+    fn the_pull_request_gate_passes_only_when_every_live_job_was_skipped() {
+        let mut jobs = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+        assert!(evaluate_pull_request("success", &jobs).is_ok());
+        // A scope job that did not succeed fails the quick path closed.
+        assert!(evaluate_pull_request("failure", &jobs).is_err());
+        assert!(evaluate_pull_request("skipped", &jobs).is_err());
+        for i in 0..jobs.len() {
+            for bad in ["success", "failure", "cancelled"] {
+                jobs[i].1 = bad.into();
+                assert!(
+                    evaluate_pull_request("success", &jobs).is_err(),
+                    "{} {bad}",
+                    jobs[i].0
+                );
+            }
+            jobs[i].1 = "skipped".into();
+        }
+    }
+
+    #[test]
+    fn the_gate_takes_the_quick_path_only_on_a_pull_request() {
+        let skipped = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+        // The quick path: the scope job succeeded and every work job was
+        // skipped. The strict path with a non-docs-only change would have
+        // failed on the skipped jobs, so passing here proves the dispatch.
+        assert!(evaluate_for_event("pull_request", "success", "false", &skipped).is_ok());
+        // A scope that did not succeed fails the quick path closed.
+        assert!(evaluate_for_event("pull_request", "failure", "false", &skipped).is_err());
+        assert!(evaluate_for_event("pull_request", "skipped", "false", &skipped).is_err());
+        // A work job that ran where it should have been skipped fails it: the
+        // quick path accepts nothing but all skipped.
+        let mut ran = skipped;
+        for i in 0..ran.len() {
+            ran[i].1 = String::from("success");
+            assert!(
+                evaluate_for_event("pull_request", "success", "false", &ran).is_err(),
+                "{} ran",
+                ran[i].0
+            );
+            ran[i].1 = String::from("skipped");
+        }
+    }
+
+    #[test]
+    fn the_gate_takes_the_strict_path_on_every_other_event() {
+        let mut jobs = LIVE_JOBS.map(|name| (name, String::from("success")));
+        // The empty string is what a missing EVENT_NAME arrives as: the
+        // strict path, so a hand run fails closed instead of guessing the
+        // quick path. The quick path would have failed on the running jobs.
+        for event in ["merge_group", "push", "schedule", "workflow_dispatch", ""] {
+            assert!(
+                evaluate_for_event(event, "success", "false", &jobs).is_ok(),
+                "{event}"
+            );
+            // A skipped work job fails the strict path when the change is not
+            // documentation-only...
+            jobs[0].1 = String::from("skipped");
+            assert!(
+                evaluate_for_event(event, "success", "false", &jobs).is_err(),
+                "{event}"
+            );
+            // ...and on a documentation-only change the strict path expects
+            // every work job skipped, so all skipped passes.
+            let all_skipped = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+            assert!(
+                evaluate_for_event(event, "success", "true", &all_skipped).is_ok(),
+                "{event}"
+            );
+            jobs[0].1 = String::from("success");
+            // A scope that did not succeed fails the strict path closed.
+            assert!(
+                evaluate_for_event(event, "failure", "false", &jobs).is_err(),
+                "{event}"
+            );
+        }
     }
 
     #[test]
@@ -370,6 +556,188 @@ mod tests {
                 assert!((1024..=32736).contains(&base) && base.is_multiple_of(crate::ports::SPAN));
                 assert!(bases.insert(base), "reused port base {base}");
             }
+        }
+    }
+
+    /// The verify commands the split delivered to each area job at Q591c:
+    /// 34 to `scenarios_region` and 18 to `scenarios_services`, in the old
+    /// job's order. Each area job must still carry every one of them — the
+    /// assertion is coverage, not equality — so a new row adds its verify
+    /// command to its area job and edits neither list, and only retiring a
+    /// command edits them. That keeps this test from becoming the shared
+    /// list every oracle pull request would conflict on (the
+    /// script_oracle_digests.rs lesson) while still failing when a merge
+    /// resolution or an edit drops a command.
+    const REGION_VERIFY_BASELINE: [&str; 34] = [
+        "cargo xtask sound verify",
+        "cargo xtask jolt substeps-verify",
+        "cargo xtask jolt config-verify",
+        "cargo xtask jolt file-verify",
+        "cargo xtask jolt record-verify",
+        "cargo xtask access verify",
+        "cargo xtask permissions verify",
+        "cargo xtask oar verify",
+        "cargo xtask oar-owners verify",
+        "cargo xtask creator-name verify",
+        "cargo xtask skywater verify",
+        "cargo xtask vector-render verify",
+        "cargo xtask linkset-data verify",
+        "cargo xtask oar-parcels verify",
+        "cargo xtask parcel-props verify",
+        "cargo xtask return verify",
+        "cargo xtask parcel-info verify",
+        "cargo xtask land-buy verify",
+        "cargo xtask oar-assets verify",
+        "cargo xtask oar-settings verify",
+        "cargo xtask raw32 verify",
+        "cargo xtask load-oar-options verify",
+        "cargo xtask oar-save verify",
+        "cargo xtask iar verify",
+        "cargo xtask terrain-member verify",
+        "cargo xtask maptile verify",
+        "cargo xtask object-media verify",
+        "cargo xtask wind verify",
+        "cargo xtask region-write verify",
+        "cargo xtask estate-access verify",
+        "cargo xtask map-refresh verify",
+        "cargo xtask sit-oracle verify",
+        "cargo xtask sit-height verify",
+        "cargo xtask remote-admin verify",
+    ];
+    const SERVICES_VERIFY_BASELINE: [&str; 18] = [
+        "cargo xtask oracle verify",
+        "cargo xtask schema verify",
+        "cargo xtask config verify",
+        "cargo xtask http verify",
+        "cargo xtask http status-verify",
+        "cargo xtask http auth-verify",
+        "cargo xtask avatar appearance-verify",
+        "cargo xtask avatar bakes-verify",
+        "cargo xtask asset verify",
+        "cargo xtask pin3 verify",
+        "cargo xtask throttle verify",
+        "cargo xtask viewer-bakes verify",
+        "cargo xtask presence verify",
+        "cargo xtask friends service-verify",
+        "cargo xtask mutelist service-verify",
+        "cargo xtask friends parse-verify",
+        "cargo xtask xmlrpc verify",
+        "cargo xtask offlineim parsers-verify",
+    ];
+
+    /// Q591c split the old single `scenarios` job into `scenarios_region`,
+    /// `scenarios_services` and `scenarios_harness`. The split must keep
+    /// every check of the old job: each area job still covers the verify
+    /// commands the split delivered to it (the two baselines above), no
+    /// `cargo xtask` command runs twice across the family, the two live-run
+    /// steps and the CAPS polls stay together in the harness job in their
+    /// original order, and each job keeps the scope dependency, the
+    /// documentation-only guard and the pull-request guard Q793 added to it.
+    #[test]
+    fn the_scenarios_split_keeps_every_check_exactly_once() {
+        let workflow = include_str!("../../.github/workflows/live.yml");
+        for job in [
+            "scenarios_region",
+            "scenarios_services",
+            "scenarios_harness",
+        ] {
+            let (_, rest) = workflow
+                .split_once(&format!("\n  {job}:\n"))
+                .unwrap_or_else(|| panic!("job {job} is gone from live.yml"));
+            let head = rest.split_once("\n\n").unwrap().0;
+            assert!(head.contains("needs: scope"), "{job} lost its scope");
+            // The guard is checked by the clauses it carries, not by the whole
+            // `if:` line as it stood before the split. Q793 prefixed the
+            // documentation-only clause with `github.event_name != 'pull_request'`
+            // to keep a pull request from starting the full live harness, and
+            // both clauses are things each area job must keep carrying: drop
+            // the first and a pull request runs a live harness, drop the second
+            // and a documentation-only batch does. Pinning the old spelling
+            // would fail on every change to either clause, which is the shared
+            // list this test exists to avoid becoming.
+            assert!(
+                head.contains("needs.scope.outputs.docs_only != 'true'"),
+                "{job} lost its documentation-only guard"
+            );
+            assert!(
+                head.contains("github.event_name != 'pull_request'"),
+                "{job} lost Q793's pull-request guard, so a pull request would run it"
+            );
+            assert!(head.contains("timeout-minutes:"), "{job} has no limit");
+        }
+        let (_, rest) = workflow.split_once("\n  scenarios_region:\n").unwrap();
+        let (family, _) = rest.split_once("\n  ferrobot:\n").unwrap();
+        let commands: Vec<&str> = family
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for command in &commands {
+            assert!(
+                seen.insert(*command),
+                "the split runs {command} in more than one job"
+            );
+        }
+        // Each area job still carries every verify command the split
+        // delivered to it: a dropped line — a merge resolution that lost a
+        // side, an edit that meant to move rather than delete — fails here.
+        let (region_block, after_region) = family
+            .split_once("\n  scenarios_services:\n")
+            .unwrap_or_else(|| panic!("the services job is gone from the family"));
+        let services_block = after_region
+            .split_once("\n  scenarios_harness:\n")
+            .unwrap_or_else(|| panic!("the harness job is gone from the family"))
+            .0;
+        let region_cmds: Vec<&str> = region_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let services_cmds: Vec<&str> = services_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        for want in REGION_VERIFY_BASELINE {
+            assert!(
+                region_cmds.contains(&want),
+                "the region job lost its baseline verify {want}"
+            );
+        }
+        for want in SERVICES_VERIFY_BASELINE {
+            assert!(
+                services_cmds.contains(&want),
+                "the services job lost its baseline verify {want}"
+            );
+        }
+        // The harness job keeps the old job's two run steps whole, in order.
+        let harness = {
+            let (_, rest) = workflow.split_once("\n  scenarios_harness:\n").unwrap();
+            rest.split_once("\n  ferrobot:\n").unwrap().0
+        };
+        let runs: Vec<&str> = harness
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let expected = [
+            "cargo xtask live build",
+            "cargo xtask live record-twice",
+            "cargo xtask live run all",
+            "cargo xtask live run all grid",
+            "cargo xtask live run neighbour grid",
+            "cargo xtask live run uploads",
+            "cargo xtask live run caps grid",
+            "cargo xtask live run caps grid --region ferroan",
+        ];
+        let mut at = 0;
+        for want in expected {
+            let found = runs[at..]
+                .iter()
+                .position(|line| *line == want)
+                .unwrap_or_else(|| panic!("the harness job lost {want}"));
+            at += found + 1;
         }
     }
 

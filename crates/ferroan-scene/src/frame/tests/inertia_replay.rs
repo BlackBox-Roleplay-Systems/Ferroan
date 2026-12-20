@@ -868,6 +868,7 @@ fn the_gate_section_kills_with_the_pin_s_text() {
             flags: 0,
             layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
         },
+        None,
     );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(

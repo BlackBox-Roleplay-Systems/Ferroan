@@ -1,0 +1,5 @@
+# `oar.save-control-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `oar.save-control-bytes` | 8 MiB in the `archive.xml` control file of a saved OAR | `crates/ferroan-scene/src/oar/save.rs` | hard | no | The pin caps nothing: `CreateControlFile` returns the whole `StringWriter` whatever the manifest spans (`ArchiveWriteRequest.cs` 427–523). A multi-region manifest is quadratic in the regions it holds, because `WriteRegionsManifest` (528–568) gives every row it writes the whole column span and a placeholder in each cell it has no region in; 64 regions a thousand columns apart measured 68,556,045 bytes of `archive.xml` from those 64 regions. The same figure as `oar.control-bytes`, the read side's cap on a kept `archive.xml`, so a control file Ferroan writes is one Ferroan's own reader accepts. Counted from lengths before each element is appended, the closing `</archive>` included, so the string stops at the cap, the element that would carry it past is never built, and the largest control file admitted is exactly the cap. |

@@ -8,10 +8,12 @@
 //! set and the manager's #513 decision behind it: "record and verify the C# side
 //! here; the full Rust match against the file belongs to" the row that implements
 //! the behavior. Here that row is P4.13d (Q250), whose pass rule the plan makes
-//! this file: Ferroan's engine does not read `<Variables>` at all yet, and the
-//! coverage check at the end classifies every recorded line by its key and its
-//! count, so a line of a new kind cannot arrive unclaimed while P4.13d/Q250 owns
-//! the whole of it.
+//! this file: Ferroan reads the `<Variables>` document's globals, state and
+//! running as of P4.13a/Q247, and its `<Permissions>` element as of
+//! P4.13d/Q250 — whose Rust match `tests/permrestore_restore.rs` takes this
+//! file as its pass rule — and the coverage check at the end classifies every
+//! recorded line by its key and its count, so a line of a new kind cannot
+//! arrive unclaimed while P4.13d/Q250 owns the whole of it.
 //!
 //! What is checked is that the recording is a faithful record of the fixtures it
 //! was made from, and that it carries the two facts the row names:
@@ -476,8 +478,11 @@ fn the_permrestore_recording_is_what_the_row_names() {
 
     // Coverage. Every line the recording carries is one of the keys checked above,
     // in the count checked, so a line of a new kind cannot arrive unclassified.
-    // None of them is matched by a Rust path: Ferroan's engine does not read
-    // <Variables> yet, and P4.13d/Q250 takes this file as its pass rule, so the
+    // Every line of it is matched by a Rust path as of P4.13d/Q250: Ferroan
+    // reads the <Variables> document's globals, state and running as of
+    // P4.13a/Q247 and its <Permissions> element as of P4.13d/Q250, and
+    // tests/permrestore_restore.rs takes this file as its pass rule — the plan
+    // stage against the perms lines, the engine stage end to end — so the
     // whole of it is that row's.
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for section in &sections {

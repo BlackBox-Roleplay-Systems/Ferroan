@@ -12,6 +12,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tools ./tools
 COPY xtask ./xtask
+# The production JPEG terrain save embeds this one fixture byte for byte
+# (crates/ferroan-scene/src/terrain_image.rs, D263 and TB391); .dockerignore
+# lets it through and keeps every other fixture out of the context.
+COPY fixtures/terrain-image/defaultstripe.png ./fixtures/terrain-image/defaultstripe.png
 RUN cargo build --locked --release -p ferroan-region -p ferroan-robust
 
 FROM debian:bookworm-slim

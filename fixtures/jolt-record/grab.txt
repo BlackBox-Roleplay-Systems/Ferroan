@@ -1,0 +1,850 @@
+format 1
+channel harness
+scenario grab
+baseline det-886e0886-linux-x64
+source JoltPrim.cs 1827-1858
+source JoltPrim.Targets.cs 89-118
+source JoltPrim.Targets.cs 182-206
+source JoltPrim.Targets.cs 210-321
+source JoltPrim.Targets.cs 385-408
+source JoltScene.cs 2606-2636
+source SceneObjectGroup.cs 4790
+source SceneObjectGroup.cs 4816-4874
+source SceneObjectGroup.cs 4882-4884
+source SceneObjectGroup.cs 4890-4912
+source SceneObjectGroup.cs 4918-4946
+source SceneObjectGroup.cs 4989-4997
+source SceneObjectGroup.cs 5010-5041
+source Scene.PacketHandlers.cs 400-430
+source BasicForcesStepProvider.cs 247-317
+source BasicForcesStepProvider.cs 384-415
+source HalcyonBasicForces.cs 115-119
+source GrabScenarios.cs 49-50 74-83 246-253
+heartbeat 3DBA2E8C
+collision_steps 6
+gravity 00000000 00000000 C11CE80A
+linear_damping 3CA3D70A
+max_linear_speed 43FA0000
+script_gravity 3F800000
+ground 41C80000
+water 41A00000
+terrain not_off_grid
+vehicle not_used
+native stepped
+runs 2
+run side
+start 43000000 43000000 4236147B
+half 3F000000 3F000000 3F000000
+density 447A0000
+mass 41200000
+direction 3F800000 00000000 00000000
+distance 40A00000
+drag_start 3F000000
+drag_seconds 40000000
+release_at 40200000
+viewer_hz 41F00000
+anchor 00000000 00000000 BFBF2EC0
+updates 61
+phases 4
+phase fall steps 6
+phase drag steps 22
+phase release steps 1
+phase coast steps 10
+beat 0 phase fall updates 0
+beat 1 phase fall updates 0
+beat 2 phase fall updates 0
+beat 3 phase fall updates 0
+beat 4 phase fall updates 0
+beat 5 phase fall updates 0
+beat 6 phase drag updates 2 target 4300010E 43000000 42301B05 tau 3E800000 grab 1
+beat 7 phase drag updates 5 target 4300104F 43000000 42301B05 tau 3E800000 grab 0
+beat 8 phase drag updates 7 target 430023D7 43000000 42301B05 tau 3E800000 grab 0
+beat 9 phase drag updates 10 target 43004DC3 43000000 42301B05 tau 3E800000 grab 0
+beat 10 phase drag updates 13 target 4300851F 43000000 42301B05 tau 3E800000 grab 0
+beat 11 phase drag updates 16 target 4300C800 43000000 42301B05 tau 3E800000 grab 0
+beat 12 phase drag updates 18 target 4300FA0A 43000000 42301B05 tau 3E800000 grab 0
+beat 13 phase drag updates 21 target 43014BDA 43000000 42301B05 tau 3E800000 grab 0
+beat 14 phase drag updates 24 target 4301A411 43000000 42301B05 tau 3E800000 grab 0
+beat 15 phase drag updates 26 target 4301E17B 43000000 42301B05 tau 3E800000 grab 0
+beat 16 phase drag updates 29 target 43024018 43000000 42301B05 tau 3E800000 grab 0
+beat 17 phase drag updates 32 target 43029FFD 43000000 42301B05 tau 3E800000 grab 0
+beat 18 phase drag updates 35 target 4302FF3E 43000000 42301B05 tau 3E800000 grab 0
+beat 19 phase drag updates 37 target 43033D71 43000000 42301B05 tau 3E800000 grab 0
+beat 20 phase drag updates 40 target 4303975C 43000000 42301B05 tau 3E800000 grab 0
+beat 21 phase drag updates 43 target 4303EB85 43000000 42301B05 tau 3E800000 grab 0
+beat 22 phase drag updates 46 target 43043800 43000000 42301B05 tau 3E800000 grab 0
+beat 23 phase drag updates 48 target 430465C6 43000000 42301B05 tau 3E800000 grab 0
+beat 24 phase drag updates 51 target 4304A12F 43000000 42301B05 tau 3E800000 grab 0
+beat 25 phase drag updates 54 target 4304CFCC 43000000 42301B05 tau 3E800000 grab 0
+beat 26 phase drag updates 56 target 4304E6D1 43000000 42301B05 tau 3E800000 grab 0
+beat 27 phase drag updates 59 target 4304FBD4 43000000 42301B05 tau 3E800000 grab 0
+beat 28 phase release updates 61
+beat 29 phase coast updates 61
+beat 30 phase coast updates 61
+beat 31 phase coast updates 61
+beat 32 phase coast updates 61
+beat 33 phase coast updates 61
+beat 34 phase coast updates 61
+beat 35 phase coast updates 61
+beat 36 phase coast updates 61
+beat 37 phase coast updates 61
+beat 38 phase coast updates 61
+sample 0 phase fall
+position 43000000 43000000 4235E41C
+velocity 00000000 00000000 BF63FC4E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 1 phase fall
+position 43000000 43000000 423560EC
+velocity 00000000 00000000 BFE3C749
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 2 phase fall
+position 43000000 43000000 42348B12
+velocity 00000000 00000000 C02AADBE
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 3 phase fall
+position 43000000 43000000 423362B4
+velocity 00000000 00000000 C0635D6E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 4 phase fall
+position 43000000 43000000 4231E7F8
+velocity 00000000 00000000 C08DF962
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 5 phase fall
+position 43000000 43000000 42301B05
+velocity 00000000 00000000 C0AA36E7
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 6 phase drag
+position 4300002D 43000000 42301B05
+velocity 3C6EDA8C 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 7 phase drag
+position 43000481 43000000 42301B05
+velocity 3E48F07D 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 8 phase drag
+position 43000E4D 43000000 42301B05
+velocity 3EB75341 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 9 phase drag
+position 43002223 43000000 42301B05
+velocity 3F39A2E4 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 10 phase drag
+position 43004115 43000000 42301B05
+velocity 3F90C34C 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 11 phase drag
+position 43006B42 43000000 42301B05
+velocity 3FC5530F 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 12 phase drag
+position 430097E5 43000000 42301B05
+velocity 3FD0D142 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 13 phase drag
+position 4300D027 43000000 42301B05
+velocity 4003985E 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 14 phase drag
+position 43011267 43000000 42301B05
+velocity 401AF5B4 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 15 phase drag
+position 43015324 43000000 42301B05
+velocity 40176C41 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 16 phase drag
+position 43019D38 43000000 42301B05
+velocity 402D44D4 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 17 phase drag
+position 4301EE1E 43000000 42301B05
+velocity 403D3954 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 18 phase drag
+position 43024381 43000000 42301B05
+velocity 4047B8AE 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 19 phase drag
+position 430291A4 43000000 42301B05
+velocity 4036C457 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 20 phase drag
+position 4302E376 43000000 42301B05
+velocity 403F60FD 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 21 phase drag
+position 43033603 43000000 42301B05
+velocity 404117B8 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 22 phase drag
+position 430386AB 43000000 42301B05
+velocity 403CA66B 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 23 phase drag
+position 4303CC6A 43000000 42301B05
+velocity 4023256B 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 24 phase drag
+position 43040EEF 43000000 42301B05
+velocity 401B959A 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 25 phase drag
+position 43044B39 43000000 42301B05
+velocity 400D08E2 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 26 phase drag
+position 43047BDD 43000000 42301B05
+velocity 3FE38E52 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 27 phase drag
+position 4304A3DE 43000000 42301B05
+velocity 3FBB26A7 00000000 00000000
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 28 phase release
+position 4304C5DC 43000000 422FEAA6
+velocity 3FBACF9C 00000000 BF63FC4E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 29 phase coast
+position 4304E7CA 43000000 422F6776
+velocity 3FBA78B9 00000000 BFE3C749
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 30 phase coast
+position 430509A8 43000000 422E919C
+velocity 3FBA21FE 00000000 C02AADBE
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 31 phase coast
+position 43052B77 43000000 422D693E
+velocity 3FB9CB6D 00000000 C0635D6E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 32 phase coast
+position 43054D36 43000000 422BEE82
+velocity 3FB97503 00000000 C08DF962
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 33 phase coast
+position 43056EE5 43000000 422A218F
+velocity 3FB91EC1 00000000 C0AA36E7
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 34 phase coast
+position 43059084 43000000 4228028B
+velocity 3FB8C8A8 00000000 C0C66749
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 35 phase coast
+position 4305B214 43000000 4225919B
+velocity 3FB872B7 00000000 C0E28A8E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 36 phase coast
+position 4305D394 43000000 4222CEE8
+velocity 3FB81CED 00000000 C0FEA0BF
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 37 phase coast
+position 4305F505 43000000 421FBA96
+velocity 3FB7C74C 00000000 C10D54EC
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 38 phase coast
+position 43061666 43000000 421C54CA
+velocity 3FB771D2 00000000 C11B52F3
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+run lift
+start 43000000 43000000 4236147B
+half 3F000000 3F000000 3F000000
+density 447A0000
+mass 41200000
+direction 00000000 00000000 3F800000
+distance 40400000
+drag_start 3F000000
+drag_seconds 40000000
+release_at 40200000
+viewer_hz 41F00000
+anchor 00000000 00000000 BFBF2EC0
+updates 61
+phases 4
+phase fall steps 6
+phase drag steps 22
+phase release steps 1
+phase coast steps 10
+beat 0 phase fall updates 0
+beat 1 phase fall updates 0
+beat 2 phase fall updates 0
+beat 3 phase fall updates 0
+beat 4 phase fall updates 0
+beat 5 phase fall updates 0
+beat 6 phase drag updates 2 target 43000000 43000000 42301D8D tau 3E800000 grab 1
+beat 7 phase drag updates 5 target 43000000 43000000 42304229 tau 3E800000 grab 0
+beat 8 phase drag updates 7 target 43000000 43000000 42307109 tau 3E800000 grab 0
+beat 9 phase drag updates 10 target 43000000 43000000 4230D5A5 tau 3E800000 grab 0
+beat 10 phase drag updates 13 target 43000000 43000000 42315A82 tau 3E800000 grab 0
+beat 11 phase drag updates 16 target 43000000 43000000 4231FB05 tau 3E800000 grab 0
+beat 12 phase drag updates 18 target 43000000 43000000 4232731D tau 3E800000 grab 0
+beat 13 phase drag updates 21 target 43000000 43000000 42333777 tau 3E800000 grab 0
+beat 14 phase drag updates 24 target 43000000 43000000 42340B2D tau 3E800000 grab 0
+beat 15 phase drag updates 26 target 43000000 43000000 42349E93 tau 3E800000 grab 0
+beat 16 phase drag updates 29 target 43000000 43000000 423581A6 tau 3E800000 grab 0
+beat 17 phase drag updates 32 target 43000000 43000000 423667CA tau 3E800000 grab 0
+beat 18 phase drag updates 35 target 43000000 43000000 42374C66 tau 3E800000 grab 0
+beat 19 phase drag updates 37 target 43000000 43000000 4237E1AD tau 3E800000 grab 0
+beat 20 phase drag updates 40 target 43000000 43000000 4238B97C tau 3E800000 grab 0
+beat 21 phase drag updates 43 target 43000000 43000000 42398378 tau 3E800000 grab 0
+beat 22 phase drag updates 46 target 43000000 43000000 423A3B05 tau 3E800000 grab 0
+beat 23 phase drag updates 48 target 43000000 43000000 423AA8DF tau 3E800000 grab 0
+beat 24 phase drag updates 51 target 43000000 43000000 423B3777 tau 3E800000 grab 0
+beat 25 phase drag updates 54 target 43000000 43000000 423BA756 tau 3E800000 grab 0
+beat 26 phase drag updates 56 target 43000000 43000000 423BDE93 tau 3E800000 grab 0
+beat 27 phase drag updates 59 target 43000000 43000000 423C1102 tau 3E800000 grab 0
+beat 28 phase release updates 61
+beat 29 phase coast updates 61
+beat 30 phase coast updates 61
+beat 31 phase coast updates 61
+beat 32 phase coast updates 61
+beat 33 phase coast updates 61
+beat 34 phase coast updates 61
+beat 35 phase coast updates 61
+beat 36 phase coast updates 61
+beat 37 phase coast updates 61
+beat 38 phase coast updates 61
+sample 0 phase fall
+position 43000000 43000000 4235E41C
+velocity 00000000 00000000 BF63FC4E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 1 phase fall
+position 43000000 43000000 423560EC
+velocity 00000000 00000000 BFE3C749
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 2 phase fall
+position 43000000 43000000 42348B12
+velocity 00000000 00000000 C02AADBE
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 3 phase fall
+position 43000000 43000000 423362B4
+velocity 00000000 00000000 C0635D6E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 4 phase fall
+position 43000000 43000000 4231E7F8
+velocity 00000000 00000000 C08DF962
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 5 phase fall
+position 43000000 43000000 42301B05
+velocity 00000000 00000000 C0AA36E7
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 6 phase drag
+position 43000000 43000000 42301B74
+velocity 00000000 00000000 3C0EE997
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 7 phase drag
+position 43000000 43000000 42302212
+velocity 00000000 00000000 3E088E96
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 8 phase drag
+position 43000000 43000000 42303AC2
+velocity 00000000 00000000 3E66F7C8
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 9 phase drag
+position 43000000 43000000 42306B2E
+velocity 00000000 00000000 3EE2847B
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 10 phase drag
+position 43000000 43000000 4230B600
+velocity 00000000 00000000 3F2F018E
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 11 phase drag
+position 43000000 43000000 42311B9C
+velocity 00000000 00000000 3F6DAABC
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 12 phase drag
+position 43000000 43000000 42318700
+velocity 00000000 00000000 3F7B2E9D
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 13 phase drag
+position 43000000 43000000 42320E34
+velocity 00000000 00000000 3F9E1DB5
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 14 phase drag
+position 43000000 43000000 4232AD53
+velocity 00000000 00000000 3FBA16D1
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 15 phase drag
+position 43000000 43000000 423348C7
+velocity 00000000 00000000 3FB5CE7D
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 16 phase drag
+position 43000000 43000000 4233FAA0
+velocity 00000000 00000000 3FCFFD62
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 17 phase drag
+position 43000000 43000000 4234BCD2
+velocity 00000000 00000000 3FE31BE3
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 18 phase drag
+position 43000000 43000000 423589C6
+velocity 00000000 00000000 3FEFB169
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 19 phase drag
+position 43000000 43000000 42364552
+velocity 00000000 00000000 3FDB561B
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 20 phase drag
+position 43000000 43000000 423709B4
+velocity 00000000 00000000 3FE5AB7D
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 21 phase drag
+position 43000000 43000000 4237CFD7
+velocity 00000000 00000000 3FE7B72A
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 22 phase drag
+position 43000000 43000000 4238916B
+velocity 00000000 00000000 3FE26200
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 23 phase drag
+position 43000000 43000000 423938D2
+velocity 00000000 00000000 3FC3C54D
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 24 phase drag
+position 43000000 43000000 4239D877
+velocity 00000000 00000000 3FBAB339
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 25 phase drag
+position 43000000 43000000 423A692B
+velocity 00000000 00000000 3FA93C76
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 26 phase drag
+position 43000000 43000000 423ADDE8
+velocity 00000000 00000000 3F888618
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 27 phase drag
+position 43000000 43000000 423B3DEA
+velocity 00000000 00000000 3F6090C9
+angular 00000000 00000000 00000000
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 28 phase release
+position 43000000 43000000 423B5F1E
+velocity 00000000 00000000 BC74FDDD
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 29 phase coast
+position 43000000 43000000 423B2D5B
+velocity 00000000 00000000 BF67CE7E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 30 phase coast
+position 43000000 43000000 423AA8C8
+velocity 00000000 00000000 BFE5AF7F
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 31 phase coast
+position 43000000 43000000 4239D18B
+velocity 00000000 00000000 C02BA167
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 32 phase coast
+position 43000000 43000000 4238A7CB
+velocity 00000000 00000000 C06450A6
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 33 phase coast
+position 43000000 43000000 42372BAD
+velocity 00000000 00000000 C08E72C5
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 34 phase coast
+position 43000000 43000000 42355D5A
+velocity 00000000 00000000 C0AAB011
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 35 phase coast
+position 43000000 43000000 42333CF5
+velocity 00000000 00000000 C0C6E03A
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 36 phase coast
+position 43000000 43000000 4230CAA6
+velocity 00000000 00000000 C0E30347
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 37 phase coast
+position 43000000 43000000 422E0692
+velocity 00000000 00000000 C0FF193C
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 38 phase coast
+position 43000000 43000000 422AF0E0
+velocity 00000000 00000000 C10D910E
+angular 00000000 00000000 00000000
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1

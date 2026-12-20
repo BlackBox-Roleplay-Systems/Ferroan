@@ -59,6 +59,30 @@ impl Bitmap {
         })
     }
 
+    /// A bitmap over pixels already in memory order, `width * height * 4`
+    /// bytes of straight RGBA. A non-positive edge, one past [`MAX_EDGE`], or
+    /// a buffer of the wrong length is `None`.
+    ///
+    /// Q673's prim pass answers its drawn tile this way: the rasterizer's
+    /// store is premultiplied and this one is straight, and the two hold the
+    /// same bytes while every alpha is 255, which the renderers that feed the
+    /// pass and the opaque prim colours guarantee.
+    pub fn from_bytes(width: i32, height: i32, rgba: Vec<u8>) -> Option<Bitmap> {
+        if width <= 0 || height <= 0 || width > MAX_EDGE || height > MAX_EDGE {
+            return None;
+        }
+        let width = width as usize;
+        let height = height as usize;
+        if rgba.len() != width * height * 4 {
+            return None;
+        }
+        Some(Bitmap {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// `mapbmp.Width`, as an `int` the way the pin reads it.
     pub fn width(&self) -> i32 {
         self.width as i32
@@ -208,5 +232,37 @@ mod tests {
         // of each side is already failed by the two refusals above.
         assert!(Bitmap::new(MAX_EDGE, 1).is_some());
         assert!(Bitmap::new(1, MAX_EDGE).is_some());
+    }
+
+    #[test]
+    fn from_bytes_refuses_what_new_refuses_and_a_buffer_of_the_wrong_length() {
+        // The constructor Q673's prim pass answers its drawn tile with, over
+        // pixels a rasterizer already holds. It carries `new`'s three guards —
+        // a non-positive side, a side past MAX_EDGE, and a buffer that is not
+        // `width * height * 4` bytes — and the happy path keeps the bytes as
+        // they are. The sides are refused before the buffer is charged, so
+        // the oversized-side cases answer `None` on an empty buffer too.
+        assert!(Bitmap::from_bytes(0, 8, vec![0u8; 16]).is_none());
+        assert!(Bitmap::from_bytes(8, 0, vec![0u8; 32]).is_none());
+        assert!(Bitmap::from_bytes(-8, 8, vec![0u8; 32]).is_none());
+        assert!(Bitmap::from_bytes(MAX_EDGE + 1, 8, Vec::new()).is_none());
+        assert!(Bitmap::from_bytes(8, MAX_EDGE + 1, Vec::new()).is_none());
+        // The length is checked, not just the sides: one byte short and one
+        // byte long are both refused.
+        assert!(Bitmap::from_bytes(2, 2, vec![0u8; 15]).is_none());
+        assert!(Bitmap::from_bytes(2, 2, vec![0u8; 17]).is_none());
+        let bytes = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
+        let map = Bitmap::from_bytes(2, 1, bytes.clone()).expect("the exact length");
+        assert_eq!(map.as_bytes(), bytes.as_slice());
+        assert_eq!((map.width(), map.height()), (2, 1));
+        assert_eq!(
+            map.get_pixel(1, 0),
+            Some(Rgba {
+                red: 5,
+                green: 6,
+                blue: 7,
+                alpha: 8
+            })
+        );
     }
 }

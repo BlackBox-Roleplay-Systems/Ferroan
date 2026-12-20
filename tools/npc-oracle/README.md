@@ -39,6 +39,41 @@ oracle does not record the arrival's look and turn: the pinned
 `ScenePresence.cs` is not compiled here, and [DECISIONS.md](../../docs/DECISIONS.md)
 D193 records the cited constants instead.
 
+Q629 adds the third fixture, `move-sit-stand.txt`: sixteen scenarios that run
+the pinned `MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over
+the same doubles, and record the module's own verdicts — the two lookups and
+the seated/ground-sitting refusal, the arguments the presence move is handed,
+the zero offset the sit passes, and the three answers. The presence-level half
+of the row is not recorded here: `ScenePresence.cs` is not compiled, so the
+clamp, the terrain lift, the fly rule, the sit pose and the stand pose are
+ported constants cited in the tests, as D193 records.
+
+Q634 adds the fifth fixture, `navigation.txt`: thirty-two scenarios that run the
+pinned `BotManager`'s navigation and follow doors — `SetBotNavigationPoints`
+(620–647), `StartFollowingAvatar` (1082–1105) and the 500 ms poll's
+`NavPollTick` (749–837) — with the module's `MoveToTarget` (246–272) and
+`StopMoveToTarget` (274–292) under them, and record what each stage decided:
+the record's navigation state, the follow state with its resolved option group,
+and the move and stop calls the module received, each argument on its own line.
+Every drawn value is recorded as a relation, never as a value; see
+[the fixture README](../../fixtures/npc/README.md).
+
+Q635 adds the sixth fixture, `movement.txt`: twenty-two scenarios that run the
+pinned `BotManager`'s wander, pause, resume, speed and rotation doors —
+`WanderWithin` (1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement`
+(1280–1298), `SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with
+the private `NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed
+stamps and teleport fallback (761, 781–802) under them, and record what each
+stage decided: the record's Q635 fields, the drawn point's relation to the box it
+came from, and the move and stop calls the module received, each argument on its
+own line. The point is drawn from `Random.Shared` per run, so the random-point
+stages carry relations and the zero-distance stages carry the origin's own answer
+as literals; the wall-clock stamps are pushed into the past on both sides — the
+double through a reflection write of `NavLastPoll` — and never recorded as
+values. The presence-level half is not recorded here either: `ScenePresence.cs`
+is not compiled, so the rotation setter's usability guard and the move's speed
+product are ported constants cited in the tests, as D193 records.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -48,10 +83,14 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 ```
 
 `generate` rewrites `fixtures/npc/config.txt` and its `digest.txt`,
-`fixtures/npc/create.txt` and its `create-digest.txt`, and
-`fixtures/npc/session.txt` and its `session-digest.txt`; `verify` regenerates all
-three into memory, compares each byte for byte, names the first differing line,
-and then checks each digest. The run is reproducible: two runs
+`fixtures/npc/create.txt` and its `create-digest.txt`,
+`fixtures/npc/move-sit-stand.txt` and its
+`move-sit-stand-digest.txt`, `fixtures/npc/session.txt` and its
+`session-digest.txt`, `fixtures/npc/navigation.txt` and its
+`navigation-digest.txt`, and `fixtures/npc/movement.txt` and its
+`movement-digest.txt`; `verify` regenerates all six into memory, compares each
+byte for byte, names the first differing line, and then checks each digest. The
+run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
 0.9.2.16 and OpenMetaverse 1.2.9 but deliberately **no runtime line** — neither
 a Nini read, the module's field assignment nor a create verdict consults a
@@ -130,6 +169,21 @@ the pin line it stands in for and says what it leaves out. Nothing in
 depends on a double here: `Stubs.cs` changes are five `partial` keywords, the
 appearance copy constructor carrying the Q631 marker so a recording can read
 which look a create took, and a counter on `ResetMoveToTarget`.
+
+Q634 adds the members the navigation and follow scenarios read: the doubled
+presence's `IsColliding` and `Appearance.AvatarHeight` — the jump gate's two
+inputs (`BotManager.cs` 1219, 1240) — and the group's `TestIntersection`, which
+answers the scenario's fixed `EntityIntersection` when it set one and a fresh
+empty intersection when it did not (`SceneObjectGroup.cs` 2415–2460), so a
+cleared line is a miss the way the pin's is. Two fidelity fixes ride with them:
+the doubled `ScenePresence` constructor now copies `ControllingClient.StartPos`
+into `AbsolutePosition` (`ScenePresence.cs` 1226–1227) — without it every bot
+sat at the origin and each scenario's geometry was meaningless, and the four
+earlier fixtures were byte-identical after the fix — and the scenarios' targets
+stand off each bot's axis where the real `ScenePresence.MoveToTarget`'s first
+update would end a straight-overhead move on its XY tolerance (3090–3100),
+which the doubled presence, a pure recorder of the module's argument, has no
+update to do (docs/found/Q634.md).
 
 The cap field `m_MaxNumberNPCperScene` (`NPCModule.cs` 48) is private, so the
 oracle reads it by reflection with `BindingFlags.Instance | BindingFlags.NonPublic`
@@ -266,8 +320,97 @@ reasons are at the tests.
 that last refusal as behaviour rather than as a fixture comparison, because
 Ferroan has no persistence call to compare yet.
 
+Thirty-two more run the pinned `BotManager`'s navigation and follow doors over the
+Q634 doubles. Each stops the pin's own `m_navPollTimer` by reflection before
+any door runs and fires the private `NavPollTick` through `MethodInfo`, so a
+scenario drives exactly the polls it records; the helpers are `NavPoll`,
+`StopNavPoll`, `NavState`, `MoveState`, `FollowState`, `JumpState` and
+`SeatTarget` in `Program.cs`.
+
+- `nav-set-walk`, `nav-set-empty`, `nav-modes` and `nav-options` run the set
+  door over a plain path, an empty list, the four travel modes with the
+  fallback past the mode list's end, and the option dictionary — the admitted
+  integer flag and float seconds, an integer against the wrong type, a string
+  where a number is read, the cast's edges (an out-of-range positive and
+  negative float, which the pin's `(long)` saturates to MaxValue and MinValue,
+  and a NaN float, which it answers zero — the answers Rust's `as` gives, and
+  the reason `teleport_after_ms` is recorded as a whole long), and the null
+  dictionary — recording the stop's calls, the first node's move arguments,
+  the mode list (the pin's never-set list as `-1`) and the two resolved fields.
+- `nav-teleport` and `nav-teleport-chain` run the teleport mode: the point
+  written onto the bot at once, the move stopped, and a chain of teleports
+  walking the list in one pass (672–741's recursion).
+- `nav-set-wait`, `nav-wait-zero` and `nav-wait-negative` run the wait hold —
+  the seconds ride the point's X (723–727) — recording the hold's deadline as
+  the relation it is and letting the zero and negative holds expire at the
+  next poll.
+- `nav-wait-extreme` and `nav-wait-nan` run the hold at the cast's edges
+  (727): X of 1e18 seconds pushes the product past the range of long, and the
+  pin's saturating conversion plus its unchecked sum wrap the deadline far
+  below the door's own `TickCount64` reading (`hold_wait_in_future false`,
+  `hold_deadline_past true`), which the poll ends at once; a NaN X records the deadline at the
+  door's own tick (`hold_deadline_at_the_door true`), so `Math.Max(0f, NaN)`
+  answers the zero seconds and the NaN hold is the pin's zero hold. Both
+  expire the same way the others do — the next poll ends them and the node
+  after starts (docs/found/Q634.md records the observation with the platform
+  and date).
+- `nav-follow-indefinitely` runs the loop arm: the index back to zero at the
+  list's end, the restart held to the next poll, and the relaunch.
+- `nav-arrive-advance` and `nav-arrive-last` run the arrival test at its
+  bound: exactly 1.5 m out arrives, 1.51 m holds, height never counts, and the
+  last node ends the list.
+- `nav-missing-seat` deletes the seat under a walking bot and records the poll
+  ending its flight; `nav-permission` records the set door's gate;
+  `nav-stops-prior` runs the set over a follow and the follow over a set, the
+  `StopAllMovement` both doors run first (329–343).
+- `follow-start` and `follow-gate` run the follow door: the success and the
+  first step it sends at the door (1103), and the three refusals — unknown
+  bot, unknown target, stranger — each leaving the record untouched.
+- `follow-stop-hysteresis` walks a bot through the band: at 2 m the strict
+  stop test still follows, at 1.5 m it stops, at 2.5 m the start distance keeps
+  it stopped, at 3.5 m it follows again (1179–1192).
+- `follow-offset-clamp` adds the offset and clamps X and Y into the region
+  (1174–1176): past the east edge, past the west edge, and a lift of 0.2 m too
+  flat to reach the climb.
+- `follow-lost` and `follow-lost-distance` run the lost branches: the seat gone,
+  the seat back and the re-arm, the child agent, and the five-metre option
+  against the default's 1000 — `tooFar` raising the flag once and keeping the
+  step, `outOfSight` ending it (1195–1207).
+- `follow-sight` runs the sight option over three worlds: blocked, cleared and
+  the too-short object the clamp would remove from any stored part
+  (docs/found/Q634.md).
+- `follow-jump`, `follow-jump-unblocked`, `follow-jump-gate` and
+  `follow-attempts-cap` run the climb's counters (1209–1236): the blocked jump
+  and its impulse, the refused step's minus-one and the 0.15 m lift, the
+  gate's span, rise and `IsColliding` refusals, and the cap at six attempts
+  flying the bot.
+- `follow-fly`, `follow-great-height` and `follow-land` run the flight: the
+  flying target and the deep drop, the great height with and without the
+  allowance, and the landing that clears a climbed bot's flying and keeps a
+  never-climbed one's (1185–1188, 1214–1218).
+- `follow-run` records `run = allowRunning && target.SetAlwaysRun` (1238) under
+  the allowance and against it.
+
+`navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
+runs them through the Ferroan doors and compares every recorded verdict that
+has a counterpart; the skips and their reasons are at the test. Three dedicated
+tests beside it cover what the fixture cannot record: the waypoint bound at the
+door, the frame tick's poll hook and the strict sight height.
+
 `create_verdicts_match_the_create_oracle`,
 `set_appearance_verdicts_match_the_create_oracle` and
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
 run every scenario through the Ferroan doors and compare every recorded verdict
 that has a counterpart; the skips and their reasons are at the tests.
+
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` in
+`crates/ferroan-scene/src/frame.rs` runs all sixteen Q629 scenarios through the
+Ferroan doors and compares every recorded verdict that has a counterpart. The
+keys without one are skipped with the reasons recorded at the test: `no_fly`
+and `land_at_target`, which the doubled presence echoes as arguments while
+Ferroan's presence applies the pin's fly rule to them; `avatar_is_record` and
+`avatar_not_first`, reference equality between the pin's `NPCAvatar`
+instances; `agent_matches` and `part_matches`, whose scenario names a part no
+scene holds; the four zero-offset lines, structural in Ferroan's door because
+`npc_sit` takes no offset; and `sit_calls` and `stand_calls`, call counts the
+doubled presence keeps and a door with no tally of has.

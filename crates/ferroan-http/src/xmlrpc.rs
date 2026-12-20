@@ -323,12 +323,35 @@ pub fn serialize_reply(body: &ReplyBody) -> Vec<u8> {
 }
 
 fn write_param(out: &mut String, value: &XmlValue) {
-    out.push_str("<params><param><value>");
-    write_value(out, value);
-    out.push_str("</value></param></params>");
+    out.push_str("<params><param>");
+    write_value_element(out, value);
+    out.push_str("</param></params>");
 }
 
-fn write_value(out: &mut String, value: &XmlValue) {
+/// One `<value>` element.
+///
+/// The pin's `XmlRpcResponseSerializer` writes through an `XmlTextWriter` with
+/// `Formatting.None`, and that writer self-closes an element with no content.
+/// Two spellings follow from it and both are recorded: the CLR null is
+/// `<value />` and not `<value><nil/>` (`reply-keys-no-endpoint.xml`'s
+/// `sim_ip`, `reply-keys-no-library.xml`'s `inventory-lib-root`), and an empty
+/// `ArrayList` is `<array><data /></array>` (`event_categories` and
+/// `event_notifications`, whose two empty arrays every recorded login reply
+/// carries). [`parse_value`] reads `<value />` back as the nil it is, so the
+/// writer and the reader agree; the `<nil/>` the request fixtures carry is the
+/// deserializer's input grammar and not this writer's output.
+fn write_value_element(out: &mut String, value: &XmlValue) {
+    if matches!(value, XmlValue::Nil) {
+        out.push_str("<value />");
+        return;
+    }
+    out.push_str("<value>");
+    write_typed_value(out, value);
+    out.push_str("</value>");
+}
+
+/// The content of a `<value>` that is not the null.
+fn write_typed_value(out: &mut String, value: &XmlValue) {
     match value {
         XmlValue::Text(text) => {
             out.push_str("<string>");
@@ -360,15 +383,19 @@ fn write_value(out: &mut String, value: &XmlValue) {
             escape_text(text, out);
             out.push_str("</dateTime.iso8601>");
         }
-        XmlValue::Nil => out.push_str("<nil/>"),
+        // Unreachable: [`write_value_element`] self-closes a null and returns
+        // before it gets here. The arm keeps the match exhaustive.
+        XmlValue::Nil => {}
         XmlValue::Array(items) => {
-            out.push_str("<array><data>");
-            for item in items {
-                out.push_str("<value>");
-                write_value(out, item);
-                out.push_str("</value>");
+            if items.is_empty() {
+                out.push_str("<array><data /></array>");
+            } else {
+                out.push_str("<array><data>");
+                for item in items {
+                    write_value_element(out, item);
+                }
+                out.push_str("</data></array>");
             }
-            out.push_str("</data></array>");
         }
         XmlValue::Struct(members) => {
             // The oracle's ordinal rule: the live Hashtable order is a
@@ -379,9 +406,9 @@ fn write_value(out: &mut String, value: &XmlValue) {
             for key in keys {
                 out.push_str("<member><name>");
                 escape_text(key, out);
-                out.push_str("</name><value>");
-                write_value(out, &members[key]);
-                out.push_str("</value></member>");
+                out.push_str("</name>");
+                write_value_element(out, &members[key]);
+                out.push_str("</member>");
             }
             out.push_str("</struct>");
         }

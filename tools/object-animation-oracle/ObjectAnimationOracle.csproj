@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.ObjectAnimationOracle</RootNamespace>
+    <AssemblyName>ObjectAnimationOracle</AssemblyName>
+    <Description>The .NET mechanisms the Q477 object-animation row rides on, probed at the pinned packages.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The packages Tranquillity ships: REFERENCES.md names UtopiaSkye.OpenMetaverse
+         1.2.9 as "the OpenMetaverse build Tranquillity ships", and its Types
+         package carries UUID, the AssetType and InventoryType enums and
+         Utils.StringToBytes — the very calls the pin's animation path makes.
+         The probe links no pin project: the pin-side bindings are source-line
+         checks against the FERROAN_REF checkout in Program.cs, so the build
+         needs no checkout and only the run does. -->
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+</Project>

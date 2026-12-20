@@ -194,12 +194,16 @@ pub struct ClassifiedRecord {
     pub name: String,
 }
 
-/// One `userpicks` row as `GetAvatarPicks` reads it (289-324): the two columns
-/// the SELECT names, both through a hard `(string)` cast, so a row whose text
-/// is not text ends the read where it stands.
+/// One `userpicks` row as `GetAvatarPicks` reads it (289-345): the two columns
+/// the SELECT names. SQLite and MySQL read both through a hard `(string)` cast
+/// (311-312, 336-337), so the stored text passes through and the zero UUID
+/// stays its text. PostgreSQL reads `pickuuid` through `DBGuid.FromDB` and adds
+/// `OSD.FromUUID` (330), whose wire writer drops the zero UUID — the `None`
+/// here — and renders the rest as the Guid's canonical spelling. A row whose
+/// text is not text ends the read where it stands on all three.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickRecord {
-    pub pick_uuid: String,
+    pub pick_uuid: Option<String>,
     pub name: String,
 }
 

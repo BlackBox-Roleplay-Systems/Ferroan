@@ -40,7 +40,7 @@
 
 use super::*;
 use crate::client_flags::ViewerPermissions;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const DETAILS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -1282,6 +1282,7 @@ fn the_set_from_a_linkset_child_moves_the_child_and_stamps_the_root() {
         &frame,
         SceneCall {
             func: SCENE_SET_OBJECT_PERM_MASK,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(child_uuid),
             item: None,
             args: SceneArgs {
@@ -1445,6 +1446,7 @@ fn call_on(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
         frame,
         SceneCall {
             func,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(Uuid::from_u128(DETAILS_OBJECT)),
             item: None,
             args,
@@ -1495,6 +1497,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_GEOMETRIC_CENTER,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs::default(),
@@ -1510,6 +1513,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_DETAILS,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1529,6 +1533,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1555,6 +1560,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &gate_frame,
             SceneCall {
                 func: SCENE_SET_OBJECT_PERM_MASK,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1766,6 +1772,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
+                session: SessionId::Item(Uuid::nil()),
                 owner: SceneOwner::Part(child_uuid),
                 item: None,
                 args: SceneArgs {
@@ -1786,6 +1793,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
         &frame,
         SceneCall {
             func: SCENE_GET_OBJECT_PERM_MASK,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(root_uuid),
             item: None,
             args: SceneArgs {
@@ -1805,6 +1813,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
+                session: SessionId::Item(Uuid::nil()),
                 owner: SceneOwner::Part(owner),
                 item: None,
                 args: SceneArgs {
@@ -1864,6 +1873,7 @@ fn the_identity_codes_answer_the_groups_root_when_the_child_diverges() {
         &frame,
         SceneCall {
             func: SCENE_GET_OBJECT_DETAILS,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(child_uuid),
             item: None,
             args: SceneArgs {
@@ -1924,6 +1934,7 @@ fn the_detail_parameter_trims_the_pins_whitespace_set() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_DETAILS,
+                session: SessionId::Item(Uuid::nil()),
                 owner: SceneOwner::Part(object_uuid),
                 item: None,
                 args: SceneArgs {

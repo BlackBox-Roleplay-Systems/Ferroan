@@ -108,6 +108,12 @@ pub enum DerezAction {
     /// `DeRezAction.Delete` with trash: the item goes to its owner's Trash
     /// or Lost and Found folder and the prim leaves.
     Delete,
+    /// `DeRezAction.Return` (9, `IScene.cs` 47-55): a parcel return (Q657).
+    /// The copy goes to the object owner's Lost and Found folder — or the
+    /// last owner's for a group-deeded object (`CreateItemForObject`
+    /// 748-767, 807-811) — the item's permissions are computed with no client
+    /// (`CopyBundleToInventory` 624-625), and the prim leaves.
+    Return,
 }
 /// `InventoryType.Landmark`, skipped by the permission folds. The pin's
 /// OpenMetaverse dependency (utopiaskye.openmetaverse.types 1.2.9) declares
@@ -322,6 +328,11 @@ pub fn plan_bundles(
         let item_owner = match action {
             DerezAction::Delete if group_owned => root_part.last_owner_id,
             DerezAction::Delete => root_part.owner_id,
+            // `CreateItemForObject` 748-767: a return is not a take. The item
+            // belongs to the object owner, or to the last owner of a
+            // group-deeded object, whoever asked for the return.
+            DerezAction::Return if group_owned => root_part.last_owner_id,
+            DerezAction::Return => root_part.owner_id,
             _ => agent,
         };
         // `AddPermissions`' next-owner arm (677–694). A Take or TakeCopy
@@ -334,6 +345,9 @@ pub fn plan_bundles(
         let owns_item = item_owner == agent;
         let next_owner_arm = match action {
             DerezAction::Delete => owns_item && agent_differs && propagate,
+            // `CopyBundleToInventory` 624-625: a return computes the item's
+            // permissions with no client, so the next-owner arm never runs.
+            DerezAction::Return => false,
             _ => agent_differs && propagate,
         };
         let perms = add_permissions(&refs, root_part, next_owner_arm);
@@ -484,6 +498,10 @@ pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: b
 pub fn folder_for(action: DerezAction, destination: Uuid, owner_is_deleter: bool) -> FolderSpec {
     match action {
         DerezAction::TakeCopy => FolderSpec::Objects,
+        // `CreateItemForObject` 807-811: a return dumps to Lost and Found
+        // unconditionally, on the item owner's principal, whatever the
+        // deleter asked for.
+        DerezAction::Return => FolderSpec::LostAndFound,
         DerezAction::Delete => {
             if owner_is_deleter {
                 FolderSpec::Trash
@@ -619,6 +637,7 @@ mod tests {
             sound_gain: 0.0,
             sound_radius: 0.0,
             sound_flags: 0,
+            sound_queueing: false,
             texture_animation: Vec::new(),
             particles: Vec::new(),
             camera_eye: [0.0; 3],
@@ -685,6 +704,8 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
             running: false,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
 
@@ -826,6 +847,93 @@ mod tests {
             folder_for(DerezAction::Delete, dest, false),
             FolderSpec::LostAndFound
         );
+        // A return dumps to Lost and Found whatever the destination and the
+        // owner relationship (`CreateItemForObject` 807-811, Q657).
+        assert_eq!(
+            folder_for(DerezAction::Return, dest, true),
+            FolderSpec::LostAndFound
+        );
+        assert_eq!(
+            folder_for(DerezAction::Return, Uuid::nil(), false),
+            FolderSpec::LostAndFound
+        );
+    }
+
+    /// A return's bundle (Q657): the item belongs to the object's owner — or
+    /// to the last owner of a group-deeded box, `CreateItemForObject`
+    /// 748-756 — whoever asked for the return, and the next-owner arm never
+    /// runs (`CopyBundleToInventory` 624-625 computes the item's permissions
+    /// with no client), so `propagate` changes nothing a take would change.
+    #[test]
+    fn the_return_bundle_names_the_object_owner_and_never_arms_the_next_owner() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let last = Uuid::from_u128(2);
+        let group = Uuid::from_u128(3);
+        let taker = Uuid::from_u128(4);
+        let dest = Uuid::from_u128(5);
+
+        let mut plain = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        plain.uuid = Uuid::from_u128(0x41);
+        plain.owner_id = owner;
+        plain.last_owner_id = last;
+        plain.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let mut deeded = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        deeded.uuid = Uuid::from_u128(0x42);
+        deeded.owner_id = group;
+        deeded.group_id = group;
+        deeded.last_owner_id = last;
+        deeded.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+
+        let bundles = plan_bundles(
+            taker,
+            DerezAction::Return,
+            dest,
+            vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![plain],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![deeded],
+                },
+            ],
+            true,
+        );
+        assert_eq!(bundles.len(), 2, "one bundle per object owner");
+        assert_eq!(bundles[0].item_owner, owner, "the plain box's owner");
+        assert_eq!(bundles[1].item_owner, last, "the group-deeded rule");
+        for bundle in &bundles {
+            assert_eq!(bundle.folder, FolderSpec::LostAndFound);
+            // The arm stays off whatever `propagate` holds.
+            assert_eq!(bundle.perms.flags, 0);
+        }
+
+        // The control: the plain box taken by the stranger slams the folded
+        // bits, so the return's zero flags are the arm's absence and not a
+        // mask that could never slam.
+        let mut owned = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        owned.uuid = Uuid::from_u128(0x41);
+        owned.owner_id = owner;
+        owned.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let taken = plan_bundles(
+            taker,
+            DerezAction::Take,
+            Uuid::nil(),
+            vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![owned],
+            }],
+            true,
+        );
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].item_owner, taker, "a take's item is the taker's");
+        assert_eq!(taken[0].perms.flags, ITEM_FLAG_SLAM_PERM);
     }
 
     #[test]

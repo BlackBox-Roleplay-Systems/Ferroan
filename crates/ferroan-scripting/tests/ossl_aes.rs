@@ -95,6 +95,7 @@ fn start(
             true,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -159,7 +160,7 @@ fn a_no_colon_decrypt_shouts_and_the_script_goes_on() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(
@@ -372,7 +373,7 @@ fn replay_continuing(name: &str, lsl: &str, item: u128, gate_off: bool) {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "{name}: the start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(

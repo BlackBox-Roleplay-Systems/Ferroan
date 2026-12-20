@@ -487,6 +487,8 @@ mod tests {
             flags: u32_of(&recorded["flags"], "flags"),
             experience_id: fx_uuid(&recorded["experience_id"]),
             running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
 

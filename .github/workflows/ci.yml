@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft pull request starts no job. Marking it ready re-runs the workflow
+  # through ready_for_review, so the required check names report for real
+  # before a merge can happen.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # A queued batch runs the same required checks on its merge commit; the
+  # trigger carries no branch filter, so it fires for a batch on whichever
+  # branch the merge queue is enabled on (today, main only). Without this
+  # trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Nightly: the only automatic macOS run (see checks-macos).
     - cron: "41 6 * * *"
@@ -13,17 +23,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # The batch's head sha makes its group unique to it, so no push and no
+  # later batch can cancel a running batch before its required checks report,
+  # which would stall the queue. The sha is empty on every other event, so
+  # those groups still cancel each other as before.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
   # GitHub runs about 20 jobs at once for this account, only 5 of them on macOS. The pull request is classified once
   # here, so a documentation-only pull request starts no Windows or macOS runner (a job skipped by its condition
   # reports success to its required check). macOS is a secondary platform: it runs nightly and on a manual run, not
-  # on pull requests or pushes to main, where a newer push would cancel it.
+  # on pull requests or pushes to main, where a newer push would cancel it. A
+  # draft pull request starts no job at all: the scope, Windows and Linux jobs
+  # carry the draft guard, macOS is schedule- and manual-only anyway, and
+  # marking the draft ready re-runs the full set through ready_for_review.
   scope:
     name: checks scope
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 15
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
@@ -39,13 +57,13 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
   checks-windows:
     name: checks (windows-latest)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.scope.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -90,6 +108,7 @@ jobs:
   checks-linux:
     name: checks (ubuntu-latest)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 60
     env:
       FERROAN_MYSQL_URL: mysql://ferroan:ferroan@127.0.0.1:3306/ferroan?ssl-mode=disabled
@@ -137,7 +156,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
       - name: Load Tranquillity schemas
         if: steps.scope.outputs.docs_only != 'true'

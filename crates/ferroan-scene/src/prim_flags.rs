@@ -69,7 +69,10 @@ pub(crate) const VOLUME_DETECT: u32 = 0x4000;
 pub(crate) const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 /// `PhysShapeType.prim`, `.none` and `.convex`.
 const PHYS_PRIM: u8 = 0;
-const PHYS_NONE: u8 = 1;
+/// `PhysShapeType.none`, which `OpenMetaverse.PhysicsShapeType` mirrors as
+/// `None = 1` (`ExtraPhysicsData.cs` 30–36) and which `PhysicsSit`'s no-actor
+/// branch compares a part's shape against (`ScenePresence.cs` 3683–3685, Q629).
+pub(crate) const PHYS_NONE: u8 = 1;
 const PHYS_CONVEX: u8 = 2;
 /// `PhysShapeType.invalid`. An empty extra-physics block uses this and takes the flag branch.
 pub(crate) const PHYS_INVALID: u8 = 255;
@@ -1092,6 +1095,8 @@ mod tests {
             flags: 0,
             experience_id: uuid::Uuid::nil(),
             running: true,
+            perms_granter: uuid::Uuid::nil(),
+            perms_mask: 0,
         }
     }
 

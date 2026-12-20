@@ -1,0 +1,5 @@
+# `modules.image-url-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `modules.image-url-bytes` | 8,192 bytes per image URL | `crates/ferroan-modules/src/draw/image.rs` | hard | no | No matching cap. The pin builds a `Uri` over whatever the draw list names (`VectorRenderModule.cs` 999) and fetches it at any length (1015). Ferroan checks the byte length **before** the filter parses it, because `parse_absolute_url` copies the userinfo and builds the absolute form over the whole string, so a refused URL is never copied and never fetched. The value is the one `script-http.url-bytes` and `lsl-http.url-bytes` give the two other script-supplied URLs in this repository. It is the **only** bound over the string a URL is read from today, and not the tighter of a pair: the URL arrives on a draw-list line that `GDIDraw` hands `ImageHttpRequest`, no row walks a draw list yet, and `modules.draw-params-bytes` bounds `Draw`'s extra-parameters string rather than that list, so the comparison between the two belongs to the row that lands the draw-list bound. |

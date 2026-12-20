@@ -37,7 +37,21 @@
 //   (lines 45-212)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
-//   (DispatchContacts, lines 3253-3416, and StillTouchingAsleep, lines 3541-3549)
+//   (DispatchContacts, lines 3253-3416; the avatar block, 3351-3362;
+//   AvatarFeetNormalZ, 3424; _frameAvatars, 3285-3293; StillTouchingAsleep,
+//   lines 3538-3550; and GetTopColliders, 3705-3718)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   (the avatar contact reports, PushCharacterBodyContact 3195-3216 and
+//   PushCharacterCharacterContact 3718-3739)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsActor.cs
+//   (ContactPoint, lines 73-98, and CollisionEventUpdate.AddCollider,
+//   lines 137-155)
+//   and
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//   (PhysicsCollisionUpdate's collision plane, lines 5708-5733, and the
+//   protected-avatar branch before the damage walk, 5738-5739)
 //   and
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //   (lines 3036-3062)
@@ -68,6 +82,17 @@
 //! side, the report's child user data, and names the other side by its body,
 //! the root of a physical linkset. A volume-detect actor's contacts reach it
 //! alone, so the part it passes through is not told.
+//!
+//! Q152 (`JoltScene.cs` 3351-3362 and 3424): an avatar's own contact is
+//! reported with the avatar as side A and **no body**, so an id that resolves
+//! through `_frameAvatars` is told too, and land is named 0 and an object by
+//! its root. Two avatars meeting are told each other, the second with the
+//! reversed normal, because Jolt reports the contact in only one character's
+//! update. A contact is at the feet when its normal points down by more than
+//! [`AVATAR_FEET_NORMAL_Z`], strictly, and that flag is what
+//! [`collision_plane`] selects on. An avatar's update goes every heartbeat:
+//! the delivery gate is `ActorSets::should_deliver`, not the part's repeat
+//! window.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -79,13 +104,36 @@ pub const MIN_REPEAT_SECONDS: f64 = 0.13;
 /// The double subtracted inside `ShouldDeliverToPart` (`1e-9`).
 pub const MIN_REPEAT_EPSILON: f64 = 1e-9;
 
-/// A contact the dispatcher kept. Penetration is 0 and feet stay true, which
-/// is the prim constructor `DispatchContacts` uses.
+/// `JoltScene.AvatarFeetNormalZ` (`JoltScene.cs` 3424). A contact whose normal
+/// points from the avatar into the surface is under the feet when that normal's
+/// Z is **strictly** below minus this, so a surface tilted less than 60 degrees
+/// from level counts and a wall or ceiling does not. The test at 3353 is
+/// `c.Normal.Z < -AvatarFeetNormalZ` and at 3361 `-c.Normal.Z <
+/// -AvatarFeetNormalZ`: exactly `-0.5` is not the feet on either side.
+pub const AVATAR_FEET_NORMAL_Z: f32 = 0.5;
+
+/// `ScenePresence.CollisionPlane`'s field initialiser (`ScenePresence.cs` 311)
+/// and both of `PhysicsCollisionUpdate`'s fallbacks (5709, 5732): the unit W
+/// plane, what an avatar carries while nothing has set it.
+pub const UNIT_W: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// `JoltScene.GetTopColliders`'s cap: the literal 25 at `JoltScene.cs` 3705 in
+/// its comment and at 3716 in the call, the number `TopColliders` drops past.
+pub const TOP_COLLIDER_CAP: usize = 25;
+
+/// A contact the dispatcher kept.
+///
+/// Penetration is always 0, which is the constructor `DispatchContacts` uses on
+/// both paths. `feet` is `ContactPoint.CharacterFeet` (`PhysicsActor.cs` 79):
+/// true on a prim's contact, because that path takes the three-argument
+/// constructor which sets it (`PhysicsActor.cs` 87), and on an avatar's the
+/// report's own strict test (`JoltScene.cs` 3353, 3361).
 #[derive(Clone, Copy)]
 pub struct KeptContact {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub relative_speed: f32,
+    pub feet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,12 +145,19 @@ pub enum ContactPhase {
 
 /// One report in the heartbeat buffer. Child ids are the struck parts. User
 /// ids are the bodies, which name the other side.
+///
+/// `body_a` and `body_b` are `ContactReport.BodyA.IsValid` and
+/// `BodyB.IsValid` (`IPhysicsBackend.cs` 53, `Value != 0`). The backend reports
+/// an avatar's own contact with the avatar as side A and **no body**, so an
+/// avatar side is the one with an invalid body (`JoltScene.cs` 3351, 3359).
 pub struct ContactReport {
     pub phase: ContactPhase,
     pub child_a: u32,
     pub user_a: u32,
     pub child_b: u32,
     pub user_b: u32,
+    pub body_a: bool,
+    pub body_b: bool,
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub relative_speed: f32,
@@ -116,8 +171,14 @@ pub struct Actor {
     pub awake: bool,
     /// `JoltPrim.IsVolumeDetectPart`, the flag `IsVolumeDetectPrim` reads
     /// (`JoltScene.cs` 3431-3432). A volume detector's contacts go to the
-    /// detector alone: the part it passes through is not told (Q144).
+    /// detector alone: the part it passes through is not told (Q144). Read
+    /// through `_framePrims` only, so an avatar never carries one (Q152).
     pub volume_detect: bool,
+    /// The id resolves through `JoltScene._frameAvatars` (3287-3292), a
+    /// subscribed `JoltCharacter`, and therefore not through `_framePrims`.
+    /// Q152: an avatar is told its own contact, is not held when it falls
+    /// asleep, and is not published a `CollisionScore`.
+    pub avatar: bool,
 }
 
 pub struct FrameInput {
@@ -138,6 +199,13 @@ pub struct Delivery {
 
 pub struct FrameOutput {
     pub sends: Vec<Delivery>,
+    /// The collision plane each avatar this frame told now carries, by local id
+    /// (`ScenePresence.cs` 5708-5733). An avatar the frame did not tell is not
+    /// listed and keeps the plane it already had.
+    pub planes: Vec<(u32, [f32; 4])>,
+    /// [`TOP_COLLIDER_CAP`] highest-scored prims, highest first
+    /// (`JoltScene.cs` 3705-3718), the same order and the same cap.
+    pub top: Vec<(u32, i32)>,
     pub scores: Vec<(u32, i32)>,
     pub tracked: Vec<u32>,
     pub current: Vec<Delivery>,
@@ -235,6 +303,11 @@ impl ActorSets {
                 position: contact.point,
                 normal: contact.normal,
                 relative_speed: contact.relative_speed,
+                // A prim's contact takes the three-argument `ContactPoint`
+                // constructor, which sets `CharacterFeet` true
+                // (`PhysicsActor.cs` 87). Only the avatar's own contacts carry
+                // the report's strict test.
+                feet: true,
             };
             // Q144 (`JoltScene.cs` 3327-3339). A volume detector's contacts go
             // to the detector alone, so each side is told only when the *other*
@@ -246,32 +319,90 @@ impl ActorSets {
             // `IsVolumeDetectPrim` and `IsSubscribedPrim` read `_framePrims`.
             let detector_a = is_volume_detect(&actors, contact.child_a);
             let detector_b = is_volume_detect(&actors, contact.child_b);
-            if !detector_b && subscribed(&actors, contact.child_a) {
+            if !detector_b && is_subscribed_prim(&actors, contact.child_a) {
                 self.add_collider(contact.child_a, contact.user_b, point);
             }
-            if !detector_a && subscribed(&actors, contact.child_b) {
+            if !detector_a && is_subscribed_prim(&actors, contact.child_b) {
                 let mut toward_b = point;
                 toward_b.normal = negate(contact.normal);
                 self.add_collider(contact.child_b, contact.user_a, toward_b);
             }
+            // Q152 (`JoltScene.cs` 3351-3362). An avatar's own contact: the
+            // backend reports the avatar as side A with no body, and the touched
+            // body, the terrain (0) or another avatar as side B. The avatar is
+            // told, and names land as 0 and an object by its root - the body's
+            // own user data, as the prim path names it. The normal points from
+            // the avatar into what it touches, so the feet test reads the
+            // report's Z directly (3353).
+            if !detector_b && !contact.body_a && is_frame_avatar(&actors, contact.child_a) {
+                let mut into_b = point;
+                into_b.feet = contact.normal[2] < -AVATAR_FEET_NORMAL_Z;
+                self.add_collider(contact.child_a, contact.user_b, into_b);
+            }
+            // Two avatars meeting. Jolt finds the contact only in the update of
+            // the avatar that meets the other, and the first to update may move
+            // away ahead of the other, so the other is told too (3355-3358), as
+            // ubODE tells both sides. The second recipient gets the reversed
+            // normal (3361) and its own feet test on that reversed normal, which
+            // is the report's Z above `AvatarFeetNormalZ`. Neither side's body is
+            // valid, so an avatar touching a prim never reaches this branch.
+            if !contact.body_a
+                && !contact.body_b
+                && is_frame_avatar(&actors, contact.child_a)
+                && is_frame_avatar(&actors, contact.child_b)
+            {
+                let mut toward_a = point;
+                toward_a.normal = negate(contact.normal);
+                toward_a.feet = -contact.normal[2] < -AVATAR_FEET_NORMAL_Z;
+                self.add_collider(contact.child_b, contact.user_a, toward_a);
+            }
         }
         self.hold_asleep(&actors);
         let mut current_sends = Vec::new();
+        let mut current_planes = Vec::new();
         let ids: Vec<u32> = self.current.keys().copied().collect();
         for prim in ids {
             let Some(set) = self.current.get(&prim).cloned() else {
                 continue;
             };
-            if !actors.contains_key(&prim) || !self.should_deliver_to_part(prim, &set) {
+            // Q152 (`JoltScene.cs` 3385-3395). The gate is not one rule. A part's
+            // repeats keep the collision event's documented rate, so it goes
+            // through `ShouldDeliverToPart`; an avatar's update is the collision
+            // plane under the feet and impact damage, which "must not lag", so it
+            // goes through `ShouldDeliver` and its 0.13 s window is never opened
+            // for it (`CollisionFrameTracker.cs` 55-58, 168-183).
+            let avatar = is_frame_avatar(&actors, prim);
+            if !avatar && !actors.contains_key(&prim) {
                 continue;
+            }
+            let sent = if avatar {
+                self.should_deliver(prim, &set)
+            } else {
+                self.should_deliver_to_part(prim, &set)
+            };
+            if !sent {
+                continue;
+            }
+            if avatar {
+                current_planes.push((prim, collision_plane(set.colliders.values().copied())));
             }
             current_sends.push(delivery(prim, &set));
         }
         current_sends.sort_by_key(|send| send.prim);
         let ended = self.end_frame(overflow, capacity);
         let mut end_sends = Vec::new();
+        let mut end_planes = Vec::new();
         for prim in ended {
-            if subscribed(&actors, prim) {
+            // `JoltScene.cs` 3401-3407: the empty update goes to a subscribed
+            // prim and, failing that, to an avatar in `_frameAvatars`. An
+            // unsubscribed character is in neither, so it is not told.
+            let avatar = is_frame_avatar(&actors, prim);
+            if is_subscribed_prim(&actors, prim) || avatar {
+                if avatar {
+                    // An empty set is `coldata.Count == 0`, which sets the plane
+                    // back to unit W (5708-5709).
+                    end_planes.push((prim, UNIT_W));
+                }
                 end_sends.push(Delivery {
                     prim,
                     colliders: Vec::new(),
@@ -281,11 +412,29 @@ impl ActorSets {
         end_sends.sort_by_key(|send| send.prim);
         let mut sends = current_sends;
         sends.extend(end_sends);
+        let mut planes = current_planes;
+        planes.extend(end_planes);
+        planes.sort_by_key(|(id, _)| *id);
         let mut scores = Vec::new();
         for actor in admitted_actors {
+            // `JoltScene.cs` 3409-3415 publishes `CollisionScore` on
+            // `_framePrims` only. A character's count stays in the tracker and
+            // reaches no prim, so `GetTopColliders` never names an avatar.
+            if actor.avatar {
+                continue;
+            }
             scores.push((actor.id, self.scores.get(&actor.id).copied().unwrap_or(0)));
         }
         scores.sort_by_key(|(id, _)| *id);
+        // `GetTopColliders` (3705-3718) scores every prim it holds whose
+        // `CollisionScore` is above zero, in `_prims` order, and hands the list
+        // to `TopColliders` with the cap.
+        let scored: Vec<(u32, i32)> = scores
+            .iter()
+            .filter(|(_, score)| *score > 0)
+            .copied()
+            .collect();
+        let top = top_colliders(&scored, TOP_COLLIDER_CAP);
         let current = self
             .current
             .iter()
@@ -293,6 +442,8 @@ impl ActorSets {
             .collect();
         FrameOutput {
             sends,
+            planes,
+            top,
             scores,
             tracked: self.collided_last.iter().copied().collect(),
             current,
@@ -351,7 +502,7 @@ impl ActorSets {
     fn hold_asleep(&mut self, actors: &BTreeMap<u32, Actor>) {
         let ids: Vec<u32> = self.previous.keys().copied().collect();
         for prim in ids {
-            if !subscribed(actors, prim) {
+            if !is_subscribed_prim(actors, prim) {
                 continue;
             }
             let Some(last) = self.previous.get(&prim).cloned() else {
@@ -486,19 +637,113 @@ pub fn collision_sound(speed_bits: u32, started: bool) -> bool {
     speed >= 0.2
 }
 
+/// `ScenePresence.PhysicsCollisionUpdate`'s collision plane
+/// (`ScenePresence.cs` 5708-5733 at Pin9 `41f18f983b`; the block is
+/// byte-identical at Pin10 `7dbaf74dd6`, 5717-5743).
+///
+/// The pin walks the contacts and keeps the one flagged `CharacterFeet` whose
+/// `Position.Z` is lowest, against a running maximum that starts at
+/// `float.MaxValue` and a strict `<` (5712-5724). It then turns that contact's
+/// normal over and builds `Vector4(normal, position · normal)` (5728-5729).
+/// When nothing qualifies the maximum is still `float.MaxValue` and the plane is
+/// unit W (5731-5732): a contact that is not at the feet, and an empty set
+/// (5708-5709), do not tilt it. `lowest.SurfaceNormal` and `lowest.Position`
+/// start at `Vector3.Zero` (5713-5714), which is why the early return below is
+/// the only thing that can observe them.
+///
+/// `colliders` is the delivered set. The pin reads a
+/// `Dictionary<uint, ContactPoint>`, whose enumeration order .NET does not
+/// guarantee and which is insertion order while the set has not had a removal,
+/// so two qualifying contacts at the same Z go to whichever was reported first
+/// there. Ferroan keeps the collider-id order, and no case in the recording has
+/// two qualifying contacts at the same Z, so nothing observed observes the
+/// difference either way. [D239](../../../docs/DECISIONS.md) records that as
+/// accepted and not recorded; the row names no tie for the plane, only for the
+/// top-collider ordering below.
+pub fn collision_plane(colliders: impl Iterator<Item = KeptContact>) -> [f32; 4] {
+    let mut position = [0.0f32; 3];
+    let mut normal = [0.0f32; 3];
+    let mut max_z = f32::MAX;
+    for contact in colliders {
+        if contact.feet && contact.position[2] < max_z {
+            position = contact.position;
+            normal = contact.normal;
+            max_z = contact.position[2];
+        }
+    }
+    if max_z == f32::MAX {
+        return UNIT_W;
+    }
+    let normal = negate(normal);
+    [normal[0], normal[1], normal[2], dot(position, normal)]
+}
+
+/// The dot `ScenePresence.cs` 5729 reads:
+/// `lowest.Position.Dot(lowest.SurfaceNormal)`, on an `OpenMetaverse.Vector3`.
+///
+/// Ferroan sums the three products left to right, and no recorded case tells
+/// that from any other order. Every plane the recording carries but the unit-W
+/// ones has a level normal, so two of the three products are a signed zero and
+/// the third is the whole answer; the tie at `avatar-two-points`'s W is in the
+/// Z product alone. `OpenMetaverse.Vector3` reaches the oracle as a binary
+/// package reference and not as source in the pin, so its own order is not
+/// readable here either. A tilted surface is the case that would tell them
+/// apart, and none is recorded.
+fn dot(position: [f32; 3], normal: [f32; 3]) -> f32 {
+    position[0] * normal[0] + position[1] * normal[1] + position[2] * normal[2]
+}
+
+/// `CollisionFrameTracker.TopColliders` (`CollisionFrameTracker.cs` 123-130) as
+/// `JoltScene.GetTopColliders` calls it (3705-3718): the `cap` highest-scored
+/// entries, highest first, and nothing whose score is not above zero.
+///
+/// The pin's `List.Sort` is not a stable sort, but a range of sixteen entries or
+/// fewer takes its insertion-sort path, which is stable, and every recorded set
+/// is that small. Ferroan sorts stably over the frame's actors in id order, the
+/// same order `_prims` enumerates in, so a tie keeps the order the actors came
+/// in on both sides. Above the threshold the pin's answer is a partition order
+/// and not a rule, which [D238](../../../docs/DECISIONS.md) records as accepted and
+/// not recorded.
+pub fn top_colliders(scored: &[(u32, i32)], cap: usize) -> Vec<(u32, i32)> {
+    let mut sorted = scored.to_vec();
+    sorted.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    sorted.truncate(cap);
+    sorted
+}
+
 fn actor_map(actors: &[Actor]) -> BTreeMap<u32, Actor> {
     actors.iter().map(|actor| (actor.id, *actor)).collect()
 }
 
-fn subscribed(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
-    actors.get(&id).is_some_and(|actor| actor.subscribed)
+/// `IsSubscribedPrim` (`JoltScene.cs` 3428-3429): an id that resolves this
+/// frame to a *prim* that currently has a collision-script subscription. A
+/// character is not in `_framePrims`, so it is never a subscribed prim, and the
+/// asleep hold (3370-3382) and the score publication (3409-3415) skip it.
+fn is_subscribed_prim(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
+    actors
+        .get(&id)
+        .is_some_and(|actor| !actor.avatar && actor.subscribed)
+}
+
+/// `_frameAvatars` (`JoltScene.cs` 3287-3292), which the scene builds from the
+/// subscribed characters only: `if (a.SubscribedEvents())`. An unsubscribed
+/// character resolves to nothing here, takes no update and is not told, exactly
+/// as an unresolvable LocalID takes none.
+fn is_frame_avatar(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
+    actors
+        .get(&id)
+        .is_some_and(|actor| actor.avatar && actor.subscribed)
 }
 
 /// `IsVolumeDetectPrim` (`JoltScene.cs` 3431-3432): an id that resolves this
 /// frame to a prim flagged `_isVolumeDetect`. An id the frame did not resolve
-/// is not a detector, as an unresolvable LocalID is not a subscribed prim.
+/// is not a detector, as an unresolvable LocalID is not a subscribed prim, and a
+/// character is not in `_framePrims` either, so an avatar side never carries the
+/// flag however the case described it (Q152).
 fn is_volume_detect(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
-    actors.get(&id).is_some_and(|actor| actor.volume_detect)
+    actors
+        .get(&id)
+        .is_some_and(|actor| !actor.avatar && actor.volume_detect)
 }
 
 fn pair_key(a: u32, b: u32) -> u64 {
@@ -528,11 +773,21 @@ fn all_asleep(actors: &BTreeMap<u32, Actor>, prim: u32, set: &EventSet) -> bool 
         .all(|collider| still_asleep(actors, prim, *collider))
 }
 
+/// `JoltScene.StillTouchingAsleep` (3538-3550). Both sides must resolve through
+/// `_framePrims`: the pin's own comment is "An avatar, or a prim that has gone,
+/// ends it", and a prim touching an avatar names the avatar's LocalID as its
+/// collider (`JoltScene.cs` 3337, the body's user data), so without the `avatar`
+/// test a resting prim beside a sleeping character would hold a contact the pin
+/// ends (Q152). The pin types its `prim` as a `JoltPrim` and so cannot be handed
+/// an avatar; this map holds both kinds, which is why the same test sits on both
+/// sides. `hold_asleep` skips every id `is_subscribed_prim` refuses, so the
+/// first of the two is a guard its caller already upholds. It stays because the
+/// pin's comment reads "neither side is awake" and the two sides read alike.
 fn still_asleep(actors: &BTreeMap<u32, Actor>, prim: u32, collider: u32) -> bool {
     let Some(actor) = actors.get(&prim) else {
         return false;
     };
-    if actor.awake {
+    if actor.avatar || actor.awake {
         return false;
     }
     if collider == 0 {
@@ -541,7 +796,7 @@ fn still_asleep(actors: &BTreeMap<u32, Actor>, prim: u32, collider: u32) -> bool
     let Some(other) = actors.get(&collider) else {
         return false;
     };
-    if other.awake {
+    if other.avatar || other.awake {
         return false;
     }
     actor.physical || other.physical
@@ -571,8 +826,9 @@ fn delivery(prim: u32, set: &EventSet) -> Delivery {
 #[cfg(test)]
 mod tests {
     use super::{
-        Actor, ActorSets, ContactPhase, ContactReport, FrameInput, FrameOutput, MIN_REPEAT_SECONDS,
-        collision_sound,
+        Actor, ActorSets, ContactPhase, ContactReport, FrameInput, FrameOutput, KeptContact,
+        MIN_REPEAT_SECONDS, TOP_COLLIDER_CAP, UNIT_W, collision_plane, collision_sound,
+        top_colliders,
     };
 
     #[test]
@@ -581,6 +837,19 @@ mod tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/jolt-file");
         let manifest = std::fs::read_to_string(root.join("manifest.txt")).expect("manifest");
         assert!(manifest.lines().any(|line| line == "collision"));
+        // Q152: the three pin files the avatar block reads and the plane is
+        // built from. A regeneration that dropped one from the manifest would
+        // leave the recording citing a file the oracle no longer compiles.
+        for source in [
+            "compile OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs",
+            "compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsActor.cs",
+            "compile OpenSim.Region.Framework/Scenes/ScenePresence.cs",
+        ] {
+            assert!(
+                manifest.lines().any(|line| line == source),
+                "manifest lost {source}"
+            );
+        }
         let text = std::fs::read_to_string(root.join("collision/replay.txt")).expect("replay");
         assert!(text.contains("source JoltScene.cs 3253-3416\n"));
         assert!(text.contains("tracker CollisionFrameTracker.cs 45-212\n"));
@@ -588,6 +857,24 @@ mod tests {
         assert!(text.contains("source_detect JoltScene.cs 3325-3362\n"));
         assert!(text.contains("detector JoltScene.cs 3431-3432 JoltPrim.cs 2225 2271\n"));
         assert!(text.contains("sound SceneObjectPart.cs 3036-3062\n"));
+        // Q152 (P3.18c). The avatar block, the threshold it reads, the frame map
+        // it resolves through, the report shapes the backend gives it, the plane
+        // the scene builds from what it delivered, the protected-avatar branch
+        // and the top-collider query are all named in the recording, so a
+        // regeneration that dropped the block fails here instead of quietly
+        // replaying fewer behaviours.
+        assert!(text.contains("source_avatar JoltScene.cs 3351-3362\n"));
+        assert!(text.contains("feet JoltScene.cs 3424 3353 3361\n"));
+        assert!(text.contains("frame_avatars JoltScene.cs 3285-3293\n"));
+        assert!(text.contains("avatar_gate JoltScene.cs 3385-3407\n"));
+        assert!(text.contains("avatar_report JoltPhysicsBackend.cs 3195-3216 3718-3739\n"));
+        assert!(text.contains("contact_point PhysicsActor.cs 73-98 137-155\n"));
+        assert!(text.contains("plane ScenePresence.cs 5708-5733\n"));
+        assert!(text.contains("protected ScenePresence.cs 5738-5739\n"));
+        assert!(text.contains("damage_walk ScenePresence.cs 5744-5786\n"));
+        assert!(
+            text.contains("topcolliders JoltScene.cs 3705-3718 CollisionFrameTracker.cs 123-130\n")
+        );
         assert!(text.contains("native not_called\n"));
         assert!(text.contains("scripts not_called\n"));
         let min_repeat = value(&text, "min_repeat ");
@@ -634,6 +921,15 @@ mod tests {
         // Q144's cases must be in the recording. A regeneration that dropped one
         // would leave the struck-child naming or the detector rule unproven while
         // the suite still went green, so the names are required, not optional.
+        // Q152 adds the avatar block and the top-collider query on the same rule:
+        // `avatar-pair` and `avatar-pair-one-sided` are the two recipients,
+        // `avatar-feet-threshold` the strict −0.49/−0.50/−0.51 test,
+        // `avatar-two-points` the lowest qualifying contact, `avatar-no-feet`
+        // unit W, `avatar-root-naming` land and root naming, `avatar-repeat-window`
+        // the every-heartbeat gate an avatar gets and a prim does not,
+        // `avatar-sleeps` the hold that refuses a character, the three
+        // protected-avatar cases the branch before damage, and the two
+        // top-collider cases its ordering.
         for required in [
             "linkset-hit",
             "linkset-hit-both",
@@ -642,12 +938,110 @@ mod tests {
             "sensor-both",
             "sensor-release",
             "sensor-linkset",
+            "avatar-pair",
+            "avatar-pair-one-sided",
+            "avatar-feet-threshold",
+            "avatar-two-points",
+            "avatar-repeat-window",
+            "avatar-no-feet",
+            "avatar-root-naming",
+            "avatar-sleeps",
+            "avatar-protected",
+            "avatar-unprotected",
+            "avatar-viewer-god",
+            "topcollider-tie",
+            "topcollider-overflow",
         ] {
             assert!(
                 seen.contains(&required),
                 "the recording lost case {required}"
             );
         }
+    }
+
+    /// The plane's selection (`ScenePresence.cs` 5717-5733), on values whose
+    /// bits are exact so the assertion is about which contact won and not about
+    /// a rounding. The replay proves the same selection against the pin; this
+    /// names the three cases the row asks for and the two the pin's own
+    /// initialisers make observable.
+    #[test]
+    fn the_plane_selects_the_lowest_qualifying_contact() {
+        let contact = |z: f32, normal_z: f32, feet: bool| KeptContact {
+            position: [0.0, 0.0, z],
+            normal: [0.0, 0.0, normal_z],
+            relative_speed: 0.0,
+            feet,
+        };
+        // An empty set is unit W from 5708-5709, and a set whose contacts are
+        // none of them at the feet leaves the running maximum at
+        // `float.MaxValue` and gives unit W from 5731-5732. Both branches, one
+        // answer.
+        assert_eq!(collision_plane(std::iter::empty()), UNIT_W);
+        assert_eq!(
+            collision_plane([contact(2.0, -0.5, false), contact(1.0, 0.0, false)].into_iter()),
+            UNIT_W
+        );
+        // One qualifying contact: the normal turns over and W is the point
+        // dotted with the turned normal (5728-5729).
+        assert_eq!(
+            collision_plane([contact(2.0, -0.5, true)].into_iter()),
+            [0.0, 0.0, 0.5, 1.0]
+        );
+        // Two qualifying points. The position decides, not the normal and not
+        // the order they were added: the lower Z wins whichever came first, and
+        // a lower Z that is not at the feet loses to a higher Z that is.
+        let high = contact(4.0, -0.75, true);
+        let low = contact(3.0, -0.5, true);
+        let wall = contact(1.0, 0.0, false);
+        assert_eq!(
+            collision_plane([high, low].into_iter()),
+            [0.0, 0.0, 0.5, 1.5]
+        );
+        assert_eq!(
+            collision_plane([low, high].into_iter()),
+            [0.0, 0.0, 0.5, 1.5]
+        );
+        assert_eq!(
+            collision_plane([high, low, wall].into_iter()),
+            [0.0, 0.0, 0.5, 1.5]
+        );
+        assert_eq!(
+            collision_plane([contact(4.0, -0.75, true), contact(3.0, 0.0, false)].into_iter()),
+            [0.0, 0.0, 0.75, 3.0]
+        );
+    }
+
+    /// `CollisionFrameTracker.TopColliders` (123-130) through
+    /// `JoltScene.GetTopColliders` (3705-3718): the cap highest scores, highest
+    /// first, a tie keeping the order the frame's actors came in, and the two
+    /// lowest dropped when more prims scored than the cap holds.
+    #[test]
+    fn top_colliders_sort_descending_and_stop_at_the_cap() {
+        let scored = [(1u32, 2i32), (2, 1), (3, 2), (4, 1)];
+        assert_eq!(
+            top_colliders(&scored, TOP_COLLIDER_CAP),
+            vec![(1, 2), (3, 2), (2, 1), (4, 1)]
+        );
+        // The chain stands in for the cap probe D238 records and that no
+        // recording builds: twenty-seven prims, the two ends scoring one and the
+        // twenty-five in the middle scoring two, so the cap cuts exactly at the
+        // tie and the two ends are the ones out. The order among the tied
+        // twenty-five is not asserted, because the pin's is a partition order and
+        // not a rule.
+        let chain: Vec<(u32, i32)> = (1..=27u32)
+            .map(|id| (id, if id == 1 || id == 27 { 1 } else { 2 }))
+            .collect();
+        let top = top_colliders(&chain, TOP_COLLIDER_CAP);
+        assert_eq!(top.len(), TOP_COLLIDER_CAP);
+        assert!(!top.contains(&(1, 1)));
+        assert!(!top.contains(&(27, 1)));
+        // A comparison read the other way round, or one that dropped from the
+        // front, records a different list.
+        assert_ne!(
+            top_colliders(&scored, TOP_COLLIDER_CAP),
+            vec![(2, 1), (4, 1), (1, 2), (3, 2)]
+        );
+        assert_eq!(top_colliders(&scored, 2).len(), 2);
     }
 
     fn assert_sounds(body: &str) {
@@ -733,6 +1127,33 @@ mod tests {
                 if (input.time - 100.0).abs() < 1e-15 {
                     assert!(send_names(output, 1, 2));
                 }
+            }
+            // Q152 (`JoltScene.cs` 3385-3395). Two gates, not one. The second
+            // frame is 0.05 s inside the 0.13 s window with the same collider
+            // set, so the prim that names an object is held back and the avatar
+            // is not: the scene reads an avatar's update for the collision plane
+            // under the feet and for impact damage, which
+            // `CollisionFrameTracker.cs` 55-58 says "must not lag". Putting both
+            // sides on one gate loses the avatar's send here, and losing it
+            // would stall the plane and the damage.
+            "avatar-repeat-window" if input.time > 0.0 => {
+                assert!(
+                    send_names(output, 1, 2),
+                    "the avatar is told again inside the prim's repeat window"
+                );
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 2),
+                    "the prim is held back by the repeat window"
+                );
+                // The reversed normal (0, 0, 1) dotted with the point (1, 0, 1).
+                // The first two components are the negative zeros a reversed
+                // 0.0 leaves, which `==` cannot tell from a positive one.
+                let plane = output
+                    .planes
+                    .iter()
+                    .find(|(id, _)| *id == 1)
+                    .map(|(_, plane)| *plane);
+                assert_eq!(plane, Some([-0.0, -0.0, 1.0, 1.0]));
             }
             "score-unsubscribed" => {
                 assert!(send_names(output, 1, 2));
@@ -986,6 +1407,7 @@ mod tests {
             physical: true,
             awake: true,
             volume_detect: false,
+            avatar: false,
         }
     }
 
@@ -996,6 +1418,8 @@ mod tests {
             user_a: a,
             child_b: b,
             user_b: b,
+            body_a: true,
+            body_b: true,
             point: [1.0, 0.0, 0.0],
             normal: [0.0, 0.0, 1.0],
             relative_speed: 0.5,
@@ -1102,6 +1526,7 @@ mod tests {
                     physical: words.next().expect("physical") == "1",
                     awake: words.next().expect("awake") == "1",
                     volume_detect: words.next().expect("volume detect") == "1",
+                    avatar: words.next().expect("avatar") == "1",
                 });
             } else if let Some(rest) = line.strip_prefix("contact ") {
                 contacts.push(parse_contact(rest));
@@ -1131,6 +1556,8 @@ mod tests {
         let user_a = id(&mut words);
         let child_b = id(&mut words);
         let user_b = id(&mut words);
+        let body_a = words.next().expect("body a") == "1";
+        let body_b = words.next().expect("body b") == "1";
         let bits = |words: &mut std::str::Split<'_, char>| {
             f32::from_bits(u32::from_str_radix(words.next().expect("bits"), 16).expect("float"))
         };
@@ -1140,6 +1567,8 @@ mod tests {
             user_a,
             child_b,
             user_b,
+            body_a,
+            body_b,
             point: [bits(&mut words), bits(&mut words), bits(&mut words)],
             normal: [bits(&mut words), bits(&mut words), bits(&mut words)],
             relative_speed: bits(&mut words),
@@ -1188,11 +1617,22 @@ mod tests {
             text.push_str(&id.to_string());
         }
         text.push('\n');
+        for (id, score) in &output.top {
+            text.push_str(&format!("top {id} {score}\n"));
+        }
         for set in &output.current {
             text.push_str(&format!("current {}\n", set.prim));
             for (id, contact) in &set.colliders {
                 write_contact(&mut text, "held", *id, contact);
             }
+        }
+        for (id, plane) in &output.planes {
+            text.push_str(&format!("plane {id}"));
+            for value in plane {
+                text.push(' ');
+                text.push_str(&format!("{:08X}", value.to_bits()));
+            }
+            text.push('\n');
         }
         text
     }
@@ -1210,6 +1650,8 @@ mod tests {
             text.push(' ');
             text.push_str(&format!("{:08X}", value.to_bits()));
         }
+        text.push(' ');
+        text.push_str(if contact.feet { "1" } else { "0" });
         text.push('\n');
     }
 
@@ -1250,6 +1692,7 @@ mod tests {
             physical: true,
             awake: true,
             volume_detect: false,
+            avatar: false,
         };
         for cap in [capacity as usize, usize::MAX] {
             let frame = FrameInput {
@@ -1264,6 +1707,8 @@ mod tests {
                     user_a: 2,
                     child_b: 2,
                     user_b: 1,
+                    body_a: true,
+                    body_b: true,
                     point: [0.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
                     relative_speed: 0.5,

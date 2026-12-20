@@ -1,31 +1,39 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q432c's llGetScale and llSetScale recording against the pin:
+//! The G12 Scale row's recording against the pin:
 //! `fixtures/script-oracle/scale.txt`, written by `tools/script-oracle` from
 //! a real Phlox engine on the Tranquillity pin, replayed here on the Ferroan
 //! frame through the region-start path — the entry the production region
 //! start runs and the entry the bridge's part owner serves (D39: the frame
 //! owns the scene state, and the script thread blocks for the answer while
-//! this frame thread answers its own request loop).
+//! this frame thread answers its own request loop). Q432c recorded the row's
+//! two scale functions; Q498 extended the same recording with the row's
+//! three factor functions — `llScaleByFactor`, `llGetMaxScaleFactor` and
+//! `llGetMinScaleFactor` (`LSLSystemAPI.cs` 2049-2109 at Pin10).
 //!
 //! The rules the recording cannot carry are tested beside the replay — the
 //! gone part's null-host answer and the one-call-in-flight refusal —
-//! together with the rezzed script's own-part owner and the physical-prim
+//! together with the rezzed script's own-part owner, the physical-prim
 //! no-op's reading of the linkset root's `PrimFlags.Physics` rather than the
-//! calling part's, both driven on the frame's rez path where the pin posts
-//! the part by local id.
+//! calling part's, and the zero-scale part's sentinel answers, both driven
+//! on the frame's rez path or the frame's request channel where the pin posts
+//! the part by local id or resolves the owner itself.
 //!
 //! The recording holds three sections, one per part state: the root prim's
-//! own scale written and read back, the physical prim's no-op, and the
-//! linkset child's own scale with the root's untouched. Every case's answer
-//! is the pin's exact text (the script's own F and V functions: sign,
-//! 24-bit significand, power of two), said with `llSay` on channel 0, so an
-//! answer one ulp off, a clamp taken to a different bound, a write that
-//! landed on the wrong part or nowhere, all fail the compare byte for byte.
-//! The linkset section also records the root's scale before and after the
-//! run and the child's after, read from the parts the scene holds; the
-//! replay reads them back through the frame and compares them the same way.
+//! own scale written and read back, the physical prim's no-op — against
+//! `llScaleByFactor`'s refusal to read the physics flag, which scales the
+//! physical part like any other — and the linkset child's own scale with the
+//! root's untouched by `llSetScale`, then the group's call scaling every
+//! part and the child's offset with them. Every case's answer is the pin's
+//! exact text (the script's own F and V functions: sign, 24-bit
+//! significand, power of two), said with `llSay` on channel 0, so an answer
+//! one ulp off, a clamp taken to a different bound, a write that landed on
+//! the wrong part or nowhere, a fold that skipped a part or rounded to a
+//! different place, all fail the compare byte for byte. The linkset section
+//! also records the root's scale before and after the run and the child's
+//! scale and offset after, read from the parts the scene holds; the replay
+//! reads them back through the frame and compares them the same way.
 //!
 //! `scale.lsl` is the script the recording is of and `scale-cases.txt` the
 //! name and expression of every case, from the tool's one case list; the
@@ -33,7 +41,7 @@
 //! `scale.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const SCALE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -49,6 +57,10 @@ const SCALE_ITEM_ROOT: u128 = 0x432c_0011;
 const SCALE_ITEM_PHYSICAL: u128 = 0x432c_0012;
 const SCALE_ITEM_CHILD: u128 = 0x432c_0013;
 
+/// Q507's changed-fanout test's item: the started script's own id, beside
+/// the recording's, so the two never share a session.
+const SCALE_CHANGED_ITEM: u128 = 0x432d_0021;
+
 /// The root's scale, as the oracle sets it (Scale.cs `ScaleRoot`). The
 /// compare against the recording fails if the two drift.
 const SCALE_ROOT_SCALE: [f32; 3] = [2.0, 0.5, 1.25];
@@ -56,9 +68,22 @@ const SCALE_ROOT_SCALE: [f32; 3] = [2.0, 0.5, 1.25];
 /// The child's scale, as the oracle sets it (Scale.cs `ScaleChild`).
 const SCALE_CHILD_SCALE: [f32; 3] = [1.0, 2.0, 0.5];
 
+/// The child's `OffsetPosition`, as the oracle's link absorbs it from the
+/// child's placement (Scale.cs `ScaleChildOffset`, the child one metre east,
+/// two north and half a metre up of the root at the origin). Q498's replay
+/// stores the same offset on the child part, and the recording carries it
+/// around the run: `llScaleByFactor` scales the non-root parts' offsets
+/// (`LSLSystemAPI.cs` 2070-2071), and a write that skipped them answers the
+/// placement instead of the scaled offset.
+const SCALE_CHILD_OFFSET: [f32; 3] = [1.0, 2.0, 0.5];
+
 /// `PrimFlags.Physics` — the bit `ParentGroup.UsesPhysics` reads and the
 /// physical section's part carries (stored_scene's own `PHYSICS`).
 const SCALE_PHYSICS: u32 = 1;
+/// The phantom bit the zero-scale test's parts carry: `stored_scene`'s own
+/// `PHANTOM` (`PrimFlags.Phantom`), the flag the pin's admission clamp
+/// bypasses.
+const SCALE_PHANTOM: u32 = 0x400;
 
 /// The section the parse is filling: every line but `pin` belongs to the
 /// section above it, and a line before any section fails the test.
@@ -69,13 +94,16 @@ fn current_section(sections: &mut [ScaleSection]) -> &mut ScaleSection {
 }
 
 /// One recorded section: its name, its said bytes in case order, the scales
-/// the linkset section records around its run, and the queue the run left.
+/// and the child's offset the linkset section records around its run, and
+/// the queue the run left.
 struct ScaleSection {
     name: String,
     says: Vec<Vec<u8>>,
     root_before: Option<[f32; 3]>,
     root_after: Option<[f32; 3]>,
     child_after: Option<[f32; 3]>,
+    child_offset_before: Option<[f32; 3]>,
+    child_offset_after: Option<[f32; 3]>,
     queue: Option<usize>,
 }
 
@@ -143,6 +171,8 @@ fn scale_recording() -> ScaleRecording {
                     root_before: None,
                     root_after: None,
                     child_after: None,
+                    child_offset_before: None,
+                    child_offset_after: None,
                     queue: None,
                 });
             }
@@ -195,6 +225,18 @@ fn scale_recording() -> ScaleRecording {
                 let value = scale_triple(&mut words, "child-scale");
                 current_section(&mut sections).child_after = Some(value);
             }
+            Some("child-offset") => {
+                let when = words
+                    .next()
+                    .expect("a child-offset line has no before or after");
+                let value = scale_triple(&mut words, "child-offset");
+                let section = current_section(&mut sections);
+                match when {
+                    "before" => section.child_offset_before = Some(value),
+                    "after" => section.child_offset_after = Some(value),
+                    other => panic!("unknown child-offset {other} in scale.txt"),
+                }
+            }
             Some("queue") => {
                 let count: usize = words
                     .next()
@@ -240,17 +282,24 @@ fn scale_recording() -> ScaleRecording {
     assert!(
         linkset.root_before.is_some()
             && linkset.root_after.is_some()
-            && linkset.child_after.is_some(),
-        "the linkset section does not record the parts' scales around its run"
+            && linkset.child_after.is_some()
+            && linkset.child_offset_before.is_some()
+            && linkset.child_offset_after.is_some(),
+        "the linkset section does not record the parts' scales and the child's \
+         offset around its run"
     );
     assert!(
         sections[0].root_before.is_none()
             && sections[0].root_after.is_none()
             && sections[0].child_after.is_none()
+            && sections[0].child_offset_before.is_none()
+            && sections[0].child_offset_after.is_none()
             && sections[1].root_before.is_none()
             && sections[1].root_after.is_none()
-            && sections[1].child_after.is_none(),
-        "a scale read is recorded outside the linkset section"
+            && sections[1].child_after.is_none()
+            && sections[1].child_offset_before.is_none()
+            && sections[1].child_offset_after.is_none(),
+        "a scale or offset read is recorded outside the linkset section"
     );
     ScaleRecording {
         script,
@@ -351,6 +400,22 @@ fn read_scale(frame: &TerrainFrame, uuid: Uuid) -> [f32; 3] {
         .unwrap_or_else(|| panic!("the part {uuid} is not live"))
 }
 
+/// The replay's read of one part's `OffsetPosition`, through the frame, as
+/// [`read_scale`] reads its scale (Q498: the linkset's child offset around
+/// its run).
+fn read_offset(frame: &TerrainFrame, uuid: Uuid) -> [f32; 3] {
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+    frame
+        .part_offset(local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .unwrap_or_else(|| panic!("the part {uuid} is not live"))
+}
+
 /// Every said line against the recording, byte for byte, each one named by
 /// its case: the answer, the channel and the order are all the pin's.
 fn assert_says(what: &str, cases: &[(String, String)], got: &[HostSay], recorded: &[Vec<u8>]) {
@@ -419,11 +484,14 @@ fn the_physical_section_matches_the_phlox_recording() {
 }
 
 /// The linkset section: the script's part is the child, and the pin's
-/// `m_host` is the part itself — the child answers its own scale and the
-/// write resizes the child, leaving the root's scale where it was. The
-/// recording's root reads before and after and the child's after are the
-/// replay's three part-scale compares; an owner that resolved to the root,
-/// or a write that hit the group instead of the part, fails here.
+/// `m_host` is the part itself — the child answers its own scale and
+/// `llSetScale` resizes the child, leaving the root's scale where it was,
+/// while Q498's `llScaleByFactor` is the group's call and scales every part
+/// and the non-root parts' offsets with them. The recording's root reads
+/// before and after and the child's scale and offset after are the replay's
+/// part compares; an owner that resolved to the root, a write that hit the
+/// group instead of the part, a factor call that scaled only the host part
+/// or skipped the child's offset, fails here.
 #[test]
 fn the_linkset_section_matches_the_phlox_recording() {
     let recording = scale_recording();
@@ -434,6 +502,9 @@ fn the_linkset_section_matches_the_phlox_recording() {
     root.link_num = 1;
     let mut child = scale_part(child_uuid, SCALE_CHILD_SCALE, 0, Some(SCALE_ITEM_CHILD));
     child.link_num = 2;
+    // The child's offset, as the oracle's link absorbs it from the child's
+    // placement off the root (Scale.cs).
+    child.offset = SCALE_CHILD_OFFSET;
     let frame = scale_frame(vec![root, child]);
 
     let want_before = section
@@ -445,6 +516,16 @@ fn the_linkset_section_matches_the_phlox_recording() {
         "the root's scale before the run is {}, the recording's is {}",
         scale_v_text(before),
         scale_v_text(want_before)
+    );
+    let want_offset_before = section
+        .child_offset_before
+        .expect("the linkset section records the child's offset before the run");
+    let offset_before = read_offset(&frame, child_uuid);
+    assert!(
+        same_scale(offset_before, want_offset_before),
+        "the child's offset before the run is {}, the recording's is {}",
+        scale_v_text(offset_before),
+        scale_v_text(want_offset_before)
     );
 
     let (says, notes) = start_scale_script(&frame, child_uuid, SCALE_ITEM_CHILD, recording.script);
@@ -471,18 +552,30 @@ fn the_linkset_section_matches_the_phlox_recording() {
         scale_v_text(child_after),
         scale_v_text(want_child)
     );
+    let want_offset_after = section
+        .child_offset_after
+        .expect("the linkset section records the child's offset after the run");
+    let offset_after = read_offset(&frame, child_uuid);
+    assert!(
+        same_scale(offset_after, want_offset_after),
+        "the child's offset after the run is {}, the recording's is {}",
+        scale_v_text(offset_after),
+        scale_v_text(want_offset_after)
+    );
 }
 
 /// The pin's null-host rule (D181) that no recording can carry: a scene
 /// call whose part is gone — the owner names no live part, in either owner
 /// shape — answers what the pin's null host answers: the read `<1, 1, 1>`
-/// (`m_host?.Scale ?? Vector3.One`, `LSLSystemAPI.cs` 2033) and the write
-/// nothing (2041). The harness cannot drive it from a recording: a part
-/// derezzed before its script rezzes never runs the script at all, and one
-/// derezzed mid-start stops the session instead of answering the call. The
-/// frame-level proof is the call itself, on the frame's request channel —
-/// the bridge's own shape — with owners no stored part carries, beside a
-/// live part whose own scale the write must leave untouched.
+/// (`m_host?.Scale ?? Vector3.One`, `LSLSystemAPI.cs` 2033), the write
+/// nothing (2041), Q498's group write 0 (`m_host?.ParentGroup == null`,
+/// 2052) and Q498's two folds 1 (2080 and 2095). The harness cannot drive
+/// it from a recording: a part derezzed before its script rezzes never runs
+/// the script at all, and one derezzed mid-start stops the session instead
+/// of answering the call. The frame-level proof is the call itself, on the
+/// frame's request channel — the bridge's own shape — with owners no stored
+/// part carries, beside a live part whose own scale the writes must leave
+/// untouched.
 #[test]
 fn a_gone_part_answers_the_pins_null_host() {
     let live = Uuid::from_u128(SCALE_ROOT_UUID);
@@ -494,6 +587,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
             item: None,
             args: SceneArgs::default(),
@@ -511,6 +605,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
             item: None,
             args: SceneArgs::default(),
@@ -528,6 +623,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_SET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
             item: None,
             args: SceneArgs {
@@ -545,6 +641,159 @@ fn a_gone_part_answers_the_pins_null_host() {
         read_scale(&frame, live),
         SCALE_ROOT_SCALE,
         "the gone part's write touched the live part"
+    );
+
+    // Q498's group write on the gone UUID: the pin's
+    // `m_host?.ParentGroup == null` answer 0 (2052), and the live part's
+    // scale untouched — a factor that would pass the part check everywhere
+    // still answers the null host's 0.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SCALE_BY_FACTOR,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(gone),
+            item: None,
+            args: SceneArgs {
+                floats: vec![0.5],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the gone part's factor write is not the pin's null host"
+    );
+    assert_eq!(
+        read_scale(&frame, live),
+        SCALE_ROOT_SCALE,
+        "the gone part's factor write touched the live part"
+    );
+
+    // Q498's two folds on the gone UUID: the pin's null host answers 1
+    // (2080 and 2095), not the gone part's own state.
+    for func in [SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR] {
+        let answer = scene_call_answer(
+            &frame,
+            SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(gone),
+                item: None,
+                args: SceneArgs::default(),
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Float(1.0)),
+            "the gone part's factor read {func} is not the pin's null host"
+        );
+    }
+}
+
+/// The pin's sentinel and guard answers no recording reaches (Q498): a part
+/// whose scale is zero — no legitimate write produces one, and no recording
+/// section sets one — in the max fold divides every axis to infinity, which
+/// the fold never takes below `float.MaxValue`, so the untouched-maximum
+/// sentinel answers 1 (2090); a part with one zero axis leaves the finite
+/// axes to bound the fold at 64; in the min fold a zero axis folds to 0 and
+/// the guard (`minFactor <= 0f`, 2107) answers 1; and `llScaleByFactor`'s
+/// part check refuses both (0 * factor = 0 < 0.01, 2062), answering 0 with
+/// nothing written. The frame's own reads pin all four through the real
+/// handlers, where the recording's sections cannot. Both parts carry the
+/// phantom bit: a collidable region's admission clamps every part's scale
+/// into the limits through the pin's own `AddToPhysics` guard
+/// (`SceneObjectPart.cs` 2355-2360 — phantom, attachment, flexible and
+/// non-collidable parts bypass it on both servers), so a phantom part is
+/// the state in which a zero scale survives admission on the pin exactly as
+/// it does here, and the fold reads the scale whatever the flags are.
+#[test]
+fn a_zero_scale_part_answers_the_pins_sentinels_and_guards() {
+    let all_zero = Uuid::from_u128(SCALE_ROOT_UUID);
+    let frame = scale_frame(vec![scale_part(
+        all_zero,
+        [0.0, 0.0, 0.0],
+        SCALE_PHANTOM,
+        None,
+    )]);
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_MAX_SCALE_FACTOR,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(all_zero),
+            item: None,
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Float(1.0)),
+        "the all-zero part's max factor is not the pin's sentinel"
+    );
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SCALE_BY_FACTOR,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(all_zero),
+            item: None,
+            args: SceneArgs {
+                floats: vec![2.0],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the all-zero part's factor write is not the pin's refusal"
+    );
+    assert_eq!(
+        read_scale(&frame, all_zero),
+        [0.0, 0.0, 0.0],
+        "the refused factor write touched the part"
+    );
+
+    // One zero axis: the infinite quotient leaves the finite ones to bound
+    // the max fold, and the min fold's zero still lands in the guard.
+    let one_zero = Uuid::from_u128(SCALE_CHILD_UUID);
+    let frame = scale_frame(vec![scale_part(
+        one_zero,
+        [0.0, 1.0, 1.0],
+        SCALE_PHANTOM,
+        None,
+    )]);
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_MAX_SCALE_FACTOR,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(one_zero),
+            item: None,
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Float(64.0)),
+        "the one-zero-axis part's max factor is not the finite bound"
+    );
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_MIN_SCALE_FACTOR,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(one_zero),
+            item: None,
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Float(1.0)),
+        "the zero-fold part's min factor is not the pin's guard"
     );
 }
 
@@ -564,6 +813,7 @@ fn a_second_concurrent_call_is_refused() {
     };
     let answer = bridge.call(SceneCall {
         func: SCENE_GET_SCALE,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(Uuid::nil()),
         item: None,
         args: SceneArgs::default(),
@@ -794,6 +1044,126 @@ fn a_non_physical_root_resizes_its_physical_child() {
     assert!(
         same_scale(read_scale(&frame, root), SCALE_ROOT_SCALE),
         "the root moved"
+    );
+}
+
+/// Every note the sink has already handed over: a synchronous drive leaves
+/// its notes in the channel before its reply (the timer replay's harness
+/// reads them the same way), so a drain after one is complete, and the ran
+/// events carry nothing the says do here.
+fn drain_ready_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// Q507's changed channel through a real write: `llSetScale` posts the part's
+/// changed mask to every LSL script of the part, as the pin's Scale setter
+/// fires `Changed.SCALE` (`SceneObjectPart.cs` 1273) and Phlox's lane posts
+/// the event to every `LSLText` item of the prim (`PhloxEngine.cs` 1216 →
+/// `DrainPrimLane`). One run proves both sources of the handler's integer:
+/// the start posts `CHANGED_REGION_START` and the frame's write posts the
+/// SCALE flag, so the says are the entry, `changed 1024` — the start's own
+/// mask from `session.change` — and `changed 8` — the posted head's mask. A
+/// handler that pushed the wrong source for either says the other's number.
+/// The write itself lands, so the post rides a write that ran, not one that
+/// refused.
+#[test]
+fn a_scale_write_posts_changed_to_its_scripts() {
+    let root = Uuid::from_u128(SCALE_ROOT_UUID);
+    let frame = scale_frame(vec![scale_part(
+        root,
+        SCALE_ROOT_SCALE,
+        0,
+        Some(SCALE_CHANGED_ITEM),
+    )]);
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                llSay(0, \"entry\");\n\
+            }\n\
+            changed(integer c)\n\
+            {\n\
+                llSay(0, \"changed \" + (string)(c));\n\
+            }\n\
+        }\n";
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(SCALE_CHANGED_ITEM),
+        part_id: root,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source, true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let start_says = match outcome {
+        RegionScriptOutcome::Started { says, .. } => says,
+        other => panic!("the script did not start: {other:?}"),
+    };
+    let start_lines: Vec<Vec<u8>> = start_says.iter().map(|say| say.message.clone()).collect();
+    assert_eq!(
+        start_lines,
+        vec![b"entry".to_vec(), b"changed 1024".to_vec()],
+        "the start's says are not the entry and the start's own changed mask"
+    );
+    let thread = frame
+        .script_thread_handle()
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the frame's worker started no script thread");
+    let start_notes = drain_ready_notes(&rx);
+    assert_eq!(
+        start_notes.len(),
+        2,
+        "the start's notes carry {:?}, not the two says",
+        start_notes
+    );
+    // The write: the handler posts `Changed.SCALE` to the part's LSL scripts
+    // and answers as it answers everywhere.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(root),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[9.0, 8.0, 7.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert!(
+        same_scale(read_scale(&frame, root), [9.0, 8.0, 7.0]),
+        "the write did not land"
+    );
+    // The pump: the drain at the live reading converges the queued changed.
+    let report = thread.set_region_clock(None).unwrap();
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    let notes = drain_ready_notes(&rx);
+    let lines: Vec<Vec<u8>> = notes.iter().map(|say| say.message.clone()).collect();
+    assert_eq!(
+        lines,
+        vec![b"changed 8".to_vec()],
+        "the handler was not handed the posted SCALE mask"
     );
 }
 

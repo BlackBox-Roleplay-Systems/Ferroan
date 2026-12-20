@@ -184,7 +184,7 @@ fn notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
 
 /// The ran events the notes carry, in order. The trace (P4.6) rides the sink
 /// beside the says; the region's delivery ignores it.
-fn ran_events(notes: &[RegionNote]) -> Vec<RanEvent> {
+fn ran_events(notes: &[RegionNote]) -> Vec<(RanEvent, bool)> {
     notes
         .iter()
         .flat_map(|note| match note {
@@ -242,6 +242,9 @@ fn the_prim_url_run_matches_the_phlox_recording() {
             true,
             sink,
             test_routing(),
+            // No URL module: the prim URL and particle burst row's script
+            // never calls the four `ll*` URL calls (P4.F3.9, Q373).
+            None,
         )
         .map(|_| ());
     assert!(
@@ -267,7 +270,7 @@ fn the_prim_url_run_matches_the_phlox_recording() {
     // the state has no handler for, fails here.
     assert_eq!(
         ran_events(&notes),
-        [RanEvent::StateEntry],
+        [(RanEvent::StateEntry, true)],
         "the start's trace is not the script's one event"
     );
     assert_eq!(says(&notes), recording.says, "the says are not the pin's");

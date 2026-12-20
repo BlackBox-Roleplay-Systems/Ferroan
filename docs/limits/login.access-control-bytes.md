@@ -1,0 +1,5 @@
+# `login.access-control-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `login.access-control-bytes` | 64 KiB per key | `crates/ferroan-services/src/login/startup.rs` | hard | no | The pin has no cap of its own. Nini's `GetString` answers whatever the section holds, the two client patterns are handed straight to `new Regex(..., RegexOptions.Compiled or IgnoreCase)` (`LLLoginService.cs` 148 and 162) and the two lists are kept as text and matched with `String.Contains` (422 and 432), so any length is accepted and a compiled pattern of any length is built. Ferroan bounds each of the four keys on its own - `AllowedClients`, `DeniedClients`, `DeniedMacs` and `DeniedID0s`, read through `Util.GetConfigVarFromSections` over `[AccessControl]` then `[LoginService]` (142-172) - and does not sum them, so one long list does not crowd out three short ones. A longer value is refused at startup with a warning and this report, before the value is compiled or kept. [D249](../DECISIONS.md) |

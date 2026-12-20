@@ -49,7 +49,7 @@
 use super::*;
 use crate::entity_queue::{FULL_UPDATE, MATERIAL_OVR};
 use crate::terse::ViewerUpdate;
-use ferroan_scripting::{ListValue, RegionNote, SceneArgs};
+use ferroan_scripting::{ListValue, RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const GLTF_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -1057,6 +1057,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             &frame,
             SceneCall {
                 func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1071,6 +1072,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             &frame,
             SceneCall {
                 func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1084,6 +1086,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             &frame,
             SceneCall {
                 func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1100,6 +1103,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             &frame,
             SceneCall {
                 func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1116,6 +1120,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_RENDER_MATERIAL,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1135,6 +1140,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             &frame,
             SceneCall {
                 func: SCENE_GET_RENDER_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1156,6 +1162,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1178,6 +1185,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1214,6 +1222,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1238,6 +1247,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1262,6 +1272,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1292,6 +1303,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1320,6 +1332,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1341,6 +1354,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_MATERIAL_OVERRIDE,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1357,6 +1371,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_MATERIAL_OVERRIDE,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1374,6 +1389,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_MATERIAL_OVERRIDE,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1392,6 +1408,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_MATERIAL_OVERRIDE,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1407,6 +1424,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1422,6 +1440,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1438,6 +1457,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_RENDER_MATERIAL,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1455,6 +1475,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_GET_RENDER_MATERIAL,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1470,6 +1491,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1503,6 +1525,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1652,6 +1675,7 @@ fn the_scripts_own_key_calls_leave_the_pins_recorded_state() {
         &frame,
         SceneCall {
             func: SCENE_RENDER_MATERIAL,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1668,6 +1692,7 @@ fn the_scripts_own_key_calls_leave_the_pins_recorded_state() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1701,6 +1726,7 @@ fn the_scripts_own_key_calls_leave_the_pins_recorded_state() {
         &frame,
         SceneCall {
             func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            session: SessionId::Item(Uuid::nil()),
             owner,
             item: None,
             args: SceneArgs {
@@ -1781,6 +1807,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_GET_RENDER_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1798,6 +1825,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_IS_LINK_GLTF_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1815,6 +1843,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_GET_MATERIAL_OVERRIDE,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1833,6 +1862,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1853,6 +1883,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_SET_RENDER_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1871,6 +1902,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_RENDER_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1888,6 +1920,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_SET_LINK_RENDER_MATERIAL,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1906,6 +1939,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_SET_LINK_GLTF_OVERRIDES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs {
@@ -1963,6 +1997,7 @@ fn a_material_write_offers_the_viewers_the_material_word() {
         &frame,
         SceneCall {
             func: SCENE_RENDER_MATERIAL,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
             item: None,
             args: SceneArgs {

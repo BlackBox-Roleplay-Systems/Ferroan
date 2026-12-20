@@ -344,6 +344,10 @@ fn replay_part(part_id: u128, item: u128, asset: u128) -> ObjectPart {
         flags: 0,
         experience_id: Uuid::nil(),
         running: true,
+        // Q476's two permission columns, zero as every loaded item
+        // carries them; the remote-data handlers read the item id alone.
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     });
     part
 }

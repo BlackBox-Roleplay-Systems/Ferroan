@@ -17,12 +17,16 @@
 //! scanner and parser), `builtins.txt` and `LSLBuiltins/src/builtins_embedded.h.in`.
 //!
 //! Ferroan patches that pinned tree (D167, Q418; Q481 added the two `ll*`
-//! files). The engine is built from a copy, `slua-patched`, never from the
-//! pristine `slua-src` the sources fingerprint checks. The copy takes the two
-//! unified diffs [`PATCH_DIFFS`] lists, each applied strictly (every context
-//! and removed line must match at the hunk's own line, with no fuzz), and the
-//! declaration files among [`PATCH_FILES`], appended to `builtins.txt`.
-//! The patch fingerprint is SHA-256 over all four in the same
+//! files; Q476 added the list-entry type sniff and the strict UUID parse's
+//! dash check, Q548 the `bot*` declarations; Q247 added the state import
+//! setter). The engine is built from a copy, `slua-patched`, never from the
+//! pristine `slua-src` the sources fingerprint checks. The copy takes the
+//! five unified diffs
+//! [`PATCH_DIFFS`] lists, each applied strictly (every context and removed
+//! line must match at the hunk's own line, with no fuzz), and the declaration
+//! files among [`PATCH_FILES`], `ossl-builtins.txt` holding the generated
+//! `os*`, `iw*` and `bot*` names, appended to `builtins.txt`.
+//! The patch fingerprint is SHA-256 over all seven in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
 //! `ferroan_ossl_forms.inc` from the declarations for the shim.
@@ -56,18 +60,27 @@ const PATCH_FILES: &[&str] = &[
     "ll-builtins.txt",
     "ossl-routing.patch",
     "ll-declarations.patch",
+    "ll-entry-type-sniff.patch",
+    "ll-uuid-dash-check.patch",
+    "state-import.patch",
 ];
 
 /// The diffs of [`PATCH_FILES`], applied to the copy in this order, before the
 /// declaration files are appended. Each one is a unified diff over paths
 /// relative to the slua root.
-const PATCH_DIFFS: &[&str] = &["ossl-routing.patch", "ll-declarations.patch"];
+const PATCH_DIFFS: &[&str] = &[
+    "ossl-routing.patch",
+    "ll-declarations.patch",
+    "ll-entry-type-sniff.patch",
+    "ll-uuid-dash-check.patch",
+    "state-import.patch",
+];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "ea900750c810e60483164f7c6c5ec1925a9c1d2dc13855ae3d0f2c115ae04da3";
+const PATCH_FINGERPRINT: &str = "4231f597f19dd6b7c833fda41be3f242de31fc7b7d5f5c8f9bf1ad82a19d99cb";
 
-/// The most parameters one OSSL or `iw*` form may declare. Keep equal to
-/// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
+/// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
+/// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
 const OSSL_MAX_PARAMS: usize = 12;
 
 const TARGETS: &[&str] = &[
@@ -633,6 +646,8 @@ fn write_ossl_forms(manifest: &Path, out: &Path) -> Result<(), Fail> {
             "ossl"
         } else if name.starts_with("iw") {
             "iw"
+        } else if name.starts_with("bot") {
+            "bot"
         } else {
             return Err(bad());
         };

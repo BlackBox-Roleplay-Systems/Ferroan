@@ -72,6 +72,67 @@ impl MapBlockSource for Fake {
     }
 }
 
+/// One search the name source was asked for: the scope, the searched text and
+/// the maximum, as `GetRegionsByName(m_stupidScope, mapName, 20)`
+/// (MapSearchModule.cs 122) passes them.
+type Search = (Uuid, String, usize);
+
+/// A name source that answers the rows it was given and records the searches,
+/// as [`Fake`] does for ranges. The recorded search is the recording's witness
+/// that the module asks for what the pin asks for — the text itself, specials
+/// and all — and for 20 and not some other cap.
+#[derive(Default)]
+struct FakeNames {
+    rows: Mutex<Vec<MapBlockRow>>,
+    calls: AtomicUsize,
+    last: Mutex<Option<Search>>,
+    /// Searches the source answers with nothing, whatever its rows.
+    empty: bool,
+}
+
+impl FakeNames {
+    fn with(rows: Vec<MapBlockRow>) -> Arc<Self> {
+        Arc::new(Self {
+            rows: Mutex::new(rows),
+            calls: AtomicUsize::new(0),
+            last: Mutex::new(None),
+            empty: false,
+        })
+    }
+
+    /// A source that answers nothing, the shape a failed grid call takes.
+    fn empty() -> Arc<Self> {
+        Arc::new(Self {
+            empty: true,
+            ..Self::default()
+        })
+    }
+}
+
+impl MapNameSource for FakeNames {
+    fn names(
+        &self,
+        scope: Uuid,
+        name: &str,
+        max: usize,
+    ) -> Pin<Box<dyn Future<Output = Vec<MapBlockRow>> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((scope, name.to_owned(), max));
+        let rows = if self.empty {
+            Vec::new()
+        } else {
+            self.rows
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        };
+        Box::pin(std::future::ready(rows))
+    }
+}
+
 fn row(name: &str, loc_x: i32, loc_y: i32, size_x: i32, size_y: i32) -> MapBlockRow {
     MapBlockRow {
         region_name: name.to_owned(),
@@ -107,6 +168,7 @@ fn empty() -> State {
         blocked_order: VecDeque::new(),
         agents: HashMap::new(),
         blocked: HashMap::new(),
+        names: VecDeque::new(),
     }
 }
 
@@ -148,8 +210,9 @@ fn unhex(text: &str) -> Vec<u8> {
 }
 
 /// The datagram `build_packet` frames for one message, which is what the
-/// circuit puts on the wire.
-fn datagram(message: &MapBlockReply) -> Vec<u8> {
+/// circuit puts on the wire. Generic over the message, because the search
+/// recording's Task-category datagrams are alerts rather than replies.
+fn datagram<M: Msg>(message: &M) -> Vec<u8> {
     let mut out = Vec::new();
     build_packet(message, 1, true, false, &[], &mut out);
     out
@@ -157,14 +220,15 @@ fn datagram(message: &MapBlockReply) -> Vec<u8> {
 
 // ------------------------------------------------------------- the fixture ----
 
-/// Both recordings are the ones the pinned C# wrote: the digest beside each is
+/// Every recording is the one the pinned C# wrote: the digest beside each is
 /// the SHA-256 of the file, so an edited or half-regenerated fixture fails here
 /// before any case does.
 #[test]
-fn both_recordings_are_what_the_pin_wrote() {
+fn every_recording_is_what_the_pin_wrote() {
     for (name, digest) in [
         ("blocks", "blocks-digest.txt"),
         ("queue", "queue-digest.txt"),
+        ("search", "search-digest.txt"),
     ] {
         let recorded = std::fs::read_to_string(fixture_path(digest))
             .unwrap_or_else(|error| panic!("{digest:?}: {error}"));
@@ -745,7 +809,12 @@ async fn the_bound_and_the_block_report_their_ids() {
     let queue_before = limit_refusals("udp.map-block-queue");
     let spam_before = limit_refusals("udp.map-block-spam");
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let agent = Uuid::from_u128(7);
     for _ in 0..MAX_MAP_BLOCK_QUEUE {
         assert_eq!(
@@ -1369,7 +1438,12 @@ async fn one_large_region_sizes_the_whole_batch() {
 #[tokio::test]
 async fn the_worker_answers_and_prunes_a_closed_circuit() {
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let agent = Uuid::from_u128(4);
     let mut handle = CircuitWorldMap::new(world.clone(), agent);
     assert_eq!(
@@ -1419,7 +1493,12 @@ async fn the_worker_answers_and_prunes_a_closed_circuit() {
 #[tokio::test]
 async fn a_refused_reply_batch_reports_the_bound() {
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let agent = Uuid::from_u128(5);
     // Held for the whole test, so the channel never closes and the agent stays
     // enrolled while its replies pile up unread.
@@ -1457,14 +1536,19 @@ async fn a_refused_reply_batch_reports_the_bound() {
 #[tokio::test]
 async fn stop_ends_the_idle_worker() {
     let source = Fake::with(vec![row("Home", 0, 0, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let probe = Arc::clone(&world.inner);
     assert_eq!(
         Arc::strong_count(&probe),
-        3,
-        "the map, the worker and the probe each hold the state"
+        4,
+        "the map, its two workers and the probe each hold the state"
     );
-    // Let the worker reach its idle wait before the stop, the way
+    // Let the workers reach their idle waits before the stop, the way
     // `StopThreads` (WorldMapModule.cs 362-367) finds a parked `WaitOne` and
     // wakes it. A stop that arrives before the first poll is answered by the
     // loop-top check alone and would not prove the wait ends on the stop.
@@ -1472,7 +1556,7 @@ async fn stop_ends_the_idle_worker() {
     world.stop();
     assert!(
         wait_for_refs(&probe, 2).await,
-        "the worker outlived the stop and holds the shared state"
+        "a worker outlived the stop and holds the shared state"
     );
 }
 
@@ -1485,40 +1569,49 @@ async fn a_discarded_install_stops_its_worker_and_keeps_the_installed_one() {
     let server = CircuitServer::bind().await.unwrap();
     let first = WorldMap::start(
         Fake::with(vec![row("Home", 0, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
         Uuid::nil(),
+        "Region".to_owned(),
     );
     let probe_first = Arc::clone(&first.inner);
     server.install_world_map(first.clone());
     let second = WorldMap::start(
         Fake::with(vec![row("Far", 1024, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
         Uuid::nil(),
+        "Region".to_owned(),
     );
     let probe_second = Arc::clone(&second.inner);
     assert_eq!(
         Arc::strong_count(&probe_second),
-        3,
-        "the map, its worker and the probe, before the install"
+        4,
+        "the map, its two workers and the probe, before the install"
     );
     server.install_world_map(second);
     assert!(
         wait_for_refs(&probe_second, 1).await,
-        "the discarded map's worker was orphaned"
+        "a discarded map's worker was orphaned"
     );
     assert_eq!(
         Arc::strong_count(&probe_first),
-        4,
-        "the installed map lost its worker: map, slot, worker and probe"
+        5,
+        "the installed map lost its workers: map, slot, two workers and probe"
     );
 }
 
-/// A clone of the installed map shares its one worker. Installing a clone
-/// over the slot discards the clone and must not end the worker the slot is
-/// serving: the discard ends a discarded map's worker, not the shared one.
+/// A clone of the installed map shares its workers. Installing a clone
+/// over the slot discards the clone and must not end the workers the slot is
+/// serving: the discard ends a discarded map's workers, not the shared ones.
 #[tokio::test]
 async fn installing_a_clone_does_not_stop_the_installed_worker() {
     let server = CircuitServer::bind().await.unwrap();
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let first = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let first = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let probe = Arc::clone(&first.inner);
     server.install_world_map(first.clone());
     server.install_world_map(first.clone());
@@ -1528,8 +1621,8 @@ async fn installing_a_clone_does_not_stop_the_installed_worker() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         Arc::strong_count(&probe),
-        4,
-        "installing a clone stopped the worker the slot serves"
+        5,
+        "installing a clone stopped a worker the slot serves"
     );
     let agent = Uuid::from_u128(11);
     let mut handle = CircuitWorldMap::new(first, agent);
@@ -1550,12 +1643,16 @@ async fn the_installed_map_still_answers_after_a_discarded_install() {
     let installed_source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
     let installed = WorldMap::start(
         Arc::clone(&installed_source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
         Uuid::nil(),
+        "Region".to_owned(),
     );
     server.install_world_map(installed.clone());
     let discarded = WorldMap::start(
         Fake::with(vec![row("Far", 0, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
         Uuid::nil(),
+        "Region".to_owned(),
     );
     server.install_world_map(discarded);
     let agent = Uuid::from_u128(12);
@@ -1582,7 +1679,12 @@ async fn the_installed_map_still_answers_after_a_discarded_install() {
 #[tokio::test]
 async fn the_worker_answers_repeated_requests_from_one_agent() {
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let probe = Arc::clone(&world.inner);
     let agent = Uuid::from_u128(21);
     let mut handle = CircuitWorldMap::new(world, agent);
@@ -1621,7 +1723,12 @@ async fn the_worker_answers_repeated_requests_from_one_agent() {
 #[tokio::test]
 async fn the_first_request_is_answered_after_an_idle_pass_retires_the_entry() {
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let probe = Arc::clone(&world.inner);
     let agent = Uuid::from_u128(22);
     let mut handle = CircuitWorldMap::new(world, agent);
@@ -1658,7 +1765,12 @@ async fn the_first_request_is_answered_after_an_idle_pass_retires_the_entry() {
 #[tokio::test]
 async fn the_sender_rides_the_request_into_a_retired_entry() {
     let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
-    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
     let agent = Uuid::from_u128(9);
     let (tx, _rx) = mpsc::channel(REPLY_DEPTH);
     assert_eq!(
@@ -1772,3 +1884,471 @@ fn block(value: &Value) -> (map_block_reply::Data, map_block_reply::Size) {
 }
 
 const AGENT: Uuid = Uuid::from_u128(0xcccc_cccc_cccc_cccc_cccc_cccc_cccc);
+
+// ------------------------------------------------------------ name search ----
+
+/// One recorded grid row, in the shape the worker takes it.
+fn name_row(value: &Value) -> MapBlockRow {
+    MapBlockRow {
+        region_name: value["region_name"].as_str().expect("a name").to_owned(),
+        loc_x: value["loc_x"].as_i64().expect("loc_x") as i32,
+        loc_y: value["loc_y"].as_i64().expect("loc_y") as i32,
+        size_x: value["size_x"].as_i64().expect("size_x") as i32,
+        size_y: value["size_y"].as_i64().expect("size_y") as i32,
+        access: value["access"].as_u64().expect("access") as u8,
+        terrain_image: Uuid::parse_str(value["terrain_image"].as_str().expect("terrain"))
+            .expect("a terrain id"),
+        parcel_image: Uuid::parse_str(value["parcel_image"].as_str().expect("parcel"))
+            .expect("a parcel id"),
+    }
+}
+
+/// Every recorded search, answered from the rows the pin's grid double
+/// returned. The Land datagrams are the ones `name_replies_for` framed, byte
+/// for byte; the alerts are the datagrams the pin's two alert senders wrote on
+/// the Task category; the call the source took is the one the recording says
+/// the double took — the searched text itself, specials and all, and the 20
+/// the module asks for (MapSearchModule.cs 122).
+///
+/// The three cases the handler answers with silence are asserted from the
+/// recording rather than replayed, because each is a guard the Rust shape
+/// models elsewhere or not at all: `no-grid` is a module the region never
+/// installs (`request_map_name` answers nothing without one), `inactive` and
+/// `throws` are the handler's own guards after and above the grid call
+/// (`a_closed_circuit_gets_no_search_answer` is the worker's half of the
+/// first, and the region's grid client answers `Err` where the double threw,
+/// which `GridMapNames` turns into the empty answer the `null` case replays).
+///
+/// The short-name cases witness the UTF-16 unit count from both sides:
+/// `short-astral` is one character and four bytes but two units, so it is
+/// short where a byte count would search it, and `astral-two` is two
+/// characters but four units, so it is long where a character count would not
+/// search it.
+///
+/// The `#` arm of 104 is witnessed at its own boundary: `hash4-flags2` is
+/// exactly four units ending in `#` and reaches the grid, which a `<= 4` or
+/// `< 5` reading of the arm would answer short, and `hash5-flags2` is the same
+/// name one unit longer.
+#[tokio::test]
+async fn every_recorded_search_is_answered_as_the_pin_answers() {
+    use crate::entity_feed::{agent_alert, alert_message};
+
+    let recorded = fixture("search.json");
+    let scope = Uuid::parse_str(recorded["scope"].as_str().expect("a scope")).expect("a scope");
+    let agent = Uuid::parse_str(recorded["agent"].as_str().expect("an agent")).expect("an agent");
+    let land = recorded["land_category"].as_u64().expect("Land");
+    let task = recorded["task_category"].as_u64().expect("Task");
+    assert_eq!(scope.to_string(), "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+    assert_eq!(agent.to_string(), "cccccccc-cccc-cccc-cccc-cccccccccccc");
+
+    let cases: Vec<&Value> = recorded["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .collect();
+    assert_eq!(cases.len(), 31, "the case count the recording holds");
+    let mut replayed = 0;
+    let mut silenced = 0;
+    for entry in &cases {
+        let id = entry["id"].as_str().expect("an id");
+        let name = entry["name"].as_str().expect("a name");
+        let flags = entry["flags"].as_u64().expect("flags") as u32;
+        let grid = entry["grid"].as_str().expect("a grid mode");
+        let active = entry["active"].as_bool().expect("active");
+        let calls = entry["calls"].as_array().expect("calls");
+        let datagrams: Vec<&Value> = entry["datagrams"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} has no datagrams"))
+            .iter()
+            .collect();
+        // The double records every member it was not asked for, so a handler
+        // that reached one would fail here instead of hiding behind the
+        // handler's own catch.
+        assert!(
+            entry["unexpected"]
+                .as_array()
+                .expect("unexpected")
+                .is_empty(),
+            "{id}: the handler reached a grid member the pin's handler never calls"
+        );
+        // The recording's two spellings of the searched name agree, as the
+        // rows recording's two names do.
+        assert_eq!(
+            unhex(entry["name_hex"].as_str().expect("name hex")),
+            name.as_bytes(),
+            "{id}: the recording's two names disagree"
+        );
+
+        if !active {
+            // The pin fetched the rows and then returned without sending
+            // (124-125): the call is recorded and nothing is sent.
+            assert!(
+                datagrams.is_empty(),
+                "{id}: an inactive client was answered"
+            );
+            assert_eq!(calls.len(), 1, "{id}: the call the pin made is recorded");
+            silenced += 1;
+            continue;
+        }
+        match grid {
+            "throws" => {
+                // The handler's catch (162) swallows it: nothing is sent, and
+                // the double still took the call.
+                assert!(datagrams.is_empty(), "{id}: a throw was answered");
+                assert_eq!(
+                    calls.len(),
+                    1,
+                    "{id}: the call is recorded before the throw"
+                );
+                silenced += 1;
+            }
+            "absent" => {
+                // No grid service (98-99): the handler returns before
+                // anything, with no call and nothing sent.
+                assert!(
+                    datagrams.is_empty(),
+                    "{id}: an unattached module was answered"
+                );
+                assert!(calls.is_empty(), "{id}: the absent grid was called");
+                silenced += 1;
+            }
+            "rows" | "null" => {
+                let rows: Vec<MapBlockRow> = entry["rows"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{id} has no rows"))
+                    .iter()
+                    .map(name_row)
+                    .collect();
+                let source = if grid == "rows" {
+                    FakeNames::with(rows)
+                } else {
+                    // A Rust `Vec` cannot be the null the pin's list can, and
+                    // both reach the same answer: the closing block and the
+                    // alert (130, 158).
+                    FakeNames::empty()
+                };
+                let request = MapNameRequestData {
+                    name: name.to_owned(),
+                    flags,
+                };
+                let replies = name_replies_for(&*source, scope, agent, &request).await;
+
+                let sent_land: Vec<Vec<u8>> = datagrams
+                    .iter()
+                    .filter(|d| d["category"].as_u64().expect("category") == land)
+                    .map(|d| unhex(d["hex"].as_str().expect("hex")))
+                    .collect();
+                let sent_task: Vec<Vec<u8>> = datagrams
+                    .iter()
+                    .filter(|d| d["category"].as_u64().expect("category") == task)
+                    .map(|d| unhex(d["hex"].as_str().expect("hex")))
+                    .collect();
+                assert_eq!(
+                    sent_land.len() + sent_task.len(),
+                    datagrams.len(),
+                    "{id}: a datagram on a category neither side names"
+                );
+
+                // The Land datagrams, in order, byte for byte — the reply the
+                // worker framed against the one the pin's client sent.
+                let made: Vec<Vec<u8>> = replies.messages.iter().map(datagram).collect();
+                assert_eq!(
+                    made.len(),
+                    sent_land.len(),
+                    "{id}: {} land datagrams, the pin sent {}",
+                    made.len(),
+                    sent_land.len()
+                );
+                for (index, (ours, theirs)) in made.iter().zip(&sent_land).enumerate() {
+                    assert_eq!(ours.len(), theirs.len(), "{id} datagram {index} length");
+                    assert_eq!(ours[0], 0x40, "{id} datagram {index} is not reliable");
+                    assert_eq!(ours[5], 0, "{id} datagram {index} has an extra header");
+                    assert_eq!(
+                        &ours[6..],
+                        &theirs[6..],
+                        "{id} datagram {index} differs from the recording"
+                    );
+                }
+
+                // The alerts, in order, as the bytes the pin's two alert
+                // senders wrote: `SendAlertMessage` for the short name
+                // (112) and `SendAgentAlertMessage(text, true)` for the empty
+                // search (159).
+                let expected: Vec<Vec<u8>> = replies
+                    .alerts
+                    .iter()
+                    .map(|alert| match alert {
+                        MapSearchAlert::ShortName => datagram(&alert_message(SHORT_NAME_ALERT)),
+                        MapSearchAlert::NoMatches => {
+                            datagram(&agent_alert(agent, NO_MATCHES_ALERT, true))
+                        }
+                    })
+                    .collect();
+                assert_eq!(
+                    expected.len(),
+                    sent_task.len(),
+                    "{id}: {} alerts, the pin sent {}",
+                    expected.len(),
+                    sent_task.len()
+                );
+                for (index, (ours, theirs)) in expected.iter().zip(&sent_task).enumerate() {
+                    assert_eq!(ours.len(), theirs.len(), "{id} alert {index} length");
+                    assert_eq!(ours[0], 0x40, "{id} alert {index} is not reliable");
+                    assert_eq!(
+                        &ours[6..],
+                        &theirs[6..],
+                        "{id} alert {index} differs from the recording"
+                    );
+                }
+
+                // The call, against the one the recording says the double
+                // took: the scope, the searched text — specials and all, not
+                // a normalized form — and the 20 the module asks for. A short
+                // name never reaches the call, and the recording says so with
+                // an empty list.
+                if calls.is_empty() {
+                    assert_eq!(
+                        source.calls.load(Ordering::SeqCst),
+                        0,
+                        "{id}: a short name asked the grid"
+                    );
+                } else {
+                    assert_eq!(
+                        source.calls.load(Ordering::SeqCst),
+                        1,
+                        "{id}: the source was called {} times",
+                        source.calls.load(Ordering::SeqCst)
+                    );
+                    assert_eq!(
+                        calls.len(),
+                        1,
+                        "{id}: the grid was asked {} times",
+                        calls.len()
+                    );
+                    let call = &calls[0];
+                    assert_eq!(
+                        call["scope"].as_str().expect("scope"),
+                        scope.to_string(),
+                        "{id}: the call's scope"
+                    );
+                    assert_eq!(
+                        call["name"].as_str().expect("name"),
+                        name,
+                        "{id}: the call's name"
+                    );
+                    assert_eq!(
+                        unhex(call["name_hex"].as_str().expect("name hex")),
+                        name.as_bytes(),
+                        "{id}: the call's two names disagree"
+                    );
+                    assert_eq!(
+                        call["max"].as_u64().expect("max") as usize,
+                        MAX_NAME_SEARCH,
+                        "{id}: the maximum the module asks for"
+                    );
+                    let asked = source
+                        .last
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .clone()
+                        .expect("a recorded search");
+                    assert_eq!(
+                        asked,
+                        (scope, name.to_owned(), MAX_NAME_SEARCH),
+                        "{id}: the search the source took"
+                    );
+                }
+                replayed += 1;
+            }
+            other => panic!("{id}: a grid mode no arm reads, {other}"),
+        }
+    }
+    assert_eq!(
+        replayed, 28,
+        "the cases a Rust source can answer: 31 minus the three silences"
+    );
+    assert_eq!(silenced, 3, "the cases the recording answers with silence");
+}
+
+/// The pin's decode of the packet's name field
+/// (`HandleMapNameRequest`, LLClientView.cs 10700-10707), through
+/// [`search_name`]: the last byte goes whatever it is — a NUL or not — and the
+/// rest decodes as UTF-8 with replacement. The empty field's arm, the region's
+/// own name, needs a scene the recording does not build; the worker test below
+/// witnesses it against the region name the map holds.
+#[test]
+fn the_search_decode_is_the_pins_decode() {
+    let recorded = fixture("search.json");
+    let entries: Vec<&Value> = recorded["decode"]
+        .as_array()
+        .expect("decode cases")
+        .iter()
+        .collect();
+    assert_eq!(entries.len(), 4, "the decode cases the recording holds");
+    for entry in entries {
+        let id = entry["id"].as_str().expect("an id");
+        let field = unhex(entry["field_hex"].as_str().expect("field hex"));
+        let captured = entry["captured_name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id}: the pin captured no name for a non-empty field"));
+        assert_eq!(
+            search_name("A region name the case never reaches", &field),
+            captured,
+            "{id}: the decode differs"
+        );
+        assert_eq!(
+            unhex(entry["captured_name_hex"].as_str().expect("captured hex")),
+            captured.as_bytes(),
+            "{id}: the recording's two names disagree"
+        );
+        assert_eq!(
+            entry["captured_flags"].as_u64().expect("flags"),
+            entry["flags"].as_u64().expect("flags"),
+            "{id}: the flags the event carried"
+        );
+    }
+}
+
+/// The region's name queue holds [`MAX_MAP_NAME_QUEUE`] searches and refuses
+/// the next with a readout. The pin has no queue — its handler runs on the
+/// client's own thread and its grid call blocks that thread — so this bound is
+/// Ferroan's, and the refusal is the one observable difference between the two
+/// shapes: the pin would run the 65th search too, and slowly.
+///
+/// Nothing here awaits: the current-thread runtime never polls the name worker
+/// this map starts, so the queue holds every search until the test reads it
+/// back, and the bound is met deterministically rather than raced against a
+/// pass.
+#[tokio::test]
+async fn the_name_queue_bound_reports_its_id() {
+    let before = limit_refusals(UDP_MAP_NAME_QUEUE);
+    let world = WorldMap::start(
+        Fake::with(vec![]) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
+    let (sender, _receiver) = mpsc::channel::<Replies>(REPLY_DEPTH);
+    let agent = Uuid::from_u128(13);
+    for _ in 0..MAX_MAP_NAME_QUEUE {
+        assert_eq!(
+            world.request_name(agent, sender.clone(), b"Home", 2),
+            MapNameRequested::Queued
+        );
+    }
+    assert_eq!(
+        world.request_name(agent, sender.clone(), b"Home", 2),
+        MapNameRequested::QueueFull,
+        "the 65th search is refused, not queued"
+    );
+    assert_eq!(
+        limit_refusals(UDP_MAP_NAME_QUEUE) - before,
+        1,
+        "the refusal reports the queue bound at 64 seen as 65"
+    );
+    let queued = lock(&world.inner.state).names.len();
+    assert_eq!(
+        queued, MAX_MAP_NAME_QUEUE,
+        "the refused search joined nothing"
+    );
+}
+
+/// The name worker answers a queued search through the circuit's channel, and
+/// the empty name field becomes the region's own name before the grid is
+/// asked — `HandleMapNameRequest`'s substitution (LLClientView.cs 10704) read
+/// at the queue's door, where the region's name lives.
+#[tokio::test]
+async fn the_name_worker_answers_a_search_and_substitutes_the_region_name() {
+    let source = FakeNames::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(
+        Fake::with(vec![]) as Arc<dyn MapBlockSource>,
+        Arc::clone(&source) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Test Region".to_owned(),
+    );
+    let agent = Uuid::from_u128(14);
+    let mut handle = CircuitWorldMap::new(world, agent);
+    // The field a viewer writes: the terminator goes, the search is "Home".
+    assert_eq!(handle.request_name(b"Home\0", 0), MapNameRequested::Queued);
+    let received = until_answered(&mut handle).await;
+    assert_eq!(received.len(), 1, "the worker answered the search");
+    assert_eq!(received[0].alerts.len(), 0, "a match sends no alert");
+    assert!(
+        !received[0].messages.is_empty(),
+        "the match and the closing block"
+    );
+    assert_eq!(received[0].agent, agent);
+    let asked = source
+        .last
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+        .expect("a recorded search");
+    assert_eq!(
+        asked,
+        (Uuid::nil(), "Home".to_owned(), MAX_NAME_SEARCH),
+        "the search the source took"
+    );
+
+    // An empty field is the region's name, as the pin's decode substitutes it
+    // before the handler ever sees the search.
+    assert_eq!(handle.request_name(b"", 2), MapNameRequested::Queued);
+    let received = until_answered(&mut handle).await;
+    assert_eq!(received.len(), 1, "the worker answered the substitution");
+    let asked = source
+        .last
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+        .expect("a recorded search");
+    assert_eq!(
+        asked,
+        (Uuid::nil(), "Test Region".to_owned(), MAX_NAME_SEARCH),
+        "the region name reached the grid in place of the empty field"
+    );
+}
+
+/// A circuit that has gone answers nobody. The pin's `!remoteClient.IsActive`
+/// return (124-125) comes after its grid call, so the pin pays for a call the
+/// answer never reaches; the worker here checks the closed sender first and
+/// the source is not asked — the one place the two shapes differ in what they
+/// do rather than what they send, and the difference is a grid call saved.
+/// Nothing is reported for the dropped search, as the pin's silent return
+/// reports nothing.
+#[tokio::test]
+async fn a_closed_circuit_gets_no_search_answer() {
+    let source = FakeNames::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(
+        Fake::with(vec![]) as Arc<dyn MapBlockSource>,
+        Arc::clone(&source) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
+    let agent = Uuid::from_u128(15);
+    let (sender, receiver) = mpsc::channel::<Replies>(REPLY_DEPTH);
+    drop(receiver);
+    assert_eq!(
+        world.request_name(agent, sender, b"Home", 0),
+        MapNameRequested::Queued
+    );
+    // The worker takes the job and skips it; the bound covers the idle wait a
+    // worker that never saw the job would sit in.
+    let probe = Arc::clone(&world.inner);
+    let mut drained = false;
+    for _ in 0..400 {
+        if lock(&probe.state).names.is_empty() {
+            drained = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(drained, "the worker never took the queued search");
+    // The skip runs in the worker's next poll after the queue empties, so a
+    // short bound here still lands well inside the idle wait.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        0,
+        "a closed circuit is not worth a grid call"
+    );
+}

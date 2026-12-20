@@ -271,6 +271,7 @@ fn a_region_start_sees_the_phlox_search_values() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -503,6 +504,7 @@ fn the_strided_index_wrap_stops_matches_the_pin() {
             true,
             sink,
             routing(),
+            None,
         ) {
             Err(ScheduleError::Engine(message)) => assert_eq!(
                 message, INDEX_OUT_OF_RANGE,

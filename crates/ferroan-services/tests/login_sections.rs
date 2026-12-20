@@ -452,6 +452,10 @@ fn assemble_with_skeleton(
         home_look_at: vector(record, "home_look_at"),
         destination: &destination,
         skeleton,
+        // Q36e's recordings pass the empty friend list the oracle hands the
+        // constructor, which is `None` here: every one of them answers the
+        // empty `buddy-list`, and `login_keys.rs` drives the non-empty ones.
+        friends: None,
         library,
         start_location,
         look_at: vector(record, "look_at"),
@@ -1228,6 +1232,7 @@ fn an_unregistered_destination_leaves_the_defaults() {
         home_look_at: Vector3::ZERO,
         destination: &negative,
         skeleton: None,
+        friends: None,
         library: None,
         start_location: "last",
         look_at: Vector3::ZERO,

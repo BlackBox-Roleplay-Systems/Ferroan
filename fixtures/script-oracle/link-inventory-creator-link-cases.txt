@@ -1,0 +1,4 @@
+child-hit	iwGetLinkInventoryCreator(2, "Q432dChildNote")
+child-miss	iwGetLinkInventoryCreator(2, "Q432dAbsent")
+root-miss	iwGetLinkInventoryCreator(0, "Q432dAbsent")
+set-miss	iwGetLinkInventoryCreator(LINK_SET, "Q432dAbsent")

@@ -141,17 +141,16 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
-pub use xml_read::blank_part;
+pub use xml_read::{blank_item, blank_part};
 
 #[path = "coalesced.rs"]
 mod coalesced;
 pub use coalesced::{
-    first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
+    CoalescedRead, first_stored_group, from_coalesced_xml, from_coalesced_xml_data, read_coalesced,
+    to_coalesced_xml,
 };
 
 pub(crate) use coalesced::check_prim_count;
-#[cfg(test)]
-pub(crate) use xml_read::blank_item;
 pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
@@ -497,7 +496,11 @@ fn write_part(
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
     out.elem("SoundRadius", &format_f64(part.sound_radius));
-    out.bool("SoundQueueing", false);
+    // `SceneObjectSerializer.cs` 1817 writes `SoundQueueing.ToString().ToLower()`,
+    // so the stored value goes out as it stands; before Q612 this emitted a
+    // fixed `false` and the reader dropped the element, which lost the flag an
+    // archive carried.
+    out.bool("SoundQueueing", part.sound_queueing);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);
         if !bytes.is_empty() {
@@ -880,6 +883,21 @@ pub(crate) fn material_entries(extra_params: &[u8]) -> Vec<(u8, Uuid)> {
     decode_extras(extra_params).materials
 }
 
+/// `PrimitiveBaseShape.SculptTexture` and `ProjectionTextureUUID`, the two
+/// texture ids the extra-parameter blocks carry: the `0x30` SculptEP block's
+/// texture and the projection block's. `UuidGatherer` reads both when it
+/// gathers the assets a part reaches (`Scenes/UuidGatherer.cs` 399–403) and
+/// reads the projection one again from a stored object's `ExtraParams`
+/// element (1112). Decoding once serves both, and the sculpt type is not
+/// returned because the gatherer does not read it.
+pub(crate) fn shape_texture_ids(extra_params: &[u8]) -> (Uuid, Uuid) {
+    let extras = decode_extras(extra_params);
+    let projection = extras
+        .projection
+        .map_or(Uuid::nil(), |projection| projection.texture);
+    (extras.sculpt_texture, projection)
+}
+
 /// Rewrites the `0x80` MaterialsEP block with `entries`, keeping every other
 /// extra parameter, and re-encodes the block under the same `MAX_EXTRA_BYTES`
 /// bound [`apply_extra_param`] runs. An empty `entries` clears the block, as
@@ -1001,7 +1019,15 @@ fn i32_len(len: usize) -> i32 {
     i32::try_from(len).unwrap_or(i32::MAX)
 }
 
-fn animation_bytes(anims: &[ObjectAnimation]) -> Vec<u8> {
+/// The `sopanims` blob for one part's live animation list: `SerializeAnimations`
+/// (`SceneObjectPart.cs` 6118-6150 at Pin10) in the store's own format — the
+/// `{0}` byte for the emptied list, the u16 count, then each entry's id, the
+/// name's length byte and its UTF-8 bytes capped at 63 (the pin's
+/// `Util.StringToBytes(value, 64)` with `len = str.Length - 1` caps at the
+/// same 63). `write_part` emits it for the object XML; the backup binds it
+/// over the live list as the pin's backup binds `SerializeAnimations()`
+/// (Q477, docs/found/Q477.md).
+pub(crate) fn animation_bytes(anims: &[ObjectAnimation]) -> Vec<u8> {
     if anims.is_empty() {
         return vec![0];
     }
@@ -3039,5 +3065,56 @@ mod tests {
                 && xml.ends_with("</OSData></OSMedia>"),
             "{xml}"
         );
+    }
+
+    /// The name cap against the probe's measured bytes, every name the
+    /// serialized-name-path probe ran (`tools/object-animation-oracle`, the
+    /// transcript [docs/found/Q477.md](../../../docs/found/Q477.md)
+    /// quotes): 70 ASCII characters cut to 63 at the cap, 40 CJK to 21 of
+    /// them, 40 ASCII plus 10 CJK to 40 plus 7, 40 é to 31, the empty name
+    /// to the serializer's own 0 byte — and the brace names verbatim, the
+    /// pin's active path running no format step (the string+format overload
+    /// is commented out at Pin10, and the probe source-checks that it stays
+    /// so). A cap that miscounts by one, that cuts a character in half, or
+    /// that formats the name fails here on the bytes the pin wrote.
+    #[test]
+    fn the_name_cap_writes_the_probed_pin_bytes() {
+        fn rep(unit: &[u8], times: usize) -> Vec<u8> {
+            let mut out = Vec::new();
+            for _ in 0..times {
+                out.extend_from_slice(unit);
+            }
+            out
+        }
+        let id = Uuid::from_u128(0x4770_00a1);
+        let cases: Vec<(&str, String, Vec<u8>, u8)> = vec![
+            ("ascii70", "a".repeat(70), rep(&[0x61], 63), 63),
+            ("cjk40", "中".repeat(40), rep(&[0xE4, 0xB8, 0xAD], 21), 63),
+            (
+                "mixed",
+                format!("{}{}", "a".repeat(40), "中".repeat(10)),
+                [&rep(&[0x61], 40)[..], &rep(&[0xE4, 0xB8, 0xAD], 7)[..]].concat(),
+                61,
+            ),
+            ("eacute40", "é".repeat(40), rep(&[0xC3, 0xA9], 31), 62),
+            ("brace-word", "{walk}".to_owned(), b"{walk}".to_vec(), 6),
+            ("bracepair", "{{a}}".to_owned(), b"{{a}}".to_vec(), 5),
+            ("empty-name", String::new(), Vec::new(), 0),
+        ];
+        for (label, name, want_name, len) in &cases {
+            let anim = crate::payloads::ObjectAnimation {
+                id,
+                name: name.clone(),
+                sequence: 0,
+            };
+            // The blob the pin's serializer writes for this one entry: the
+            // u16 count, the id, the name's length byte and its bytes — the
+            // `len = str.Length - 1` step dropping the NUL the cap reserves.
+            let mut want = vec![1, 0];
+            want.extend_from_slice(id.as_bytes());
+            want.push(*len);
+            want.extend_from_slice(want_name);
+            assert_eq!(super::animation_bytes(&[anim]), want, "the {label} name");
+        }
     }
 }
