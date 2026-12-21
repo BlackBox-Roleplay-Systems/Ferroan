@@ -1589,7 +1589,13 @@ mod tests {
     /// are Q491's: the engine's recording (`q-code-hex-sign-bit` shouting
     /// `-2147483648` for `"0x80000000"`) contradicted this table's first
     /// answer of -1, and the probe re-ran against the pin's own built
-    /// assembly — docs/found/Q491.md bullet 42 carries the measurement.
+    /// assembly — docs/found/Q491.md bullet 42 carries the measurement. The
+    /// boundary rows are recorded too: `q-code-hex-high-value`,
+    /// `q-code-hex-leading-zeros` and `q-code-hex-overflow` carry the pin's
+    /// own reads of `"0x89ABCDEF"`, `"0x0000000080000000"` and
+    /// `"0x100000000"` — -1985229329, -2147483648 and -1, the three this
+    /// table holds — and `cargo xtask script-oracle verify` re-runs those
+    /// answers at every gate, so no row here rests on a scratch-path probe.
     #[test]
     fn the_cast_to_int_probes_answer_the_same() {
         let cases: &[(&str, Result<i32, String>)] = &[

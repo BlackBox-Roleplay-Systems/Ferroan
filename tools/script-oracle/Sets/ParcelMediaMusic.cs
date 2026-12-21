@@ -630,11 +630,15 @@ internal static partial class Program
         // enum's name and not its number, through the same
         // `((ParcelMediaCommandEnum)…).ToString()` the pin's send recorder
         // renders a `sent command` line's name with (11090-11091). Every other
-        // default-arm shout this recording carries is an unnamed code — 13, -1,
-        // 99 and the walk's 512 — so these eight are its only measurement of
-        // the name-versus-number rendering, and they are all of it that a pin
-        // path can reach: the walk has an arm for all thirteen (10925-11021)
-        // and the query for five (11074-11086), which leaves exactly these.
+        // default-arm shout this recording carries is an unnamed code answering
+        // its own number and never a name, so these eight are its only
+        // measurement of the name-versus-number rendering, and they are all of
+        // it that a pin path can reach: the walk has an arm for all thirteen
+        // (10925-11021) and the query for five (11074-11086), which leaves
+        // exactly these. (The enumeration this sentence used to carry — 13, -1,
+        // 99 and the walk's 512 — was already incomplete when the code rows
+        // joined the recording, and a regeneration moves it again; the logic it
+        // served is what survives.)
         Says("q-named-stop", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_STOP])")),
         Says("q-named-pause", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PAUSE])")),
         Says("q-named-play", Dump("llParcelMediaQuery([PARCEL_MEDIA_COMMAND_PLAY])")),
@@ -703,6 +707,24 @@ internal static partial class Program
         Says("q-code-neg-min", Dump("llParcelMediaQuery([\"-2147483648\"])")),
         Says("q-code-hex-sign-bit", Dump("llParcelMediaQuery([\"0x80000000\"])")),
         Says("q-code-float-overflow", Dump("llParcelMediaQuery([3.0e9])")),
+        // The three rows the convergence review added, so the hex arm's whole
+        // boundary is answered by the pin in this recording rather than resting
+        // on a probe table whose measurements lived at a scratch path the
+        // worktree does not outlive (docs/found/Q491.md bullet 42). Each row
+        // tells one wrong reading of the boundary apart from the pin:
+        // `"0x89ABCDEF"` is the high half wrapping at a value the sign bit does
+        // not cover — -1985229329, where a rule reading the overflow as
+        // `value > i32::MAX` answers -1; `"0x0000000080000000"` skips its
+        // leading zeros and still wraps to `int.MinValue`, where a digit count
+        // that includes them answers -1 through the catch; and
+        // `"0x100000000"` is the nine significant digits the catch at
+        // `Encoding.cs` 76-79 does take — -1, the hex side of `"2147483648"`'s
+        // decimal overflow row, and -1 rather than the 0 a wrap-everything
+        // rule answers. The query's `default` arm renders each code, so each
+        // reads off its own shout.
+        Says("q-code-hex-high-value", Dump("llParcelMediaQuery([\"0x89ABCDEF\"])")),
+        Says("q-code-hex-leading-zeros", Dump("llParcelMediaQuery([\"0x0000000080000000\"])")),
+        Says("q-code-hex-overflow", Dump("llParcelMediaQuery([\"0x100000000\"])")),
     };
 
     // ── The run ───────────────────────────────────────────────────────────────
