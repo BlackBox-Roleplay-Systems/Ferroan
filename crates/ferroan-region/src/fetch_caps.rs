@@ -178,6 +178,12 @@ pub struct FetchCaps {
     /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
     /// before the asset service, so a bake fetch never leaves the region.
     local: std::sync::OnceLock<Arc<crate::viewer_bakes::BakeUploads>>,
+    /// The region's local dynamic-texture assets (Q604), cached by the
+    /// frame's scene: the pin's `FlotsamAssetCache` keeps them region-local
+    /// and never sends them to the service
+    /// (`DynamicTextureModule.cs` 531, 534), so the `GetTexture` cap reads
+    /// them here ahead of the remote asset client.
+    dynamic: std::sync::OnceLock<Arc<ferroan_scene::dynamic_texture::DynamicTextureAssets>>,
     /// The region's money module, when `[Economy]` registered one
     /// (`AddRegion`'s guard, `SampleMoneyModule.cs` 132): the upload cap's
     /// `IMoneyModule` (`BunchOfCaps.cs` 510 and 688). `None` is the pin's
@@ -231,6 +237,7 @@ impl FetchCaps {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money,
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
         }
@@ -252,6 +259,18 @@ impl FetchCaps {
     /// Serve the region's temporary local bakes ahead of the asset service.
     pub fn bind_local_assets(&self, bakes: Arc<crate::viewer_bakes::BakeUploads>) {
         let _ = self.local.set(bakes);
+    }
+
+    /// Serve the region's local dynamic-texture assets ahead of the asset
+    /// service (Q604): the pin's `iac.Cache` entries never leave the region
+    /// (`DynamicTextureModule.cs` 531: dynamic images are not saved in the
+    /// assets server), and `RegionAssetConnector.Get` answers a cache hit
+    /// before it asks the service.
+    pub fn bind_dynamic_assets(
+        &self,
+        assets: Arc<ferroan_scene::dynamic_texture::DynamicTextureAssets>,
+    ) {
+        let _ = self.dynamic.set(assets);
     }
 
     fn routes(&self) -> UploaderRoutes {
@@ -651,14 +670,21 @@ impl FetchCaps {
             .and_then(|bakes| bakes.local_asset(asset_id));
         let (asset_type, data) = match local {
             Some(bake) => (bake.type_code, bake.data),
-            None => match &self.assets {
-                None => return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
-                Some(client) => match client.get(asset_id).await {
-                    Ok(Some(asset)) => (asset.type_code, asset.data),
-                    Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
-                    Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
-                },
-            },
+            None => {
+                // The dynamic-texture store answers next, as the pin's
+                // cache does before the service (Q604).
+                match self.dynamic.get().and_then(|assets| assets.get(asset_id)) {
+                    Some(asset) => (asset.type_code, asset.data),
+                    None => match &self.assets {
+                        None => return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
+                        Some(client) => match client.get(asset_id).await {
+                            Ok(Some(asset)) => (asset.type_code, asset.data),
+                            Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                            Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                        },
+                    },
+                }
+            }
         };
         if data.is_empty() || (type_code == 57 && asset_type == 0) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
@@ -1471,6 +1497,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
@@ -1526,6 +1553,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
@@ -1560,6 +1588,87 @@ mod tests {
             .asset(&ask(format!("texture_id={}", Uuid::from_u128(7))))
             .await;
         assert_eq!(miss.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// The dynamic-texture store answers after the local bakes and before
+    /// the asset service (Q604): the pin's cache answers before the service
+    /// (`iac.Cache`, DynamicTextureModule.cs 534), so a rendered dynamic
+    /// texture leaves the cap without an asset client, and an id the store
+    /// lacks falls through as before.
+    #[tokio::test]
+    async fn a_dynamic_asset_is_served_from_the_store_ahead_of_the_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
+            money: None,
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        // One id in both stores, one in the dynamic store alone: the first
+        // answers the bake, which keeps its place ahead of the store, and
+        // the second answers the store, which keeps its place ahead of the
+        // service.
+        let shared = Uuid::from_u128(0x6040);
+        let alone = Uuid::from_u128(0x6041);
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id: shared,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let assets = Arc::new(ferroan_scene::dynamic_texture::DynamicTextureAssets::new());
+        for (id, body) in [
+            (shared, &b"dynamic-body"[..]),
+            (alone, &b"dynamic-alone"[..]),
+        ] {
+            assets.cache(Asset {
+                id,
+                name: "DynamicImage1".to_owned(),
+                description: "URL image : Local image".to_owned(),
+                type_code: 0,
+                local: true,
+                temporary: true,
+                creator_id: Uuid::from_u128(1).to_string(),
+                flags: 0,
+                data: body.to_vec(),
+                upload_attempts: 0,
+            });
+        }
+        caps.bind_dynamic_assets(Arc::clone(&assets));
+        let ask = |id: Uuid| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query: format!("texture_id={id}"),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let both = caps.asset(&ask(shared)).await;
+        assert_eq!(both.status, StatusCode::OK);
+        assert_eq!(both.body, b"bake-body", "the bake still answers first");
+        let hit = caps.asset(&ask(alone)).await;
+        assert_eq!(hit.status, StatusCode::OK);
+        assert_eq!(hit.body, b"dynamic-alone");
+        assert_eq!(hit.content_type, "image/x-j2c");
+        let miss = caps.asset(&ask(Uuid::from_u128(7))).await;
+        assert_eq!(
+            miss.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a miss in the store still needs the service"
+        );
     }
 
     #[test]
@@ -1637,6 +1746,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
@@ -1779,6 +1889,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money,
             public_base: "http://127.0.0.1:9".into(),
         });
@@ -1839,6 +1950,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: base.clone(),
         });
@@ -2379,6 +2491,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: Some(Arc::clone(&double) as Arc<dyn UploadMoney>),
             public_base: caps_base.clone(),
         });
@@ -2517,6 +2630,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -2670,6 +2784,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -2739,6 +2854,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -2813,6 +2929,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -2880,6 +2997,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -2985,6 +3103,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -3066,6 +3185,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -3139,6 +3259,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -3299,6 +3420,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
         });
@@ -4004,6 +4126,7 @@ mod caps_fuzz {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
         });
@@ -4077,6 +4200,7 @@ mod caps_fuzz {
                 upload: Mutex::new(Vec::new()),
                 routes: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
+                dynamic: std::sync::OnceLock::new(),
                 money: None,
                 public_base: "http://127.0.0.1:9".into(),
             });

@@ -32,7 +32,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The grid service: registration, deregistration, the id lookups, the name
-//! lookups and `POST /grid`, over the regions store.
+//! lookups, the region lists, the flags, the extra features and `POST /grid`,
+//! over the regions store.
 //!
 //! `GridService` follows `GridService.cs` for the operations the ported rows
 //! name; the store underneath is Q29a's [`crate::regions`]. `GridRegion`
@@ -46,9 +47,12 @@
 //! ([`host_name`]). Hypergrid stays off before P1.14: a host-bearing URI
 //! answers as C# answers a non-local host, and `AllowHypergridMapSearch = true`
 //! is read at open and warned about rather than acted on (docs/DECISIONS.md).
-//! The region lists, the flags, the extra features and the console commands
-//! are later parts of P1.6.
+//! The region lists, the flags and the extra features (Q29e) follow
+//! `GridService.cs` 726–900, `SetExtraServiceURLs` 144–233 and
+//! `GetExtraFeatures` 1149; the console commands (902–1148) live in
+//! [`console`], which `ferroan-robust` registers on its remote console.
 
+mod console;
 mod host_name;
 mod http;
 mod open;
@@ -56,20 +60,21 @@ mod region_uri;
 mod service;
 mod wire;
 
+pub use console::{COMMANDS, Command, ConsoleCommand, run as run_console_command};
 pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};
-pub use open::{DEFAULT_REALM, GridError};
+pub use open::{DEFAULT_REALM, GridError, extra_features};
 pub use region_uri::{
     FLAG_HAS_COORDS, FLAG_HAS_HOST, FLAG_HAS_REGION_NAME, FLAG_HAS_RESOLVED_HOST,
     FLAG_HAS_USER_NAME, FLAG_HAS_USER_PASS, FLAG_IS_LOCAL_GRID, RegionUri, RegionUriFault,
 };
 pub use service::{
-    GridClock, GridService, GridSettings, MAXIMUM_NAME_BYTES, MAXIMUM_REGION_SIZE,
-    MAXIMUM_SEARCH_RESULTS, RegisterOutcome, SystemClock,
+    GridClock, GridService, GridSettings, MAXIMUM_NAME_BYTES, MAXIMUM_RANGE_AREA,
+    MAXIMUM_REGION_SIZE, MAXIMUM_SEARCH_RESULTS, RegisterOutcome, SystemClock,
 };
 pub use wire::{
     FAILURE_XML, GridRegion, GridRegionError, escape_for_like, failure_xml, region_document,
-    regions_document,
+    region_flags_to_string, regions_document,
 };
 
 #[cfg(test)]

@@ -42,8 +42,8 @@ using OpenSim.Groups;
 static class GroupsServiceCases
 {
     // Synthetic identifiers, as fixtures/group-memberships/seed.sql uses.
-    const string East = "00000000-0000-4000-8000-00000000000a";
-    const string West = "00000000-0000-4000-8000-00000000000b";
+    internal const string East = "00000000-0000-4000-8000-00000000000a";
+    internal const string West = "00000000-0000-4000-8000-00000000000b";
     const string Proxy = "00000000-0000-4000-8000-00000000000c";
     const string Bare = "00000000-0000-4000-8000-00000000000d";
     const string Unlisted = "00000000-0000-4000-8000-00000000000e";
@@ -54,8 +54,8 @@ static class GroupsServiceCases
     // recording of this fixture gave Proxy, Hidden and Sale an owner role of
     // that spelling, `GroupRules.PowersOf` matched the Everyone role against it
     // and answered `AllPowers` for all three.
-    const string Everyone = "00000000-0000-0000-0000-000000000000";
-    const string Land = "00000000-0000-4000-8000-000000000010";
+    internal const string Everyone = "00000000-0000-0000-0000-000000000000";
+    internal const string Land = "00000000-0000-4000-8000-000000000010";
     const string Owners = "00000000-0000-4000-8000-000000000020";
     const string Public = "00000000-0000-4000-8000-000000000030";
     /// <summary>East's ban role, whose `Powers` is exactly
@@ -63,8 +63,8 @@ static class GroupsServiceCases
     const string Bans = "00000000-0000-4000-8000-000000000040";
     /// <summary>What `GetGroupMembers` reads as "do not check visibility" (328).</summary>
     const string ZeroAgent = "00000000-0000-0000-0000-000000000000";
-    const string Member = "00000000-0000-4000-8000-000000000001";
-    const string Owner = "00000000-0000-4000-8000-000000000002";
+    internal const string Member = "00000000-0000-4000-8000-000000000001";
+    internal const string Owner = "00000000-0000-4000-8000-000000000002";
     const string Offline = "00000000-0000-4000-8000-000000000003";
     /// <summary>East's fourth member, who holds the Everyone role alone: the
     /// refused side of the `GETBANS` pair that pins `GroupBanAccess`.</summary>
@@ -74,8 +74,8 @@ static class GroupsServiceCases
     /// <summary>East's fifth member, who holds Everyone and the ban role, so
     /// the ban role's bit is the only ability past Everyone the holder has.</summary>
     const string BanHolder = "00000000-0000-4000-8000-000000000007";
-    const string Stranger = "00000000-0000-4000-8000-000000009999";
-    const string Nobody = "00000000-0000-4000-8000-ffffffffffff";
+    internal const string Stranger = "00000000-0000-4000-8000-000000009999";
+    internal const string Nobody = "00000000-0000-4000-8000-ffffffffffff";
     const string NoticeOne = "00000000-0000-4000-8000-0000000000a1";
     const string NoticeTwo = "00000000-0000-4000-8000-0000000000a2";
     const string NoticeWest = "00000000-0000-4000-8000-0000000000b1";
@@ -299,7 +299,7 @@ static class GroupsServiceCases
     /// both sides, so the first differing line is inside the first step that
     /// moved.
     /// </summary>
-    static string FirstDifference(string recorded, string built)
+    internal static string FirstDifference(string recorded, string built)
     {
         string[] a = recorded.Split('\n');
         string[] b = built.Split('\n');
@@ -311,13 +311,13 @@ static class GroupsServiceCases
 
     static string Trim(string line) => line.Length <= 200 ? line : line.Substring(0, 200) + "...";
 
-    static string Realm()
+    internal static string Realm()
     {
         string realm = Environment.GetEnvironmentVariable("FERROAN_GROUPS_REALM");
         return string.IsNullOrEmpty(realm) ? "os_groups" : realm;
     }
 
-    static string UserRealm()
+    internal static string UserRealm()
     {
         string realm = Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_REALM");
         return string.IsNullOrEmpty(realm) ? "GridUser" : realm;
@@ -534,7 +534,7 @@ static class GroupsServiceCases
     // roles …00d1 to …00d9, the invitations …00e1 to …00e9, the notices …00f1
     // to …00f5, and the second insignia …00b3 beside the seed's …00b2.
     const string Newbie = "00000000-0000-4000-8000-0000000000c1";
-    const string Other = "00000000-0000-4000-8000-0000000000c2";
+    internal const string Other = "00000000-0000-4000-8000-0000000000c2";
     const string Officer = "00000000-0000-4000-8000-0000000000c3";
     const string CaseAgent = "00000000-0000-4000-8000-0000000000c4";
     const string CaseAgentUpper = "00000000-0000-4000-8000-0000000000C4";
@@ -559,14 +559,14 @@ static class GroupsServiceCases
     const string PowersRole = "00000000-0000-4000-8000-0000000000d5";
     const string RetryInvitee = "00000000-0000-4000-8000-0000000000cb";
     const string RetryInviteeText = RetryInvitee + ";http://grid.example/;CB";
-    const string Ejectors = "00000000-0000-4000-8000-0000000000d1";
+    internal const string Ejectors = "00000000-0000-4000-8000-0000000000d1";
     /// <summary>`GroupPowers.RoleProperties` (bit 6) and
     /// `AssignMemberLimited` (bit 7): the role the Officer holds, so a PUTROLE
     /// UPDATE by the Officer changes the name and keeps the powers.</summary>
     const string Mentor = "00000000-0000-4000-8000-0000000000d4";
     const string NopeRole = "00000000-0000-4000-8000-0000000000d2";
     const string MissingRole = "00000000-0000-4000-8000-0000000000d9";
-    const string InviteOne = "00000000-0000-4000-8000-0000000000e1";
+    internal const string InviteOne = "00000000-0000-4000-8000-0000000000e1";
     const string InviteBanned = "00000000-0000-4000-8000-0000000000e3";
     const string InviteMember = "00000000-0000-4000-8000-0000000000e4";
     const string InviteDenied = "00000000-0000-4000-8000-0000000000e5";
@@ -1281,7 +1281,7 @@ static class GroupsServiceCases
 
     // ------------------------------------------------------------ the seed
 
-    static void WriteSeed(IGroupsData groups, IGridUserData users, JsonNode seed)
+    internal static void WriteSeed(IGroupsData groups, IGridUserData users, JsonNode seed)
     {
         foreach (JsonNode row in Array(seed["groups"]))
         {
@@ -1359,7 +1359,7 @@ static class GroupsServiceCases
     /// through it, and the fixture stays as it shipped. Every copy is recorded
     /// in `copies` so the caller can remove it; the path is recorded before the
     /// copy is made, so a `File.Copy` that fails still leaves nothing behind.
-    static string Connection(string connection, string source, List<string> copies)
+    internal static string Connection(string connection, string source, List<string> copies)
     {
         if (!string.IsNullOrEmpty(connection))
             return connection;
@@ -1377,7 +1377,7 @@ static class GroupsServiceCases
     /// made its comparison into a failing one, so an `IOException` is dropped.
     /// On Linux an unlinked file a store has not closed yet is gone from the
     /// directory either way, which is what the run leaves behind to check.
-    static void RemoveCopies(List<string> copies)
+    internal static void RemoveCopies(List<string> copies)
     {
         foreach (string file in copies)
         {

@@ -35,5 +35,9 @@
     </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/OpenSim.Server.Handlers.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.AuthenticationService/OpenSim.Services.AuthenticationService.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
+    <!-- The estate handler itself (Q663): the oracle constructs the pin's
+         EstateSimpleRequestHandler over an empty scene list and records its
+         answers. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
   </ItemGroup>
 </Project>

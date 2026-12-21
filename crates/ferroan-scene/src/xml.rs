@@ -141,17 +141,16 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
-pub use xml_read::blank_part;
+pub use xml_read::{blank_item, blank_part};
 
 #[path = "coalesced.rs"]
 mod coalesced;
 pub use coalesced::{
-    first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
+    CoalescedRead, first_stored_group, from_coalesced_xml, from_coalesced_xml_data, read_coalesced,
+    to_coalesced_xml,
 };
 
 pub(crate) use coalesced::check_prim_count;
-#[cfg(test)]
-pub(crate) use xml_read::blank_item;
 pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
@@ -497,7 +496,11 @@ fn write_part(
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
     out.elem("SoundRadius", &format_f64(part.sound_radius));
-    out.bool("SoundQueueing", false);
+    // `SceneObjectSerializer.cs` 1817 writes `SoundQueueing.ToString().ToLower()`,
+    // so the stored value goes out as it stands; before Q612 this emitted a
+    // fixed `false` and the reader dropped the element, which lost the flag an
+    // archive carried.
+    out.bool("SoundQueueing", part.sound_queueing);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);
         if !bytes.is_empty() {
@@ -878,6 +881,21 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
 /// ride the `MatOvrd` column and [`RenderMaterials`], not this block.
 pub(crate) fn material_entries(extra_params: &[u8]) -> Vec<(u8, Uuid)> {
     decode_extras(extra_params).materials
+}
+
+/// `PrimitiveBaseShape.SculptTexture` and `ProjectionTextureUUID`, the two
+/// texture ids the extra-parameter blocks carry: the `0x30` SculptEP block's
+/// texture and the projection block's. `UuidGatherer` reads both when it
+/// gathers the assets a part reaches (`Scenes/UuidGatherer.cs` 399–403) and
+/// reads the projection one again from a stored object's `ExtraParams`
+/// element (1112). Decoding once serves both, and the sculpt type is not
+/// returned because the gatherer does not read it.
+pub(crate) fn shape_texture_ids(extra_params: &[u8]) -> (Uuid, Uuid) {
+    let extras = decode_extras(extra_params);
+    let projection = extras
+        .projection
+        .map_or(Uuid::nil(), |projection| projection.texture);
+    (extras.sculpt_texture, projection)
 }
 
 /// Rewrites the `0x80` MaterialsEP block with `entries`, keeping every other

@@ -103,6 +103,10 @@ pub const MAX_EDGE: i32 = 4096;
 pub const BLOB_CAP: usize = 8 + 4096 * 4096 * 4;
 
 const PATCH: i32 = 16;
+/// `Constants.TerrainPatchSize` (Constants.cs), the 16 m patch edge the
+/// taint bits, the estate-limit walk and the viewer's `LayerData` patches
+/// step by.
+pub(crate) const PATCH_SIZE: i32 = PATCH;
 const REVISION_V2: i32 = 22;
 /// `DBTerrainRevision.Variable2DGzip`, the revision `GetDatabaseBlob` writes.
 pub const REVISION_V2_GZIP: i32 = 23;
@@ -122,6 +126,44 @@ pub struct Heightmap {
     save_pending: bool,
 }
 
+/// The shape the frame's terrain tick hands the region's store worker: one
+/// cell changed over the default height, the patch check run, and the save
+/// flag raised — [`Heightmap::check_terrain_updates`]'s answer to a taint.
+/// The region crate's store worker tests compile this crate as a dependency,
+/// so `cfg(test)` would hide them, and no public constructor sets the flag:
+/// `from_blob` clears it and `assign_cell` stays crate-private until the
+/// terrain editor (P5.18k, Q624) is the first writer of the running map.
+/// Not a production path: no production caller exists, and the contract is
+/// positive dimensions from the test callers' literals — the assert below
+/// refuses anything else loudly instead of letting it wrap through
+/// `as usize` into an allocation-sized overflow.
+#[doc(hidden)]
+pub fn heightmap_with_pending_save(
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    value: f32,
+) -> Heightmap {
+    // The assert is the contract and the refusal: the workspace lints deny
+    // `expect` in library code — this `#[doc(hidden)]` helper is compiled
+    // for every target, test or not — so the size math carries no loud form
+    // of its own. With both factors positive, `as usize` carries the same
+    // value, and the product of two positive `i32`s cannot wrap a 64-bit
+    // `usize`; `saturating_mul` keeps a narrower target's residual loud —
+    // the allocation-sized overflow the canary's mutation measured — rather
+    // than silent.
+    assert!(
+        width > 0 && height > 0,
+        "the test helper needs positive dimensions, got {width}x{height}"
+    );
+    let len = (width as usize).saturating_mul(height as usize).max(1);
+    let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
+    map.assign_cell(x, y, value);
+    map.check_terrain_updates();
+    map
+}
+
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
     /// the edges and the length. Patch taints start clear. That matches a
@@ -129,7 +171,7 @@ impl Heightmap {
     /// `PinHeadIsland` writes through the indexer, so a newly generated
     /// island starts tainted and the first tick after startup stores the
     /// same row again. `from_cells` does not taint.
-    pub(crate) fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+    pub fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
         Self::with_cells(width, height, cells)
     }
 
@@ -232,20 +274,51 @@ impl Heightmap {
         }
     }
 
-    /// `EventManager_TerrainCheckUpdatesAsync` for the save flag. Every
-    /// tainted patch is cleared. If one was set, `m_tainted` becomes true.
-    /// The client patch send in that method is not this path.
-    pub fn check_terrain_updates(&mut self) {
-        let mut changed = false;
-        for patch in &mut self.patch_tainted {
+    /// `EventManager_TerrainCheckUpdatesAsync`'s taint walk (Q624): the
+    /// pin's walk loops on `terrData.GetAndClearNextTaint(nextChanged)` until
+    /// it answers -1 (`while((nextChanged = ...) >= 0)`), answering each
+    /// tainted patch index in ascending order and clearing it as it goes
+    /// (`TerrainTaintsArray.GetAndClearNextTrue`, TerrainTaintsArray.cs 291).
+    /// Every tainted patch is cleared; if one was set, `m_tainted` becomes
+    /// true. The returned indices are the patches the pin's `SendToClients`
+    /// sends, in the pin's order; the other callers keep the save-flag half
+    /// alone.
+    pub fn check_terrain_updates(&mut self) -> Vec<i32> {
+        let mut found = Vec::new();
+        for (index, patch) in self.patch_tainted.iter_mut().enumerate() {
             if *patch {
                 *patch = false;
-                changed = true;
+                found.push(index as i32);
             }
         }
-        if changed {
+        if !found.is_empty() {
             self.save_pending = true;
         }
+        found
+    }
+
+    /// `TerrainData.IsTaintedAt(xx, yy)` (TerrainData.cs 263-267), the
+    /// clearing-free read `EnforceEstateLimits` takes: the cell folds into
+    /// its 16 m patch, and the patch index is the pin's
+    /// `xx / 16 + (yy / 16) * patches_x`. The pin's `Get` (TerrainTaintsArray.cs
+    /// 86-91) indexes without a bound, so a folded index past the array throws;
+    /// the pin's own caller cannot reach it (`EnforceEstateLimits` walks
+    /// `startX..=endX`, both clamped inside the map). The Rust guard answers
+    /// false for a fold past the map instead of panicking, on an input the
+    /// ported call sites never produce.
+    pub(crate) fn is_tainted_at(&self, x: i32, y: i32) -> bool {
+        let patches_x = self.width / PATCH;
+        let patches_y = self.height / PATCH;
+        if patches_x <= 0 || patches_y <= 0 {
+            return false;
+        }
+        let px = x / PATCH;
+        let py = y / PATCH;
+        if px < 0 || py < 0 || px >= patches_x || py >= patches_y {
+            return false;
+        }
+        let index = (py as usize) * (patches_x as usize) + (px as usize);
+        self.patch_tainted.get(index).copied().unwrap_or(false)
     }
 
     /// The terrain tick reads `m_tainted` and clears it before `SaveTerrain`.
@@ -253,6 +326,14 @@ impl Heightmap {
         let pending = self.save_pending;
         self.save_pending = false;
         pending
+    }
+
+    /// `EventManager_OnTerrainTick`'s `if (m_tainted)` (`TerrainModule.cs`
+    /// 955): the read-only look the frame's tick takes before it hands the
+    /// map to the region's store worker. A clear flag hands nothing, as the
+    /// pin's clear flag stores nothing.
+    pub(crate) fn terrain_tick_pending(&self) -> bool {
+        self.save_pending
     }
 
     #[cfg(test)]
@@ -405,6 +486,28 @@ impl Heightmap {
         self.cells.get(index).copied().unwrap_or(0.0)
     }
 
+    /// `TerrainChannel.MaxHeight()` (TerrainChannel.cs 174-186): the highest
+    /// cell plus one. The scan starts at `float.MinValue` and replaces only
+    /// on a strict `>`, so NaN and negative infinity never win the maximum
+    /// and an all-NaN or empty map keeps the starting value, while positive
+    /// infinity wins it. The `(int)` cast saturates on the runtime the pin's
+    /// recordings were made on —
+    /// [`float_to_i32`] — and the `+ 1` is an unchecked int add, so it wraps:
+    /// a flat 3e9 channel answers `int.MaxValue + 1`, which is
+    /// `int.MinValue`, as the fixture records, and a flat positive-infinity
+    /// channel saturates the same way. `SaveToStream`'s gate
+    /// (TerrainModule.cs 568) compares every loader's `SupportedHeight`
+    /// against this, strictly.
+    pub fn max_height(&self) -> i32 {
+        let mut max = f32::MIN;
+        for &current in &self.cells {
+            if current > max {
+                max = current;
+            }
+        }
+        float_to_i32(max).wrapping_add(1)
+    }
+
     /// `TerrainChannel.CalculateNormalAt`, as the pin's `TriangleNormalAt`
     /// runs it (`LSLSystemAPI.cs` 10244-10251 at Pin10, from Halcyon's
     /// `TerrainChannel.cs` as the pin's comments name it): the normal of the
@@ -507,6 +610,31 @@ pub(crate) fn round3_away(x: f32) -> f32 {
     let scaled = x * 1000.0;
     let half = f32::from_bits(0.5f32.to_bits() - 1);
     (scaled + half.copysign(scaled)).trunc() / 1000.0
+}
+
+/// C#'s `(int)` of a float, as measured on the .NET 10 x64 runtime the
+/// oracle builds against (Q733's cast probe, corroborated by the fixture's
+/// own `save scene 3e9 max-height -2147483648`): the conversion **saturates**
+/// — `3e9` answers `int.MaxValue`, `float.MinValue` answers `int.MinValue`,
+/// each infinity answers the nearer bound — and NaN answers 0. An in-range
+/// value truncates toward zero. That is exactly Rust's own `as` cast, so the
+/// helper is the cast with the measured contract written down; the terrain
+/// numerics that carry the pin's casts go through it ([`Heightmap::max_height`]
+/// and `crate::merge`), and the recorded gate value proves the saturating
+/// reading: `MaxHeight()` over a flat 3e9 channel is `int.MaxValue + 1`,
+/// which wraps to `int.MinValue`.
+pub(crate) fn float_to_i32(value: f32) -> i32 {
+    value as i32
+}
+
+/// The same `(int)` of a double, for `TerrainChannel.Merge`'s rotation casts
+/// (`TerrainChannel.cs` 249-255): the same saturating, NaN-answers-0
+/// conversion the probe measured for floats, which is Rust's `as` cast again.
+/// The rotation casts' inputs are bounded by the displacement's magnitude, so
+/// the saturation never fires there; the helper carries the measured contract
+/// regardless.
+pub(crate) fn double_to_i32(value: f64) -> i32 {
+    value as i32
 }
 
 pub(crate) fn check_edge(side: i32) -> Result<(), TerrainError> {
@@ -662,6 +790,15 @@ mod tests {
     fn flat(side: i32, height: f32) -> Heightmap {
         let n = (side as usize) * (side as usize);
         Heightmap::from_cells(side, side, vec![height; n])
+    }
+
+    /// The helper's contract, pinned: a non-positive dimension is refused by
+    /// the assert with its own message, not wrapped through `as usize` into
+    /// an allocation-sized overflow that aborts the process.
+    #[test]
+    #[should_panic(expected = "the test helper needs positive dimensions")]
+    fn the_pending_save_helper_refuses_non_positive_dimensions() {
+        let _ = heightmap_with_pending_save(-1, 16, 0, 0, 22.0);
     }
 
     #[test]

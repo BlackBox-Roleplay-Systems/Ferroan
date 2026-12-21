@@ -1,0 +1,1 @@
+Q10f URI normalization and failed-status handling additionally follow `Source/OpenSim.Framework/GridInfo.cs` (`OSHHTPHost`) and `WebUtil.cs` (`SynchronousRestFormsRequester`) at that same Tranquillity pin, retaining the BSD source notices.

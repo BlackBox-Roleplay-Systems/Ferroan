@@ -114,6 +114,11 @@ if (!util.Contains("return Utils.StringToBytes(str, 1024);", StringComparison.Or
     Console.Error.WriteLine("StringToBytes1024 changed");
     return 1;
 }
+if (!util.Contains("return Utils.StringToBytes(str, 255);", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("StringToBytes256 changed");
+    return 1;
+}
 string utils = File.ReadAllText(Path.Combine(metaverse, "OpenMetaverse.Types/UtilsConversions.cs"));
 string msgCount = Extract(utils, "public static int osUTF8GetBytesCount(ReadOnlySpan<char> str, int maxnbytes, out int maxsourcelen)");
 string msgBytes = Extract(utils, "public static unsafe int osUTF8Getbytes(ReadOnlySpan<char> source, int srclenght, byte[] destiny, int maxdstlen)");
@@ -121,7 +126,8 @@ string msgPack = Extract(utils, "public static byte[] StringToBytes(ReadOnlySpan
 string nameTop = Extract(util, "public static int osUTF8Getbytes(ReadOnlySpan<char> srcstr, byte[] dstarray, int maxdstlen, bool NullTerm = true)");
 string namePos = Extract(util, "public static unsafe int osUTF8Getbytes(ReadOnlySpan<char> srcstr, byte[] dstarray, int pos, int maxdstlen, bool NullTerm = true)");
 string namePtr = Extract(util, "public static unsafe int osUTF8Getbytes(char* srcarray, int srclength, byte* dstarray, int maxdstlen, bool NullTerm = true)");
-if (msgCount == null || msgBytes == null || msgPack == null || nameTop == null || namePos == null || namePtr == null)
+string bucket256 = Extract(util, "public static byte[] StringToBytes256(ReadOnlySpan<char> str)");
+if (msgCount == null || msgBytes == null || msgPack == null || nameTop == null || namePos == null || namePtr == null || bucket256 == null)
 {
     Console.Error.WriteLine("serializer extract failed");
     return 1;
@@ -151,13 +157,13 @@ File.WriteAllText(Path.Combine(dir, "Cut.csproj"), """
 </Project>
 """);
 File.WriteAllText(Path.Combine(dir, "Wire.cs"), """
-public static class PinMsg
+public static class Utils
 {
 """ + msgPack + "\n" + msgCount + "\n" + msgBytes + """
 }
-public static class PinName
+public static class Util
 {
-""" + nameTop + "\n" + namePos + "\n" + namePtr + """
+""" + nameTop + "\n" + namePos + "\n" + namePtr + "\n" + bucket256 + """
     public static byte[] Field(string text)
     {
         byte[] buf = new byte[255];
@@ -179,16 +185,18 @@ string split = new string('a', 1023) + "\u00e9";
 Write("say", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes("Script running", 1024)));
 Write("over", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes(over, 1024)));
 Write("split", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes(split, 1024)));
-Write("wire-say", PinMsg.StringToBytes("Script running", 1024));
-Write("wire-empty", PinMsg.StringToBytes("", 1024));
-Write("wire-nul", PinMsg.StringToBytes("\0running", 1024));
-Write("wire-over", PinMsg.StringToBytes(PinCut.CapUtf8Bytes(over, 1024), 1024));
-Write("wire-split", PinMsg.StringToBytes(PinCut.CapUtf8Bytes(split, 1024), 1024));
-Write("name", PinName.Field("Prim"));
-Write("name-empty", PinName.Field(""));
-Write("name-nul", PinName.Field("\0"));
-Write("name-long", PinName.Field(new string('a', 300)));
-Write("name-split", PinName.Field(new string('a', 253) + "\u00e9"));
+Write("wire-say", Utils.StringToBytes("Script running", 1024));
+Write("wire-empty", Utils.StringToBytes("", 1024));
+Write("wire-nul", Utils.StringToBytes("\0running", 1024));
+Write("wire-over", Utils.StringToBytes(PinCut.CapUtf8Bytes(over, 1024), 1024));
+Write("wire-split", Utils.StringToBytes(PinCut.CapUtf8Bytes(split, 1024), 1024));
+Write("name", Util.Field("Prim"));
+Write("name-empty", Util.Field(""));
+Write("name-nul", Util.Field("\0"));
+Write("name-long", Util.Field(new string('a', 300)));
+Write("name-split", Util.Field(new string('a', 253) + "\u00e9"));
+Write("bucket-long", Util.StringToBytes256(new string('R', 300) + "/1/2/3"));
+Write("bucket-nul", Util.StringToBytes256("R\0egion/1/2/3"));
 static void Write(string name, byte[] bytes)
 {
     Console.Write(name);
@@ -220,6 +228,7 @@ if (run.ExitCode != 0)
 }
 var cuts = new Dictionary<string, byte[]>();
 var wires = new Dictionary<string, byte[]>();
+var buckets = new Dictionary<string, byte[]>();
 foreach (string line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
 {
     string[] parts = line.Trim().Split(' ');
@@ -231,6 +240,8 @@ foreach (string line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries
     byte[] bytes = parts[1] == "-" ? Array.Empty<byte>() : Convert.FromHexString(parts[1]);
     if (parts[0].StartsWith("wire", StringComparison.Ordinal) || parts[0].StartsWith("name", StringComparison.Ordinal))
         wires[parts[0]] = bytes;
+    else if (parts[0].StartsWith("bucket", StringComparison.Ordinal))
+        buckets[parts[0]] = bytes;
     else
         cuts[parts[0]] = bytes;
 }
@@ -304,6 +315,31 @@ foreach (string key in wireOrder)
 string wireDigest = Convert.ToHexString(wireHash.GetHashAndReset()).ToLowerInvariant();
 File.WriteAllText(Path.Combine(output, "wire.txt"), wireField);
 File.WriteAllText(Path.Combine(output, "wire.sha256"), wireDigest + "\n");
+string[] bucketOrder = { "bucket-long", "bucket-nul" };
+var bucketText = new StringBuilder();
+bucketText.Append("pin ").Append(WantPin).Append('\n');
+bucketText.Append("metaverse ").Append(WantMeta).Append('\n');
+bucketText.Append("serializer StringToBytes256\n");
+foreach (string key in bucketOrder)
+{
+    if (!buckets.ContainsKey(key))
+    {
+        Console.Error.WriteLine("missing " + key);
+        return 1;
+    }
+    bucketText.Append(key).Append(' ').Append(buckets[key].Length).Append('\n');
+}
+string bucketField = bucketText.ToString();
+using var bucketHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+bucketHash.AppendData(Encoding.UTF8.GetBytes(bucketField));
+foreach (string key in bucketOrder)
+{
+    bucketHash.AppendData(buckets[key]);
+    File.WriteAllBytes(Path.Combine(output, key + ".bin"), buckets[key]);
+}
+string bucketDigest = Convert.ToHexString(bucketHash.GetHashAndReset()).ToLowerInvariant();
+File.WriteAllText(Path.Combine(output, "bucket.txt"), bucketField);
+File.WriteAllText(Path.Combine(output, "bucket.sha256"), bucketDigest + "\n");
 if (!view.Contains("Helpers.MSG_RELIABLE,", StringComparison.Ordinal)
     || !view.Contains("0xff, 0xff, 0, 139 // ID 139 (low frequency bigendian)", StringComparison.Ordinal)
     || !view.Contains("sourceID.ToBytes(data, pos); pos += 16;", StringComparison.Ordinal)
@@ -330,6 +366,7 @@ File.WriteAllText(Path.Combine(output, "packet.txt"), packetField);
 File.WriteAllText(Path.Combine(output, "packet.sha256"), packetDigest + "\n");
 Console.WriteLine("say " + cuts["say"].Length + " over " + cuts["over"].Length + " split " + cuts["split"].Length + " " + digest);
 Console.WriteLine("wire " + wireDigest);
+Console.WriteLine("bucket " + bucketDigest);
 Console.WriteLine("packet " + packet.Length + " " + packetDigest);
 Console.WriteLine("ORACLE:0");
 return 0;

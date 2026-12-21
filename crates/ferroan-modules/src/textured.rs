@@ -842,7 +842,15 @@ mod tests {
         };
         let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> { Ok(Some(bytes.clone())) };
         assert_eq!(
-            create_map_tile(&terrain, true, &MapColours::defaults(), &fetch).err(),
+            create_map_tile(
+                &terrain,
+                true,
+                &MapColours::defaults(),
+                &fetch,
+                &[],
+                [256, 256]
+            )
+            .err(),
             Some(TileFailure::TextureSamples {
                 configured: MAX_TEXTURE_SAMPLES,
                 observed: samples,

@@ -551,9 +551,10 @@ fn anim_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 /// says and the whole run's, as the scale replay's start.
 ///
 /// The answer carries the first drive's says, and a drive is bounded — eight
-/// windows of 2.5 ms of script time, `script.region-start-slices`
-/// (docs/LIMITS.md) — so on a slow or loaded host the first drive stops with
-/// `state_entry` still in flight and the session goes back to the script
+/// windows of interpreter work on the engine's work clock,
+/// `script.region-start-slices` (docs/LIMITS.md), work-bounded since Q630a —
+/// so a start whose work outruns the drive's budget stops with `state_entry`
+/// still in flight on any host, and the session goes back to the script
 /// thread's run queue, which drives it to the end on its own passes. The
 /// recording's script is the heaviest run in the replays, so this waits for
 /// the run to end rather than reading the first drive as the whole start: the
@@ -596,7 +597,11 @@ fn start_anim_script(
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(RegionNote::Says(says)) => run.extend(says),
-            Ok(RegionNote::Ran(ran)) => finished = ran.contains(&RanEvent::StateEntry),
+            Ok(RegionNote::Ran(ran)) => {
+                finished = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+            }
             Ok(other) => panic!("the sink got {other:?}"),
             Err(error) => panic!(
                 "the section's start did not finish within {ANIM_WAIT:?}: {error}, \

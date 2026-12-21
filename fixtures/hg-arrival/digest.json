@@ -1,0 +1,9 @@
+{
+  "runtime": "10.0.14",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "module": "Addons/OpenSim.Addons.Groups/Hypergrid/GroupsServiceHGConnectorModule.cs 162-179",
+  "fetch": "Addons/OpenSim.Addons.OfflineIM/Service/OfflineIMService.cs 99-117",
+  "via_hg_login": "1073741824",
+  "cases": 17,
+  "digest": "c272a2c110870ebb2c7262136b5f29e30d992da78419ba0553f3fa449052ff72"
+}

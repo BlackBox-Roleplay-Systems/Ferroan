@@ -3,8 +3,10 @@
 The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
 compares against, the create, appearance and delete verdicts Q628 compares
-against, the move, sit and stand verdicts Q629 compares against, and the
-bot-session verdicts Q631 compares against. The stack is .NET 10 (no patch
+against, the move, sit and stand verdicts Q629 compares against, the
+bot-session verdicts Q631 compares against, the say, shout and whisper
+verdicts Q630 compares against, and the bot navigation and follow
+verdicts Q634 compares against. The stack is .NET 10 (no patch
 recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
@@ -54,8 +56,11 @@ from a `>=`.
 
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
 newline, `create-digest.txt` the same of `create.txt`,
-`move-sit-stand-digest.txt` the same of `move-sit-stand.txt` and
-`session-digest.txt` the same of `session.txt`. The fixtures record
+`move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
+`session-digest.txt` the same of `session.txt`, `say-digest.txt` the same of
+`say.txt`, `navigation-digest.txt` the same of `navigation.txt` and
+`movement-digest.txt` the same of `movement.txt`. The
+fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
@@ -127,6 +132,89 @@ persistence notification, the velocity and the move-stop count. As everywhere
 else here, every value the pin draws is recorded as a relation, never as a
 value.
 
+`navigation.txt` is Q634's: thirty-two scenarios that run the pinned
+`BotManager`'s navigation and follow doors — `SetBotNavigationPoints` (620–647),
+`StartFollowingAvatar` (1082–1105) and the 500 ms poll's `NavPollTick`
+(749–837) — with the module's `MoveToTarget` (246–272) and `StopMoveToTarget`
+(274–292) under them, over the Q631 doubles extended with the doubled
+`ScenePresence` constructor's `AbsolutePosition = ControllingClient.StartPos`
+copy (`ScenePresence.cs` 1226–1227, without which every bot sits at the origin)
+and the group's `TestIntersection` fallthrough to an empty intersection
+(`SceneObjectGroup.cs` 2415–2460). Each stage records the record's navigation
+state — the points and the mode list, the pin's never-set list as `-1`, the
+index, the in-flight and waiting flags, the hold deadline as a relation, the
+current target and the resolved teleport-after milliseconds — the follow state
+(the target as relations, the lost and at-avatar flags, the jump counter, the
+resolved option group, the offset and the three distances) and the move the
+module received: its call count, the four arguments each on its own line, and
+the stop's call count. The pin's own timer is stopped by reflection and
+`NavPollTick` fired through `MethodInfo`, so a scenario drives exactly the
+polls it records; the wait stages hold a deadline in the future, and the zero,
+negative and NaN holds expire at the next poll. The extreme hold records its
+deadline far below the door's own reading — the pin's cast saturates past the
+range of long and its unchecked sum wraps — and the NaN hold's two deadline
+flags record `Math.Max(0f, X)` answering the zero seconds. The option's cast
+stages record the pin's whole past-int32 answers — MaxValue, MinValue, and
+zero for a NaN float — which Rust's `as` gives identically (docs/found/Q634.md). The jump scenarios block the climb
+with a group whose fixed intersection answers the doubled `TestIntersection`,
+set the doubled presence's `IsColliding` and `Appearance.AvatarHeight` and
+record the impulse the pin's actor would raise — a no-op on Ferroan's stand-in
+(docs/found/Q634.md). The sight scenario's zero-scale intersection records a
+part neither side's storage can hold: Ferroan's admission clamps it to the
+0.001 m nonphysical floor and the pin's load path would too, so the frame test
+skips that stage and `the_sight_height_test_is_strict` covers the strict
+comparison at the height the oracle sets.
+
+`movement.txt` is Q635's: twenty-two scenarios that run the pinned
+`BotManager`'s wander, pause, resume, speed and rotation doors — `WanderWithin`
+(1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement` (1280–1298),
+`SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with the private
+`NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed stamps and
+teleport fallback (761, 781–802) under them, over the Q634 doubles extended with
+a reflection write of `NavLastPoll` — the pin's own stamp, which no door sets
+from outside — and a doubled `ITerrainChannel` whose indexer answers the
+scenario's height. Each stage records the record's Q635 fields — the pause flag,
+the speed multiplier and the presence's own modifier, the wander flag with its
+resolved mode and wait, the origin and the box — beside the navigation state
+Q634's fixture records, the move and stop calls the module received, and, for the
+drawn point, its relation to the box it came from: within on each axis, clamped
+inside the region, and lifted onto the terrain only where the stage's ground is
+above it. The zero-distance stages carry the origin's own answer as literals,
+two zeros leaving nothing to relate, and the teleport stages record the pose
+written onto the bot and the velocity the stop zeroed. Four shapes work around
+the doubled presence, which has no move update and keeps the last argument across
+a stop: the terrain stage's origins stand two metres off the bot's axis, the
+new-path stage's bot stands one metre off the drawn point — inside the 1.5 m
+arrival window (778–780), outside the 0.5 m move window — the lifted stage
+records counts and flags only, the double's raw argument being the module's
+pre-lift target while Ferroan's move door applies the presence's own lift
+(`ScenePresence.cs` 3253–3260) on top, and the wait stage's float form puts the
+bot back on the seat the create gave it before it re-wanders. That last is the
+one shape whose divergence is a draw rather than a placement, and so the only
+one of the four that was a rare red rather than a certainty: the arrival leaves
+the bot standing on the first draw, the re-wander draws into the same 20 m box,
+and the two draws meet inside the move window about one run in 500. The seat is
+88 m off the box's nearest corner and nothing the stage records reads the
+position, so the recording is unchanged by the reset. The mode stage boxes
+the two in-range integers no other stage reaches — `1`, which the default
+answers but never from that input, and `2`, Run — so the one mode whose move
+carries `running` true (`BotManager.cs` 710–711) is recorded from its own
+input; before those two every `move_running` line in the file was false.
+The mode stage's fly
+scenario runs last
+for the same family of reasons: the fly rule keeps a bot already flying flying
+(3266–3272). The wall-clock stamps are pushed into the past on both sides and
+never recorded as values, so the 60 s default and the option's own bound are
+reached without waiting for them. A stamp the code writes therefore has to be
+carried by its consequence: the node start's reset (737–738) is recorded by the
+fallback scenario's second poll with no new push, which answers that the
+fallback does not run again and leaves the index, the in-flight flag, the current
+target and the module's move as they were, and the wander path's own reset of the
+bound (1368–1372) by a pair of stages in `wander-teleport-after` — the set
+carrying the option answers 2000 ms and the wander over it answers the default
+60000 — since a reset is distinguishable from a bound the wander never saw only
+beside the bound it replaced.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -150,16 +238,56 @@ attachments door order, and the sit and stand poses) is in
 runs the other nineteen scenarios through the Ferroan doors and compares every
 recorded verdict that has a counterpart. Two scenarios are not reproduced —
 `create-child-owner-service`, which needs an avatar-service door Ferroan does not
-hold, and `create-no-scene`, which needs a manager holding no region — and ten
+hold, and `create-no-scene`, which needs a manager holding no region — and nine
 keys of the nineteen have no counterpart: `reason`, `circuits`,
 `record_scene_is_the_region`, the three `persistence_notified` keys,
-`velocity_zeroed`, `velocity_untouched`, `reset_move_calls` and `kill_calls`.
-Each is skipped where it sits with the reason, and the doc comment on the test
-lists all ten. Three further keys are not looked up and are not among the ten:
+`velocity_zeroed`, `reset_move_calls` and `kill_calls`. `velocity_untouched`
+was Q631's tenth skip and Q634 made it comparable: the stop the remove door
+runs past the gate now writes the pose, and the test sets the velocity before
+the refused remove so the untouched pose is observable. Each key is skipped
+where it sits with the reason, and the doc comment on the test lists all nine.
+Three further keys are not looked up and are not among the nine:
 `npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
 and `service_asks` and `service_asked_for_the_owner`, which sit in
 `create-child-owner-service`, the scenario that is not reproduced.
-The findings
+`say.txt` is Q630's: eighteen scenarios that run the pinned `Say` (294–312),
+`Shout` (314–327) and `Whisper` (348–362) over the same doubles, and record the
+module's answer and the call it handed the avatar — `callN_channel`,
+`callN_kind`, `callN_text` and `callN_text_bytes`, where `N` counts the calls one
+avatar received and `say-two-npcs` prefixes each of its two avatars' blocks with
+`first` and `second`. The text is the module's pass-through and is untrimmed, and
+the byte length beside it is what proves `say-text-verbatim`'s padding reached
+the avatar: ten bytes for `"  padded  "`. The kind is the double's, mirroring the
+one line each `NPCAvatar` method forwards to `SendOnChatFromClient` with
+(`NPCAvatar.cs` 143–156); what the pin decided is which of the three ran, and
+`shout-whisper-say-distinct` puts all three on one record and one channel in one
+order. `NPCAvatar.cs` is not compiled here, so the trim (260), the empty
+channel-0 drop (261–262) and the null-handler return (257–258) are cited lines
+and not recordings: `say-empty-text` records the module's side only, the call it
+made with an empty text on channel 0, which Ferroan drops at the avatar's step
+and asserts as `NpcChatRaised::EmptyChannelZero`. `broadcast-no-module-route`
+records by reflection over the two compiled pin types that neither declares a
+`Broadcast`, so the row's broadcast is `NPCAvatar.Broadcast` (158–161) and not a
+module route. Every key of the eighteen is compared by
+`say_verdicts_match_the_say_oracle`, including the two where Ferroan raises no
+line: `say-empty-text` reads the recorded channel, type and empty text, and
+`say-record-without-presence` reads the channel, type, text and byte length the
+module handed an avatar whose presence is gone.
+`navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `navigation.txt`, its skip list on the test naming the counts,
+the raw flight arguments, the impulses, the deadlines, the dictionaries and the
+one stage the clamp removes; six dedicated tests beside it cover the waypoint
+bound at the door, the frame tick's poll hook, the strict sight height, the
+runtime layer the sight walk reads, the extreme hold's wrapped deadline and
+the follow step's map extent.
+`movement_verdicts_match_the_movement_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `movement.txt`, its doc comment naming the three statements
+the doubles cannot record — the module's raw move argument kept across a stop,
+the `Rotation` setter's usability guard and the move's speed product — and two
+dedicated tests beside it cover the two guards the fixture cannot reach. The
+findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
-[docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md) and
-[docs/found/Q631.md](../../docs/found/Q631.md).
+[docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
+[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
+[docs/found/Q634.md](../../docs/found/Q634.md) and
+[docs/found/Q635.md](../../docs/found/Q635.md).

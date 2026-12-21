@@ -107,7 +107,7 @@ const SLOT_NAMES: [&str; 11] = [
 ];
 
 #[derive(Clone, Copy)]
-enum Slot {
+pub(crate) enum Slot {
     Null,
     I32(i32),
     LslInt(i32),
@@ -300,6 +300,18 @@ impl MigrateArrays {
         };
         items.get(index).map(|child| value_of(child, &self.nodes))
     }
+
+    /// The value a slot read on this same graph holds.
+    ///
+    /// The handler stream's leading `ehArgs` is one value read before the
+    /// arrays (`MigrateIn`, `XMRInstAbstract.cs` 1823); its slot resolves
+    /// against this graph's nodes, shared with every value the stream named
+    /// (`Q279`). A slot from another reader is not this graph's and resolves
+    /// to nothing meaningful; the crate keeps that pairing internal.
+    #[must_use]
+    pub(crate) fn value_of(&self, slot: &Slot) -> Value<'_> {
+        value_of(slot, &self.nodes)
+    }
 }
 
 /// A migration stream positioned on the next value.
@@ -357,6 +369,72 @@ impl<'a> MigrateReader<'a> {
     pub fn read_value(&mut self) -> Result<(), Failure> {
         let _ = self.read_one()?;
         Ok(())
+    }
+
+    /// Read one value and keep its slot, for the handler stream's leading
+    /// `ehArgs` (Q279): the slot stays readable against the graph the arrays
+    /// live in, through [`MigrateArrays::value_of`], because
+    /// `SendObjValue(ehArgs)`, `SendArrays` and the stack frames' arrays all
+    /// share one reference table (`MigrateIn`, `XMRInstAbstract.cs` 1819).
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`MigrateReader::read_value`]. Crate-private since
+    /// the slot type is: the handler stream's reader lives in this crate.
+    pub(crate) fn read_value_slot(&mut self) -> Result<Slot, Failure> {
+        self.read_one()
+    }
+
+    /// Read one byte as `BinaryReader.ReadBoolean` does: any nonzero byte is
+    /// `true` (`MigrateIn` reads `doGblInit` with it, `XMRInstAbstract.cs`
+    /// 1824).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Object`] when the stream holds no byte left.
+    pub fn read_flag(&mut self) -> Result<bool, Failure> {
+        Ok(self.byte()? != 0)
+    }
+
+    /// Read one raw byte (`MigrateOutEventHandler`'s two lead bytes: the
+    /// migration version and the constant `16`, `XMRInstCapture.cs`
+    /// 225-232; the reader consumes and ignores the `16`,
+    /// `XMRInstCtor.cs` 1376-1377). Public since Q279.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Object`] when the stream holds no byte left.
+    pub fn read_byte(&mut self) -> Result<u8, Failure> {
+        self.byte()
+    }
+
+    /// Read four little-endian bytes as `BinaryReader.ReadInt32` does
+    /// (`stateCode`, `eventCode`, `newStateCode` and a frame's `callNo`,
+    /// `XMRInstAbstract.cs` 1825-1827 and 1497-1503).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Object`] when fewer than four bytes are left.
+    pub fn read_int(&mut self) -> Result<i32, Failure> {
+        self.i32()
+    }
+
+    /// Read one `BinaryWriter.Write(string)` string: a seven-bit length and
+    /// that many UTF-8 bytes, decoded the way `BinaryReader.ReadString`
+    /// decodes them (ill-formed subsequences become U+FFFD). The frame loop
+    /// reads its function names and the terminator with it
+    /// (`XMRInstAbstract.cs` 1832-1848); the bound is
+    /// [`MIGRATE_STRING`](crate::codec::MIGRATE_STRING), the same as a
+    /// migration string's, and like `ReadString` it is not one of the counted
+    /// values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Limit`] when the length crosses
+    /// [`MIGRATE_STRING`](crate::codec::MIGRATE_STRING), and
+    /// [`Failure::Object`] when the stream is truncated.
+    pub fn read_text(&mut self) -> Result<String, Failure> {
+        self.dotnet_string()
     }
 
     /// Read the eleven `RecvArrays` slots on this same reference table.

@@ -1,0 +1,5 @@
+# D84
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D84 | A fetched SQL Presence row can be stored again | Preserve the database value of LastSeen, including PostgreSQL NULL, when re-storing a fetched row. A fresh row uses the backend default and a successful region report stamps the database time. Neither the schema nor the region report changes. No viewer or grid server was identified that needs the refused write (TB104) or the exception (TB105). Keep both results in each backend's cross-read. Q26d LoginAgent must store a fresh row without LastSeen. On PostgreSQL and MySQL, Ferroan and Pin8 write a region report in the server zone when that zone can be read, or in the zone named by Npgsql's `Timezone=` key. LastSeen has no Pin8 service consumer and does not appear on the wire. A PostgreSQL login with no role or database zone, and no readable server zone, stays on UTC until `Timezone=` or `PGTZ` is set (D104). | MySQL approved by the manager on these conditions. PostgreSQL also approved with the cross-read checking both NULL and reported timestamps. |

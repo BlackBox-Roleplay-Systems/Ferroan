@@ -190,7 +190,12 @@ impl LoginSetup {
 /// The earlier probe recorded `off`, `on`, `yes`, `1`, `0` and the empty
 /// value all throwing; the Q36a probe recorded the NUL and white grammar,
 /// and the four rows the recording carries last hold the two orders apart.
-fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, LoginError> {
+pub(crate) fn nini_bool(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: bool,
+) -> Result<bool, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
@@ -215,7 +220,12 @@ fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result
 /// tails included: a `7` with a NUL and a space reads 7, a leading NUL
 /// does not). A value it refuses threw a `FormatException` or an
 /// `OverflowException` in the pin.
-fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i32, LoginError> {
+pub(crate) fn nini_int(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: i32,
+) -> Result<i32, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
@@ -228,6 +238,36 @@ fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i
             "{section} {key} is outside the Int32 range"
         ))),
     }
+}
+
+/// What Nini's reader stores for a key, and so what `GetString` answers:
+/// the value with the reader's own trim applied and every NUL kept. The
+/// connector's reads and `LLLoginService`'s both go through it, and the
+/// order is the rule rather than a detail — white the NUL strip would expose
+/// at an end is white the reader never saw (`nini_bool`'s comment).
+pub(crate) fn nini_text(config: &Config, section: &str, key: &str) -> Option<String> {
+    config
+        .get(section, key)
+        .map(|text| text.trim_end().trim_start_matches([' ', '\t']).to_string())
+}
+
+/// `Util.GetConfigVarFromSections<string>` (`Util.cs` 2154–2174): each
+/// section in order, a section the source does not have is skipped, and a
+/// section that has the key overwrites what the last one found — so the
+/// later section wins even when its value is empty, and an absent key keeps
+/// the running value. `LLLoginService.cs` 124 and 142–172 are the two calls
+/// this login service makes; the gatekeeper one is P1.13c's.
+pub(crate) fn config_var(config: &Config, key: &str, sections: &[&str]) -> String {
+    let mut value = String::new();
+    for section in sections {
+        if !config.section_names().any(|name| name == *section) {
+            continue;
+        }
+        if let Some(text) = nini_text(config, section, key) {
+            value = text;
+        }
+    }
+    value
 }
 
 #[cfg(test)]

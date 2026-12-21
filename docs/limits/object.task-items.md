@@ -1,0 +1,5 @@
+# `object.task-items`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `object.task-items` | 10,000 items | `crates/ferroan-scene/src/frame.rs`, `crates/ferroan-scene/src/xml_read.rs`, `crates/ferroan-scene/src/objects.rs`, `crates/ferroan-scene/src/stored_scene.rs` | hard | no | The pin has no cap on task-inventory items in one part. Ferroan refuses a part past 10,000 items, including a store load and an `osMakeNotecard` add: the notecard write checks the bound at admission, before its asset job queues, so a refused call answers void and leaves neither the item nor an orphaned asset, and a remote-load script copy: `llRemoteLoadScriptPin`'s `AddInventoryItemExclusive` write (`SceneObjectPartInventory.cs` 1041–1059 at Pin10) refuses when the destination part is at the cap — the copied item does not land and the script hears Ferroan's own refusal text, the pin's uncapped add having no exception to catch. A store load also refuses when the kept item rows for the region pass `region.objects` times this cap. |

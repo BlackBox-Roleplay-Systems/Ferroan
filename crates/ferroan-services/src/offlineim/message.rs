@@ -65,9 +65,12 @@ use uuid::Uuid;
 pub(crate) const MESSAGE_BYTE_CAP: usize = 5 * ferroan_http::MAX_QUERY_BYTES;
 
 /// One `GridInstantMessage`, as `OfflineIMDataUtils` builds it from a form or
-/// as the stored XML holds it.
+/// as the stored XML holds it. The region's Hypergrid arrival fetch
+/// (`hg_arrival.rs`) decodes a `METHOD=GET` reply's message maps with
+/// [`from_fields`](Self::from_fields), the same pinned grammar the store's
+/// own writer and reader run.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct StoredMessage {
+pub struct StoredMessage {
     pub from_agent_id: Uuid,
     pub from_agent_name: String,
     pub to_agent_id: Uuid,
@@ -108,7 +111,7 @@ impl Default for StoredMessage {
 /// A field the pinned parsers refuse. The handler turns this into its failure
 /// reply; it never reaches the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ParseFailure {
+pub enum ParseFailure {
     /// `new Guid(text)` threw a `FormatException`.
     Guid,
     /// `byte.Parse` or `UInt32.Parse` threw. A `FormatException` and an
@@ -133,6 +136,8 @@ impl std::fmt::Display for ParseFailure {
     }
 }
 
+impl std::error::Error for ParseFailure {}
+
 impl StoredMessage {
     /// `OfflineIMDataUtils.GridInstantMessage(Dictionary<string, object>)`.
     ///
@@ -140,7 +145,7 @@ impl StoredMessage {
     /// parses to a `List<string>`), leaves the field at its default. A key
     /// whose value is a string that the field's parser refuses throws, and the
     /// handler answers its failure result.
-    pub(crate) fn from_fields(fields: &FieldMap) -> Result<Self, ParseFailure> {
+    pub fn from_fields(fields: &FieldMap) -> Result<Self, ParseFailure> {
         let mut message = Self::default();
         if let Some(text) = string_field(fields, "BinaryBucket") {
             message.binary_bucket = hex_bytes(&text);

@@ -14,6 +14,16 @@
 //! of that test. Either way, both are forced when the last update that
 //! changed both is more than 500 ms old (lines 8854–8857).
 //!
+//! The packet's raw control word and the presence's filtered word stay apart
+//! at the pin, and so here (Q475's call-site round): the raw word drives the
+//! drop check, the significance gate above, and the control-event send
+//! (`SendControlsToScripts` at `ScenePresence.cs` 2859 and 3027, reached only
+//! when the movement half ran — `LLClientView.cs` 8867-8880), while the
+//! ignore word filters only the movement half's reads (`RemoveIgnoredControls`,
+//! `ScenePresence.cs` 2847). A camera-only update runs the camera half alone
+//! and sends no control event; a dropped child, in-transit or old-sequence
+//! packet runs neither half.
+//!
 //! The scene then stores the draw distance (clamped to 32..`MaxDrawDistance`,
 //! the `DrawDistance` setter at `ScenePresence.cs` line 721), the title and mute flags, the
 //! head, the control flags, and the fly, sit-on-ground, and stand flags
@@ -44,9 +54,10 @@
 //! The frame tick integrates this command (`walk`) and runs the animator on
 //! every second heartbeat. "Colliding" is the stand-in's ground contact from
 //! the last step; a new actor (an arrival, a local teleport, standing up) has
-//! none until its first step. The camera ray, scripted control grabs and the
-//! hide-title broadcast stay later rows. Move-to-target stays off: neither of
-//! these packets starts it.
+//! none until its first step. The camera ray (Q471) and the scripted control
+//! grabs ([`crate::controls`], Q475) are wired; the hide-title broadcast
+//! stays a later row. Move-to-target stays off: neither of these packets
+//! starts it.
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -57,6 +68,7 @@ use crate::animation::{
     Actor, AnimationTransfer, Animator, Inputs, MOTION_FALLING, MOTION_FLYING, MOTION_ON_SURFACE,
     Update,
 };
+use crate::controls::remove_ignored_controls;
 use crate::frame::Presence;
 
 /// `Scene.m_maxDrawDistance`, the shipped default (`[Startup] MaxDrawDistance`
@@ -115,14 +127,32 @@ pub const CONTROL_YAW_POS: u32 = 1 << 8;
 pub const CONTROL_YAW_NEG: u32 = 1 << 9;
 /// Left button down.
 pub const CONTROL_LBUTTON_DOWN: u32 = 1 << 28;
+/// Left button up (`ACFlags.AGENT_CONTROL_LBUTTON_UP`, 0x20000000): the
+/// release edge the control-event mapping resets over (`ScenePresence.cs`
+/// 6691, Q475).
+pub const CONTROL_LBUTTON_UP: u32 = 1 << 29;
+/// Middle/left-button-down pair bit: the right-button down (`ACFlags.
+/// AGENT_CONTROL_ML_LBUTTON_DOWN`, 0x40000000), the bit
+/// `ScriptControlled.CONTROL_ML_LBUTTON` (1073741824) sits on (Q475).
+pub const CONTROL_ML_LBUTTON_DOWN: u32 = 1 << 30;
+/// Right-button up (`ACFlags.AGENT_CONTROL_ML_LBUTTON_UP`, 0x80000000): the
+/// other release edge the mapping resets over (`ScenePresence.cs` 6691,
+/// Q475).
+pub const CONTROL_ML_LBUTTON_UP: u32 = 1 << 31;
 
-const NORM_MASK: u32 = CONTROL_AT_POS
+/// `ScenePresence.CONTROL_FLAG_NORM_MASK` (420-426 at Pin10, Q475): the six
+/// direction bits the control-event mapping rides over unchanged and
+/// `RemoveIgnoredControls` filters.
+pub(crate) const NORM_MASK: u32 = CONTROL_AT_POS
     | CONTROL_AT_NEG
     | CONTROL_LEFT_POS
     | CONTROL_LEFT_NEG
     | CONTROL_UP_POS
     | CONTROL_UP_NEG;
-const NUDGE_MASK: u32 = CONTROL_NUDGE_AT_POS
+/// `ScenePresence.CONTROL_FLAG_NUDGE_MASK` (427-433 at Pin10, Q475): the six
+/// nudge bits, which fold down by 19 onto the direction bits in both the
+/// control-event mapping and `RemoveIgnoredControls`.
+pub(crate) const NUDGE_MASK: u32 = CONTROL_NUDGE_AT_POS
     | CONTROL_NUDGE_AT_NEG
     | CONTROL_NUDGE_LEFT_POS
     | CONTROL_NUDGE_LEFT_NEG
@@ -818,6 +848,47 @@ impl Body {
         self.motion.always_run = always_run;
     }
 
+    /// `ScenePresence.SetAlwaysRun`'s getter (`ScenePresence.cs` 736–755):
+    /// the actor's flag when it has one, the stored flag when it does not.
+    /// The follow path reads it off its target to decide running
+    /// (`BotManager.cs` 1238, Q634); Ferroan's stand-in keeps the flag the
+    /// movement wrote.
+    pub(crate) fn always_run(&self) -> bool {
+        self.motion.always_run
+    }
+
+    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–341): the actor's
+    /// contact. Ferroan's stand-in keeps the last kinematic step's contact and
+    /// a fresh presence has none, so a bot that never stepped and one that
+    /// stepped off the ground both answer false; a seated presence keeps its
+    /// last contact here where the pin's null actor answers false
+    /// (docs/found/Q629.md), which the follow path's jump gate is the only
+    /// reader of and the jump impulse is a no-op on the stand-in
+    /// (docs/found/Q634.md).
+    pub(crate) fn is_colliding(&self) -> bool {
+        self.colliding
+    }
+
+    /// `ScenePresence.SpeedModifier = value` (`ScenePresence.cs`
+    /// 1149-1153), the plain field write the pin's property is: no guard and
+    /// no clamp, so a NaN and every value the script hands it land as they
+    /// are. The writers are the script calls Q533 (P4.G18.4) owns —
+    /// `osSetSpeed` uncapped and `osSetOwnerSpeed` capped at 4 by its own
+    /// body — and the reader is [`Motion::speed_modifier`]'s product in
+    /// [`Body::add_new_movement`] (4022), which scales the next walk or run
+    /// intent by it.
+    pub(crate) fn set_speed_modifier(&mut self, value: f32) {
+        self.motion.speed_modifier = value;
+    }
+
+    /// The presence's `m_speedModifier` read (1147–1151), which the
+    /// move-to-target door forms its speed product from
+    /// (`ScenePresence.cs` 3296, `AgentControlNormalVel * m_speedModifier`;
+    /// Q635's `SetBotSpeed` is the bot module's writer).
+    pub(crate) fn speed_modifier(&self) -> f32 {
+        self.motion.speed_modifier
+    }
+
     /// `sp.Velocity = Vector3.Zero` and a new physics actor at rest. The fly
     /// and sit flags, the angular velocity and a pending delayed stop stay:
     /// neither `TeleportAgentWithinRegion` nor `MakeRootAgent` clears them.
@@ -888,7 +959,25 @@ impl Body {
         self.motion.draw_distance = far;
     }
 
-    pub(crate) fn apply(&mut self, update: &MotionUpdate, pose: &mut Presence) -> Applied {
+    /// One forwarded `AgentUpdate`, with the presence's ignore word
+    /// (`ScenePresence.IgnoredControls`) as the pin's handler reads it. The
+    /// two words the pin keeps apart (Q475's call-site round): the drop check
+    /// and the significance gate run on the packet's raw control flags
+    /// (`LLClientView.cs` 8833-8844, `CheckAgentMovementUpdateSignificance`
+    /// 8784-8790, the stored word at 8872), and `RemoveIgnoredControls`
+    /// (`ScenePresence.cs` 2847) runs inside the movement half, over the
+    /// flags that half reads — never in front of the gate. Gating the
+    /// control-event send on the movement half while the filter sat in front
+    /// of the gate would drop the events of a script that took the only held
+    /// direction bit: the filtered word stops changing, the raw 20 ms
+    /// held-key rule keeps the half running, and the pin posts on every such
+    /// call (`SendControlsToScripts` 6722-6733).
+    pub(crate) fn apply(
+        &mut self,
+        update: &MotionUpdate,
+        ignored: u32,
+        pose: &mut Presence,
+    ) -> Applied {
         if update.child || update.in_transit || update.sequence <= self.filter.sequence {
             return Applied {
                 dropped: true,
@@ -916,7 +1005,7 @@ impl Body {
             self.filter.head_rotation = update.head_rotation;
             self.filter.state = update.state;
             self.motion.needs_camera_collision = !camera;
-            self.handle_movement(update, pose, now);
+            self.handle_movement(update, ignored, pose, now);
         }
         if camera {
             self.filter.camera_at = update.camera_at;
@@ -936,7 +1025,25 @@ impl Body {
         }
     }
 
-    fn handle_movement(&mut self, update: &MotionUpdate, pose: &mut Presence, now: f64) {
+    fn handle_movement(
+        &mut self,
+        update: &MotionUpdate,
+        ignored: u32,
+        pose: &mut Presence,
+        now: f64,
+    ) {
+        // The pin's two words (`ScenePresence.HandleAgentUpdate` 2810 and
+        // 2847-2848): `all_flags` is the raw packet word and `flags` is
+        // `RemoveIgnoredControls(all_flags, IgnoredControls)`. The button,
+        // mouse-look, STAND_UP and SIT_ON_GROUND reads (2826-2830, 2833,
+        // 2844) take the raw word, and `m_AgentControlFlags` (2848) with the
+        // whole movement branch take the filtered one. The filter's mask is
+        // the norm and nudge words, so it never touches the four raw reads'
+        // bits — the dead legs are docs/found/Q475.md's — and the two words
+        // agree there; the reads still name the word the pin reads.
+        let all_flags = update.control_flags;
+        let flags = remove_ignored_controls(all_flags, ignored);
+
         if !finite3(pose.position) {
             pose.position = if finite3(self.last_finite) {
                 self.last_finite
@@ -953,18 +1060,18 @@ impl Body {
         self.motion.flags = update.flags;
         self.motion.hide_title = update.flags & HIDE_TITLE != 0;
         self.motion.mute_collisions = update.flags & MUTE_COLLISIONS != 0;
-        self.motion.left_button = update.control_flags & CONTROL_LBUTTON_DOWN != 0;
-        self.motion.mouse_look = update.control_flags & CONTROL_MOUSELOOK != 0;
+        self.motion.left_button = all_flags & CONTROL_LBUTTON_DOWN != 0;
+        self.motion.mouse_look = all_flags & CONTROL_MOUSELOOK != 0;
         self.motion.head_rotation = update.head_rotation;
         self.motion.state = update.state;
 
         // An experience-held seat would refuse the stand. This row has none.
         // `StandUp` gives a ground sitter a new actor, not flying and not
         // yet colliding, and always sets `STAND`.
-        if update.control_flags & CONTROL_STAND_UP != 0 {
+        if all_flags & CONTROL_STAND_UP != 0 {
             self.stand_up();
         }
-        if update.control_flags & CONTROL_SIT_ON_GROUND != 0 {
+        if all_flags & CONTROL_SIT_ON_GROUND != 0 {
             self.motion.sit_ground = true;
             self.seated = true;
             self.motion.angular_velocity = [0.0, 0.0, 0.0];
@@ -974,8 +1081,8 @@ impl Body {
             self.animator.sit_on_ground();
         }
 
-        self.motion.control_flags = update.control_flags;
-        pose.control_flags = update.control_flags;
+        self.motion.control_flags = flags;
+        pose.control_flags = flags;
 
         if self.seated || self.object_seat {
             return;
@@ -987,16 +1094,14 @@ impl Body {
             pose.rotation = update.body_rotation;
         }
 
-        let mut movement_flags = update.control_flags & (NORM_MASK | NUDGE_MASK);
+        let mut movement_flags = flags & (NORM_MASK | NUDGE_MASK);
         let old_flags = self.motion.movement_flags & (NORM_MASK | NUDGE_MASK);
         let mut command = [0.0, 0.0, 0.0];
         let mut speed = NORMAL_SPEED;
         let mut changed = false;
         if movement_flags != 0 {
             changed = true;
-            if !self.motion.always_run
-                && update.control_flags & (CONTROL_FAST_AT | CONTROL_FAST_UP) == 0
-            {
+            if !self.motion.always_run && flags & (CONTROL_FAST_AT | CONTROL_FAST_UP) == 0 {
                 speed = MID_SPEED;
             }
             if movement_flags & NUDGE_MASK != 0 {
@@ -1014,12 +1119,12 @@ impl Body {
         }
         self.motion.movement_flags = movement_flags;
 
-        let new_flying = update.control_flags & CONTROL_FLY != 0;
+        let new_flying = flags & CONTROL_FLY != 0;
         if new_flying != self.motion.flying {
             self.motion.flying = new_flying;
             changed = true;
         }
-        let stop = update.control_flags & CONTROL_STOP != 0;
+        let stop = flags & CONTROL_STOP != 0;
         if stop != self.motion.stop_active {
             self.motion.stop_active = stop;
             changed = true;
@@ -1028,19 +1133,19 @@ impl Body {
         if self.motion.flying {
             let left = CONTROL_TURN_LEFT | CONTROL_YAW_POS;
             let right = CONTROL_TURN_RIGHT | CONTROL_YAW_NEG;
-            if update.control_flags & left == left {
+            if flags & left == left {
                 apply_flying_roll(
                     &mut self.motion.angular_velocity[2],
                     FLY_ROLL_STEP,
-                    update.control_flags & CONTROL_UP_POS != 0,
-                    update.control_flags & CONTROL_UP_NEG != 0,
+                    flags & CONTROL_UP_POS != 0,
+                    flags & CONTROL_UP_NEG != 0,
                 );
-            } else if update.control_flags & right == right {
+            } else if flags & right == right {
                 apply_flying_roll(
                     &mut self.motion.angular_velocity[2],
                     -FLY_ROLL_STEP,
-                    update.control_flags & CONTROL_UP_POS != 0,
-                    update.control_flags & CONTROL_UP_NEG != 0,
+                    flags & CONTROL_UP_POS != 0,
+                    flags & CONTROL_UP_NEG != 0,
                 );
             } else if self.motion.angular_velocity[2] != 0.0 {
                 let step = roll_reset(self.motion.angular_velocity[2], FLY_ROLL_RESET);
@@ -1052,7 +1157,7 @@ impl Body {
         }
 
         if !changed {
-            if update.control_flags & CONTROL_FINISH_ANIM != 0 {
+            if flags & CONTROL_FINISH_ANIM != 0 {
                 self.animate(update.now_ms);
             }
             return;
@@ -1443,7 +1548,7 @@ mod tests {
     fn walk_run_fly_stop_and_a_key_release_set_the_command() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        let first = body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        let first = body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert!(!first.dropped && first.movement && first.camera);
         close(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
         assert_eq!(pose.control_flags, CONTROL_AT_POS);
@@ -1451,12 +1556,13 @@ mod tests {
         assert_eq!(pose.rotation, [0.0, 0.0, 0.0, 1.0]);
 
         body.set_always_run(true);
-        body.apply(&update(1_030, 2, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_030, 2, CONTROL_AT_POS), 0, &mut pose);
         close(body.view().target_velocity, [NORMAL_SPEED, 0.0, 0.0]);
 
         body.set_always_run(false);
         body.apply(
             &update(1_060, 3, CONTROL_AT_POS | CONTROL_FAST_AT),
+            0,
             &mut pose,
         );
         close(body.view().target_velocity, [NORMAL_SPEED, 0.0, 0.0]);
@@ -1464,13 +1570,17 @@ mod tests {
         let yaw = std::f32::consts::FRAC_1_SQRT_2;
         let mut turned = update(1_090, 4, CONTROL_AT_POS);
         turned.body_rotation = [0.0, 0.0, yaw, yaw];
-        body.apply(&turned, &mut pose);
+        body.apply(&turned, 0, &mut pose);
         close(body.view().target_velocity, [0.0, MID_SPEED, 0.0]);
 
-        body.apply(&update(1_120, 5, CONTROL_NUDGE_AT_POS), &mut pose);
+        body.apply(&update(1_120, 5, CONTROL_NUDGE_AT_POS), 0, &mut pose);
         close(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
 
-        body.apply(&update(1_150, 6, CONTROL_FLY | CONTROL_AT_POS), &mut pose);
+        body.apply(
+            &update(1_150, 6, CONTROL_FLY | CONTROL_AT_POS),
+            0,
+            &mut pose,
+        );
         assert!(body.view().flying);
         close(
             body.view().target_velocity,
@@ -1478,11 +1588,15 @@ mod tests {
         );
 
         let before = body.view().target_velocity;
-        body.apply(&update(1_180, 7, CONTROL_FLY), &mut pose);
+        body.apply(&update(1_180, 7, CONTROL_FLY), 0, &mut pose);
         assert_eq!(body.view().target_velocity, before);
         assert_eq!(body.view().delayed_stop_ms, 1_180 + STOP_HOLD_MS);
 
-        body.apply(&update(1_210, 8, CONTROL_AT_POS | CONTROL_STOP), &mut pose);
+        body.apply(
+            &update(1_210, 8, CONTROL_AT_POS | CONTROL_STOP),
+            0,
+            &mut pose,
+        );
         assert!(body.view().stop_active);
         assert!(!body.view().flying);
         close(body.view().target_velocity, [STOP_SPEED, 0.0, 0.0]);
@@ -1500,7 +1614,7 @@ mod tests {
     fn a_speed_modifier_scales_the_command() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(body.view().speed_modifier, 1.0, "the default is not 1.0");
         assert_eq!(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
 
@@ -1520,6 +1634,7 @@ mod tests {
             body.motion.speed_modifier = modifier;
             body.apply(
                 &update(1_000 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                0,
                 &mut pose,
             );
             assert_eq!(
@@ -1552,7 +1667,7 @@ mod tests {
         // The run channel: the request is 4.096, so 1e38 overflows the product.
         body.set_always_run(true);
         body.motion.speed_modifier = 2.0;
-        body.apply(&update(1_010, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_010, 1, CONTROL_AT_POS), 0, &mut pose);
         let last = body.view().target_velocity;
         assert_eq!(last, [NORMAL_SPEED * 2.0, 0.0, 0.0]);
         assert_eq!(body.physics_velocity, last);
@@ -1562,6 +1677,7 @@ mod tests {
             body.motion.speed_modifier = modifier;
             body.apply(
                 &update(1_010 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                0,
                 &mut pose,
             );
             assert_eq!(body.view().target_velocity, last, "modifier {modifier:?}");
@@ -1571,7 +1687,7 @@ mod tests {
         // The animator still runs on a refused set: holding up on the ground
         // takes the PreJump state whether the set was stored or refused.
         body.motion.speed_modifier = f32::NAN;
-        body.apply(&update(1_100, 4, CONTROL_UP_POS), &mut pose);
+        body.apply(&update(1_100, 4, CONTROL_UP_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::PreJump);
         assert_eq!(body.animator().state(), MOTION_PREJUMPING);
         assert_eq!(body.view().target_velocity, last, "the refusal stands");
@@ -1631,7 +1747,7 @@ mod tests {
             let mut body = Body::new(&pose);
             body.motion.speed_modifier = modifier;
             body.set_always_run(true);
-            body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+            body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
             let request = body.view().target_velocity;
             assert_eq!(request, [NORMAL_SPEED * modifier, 0.0, 0.0]);
 
@@ -1673,16 +1789,17 @@ mod tests {
     fn sit_stand_and_a_child_or_old_sequence_do_not_walk() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, CONTROL_SIT_ON_GROUND), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert!(body.view().sit_ground);
         assert_eq!(pose.velocity, [0.0, 0.0, 0.0]);
-        body.apply(&update(1_040, 2, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_040, 2, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(body.view().target_velocity, [0.0, 0.0, 0.0]);
         assert_eq!(pose.rotation, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(pose.control_flags, CONTROL_AT_POS);
 
         body.apply(
             &update(1_080, 3, CONTROL_STAND_UP | CONTROL_AT_POS),
+            0,
             &mut pose,
         );
         assert!(!body.view().sit_ground);
@@ -1691,15 +1808,15 @@ mod tests {
 
         let mut child = update(2_000, 4, CONTROL_AT_NEG);
         child.child = true;
-        let dropped = body.apply(&child, &mut pose);
+        let dropped = body.apply(&child, 0, &mut pose);
         assert!(dropped.dropped);
         assert_eq!(pose.control_flags, CONTROL_STAND_UP | CONTROL_AT_POS);
 
         let mut transit = update(2_001, 4, CONTROL_AT_NEG);
         transit.in_transit = true;
-        assert!(body.apply(&transit, &mut pose).dropped);
+        assert!(body.apply(&transit, 0, &mut pose).dropped);
 
-        let replay = body.apply(&update(2_100, 3, CONTROL_AT_NEG), &mut pose);
+        let replay = body.apply(&update(2_100, 3, CONTROL_AT_NEG), 0, &mut pose);
         assert!(replay.dropped);
         close(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
     }
@@ -1708,36 +1825,36 @@ mod tests {
     fn the_20_ms_hold_and_the_500_ms_force_match_the_filter() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
-        let held = body.apply(&update(1_020, 2, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
+        let held = body.apply(&update(1_020, 2, CONTROL_AT_POS), 0, &mut pose);
         assert!(!held.movement);
-        let next = body.apply(&update(1_021, 3, CONTROL_AT_POS), &mut pose);
+        let next = body.apply(&update(1_021, 3, CONTROL_AT_POS), 0, &mut pose);
         assert!(next.movement);
 
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         let quiet = update(1_000, 1, 0);
-        body.apply(&quiet, &mut pose);
+        body.apply(&quiet, 0, &mut pose);
         let mut again = quiet;
         again.now_ms = 1_200;
         again.sequence = 2;
-        let idle = body.apply(&again, &mut pose);
+        let idle = body.apply(&again, 0, &mut pose);
         assert!(!idle.movement && !idle.camera);
 
         again.now_ms = 1_000 + 501;
         again.sequence = 3;
-        let forced = body.apply(&again, &mut pose);
+        let forced = body.apply(&again, 0, &mut pose);
         assert!(forced.movement && forced.camera);
 
         let mut nudge_camera = again;
         nudge_camera.now_ms = 1_000 + 501 + 10;
         nudge_camera.sequence = 4;
         nudge_camera.camera_at = [1.0, 0.01, 0.0];
-        let exact = body.apply(&nudge_camera, &mut pose);
+        let exact = body.apply(&nudge_camera, 0, &mut pose);
         assert!(!exact.camera && !exact.movement);
         nudge_camera.sequence = 5;
         nudge_camera.camera_at = [1.0, 0.02, 0.0];
-        let moved = body.apply(&nudge_camera, &mut pose);
+        let moved = body.apply(&nudge_camera, 0, &mut pose);
         assert!(moved.camera && !moved.movement);
         let stored = normalize3(nudge_camera.camera_at);
         close(body.view().camera_at, stored);
@@ -1748,7 +1865,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         pose.position = [f32::NAN, 1.0, 2.0];
-        body.apply(&update(1_000, 1, 0), &mut pose);
+        body.apply(&update(1_000, 1, 0), 0, &mut pose);
         assert_eq!(pose.position, [128.0, 128.0, 25.0]);
     }
 
@@ -1857,7 +1974,7 @@ mod tests {
                     control_flags: message.agent_data.control_flags,
                     flags: message.agent_data.flags,
                 };
-                let applied = circuit.body.apply(&update, &mut circuit.pose);
+                let applied = circuit.body.apply(&update, 0, &mut circuit.pose);
                 if applied.dropped {
                     filtered += 1;
                     continue;
@@ -1942,24 +2059,24 @@ mod tests {
     fn a_camera_only_update_keeps_the_far_of_the_last_movement_update() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, 0), &mut pose);
+        body.apply(&update(1_000, 1, 0), 0, &mut pose);
         assert_eq!(body.view().draw_distance, 128.0);
         // Far moves by less than 32 m and the camera moves: camera only.
         let mut camera = update(1_100, 2, 0);
         camera.far = 150.0;
         camera.camera_center = [130.0, 128.0, 26.0];
-        let applied = body.apply(&camera, &mut pose);
+        let applied = body.apply(&camera, 0, &mut pose);
         assert!(applied.camera && !applied.movement);
         assert_eq!(body.view().draw_distance, 128.0);
         assert_eq!(pose.draw_distance, 128.0);
         // A movement update stores the new far, clamped as `DrawDistance` is.
         let mut near = update(1_200, 3, CONTROL_AT_POS);
         near.far = 4.0;
-        body.apply(&near, &mut pose);
+        body.apply(&near, 0, &mut pose);
         assert_eq!(body.view().draw_distance, 32.0);
         let mut far = update(1_300, 4, 0);
         far.far = 1_000.0;
-        body.apply(&far, &mut pose);
+        body.apply(&far, 0, &mut pose);
         assert_eq!(pose.draw_distance, MAX_DRAW_DISTANCE);
     }
 
@@ -1967,7 +2084,7 @@ mod tests {
     fn the_first_update_on_a_new_clock_is_forced() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        let applied = body.apply(&update(0, 1, 0), &mut pose);
+        let applied = body.apply(&update(0, 1, 0), 0, &mut pose);
         assert!(applied.movement && applied.camera);
         let later = clock_ms(Instant::now() + std::time::Duration::from_millis(5));
         assert!(later >= clock_ms(Instant::now()));
@@ -1978,8 +2095,8 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         let roll = CONTROL_FLY | CONTROL_TURN_LEFT | CONTROL_YAW_POS | CONTROL_AT_POS;
-        body.apply(&update(1_000, 1, roll), &mut pose);
-        body.apply(&update(1_030, 2, CONTROL_FLY), &mut pose);
+        body.apply(&update(1_000, 1, roll), 0, &mut pose);
+        body.apply(&update(1_030, 2, CONTROL_FLY), 0, &mut pose);
         let before = body.view();
         assert!(before.angular_velocity[2] != 0.0);
         assert!(before.delayed_stop_ms > 0);
@@ -2040,9 +2157,9 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         let flags = CONTROL_FLY | CONTROL_TURN_LEFT | CONTROL_YAW_POS;
-        body.apply(&update(1_000, 1, flags), &mut pose);
+        body.apply(&update(1_000, 1, flags), 0, &mut pose);
         assert!((body.view().angular_velocity[2] - FLY_ROLL_STEP).abs() < 1.0e-6);
-        body.apply(&update(1_030, 2, CONTROL_FLY), &mut pose);
+        body.apply(&update(1_030, 2, CONTROL_FLY), 0, &mut pose);
         assert!(body.view().angular_velocity[2] < FLY_ROLL_STEP);
         assert!(body.view().angular_velocity[2] > 0.0);
     }
@@ -2059,7 +2176,7 @@ mod tests {
     fn an_object_seated_body_holds_its_state_until_it_stands() {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         body.step_physics(
             &mut pose,
             21.0,
@@ -2077,6 +2194,7 @@ mod tests {
         body.set_object_seat(true);
         body.apply(
             &update(2_000, 2, CONTROL_AT_POS | CONTROL_FAST_AT),
+            0,
             &mut pose,
         );
         assert_eq!(
@@ -2154,7 +2272,7 @@ mod tests {
         assert_eq!(pose.position[2], 21.0 + crate::walk::AVATAR_SIZE_Z);
         assert_eq!(pose.velocity, [0.0, 0.0, 0.0]);
 
-        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         let speed = body.view().target_velocity[0];
         body.step_physics(
             &mut pose,
@@ -2168,7 +2286,7 @@ mod tests {
         assert_eq!(pose.velocity[0], speed);
         assert_eq!(pose.velocity[2], 0.0);
 
-        body.apply(&update(1_100, 2, 0), &mut pose);
+        body.apply(&update(1_100, 2, 0), 0, &mut pose);
         let deadline = body.view().delayed_stop_ms;
         assert!(deadline > 1_100);
         let before = pose.position[0];
@@ -2205,9 +2323,10 @@ mod tests {
         );
         assert_eq!(pose.position[0], stopped);
 
-        body.apply(&update(2_000, 3, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(2_000, 3, CONTROL_AT_POS), 0, &mut pose);
         body.apply(
             &update(2_030, 4, CONTROL_AT_POS | CONTROL_SIT_ON_GROUND),
+            0,
             &mut pose,
         );
         let seated = pose.position;
@@ -2260,7 +2379,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         let down = CONTROL_FLY | CONTROL_AT_POS | CONTROL_UP_NEG;
-        body.apply(&update(1_000, 1, down), &mut pose);
+        body.apply(&update(1_000, 1, down), 0, &mut pose);
         assert!(body.view().target_velocity[0] != 0.0);
         assert!(body.view().target_velocity[2] < 0.0);
 
@@ -2284,7 +2403,7 @@ mod tests {
             1_150,
         );
         assert!(body.colliding);
-        body.apply(&update(1_200, 2, down), &mut pose);
+        body.apply(&update(1_200, 2, down), 0, &mut pose);
         assert_eq!(body.view().target_velocity, [0.0, 0.0, 0.0]);
         assert_eq!(body.physics_velocity, [0.0, 0.0, 0.0]);
     }
@@ -2305,7 +2424,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         // A new actor has not collided: the packet leaves the state alone.
-        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
         // The step lands it; the second heartbeat walks it.
         frame_at(&mut body, &mut pose, 1_090);
@@ -2317,10 +2436,10 @@ mod tests {
         let mut body = Body::new(&pose);
         body.set_always_run(true);
         frame_at(&mut body, &mut pose, 1_000);
-        body.apply(&update(1_050, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_050, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Run);
         // The release waits for the heartbeat on the surface.
-        body.apply(&update(1_100, 2, 0), &mut pose);
+        body.apply(&update(1_100, 2, 0), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Run);
         assert!(body.view().delayed_stop_ms > 0);
         frame_at(&mut body, &mut pose, 1_180);
@@ -2333,13 +2452,13 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         // Fly with no direction takes the delayed path; the heartbeat hovers.
-        body.apply(&update(1_000, 1, CONTROL_FLY), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_FLY), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
         frame_at(&mut body, &mut pose, 1_000);
         frame_at(&mut body, &mut pose, 1_000);
         assert_eq!(movement(&body), Movement::Hover);
         let down = CONTROL_FLY | CONTROL_UP_NEG;
-        body.apply(&update(1_010, 2, down), &mut pose);
+        body.apply(&update(1_010, 2, down), 0, &mut pose);
         assert_eq!(movement(&body), Movement::HoverDown);
         assert!(body.view().target_velocity[2] < 0.0);
         // Down at four times the walk speed until the stand-in snaps to the ground.
@@ -2350,13 +2469,13 @@ mod tests {
             assert!(now < 2_000, "the flight did not reach the ground");
         }
         assert!(body.flying());
-        body.apply(&update(now + 10, 3, down), &mut pose);
+        body.apply(&update(now + 10, 3, down), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Land);
         assert_eq!(body.animator().state(), MOTION_LANDING);
         assert!(!body.flying(), "the animator lands the actor");
         assert_eq!(body.view().target_velocity, [0.0, 0.0, 0.0]);
         // The land holds no time: the next update stands.
-        body.apply(&update(now + 20, 4, 0), &mut pose);
+        body.apply(&update(now + 20, 4, 0), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
         assert_eq!(body.animator().state(), MOTION_ON_SURFACE);
     }
@@ -2367,12 +2486,16 @@ mod tests {
         let mut pose = login_pose();
         pose.position[2] = 40.0;
         let mut body = Body::new(&pose);
-        body.apply(&update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS), &mut pose);
+        body.apply(
+            &update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS),
+            0,
+            &mut pose,
+        );
         assert_eq!(movement(&body), Movement::Fly);
         frame_at(&mut body, &mut pose, 1_090);
         assert!(!body.colliding);
         // Fly off: the step snaps to the ground.
-        body.apply(&update(1_100, 2, 0), &mut pose);
+        body.apply(&update(1_100, 2, 0), 0, &mut pose);
         assert!(!body.flying());
         frame_at(&mut body, &mut pose, 1_180);
         assert!(body.colliding);
@@ -2391,13 +2514,14 @@ mod tests {
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(
             &update(1_050, 1, CONTROL_UP_POS | CONTROL_AT_POS),
+            0,
             &mut pose,
         );
         assert_eq!(movement(&body), Movement::PreJump);
         assert_eq!(body.animator().state(), MOTION_PREJUMPING);
         // No jump impulse on the stand-in: an up on the ground adds no Z.
         assert_eq!(body.view().target_velocity[2], 0.0);
-        body.apply(&update(1_100, 2, 0), &mut pose);
+        body.apply(&update(1_100, 2, 0), 0, &mut pose);
         assert_eq!(body.view().target_velocity, [0.0, 0.0, 0.0]);
         assert_eq!(body.view().delayed_stop_ms, -1);
         // 450 ms after the prejump the jump starts, and 1575 ms after it lands.
@@ -2421,7 +2545,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         frame_at(&mut body, &mut pose, 1_000);
-        body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), &mut pose);
+        body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert_eq!(movement(&body), Movement::SitGround);
         assert_eq!(
             body.animator().animations().default_animation().animation,
@@ -2431,7 +2555,7 @@ mod tests {
         frame_at(&mut body, &mut pose, 1_100);
         frame_at(&mut body, &mut pose, 1_200);
         assert_eq!(movement(&body), Movement::SitGround);
-        body.apply(&update(1_250, 2, CONTROL_STAND_UP), &mut pose);
+        body.apply(&update(1_250, 2, CONTROL_STAND_UP), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
         assert_eq!(
             body.animator().animations().default_animation().animation,
@@ -2478,7 +2602,7 @@ mod tests {
         frame_at(&mut body, &mut pose, 1_090);
         // The landing holds for 600 ms.
         assert_eq!(movement(&body), Movement::Land);
-        body.apply(&update(1_100, 1, CONTROL_FINISH_ANIM), &mut pose);
+        body.apply(&update(1_100, 1, CONTROL_FINISH_ANIM), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
     }
 
@@ -2486,7 +2610,7 @@ mod tests {
     #[test]
     fn a_stop_while_falling_brakes_the_fall() {
         let (mut body, mut pose) = falling_on_the_ground();
-        body.apply(&update(1_050, 1, CONTROL_STOP), &mut pose);
+        body.apply(&update(1_050, 1, CONTROL_STOP), 0, &mut pose);
         assert_eq!(body.view().target_velocity[2], -9999.0);
     }
 
@@ -2496,7 +2620,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         // A new actor has not collided yet: down enters the command.
-        body.apply(&update(1_000, 1, CONTROL_UP_NEG), &mut pose);
+        body.apply(&update(1_000, 1, CONTROL_UP_NEG), 0, &mut pose);
         assert!(body.view().target_velocity[2] < 0.0);
 
         let mut pose = login_pose();
@@ -2505,6 +2629,7 @@ mod tests {
         assert!(body.colliding);
         body.apply(
             &update(1_050, 1, CONTROL_UP_NEG | CONTROL_AT_POS),
+            0,
             &mut pose,
         );
         assert_eq!(body.view().target_velocity[2], 0.0);
@@ -2520,9 +2645,9 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         frame_at(&mut body, &mut pose, 1_000);
-        body.apply(&update(1_050, 1, CONTROL_AT_POS), &mut pose);
+        body.apply(&update(1_050, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Walk);
-        body.apply(&update(1_100, 2, 0), &mut pose);
+        body.apply(&update(1_100, 2, 0), 0, &mut pose);
         let deadline = body.view().delayed_stop_ms;
         assert_eq!(deadline, 1_350);
         // Steps alone, with no heartbeat: the walk stays until the deadline.
@@ -2544,7 +2669,7 @@ mod tests {
         let mut pose = login_pose();
         let mut body = Body::new(&pose);
         frame_at(&mut body, &mut pose, 1_000);
-        body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), &mut pose);
+        body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert!(body.is_sitting());
         body.stand_up();
         assert!(!body.is_sitting());
@@ -2564,7 +2689,11 @@ mod tests {
         pose.position[2] = 40.0;
         let mut body = Body::new(&pose);
         body.set_fly_slow(true);
-        body.apply(&update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS), &mut pose);
+        body.apply(
+            &update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS),
+            0,
+            &mut pose,
+        );
         assert_eq!(movement(&body), Movement::FlySlow);
     }
 

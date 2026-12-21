@@ -1,0 +1,5 @@
+# `log.record-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `log.record-bytes` | 16384 bytes | `crates/ferroan-log/src/layer.rs`, `crates/ferroan-log/src/lib.rs`, `crates/ferroan-log/src/redact.rs` | hard | no | No matching cap. The size is checked before a secret replacement, a query or capability scrub, or JSON escaping copies a larger string. Those larger strings are not built. Plain text becomes `[omitted]`. JSON stays one object whose message is `[omitted]`; other members are kept when they fit. Each JSON member value is redacted before it is encoded, within the bytes the object has left, and is charged at its escaped size. The encoded line is not redacted again. Diagnostics calls the redactor outside its state lock. A limit hit while a record is already being recorded increments the counter and does not call the redactor again. No prefix is kept. The action is truncate. Asset-loader control-file paths are formatted through this budget. |
