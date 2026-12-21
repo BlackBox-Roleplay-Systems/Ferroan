@@ -260,7 +260,7 @@ fn generated_ll_keys() -> BTreeSet<String> {
 
 /// The hand-written `ll` table keys a `bot*` cut form collides with. The one
 /// entry is `Say`: `register_say` pushes `ll_say` under `"Say"`
-/// (`executor.cpp` 1920-1931) and its 9721 call site passes the `"ll"` table,
+/// (`executor.cpp` 1929-1940) and its 9757 call site passes the `"ll"` table,
 /// so `ll.Say` is `llSay`'s own entry and not a `botSay` leak. Measured, not
 /// assumed: enumerating the `ll` table's function keys through `pairs(ll)` in
 /// the test's own `run_script` environment answers seven cut forms present —

@@ -8,7 +8,7 @@
 // themselves; and a key that is neither answers `id` — the string the call
 // carried, not the parsed key, as the 4300 comment says. The key crosses
 // through `scene_key`, which stores its canonical UUID text in the call's own
-// arena (executor.cpp 2700-2740), because `luaSL_checkuuid` answers a
+// arena (executor.cpp 2775-2807), because `luaSL_checkuuid` answers a
 // compressed key's 16 binary bytes and `strlen` would truncate them. The
 // engine declares `key llGetOwnerKey( key id )` at `builtins.txt` 174 of
 // secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The frame thread

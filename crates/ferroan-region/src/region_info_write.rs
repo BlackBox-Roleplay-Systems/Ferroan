@@ -963,7 +963,7 @@ pub(crate) enum CoercionThrow {
 /// form and coerces identically to `String` here (the two cases differ only
 /// in casing comparison, and both reject the empty string, `"0"` and
 /// `"false"`).
-fn osd_bool(value: &Llsd) -> bool {
+pub(crate) fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
         Llsd::Integer(number) => *number != 0,
