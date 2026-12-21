@@ -621,10 +621,10 @@ pub(super) struct Avatar {
     /// Q653.
     pub(super) last_known_allowed: [f32; 3],
     /// `LandManagementModule.forcedPosition`'s (104) membership for this
-    /// avatar: the pin's module-level `HashSet<UUID>` read at 386, 401 and
-    /// 426 and written at 393, 414 and 446. A per-presence flag leaves with
-    /// the presence; the pin's set outlives it and would answer on a relogin's
-    /// fresh presence, the divergence docs/found/Q653.md records. Q653.
+    /// avatar: the pin's module-level `HashSet<UUID>` read at 387 and 397
+    /// and written at 365, 389, 414, 428 and 446. A per-presence flag leaves
+    /// with the presence; the pin's set outlives it and would answer on a
+    /// relogin's fresh presence, the divergence docs/found/Q653.md records. Q653.
     pub(super) forced: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's

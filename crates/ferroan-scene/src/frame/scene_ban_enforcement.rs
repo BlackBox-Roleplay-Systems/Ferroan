@@ -761,14 +761,14 @@ impl Scene {
         avatar.forced = true;
     }
 
-    /// The forced set's read (386, 401, 426).
+    /// The forced set's read (387, 397).
     fn is_forced(&self, agent: Uuid) -> bool {
         self.presences
             .get(&agent)
             .is_some_and(|avatar| avatar.forced)
     }
 
-    /// The forced set's write (393, 414, 446).
+    /// The forced set's write (365, 389, 414, 428, 446).
     fn set_forced(&mut self, agent: Uuid, forced: bool) {
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.forced = forced;
