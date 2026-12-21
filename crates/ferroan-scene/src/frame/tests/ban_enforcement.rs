@@ -6,7 +6,8 @@
 //! and `LandObject.cs` 786-986 at Pin10
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a): the three alerts, the forced
 //! position, the height gate, the god rule, the ban-line properties packet,
-//! the entry leg and the owned-NPC judgement Q798 moved onto this row.
+//! the entry leg, the owned-NPC judgement Q798 moved onto this row, and the
+//! group-access collection five cases drive through the membership map.
 //!
 //! The scene cases drive [`Scene::ban_enforcement_movement`] and the
 //! judgement functions directly, the way Q618's estate-ban cases drive
@@ -40,16 +41,18 @@ use crate::frame::scene_ban_enforcement::{
 use crate::npc::{NpcRecord, PresenceType};
 use crate::parcels::LandAccess;
 use crate::parcels::access::{ACCESS, BAN};
-use crate::parcels::edit::flags::{USE_ACCESS_LIST, USE_BAN_LIST};
+use crate::parcels::edit::flags::{USE_ACCESS_GROUP, USE_ACCESS_LIST, USE_BAN_LIST};
 use std::sync::{Arc, Mutex};
 
-/// The estate owner, the estate manager, the stranger, an NPC's owner and
-/// the NPC itself, the ids these cases name.
+/// The estate owner, the estate manager, the stranger, an NPC's owner, the NPC
+/// itself and the parcel group the group-access cases name, the ids these
+/// cases use.
 const OWNER: Uuid = Uuid::from_u128(0x0006_5301);
 const ESTATE_MANAGER: Uuid = Uuid::from_u128(0x0006_5302);
 const STRANGER: Uuid = Uuid::from_u128(0x0006_5303);
 const NPC_OWNER: Uuid = Uuid::from_u128(0x0006_5304);
 const NPC: Uuid = Uuid::from_u128(0x0006_5305);
+const GROUP: Uuid = Uuid::from_u128(0x0006_5306);
 
 /// The wall seam's second, the instant Q510's seam carries and `unix_seconds`
 /// reduces to the i32 every expiry comparison reads (431-433).
@@ -69,6 +72,35 @@ fn one_parcel(flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::Parcel
         .expect("the seeded parcel");
     next.update_geometry(None);
     Arc::new(next)
+}
+
+/// One cover parcel naming `group`, for the cases that drive the group-access
+/// collection through the frame: [`one_parcel`]'s parcel carries the builder's
+/// nil group (parcels.rs 207), and 834's gate reads the membership map only
+/// when the parcel names a group.
+fn group_parcel(flags: u32, group: Uuid) -> Arc<crate::parcels::ParcelMap> {
+    let map = crate::parcels::test_parcel_cover(OWNER, flags);
+    let mut parcel = map.parcels()[0].clone();
+    parcel.group = group;
+    let mut next = map
+        .replaced(parcel.local_id, parcel)
+        .expect("the seeded parcel");
+    next.update_geometry(None);
+    Arc::new(next)
+}
+
+/// The viewer's login membership map takes `group`: the state the region
+/// installs at attach (frame.rs 1751-1752), the map the group gate reads —
+/// 841's client list, Ferroan's fold of it. Powers stay zero; the read is a
+/// membership test, not a powers one.
+fn member(scene: &mut Scene, agent: Uuid, group: Uuid) {
+    scene.viewers
+        .get_mut(&agent)
+        .unwrap()
+        .link
+        .rights
+        .groups
+        .insert(group, 0);
 }
 
 /// Two bands over a 256 m region, the west one carrying `west_flags` and the
@@ -1288,4 +1320,167 @@ fn a_crossing_into_a_banned_parcel_lifts_then_clears_the_forced_set() {
         [130.0, 128.0, 104.0],
         "366: the lifted position is taken as it stands"
     );
+}
+
+/// The group gate's positive leg, through the real path: a parcel whose group
+/// the viewer holds answers the restricted judgement before the access list
+/// (949-950 ahead of 952), so the access-list parcel never restricts it — no
+/// alert, 374's sentence never running, no lift, the forced set untouched. The
+/// membership is the viewer's own login map (841's client list, Ferroan's fold
+/// of it at attach), not a hand-supplied fact: `member` installs it the way
+/// the region does, and a collection that read a different map, or answered
+/// false for a member, restricts here and fails on the alert.
+#[test]
+fn the_parcel_group_member_is_not_restricted_by_the_access_list() {
+    let parcels = group_parcel(USE_ACCESS_LIST | USE_ACCESS_GROUP, GROUP);
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+    member(&mut scene, STRANGER, GROUP);
+
+    scene.ban_enforcement_movement(None);
+
+    assert!(
+        alert_texts(&feed).is_empty(),
+        "949-950: group access answers before the access list (952), so the \
+         restricted judgement allows"
+    );
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.position,
+        [128.0, 128.0, 98.0],
+        "no enforcement moves the avatar"
+    );
+    assert!(!avatar.forced, "446's set stays untouched");
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "the allowed judgement sends nothing"
+    );
+}
+
+/// The group gate's negative leg: the same parcel and the same viewer without
+/// the membership, so both halves of 834's gate pass and the read itself
+/// answers false; the parcel restricts through the access-list path (952's
+/// list empty) and the enforcement runs as the nil-group parcel's case runs
+/// it — 374's sentence, the lift to h + 4 (400-406), the forced set taking it
+/// (446). What this case is not: that case's parcel carries a nil group and
+/// the gate answers at 834's first half before any map is read.
+#[test]
+fn the_parcel_group_non_member_is_restricted_and_lifted() {
+    let parcels = group_parcel(USE_ACCESS_LIST | USE_ACCESS_GROUP, GROUP);
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+
+    scene.ban_enforcement_movement(None);
+
+    assert_eq!(
+        alert_texts(&feed),
+        [NO_ACCESS_ALERT.to_owned()],
+        "374's sentence"
+    );
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.position,
+        [128.0, 128.0, 104.0],
+        "the lift to h + 4 (400-406); the ground is zero without a heightmap"
+    );
+    assert!(avatar.forced, "446: the forced set takes the avatar");
+}
+
+/// The gate's flag half: 834 reads `UseAccessGroup` before any membership, so
+/// a viewer holding a group answers false on a parcel carrying no group gate,
+/// and the access-list parcel restricts as usual. Deleting the flag test from
+/// the gate leaves this case red on the lift — the membership would read and
+/// allow.
+#[test]
+fn the_access_group_flag_gates_the_membership_read() {
+    let parcels = group_parcel(USE_ACCESS_LIST, GROUP);
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+    member(&mut scene, STRANGER, GROUP);
+
+    scene.ban_enforcement_movement(None);
+
+    assert_eq!(
+        alert_texts(&feed),
+        [NO_ACCESS_ALERT.to_owned()],
+        "834's flag gate: without UseAccessGroup the membership is never read"
+    );
+    assert_eq!(
+        scene.presences.get(&STRANGER).unwrap().pose.position,
+        [128.0, 128.0, 104.0],
+        "the restricted judgement lifts as it does off the group path"
+    );
+}
+
+/// The gate's nil half: 834's `IsNotZero` answers before the map is read, so
+/// a parcel whose group is nil never restricts through a membership naming no
+/// group. No login installs a nil key, so the case pins the gate itself the
+/// way the cap case pins the cap; deleting the nil test from the gate leaves
+/// it red on the lift — the nil-key membership would read and allow.
+#[test]
+fn the_nil_group_guard_answers_before_the_membership_read() {
+    let parcels = group_parcel(USE_ACCESS_LIST | USE_ACCESS_GROUP, Uuid::nil());
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+    member(&mut scene, STRANGER, Uuid::nil());
+
+    scene.ban_enforcement_movement(None);
+
+    assert_eq!(
+        alert_texts(&feed),
+        [NO_ACCESS_ALERT.to_owned()],
+        "834's IsNotZero gate: a nil-group parcel never reads the map"
+    );
+    assert_eq!(
+        scene.presences.get(&STRANGER).unwrap().pose.position,
+        [128.0, 128.0, 104.0],
+        "the nil-key membership does not answer"
+    );
+}
+
+/// The collection's NPC leg, the difference docs/found/Q653.md records: the
+/// NPC lands without a viewer — the shape
+/// `an_npc_gets_no_line_packet_but_is_enforced` uses — so there is no
+/// membership map to read and the gate answers false however the group is
+/// set — where the pin asks the NPC's own client (841), which the oracle's
+/// harness answers with the parcel's group. The NPC is owned by an id off the
+/// parcel's access list, so the false answer falls through to the owned-NPC
+/// branch (974) and restricts: lifted and forced. A shape that granted group
+/// access to a viewerless id, or read membership from the presence, is not
+/// restricted and fails here on the lift.
+#[test]
+fn the_viewerless_npc_answers_false_to_the_group_gate() {
+    let parcels = group_parcel(USE_ACCESS_LIST | USE_ACCESS_GROUP, GROUP);
+    let (mut scene, sent) = ban_scene(&parcels);
+    arrive_in(&mut scene, NPC, [128.0, 128.0, 98.0]);
+    sent.lock().unwrap().clear();
+    first_leg(&mut scene, NPC, [128.0, 128.0, 98.0]);
+    scene.presences.get_mut(&NPC).unwrap().presence = PresenceType::Npc;
+    scene.npcs.insert(
+        NPC,
+        NpcRecord {
+            first_name: String::new(),
+            last_name: String::new(),
+            owner: NPC_OWNER,
+            sense_as_agent: true,
+            born_ms: 0,
+            circuit_code: 0,
+            active_group_id: Uuid::nil(),
+        },
+    );
+
+    scene.ban_enforcement_movement(None);
+
+    let avatar = scene.presences.get(&NPC).unwrap();
+    assert_eq!(
+        avatar.pose.position,
+        [128.0, 128.0, 104.0],
+        "949-950 answers false for a viewerless id and 974 restricts: an \
+         owner off the access list lifts the NPC"
+    );
+    assert!(avatar.forced, "446");
 }
