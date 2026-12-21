@@ -1,0 +1,117 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section default
+engine InWorldz.Phlox
+ossl (shipped)
+stamp-datetime 1767272709
+stamp-id 00000000-0000-0000-0000-000005460546
+script b9353af2cc3207b9ed02ebbde578e6e52a60994631f8b0c973cd2b0cfadbbead
+asset 00000000-0000-0000-0000-000005460001
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303534363030303120656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734c6f616465644372656174696f6e44617465207065726d697373696f6e2064656e6965642e2020416c6c6f77656420746872656174206c6576656c20697320566572794c6f77206275742066756e6374696f6e20746872656174206c6576656c206973204c6f77
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osLoadedCreationDate permission denied.  Allowed threat level is VeryLow but function threat level is Low
+on-run-queue false
+queue 0
+section stamps
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = Low
+stamp-datetime 1767272709
+stamp-id 00000000-0000-0000-0000-000005460546
+script 8c23e9bea3763f41d07732fda58bc370058448a873c8c726d68800a636715a3e
+asset 00000000-0000-0000-0000-000005460002
+said 0 646174652054687572736461792c204a616e7561727920312c2032303236
+said 0 74696d6520313a30353a3039e280af504d
+said 0 69642030303030303030302d303030302d303030302d303030302d303030303035343630353436
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section nostamps
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = Low
+stamp-datetime 0
+stamp-id 
+script 8c23e9bea3763f41d07732fda58bc370058448a873c8c726d68800a636715a3e
+asset 00000000-0000-0000-0000-000005460003
+said 0 646174652054687572736461792c204a616e7561727920312c2031393730
+said 0 74696d652031323a30303a3030e280af414d
+said 0 696420
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-line
+engine InWorldz.Phlox
+ossl Allow_osLoadedCreationID = true
+ossl Allow_osLoadedCreationDate = false
+stamp-datetime 1767272709
+stamp-id 00000000-0000-0000-0000-000005460546
+script ae465ebdf7879b1fa9268cacc3ef2b13b13801cb87faad69d0953fd44d3c43d3
+asset 00000000-0000-0000-0000-000005460004
+said 0 69642030303030303030302d303030302d303030302d303030302d303030303035343630353436
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303534363030303420656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734c6f616465644372656174696f6e446174652064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osLoadedCreationDate disabled in region configuration
+on-run-queue false
+queue 0
+section wallclock
+engine InWorldz.Phlox
+ossl (shipped)
+wallclock-zone Pacific Standard Time
+wallclock-base-offset -28800
+wallclock-dst true
+script 91d0b6ea3e90e7a16fcf885ad08c83b1f18f10026514aa7a31383427c342408f
+asset 00000000-0000-0000-0000-000005460005
+wallclock-live-range true
+wallclock-live-pacific true
+wallclock-live-not-local true
+state Waiting
+queue 0
+wallclock-case 2007-spring-before 1173607199 7199
+wallclock-case 2007-spring-at 1173607200 10800
+wallclock-case 2007-fall-before 1194166799 7199
+wallclock-case 2007-fall-at 1194166800 3600
+wallclock-case 2025-winter 1736964000 36000
+wallclock-case 2025-spring-before 1741514399 7199
+wallclock-case 2025-spring-at 1741514400 10800
+wallclock-case 2025-summer 1752602400 39600
+wallclock-case 2025-fall-before 1762073999 7199
+wallclock-case 2025-fall-at 1762074000 3600
+wallclock-case 2026-winter 1768500000 36000
+wallclock-case 2026-spring-before 1772963999 7199
+wallclock-case 2026-spring-at 1772964000 10800
+wallclock-case 2026-spring-after 1772964001 10801
+wallclock-case 2026-midnight-before 1780297199 86399
+wallclock-case 2026-midnight 1780297200 0
+wallclock-case 2026-summer 1784138400 39600
+wallclock-case 2026-fall-ambiguous-before 1793521800 5400
+wallclock-case 2026-fall-before 1793523599 7199
+wallclock-case 2026-fall-at 1793523600 3600
+wallclock-case 2026-fall-ambiguous-after 1793525400 5400
+wallclock-case 2026-year-before 1798703999 86399
+wallclock-case 2027-winter 1800036000 36000
+wallclock-case 2027-spring-before 1805018399 7199
+wallclock-case 2027-spring-at 1805018400 10800
+section switch-off-stamps
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+stamp-datetime 1767272709
+stamp-id 00000000-0000-0000-0000-000005460546
+script b9353af2cc3207b9ed02ebbde578e6e52a60994631f8b0c973cd2b0cfadbbead
+asset 00000000-0000-0000-0000-000005460006
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303534363030303620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+queue 0
+section switch-off-wallclock
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+script 91d0b6ea3e90e7a16fcf885ad08c83b1f18f10026514aa7a31383427c342408f
+asset 00000000-0000-0000-0000-000005460007
+wallclock-live-range true
+wallclock-live-pacific true
+wallclock-live-not-local true
+state Waiting
+queue 0

@@ -46,7 +46,7 @@ fn emitted(feed: &ViewerFeed) -> Vec<(u32, &'static str)> {
             ViewerUpdate::Probe { local_id, .. } => out.push((local_id, "probe")),
             ViewerUpdate::Full { part, .. } => out.push((part.local_id, "full")),
             ViewerUpdate::Kill { local_id } => out.push((local_id, "kill")),
-            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {}
         }
     }
     out
@@ -146,6 +146,7 @@ fn a_filled_cache_arrival_probes_and_an_empty_cache_arrival_sends_a_full_update(
             &[],
             0,
             super::no_physics(),
+            None,
         ));
         stored.blocking_wait().unwrap();
     }

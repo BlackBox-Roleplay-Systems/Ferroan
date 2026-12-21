@@ -156,6 +156,19 @@ impl GroupsClient {
                 notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
             });
         }
+        if connector == Some(crate::hg_groups::NAME) {
+            // The Hypergrid connector's arrival path is wired (`hg_arrival.rs`,
+            // Q756's review-fix round), and the pin loads the region on this
+            // pair, so the region starts. Its group-service half — the
+            // `IGroupsServicesConnector` region from 184 onward — is not
+            // ported: a membership answer through the HG connector needs the
+            // foreign-user split P1.14 owns. The region therefore runs with no
+            // membership source, and says so loudly rather than silently.
+            tracing::warn!(
+                "ferroan-region: ServicesConnectorModule is Groups HG Service Connector; group membership through the HG connector is not ported (P1.14), so the region starts without a membership source; the Hypergrid arrival path is wired"
+            );
+            return Ok(Self::default());
+        }
         if connector != Some("Groups Remote Service Connector") {
             return Err(value(
                 "Groups",
@@ -204,8 +217,18 @@ impl GroupsClient {
         })
     }
 
-    /// All group IDs, including inactive memberships with no powers. Pin8's
-    /// viewer tests membership by key and uses the unsigned mask for rights.
+    /// All group IDs the agent holds a membership row for, including the
+    /// memberships with no roles and their zero powers. `IsMemberOf`
+    /// (`LandObject.cs` 745-746) is `GetMembershipData(group, user) is not
+    /// null`, and the pinned connector answers a record whenever the group
+    /// row and the membership row both exist, whatever the powers and with
+    /// no active-group filter (`GroupsModule.cs` 933-941 over
+    /// `GroupsService.cs` 763-781; the powers answer reads zero roles as
+    /// zero at 807, and the remote HTTP path mirrors the same rows at
+    /// `GroupsServiceRemoteConnector.cs` 245). Key presence is therefore
+    /// the membership and the unsigned mask carries the rights — the
+    /// reading `LandObject.IsMemberOf` and `PermissionsModule.IsGroupMember`
+    /// (530-544) both depend on. `docs/found/Q647.md` records the chain.
     pub async fn memberships(&self, agent: Uuid) -> Result<BTreeMap<Uuid, u64>, GridError> {
         match &self.source {
             None => Ok(BTreeMap::new()),
@@ -1214,11 +1237,6 @@ mod tests {
     async fn enabled_unsupported_membership_sources_refuse_region_startup() {
         for (module, connector, setup) in [
             (
-                "Groups Module V2",
-                Some("Groups HG Service Connector"),
-                "Setup_GroupsServiceHGConnectorModule",
-            ),
-            (
                 "GroupsModule",
                 Some("XmlRpcGroupsServicesConnector"),
                 "Setup_XmlRpcGroupsServicesConnectorModule",
@@ -1236,7 +1254,7 @@ mod tests {
             if let Some(name) = connector {
                 config.set("Groups", "ServicesConnectorModule", name);
             }
-            // Disabling the Remote connector must not hide the selected HG or XML-RPC service.
+            // Disabling the Remote connector must not hide the selected XML-RPC service.
             config.set(
                 "Modules",
                 "Setup_GroupsServiceRemoteConnectorModule",
@@ -1256,6 +1274,35 @@ mod tests {
             let source = GroupsClient::from_config(&config).unwrap();
             assert!(source.memberships(Uuid::nil()).await.unwrap().is_empty());
         }
+    }
+
+    /// Q756's review-fix round: the Hypergrid pair no longer refuses startup,
+    /// because the pin loads a region on it and the connector's arrival path
+    /// is this row's close. The membership half is unported, so the region
+    /// runs with no membership source; the arrival wiring gates separately
+    /// (`hg_arrival.rs`).
+    #[tokio::test]
+    async fn the_hg_connector_pair_starts_without_a_membership_source() {
+        let mut config =
+            Config::parse("[Groups]\nEnabled=true\nGroupsServerURI=http://groups.invalid").unwrap();
+        config.set("Groups", "Module", "Groups Module V2");
+        config.set("Groups", "ServicesConnectorModule", crate::hg_groups::NAME);
+        // Disabling the Remote connector must not hide the selected HG service.
+        config.set(
+            "Modules",
+            "Setup_GroupsServiceRemoteConnectorModule",
+            "disabled",
+        );
+        let source = GroupsClient::from_config(&config).unwrap();
+        assert!(source.memberships(Uuid::nil()).await.unwrap().is_empty());
+        // The loader's skip still lands on the same no-source default.
+        config.set(
+            "Modules",
+            "Setup_GroupsServiceHGConnectorModule",
+            "disabled",
+        );
+        let source = GroupsClient::from_config(&config).unwrap();
+        assert!(source.memberships(Uuid::nil()).await.unwrap().is_empty());
     }
 
     #[tokio::test]

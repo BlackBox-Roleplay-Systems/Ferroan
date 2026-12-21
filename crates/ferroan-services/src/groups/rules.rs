@@ -31,8 +31,10 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The `GroupPowers` bit values are OpenMetaverse's, not the pin's source: they
 // are read out of the `UtopiaSkye.OpenMetaverse` 1.2.9 assembly that
-// Tranquillity ships (REFERENCES.md), and `MEMBER_VISIBLE` and
-// `GROUP_BAN_ACCESS` are the two the read paths name.
+// Tranquillity ships (REFERENCES.md) — 52 names, `None` at 0 and the 51 powers
+// of two whose exponents run 1 through 51, dumped under .NET 10.0.114 (runtime
+// 10.0.15) by a scratch probe `docs/found/Q33e.md` records — and the names
+// below are the ones the read and write paths name.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -40,15 +42,23 @@
 //!
 //! `GroupRules.cs` 40-176 is the one place every permission the service checks
 //! comes from, so this port keeps it one place too. `GroupRules.For` reads the
-//! group, its roles and the roles the avatar holds; the read paths of this row
-//! need three of its answers — whether the group exists, whether the avatar may
-//! read the ban list, and the visible-role filter of `_GetGroupRoleMembers` and
-//! `GetGroupMembers`.
+//! group, its roles and the roles the avatar holds; the read paths of Q33d need
+//! three of its answers — whether the group exists, whether the avatar may read
+//! the ban list, and the visible-role filter of `_GetGroupRoleMembers` and
+//! `GetGroupMembers` — and the write paths of Q33e add the rest the pin's
+//! service calls: `ForOther` (71-77), `IsOwner` (84), `CanAssign` (101-108),
+//! `CanRemoveFromRole` (115-122), `CanEject` (129-136), `MayChangeGroup`
+//! (143-144) and `MayChangeRole` (150-151). Two of the class's members have no
+//! caller at the pin — `IsMember` (82) and `RoleExists` (91) — and are not
+//! ported; `docs/found/Q33e.md` records both.
+
+use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::backend::GroupsStoreBackend;
 use super::model::{GroupData, RoleData, RoleMembershipData, omv_uuid, parse_u64};
-use super::store::{GroupsStore, StoreError};
+use super::store::StoreError;
 
 /// `GroupRules.AllPowers` (`GroupRules.cs` 42), the viewer's `GP_ALL_POWERS`.
 pub const ALL_POWERS: u64 = u64::MAX;
@@ -62,6 +72,48 @@ pub const MEMBER_VISIBLE: u64 = 1 << 47;
 /// `bans holder allowed` step is answered only by a build whose value is the
 /// pin's; `docs/found/Q33d.md` measures the `1 << 50` mutation red on it.
 pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
+
+// The bits the write paths of Q33e name, read out of the same assembly dump
+// the two above came from; `docs/found/Q33e.md` records the run and the enum.
+// Each is pinned end to end by a recorded step that turns it on for an actor
+// who does not hold every power: the seed's Everyone mask carries
+// ChangeOptions, the ejectors' 4 carries Eject, the mentor's 192 carries
+// RoleProperties and AssignMemberLimited, and the powers actor's one role —
+// its Powers exactly the eight bits below and none other — carries those
+// eight, one success per bit. The campaign that measured it mutates each of
+// the twelve below and the two above to `1 << 60`, a bit no stored mask, no
+// powers set and no actor holds, and reruns the replay: all fourteen go red,
+// each on a named step, and `docs/found/Q33e.md` carries the verdicts.
+
+/// OpenMetaverse `GroupPowers.Invite`, bit 1: "Invite new residents".
+pub const INVITE: u64 = 1 << 1;
+/// OpenMetaverse `GroupPowers.Eject`, bit 2: "Eject residents".
+pub const EJECT: u64 = 1 << 2;
+/// OpenMetaverse `GroupPowers.ChangeOptions`, bit 3: enrollment and fee. The
+/// seed's East `Everyone` role carries exactly this bit.
+pub const CHANGE_OPTIONS: u64 = 1 << 3;
+/// OpenMetaverse `GroupPowers.CreateRole`, bit 4: "Create new roles".
+pub const CREATE_ROLE: u64 = 1 << 4;
+/// OpenMetaverse `GroupPowers.DeleteRole`, bit 5: "Delete existing roles".
+pub const DELETE_ROLE: u64 = 1 << 5;
+/// OpenMetaverse `GroupPowers.RoleProperties`, bit 6: role names, titles and
+/// descriptions.
+pub const ROLE_PROPERTIES: u64 = 1 << 6;
+/// OpenMetaverse `GroupPowers.AssignMemberLimited`, bit 7: assign to a role
+/// the assigner holds.
+pub const ASSIGN_MEMBER_LIMITED: u64 = 1 << 7;
+/// OpenMetaverse `GroupPowers.AssignMember`, bit 8: assign to any role.
+pub const ASSIGN_MEMBER: u64 = 1 << 8;
+/// OpenMetaverse `GroupPowers.RemoveMember`, bit 9: "Remove Members from
+/// Roles".
+pub const REMOVE_MEMBER: u64 = 1 << 9;
+/// OpenMetaverse `GroupPowers.ChangeActions`, bit 10: a role's abilities.
+pub const CHANGE_ACTIONS: u64 = 1 << 10;
+/// OpenMetaverse `GroupPowers.ChangeIdentity`, bit 11: charter, insignia,
+/// listing, mature and publishing.
+pub const CHANGE_IDENTITY: u64 = 1 << 11;
+/// OpenMetaverse `GroupPowers.SendNotices`, bit 42: "Send Notices to group".
+pub const SEND_NOTICES: u64 = 1 << 42;
 
 /// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158): the group's own owners
 /// role, or nil when the row has none or its text is not an id. The pin parses
@@ -112,24 +164,47 @@ pub fn powers_of(held: &[RoleMembershipData], roles: &[RoleData], owner_role_id:
 }
 
 /// The rules for one avatar in one group (`GroupRules.cs` 50-94), from the
-/// three reads `GroupRules.For` makes.
+/// three reads `GroupRules.For` makes. The owners role id, the group's role
+/// list and the held role ids are what the write paths' rules read; the role
+/// list is kept because `ForOther` (71-77) reuses the list `For` already read
+/// instead of reading it again — behind an `Arc` where C# shares the array
+/// reference, because a `BAN` runs `ForOther` once per entry and the pin's
+/// sharing copies nothing per entry. The two members that would read it for
+/// their own answer (`IsMember` 82 and `RoleExists` 91) have no caller at the
+/// pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
     exists: bool,
+    group_id: Uuid,
+    owner_role_id: Uuid,
+    roles: Arc<[RoleData]>,
+    held: Vec<Uuid>,
     powers: u64,
 }
 
 impl Rules {
     /// `GroupRules.For` (`GroupRules.cs` 60-68). A missing group gives an
-    /// avatar with no abilities; an empty agent id reads no roles.
+    /// avatar with no abilities, and the pin returns before reading the group's
+    /// roles or the avatar's held roles, so this does too: an orphaned
+    /// `os_groups_rolemembership` row of a group that has no row answers no
+    /// ability here, as it answers none at the pin. An existing group with an
+    /// empty agent id reads no roles (66).
     pub async fn for_agent(
-        store: &GroupsStore,
+        store: &GroupsStoreBackend,
         group_id: Uuid,
         agent_id: &str,
     ) -> Result<Self, StoreError> {
-        let group = store.retrieve_group(group_id).await?;
-        let exists = group.is_some();
-        let owner_role_id = owner_role_of(group.as_ref());
+        let Some(group) = store.retrieve_group(group_id).await? else {
+            return Ok(Self::new(
+                false,
+                group_id,
+                Uuid::nil(),
+                Arc::from(Vec::new()),
+                Vec::new(),
+                0,
+            ));
+        };
+        let owner_role_id = owner_role_of(Some(&group));
         let roles = store.retrieve_roles(group_id).await?;
         let held = if agent_id.is_empty() {
             Vec::new()
@@ -143,7 +218,68 @@ impl Rules {
         } else {
             powers_of(&held, &roles, owner_role_id)
         };
-        Ok(Self { exists, powers })
+        Ok(Self::new(
+            true,
+            group_id,
+            owner_role_id,
+            Arc::from(roles),
+            held.iter().map(|entry| entry.role_id).collect(),
+            powers,
+        ))
+    }
+
+    /// `GroupRules.ForOther` (`GroupRules.cs` 71-77): the same rules for
+    /// another avatar of the same group, reading only that avatar's held roles
+    /// and reusing the group and the role list `for_agent` already read. A
+    /// missing group or an empty agent id reads no roles, so the powers are
+    /// zero.
+    pub async fn for_other(
+        &self,
+        store: &GroupsStoreBackend,
+        agent_id: &str,
+    ) -> Result<Self, StoreError> {
+        if !self.exists || agent_id.is_empty() {
+            return Ok(Self::new(
+                self.exists,
+                self.group_id,
+                self.owner_role_id,
+                self.roles.clone(),
+                Vec::new(),
+                0,
+            ));
+        }
+        let held = store.retrieve_member_roles(self.group_id, agent_id).await?;
+        let powers = if held.is_empty() {
+            0
+        } else {
+            powers_of(&held, &self.roles, self.owner_role_id)
+        };
+        Ok(Self::new(
+            self.exists,
+            self.group_id,
+            self.owner_role_id,
+            self.roles.clone(),
+            held.iter().map(|entry| entry.role_id).collect(),
+            powers,
+        ))
+    }
+
+    fn new(
+        exists: bool,
+        group_id: Uuid,
+        owner_role_id: Uuid,
+        roles: Arc<[RoleData]>,
+        held: Vec<Uuid>,
+        powers: u64,
+    ) -> Self {
+        Self {
+            exists,
+            group_id,
+            owner_role_id,
+            roles,
+            held,
+            powers,
+        }
     }
 
     /// `GroupRules.GroupExists` (`GroupRules.cs` 79).
@@ -151,14 +287,93 @@ impl Rules {
         self.exists
     }
 
+    /// The owners role id the rules read at `GroupRules.cs` 55, which
+    /// `For` assigns from `OwnerRoleOf`. `service.rs` needs it where the pin
+    /// re-reads the column itself — `UpdateGroupRole`'s owners-role branch
+    /// (523) parses `group.Data["OwnerRoleID"]` again — so the port exposes
+    /// the same value instead of a second read.
+    pub fn owner_role_id(&self) -> Uuid {
+        self.owner_role_id
+    }
+
+    // `GroupRules.IsMember` (`GroupRules.cs` 82) has no caller at the pin and
+    // is not ported; `docs/found/Q33e.md` records it.
+
+    /// `GroupRules.IsOwner` (`GroupRules.cs` 84).
+    pub fn is_owner(&self) -> bool {
+        !self.owner_role_id.is_nil() && self.holds(self.owner_role_id)
+    }
+
+    /// `GroupRules.Holds` (`GroupRules.cs` 86).
+    pub fn holds(&self, role_id: Uuid) -> bool {
+        self.held.contains(&role_id)
+    }
+
     /// `GroupRules.Has` (`GroupRules.cs` 89): every bit of `power` is held.
     pub fn has(&self, power: u64) -> bool {
         self.powers & power == power
     }
 
+    // `GroupRules.RoleExists` (`GroupRules.cs` 91) has no caller at the pin
+    // and is not ported; `docs/found/Q33e.md` records it.
+
     /// `GroupRules.CanManageBans` (`GroupRules.cs` 94), "Manage ban list".
     pub fn can_manage_bans(&self) -> bool {
         self.has(GROUP_BAN_ACCESS)
+    }
+
+    /// `GroupRules.CanAssign` (`GroupRules.cs` 101-108): anyone may for
+    /// Everyone; only an owner for the owners role; otherwise
+    /// "Assign Members to Any Role" (`AssignMember`), or "Assign Members to
+    /// Assigner's Roles" (`AssignMemberLimited`) for a role the assigner holds.
+    pub fn can_assign(&self, role_id: Uuid) -> bool {
+        if role_id.is_nil() {
+            return true;
+        }
+        if role_id == self.owner_role_id {
+            return self.is_owner();
+        }
+        self.has(ASSIGN_MEMBER) || (self.has(ASSIGN_MEMBER_LIMITED) && self.holds(role_id))
+    }
+
+    /// `GroupRules.CanRemoveFromRole` (`GroupRules.cs` 115-122): nobody leaves
+    /// Everyone but by leaving the group; an owner leaves the owners role only
+    /// by their own hand; any other role needs "Remove Members from Roles"
+    /// (`RemoveMember`).
+    pub fn can_remove_from_role(&self, role_id: Uuid, is_self: bool) -> bool {
+        if role_id.is_nil() {
+            return false;
+        }
+        if role_id == self.owner_role_id {
+            return is_self;
+        }
+        self.has(REMOVE_MEMBER)
+    }
+
+    /// `GroupRules.CanEject` (`GroupRules.cs` 129-136): anyone may leave;
+    /// ejecting someone else needs `Eject`, never reaches an owner, and, unless
+    /// the ejector is an owner, only reaches a member in no role but Everyone.
+    pub fn can_eject(&self, member: &Rules, is_self: bool) -> bool {
+        if is_self {
+            return true;
+        }
+        if !self.has(EJECT) || member.is_owner() {
+            return false;
+        }
+        self.is_owner() || member.held.iter().all(|role_id| role_id.is_nil())
+    }
+
+    /// `GroupRules.MayChangeGroup` (`GroupRules.cs` 143-144): the group's
+    /// identity needs `ChangeIdentity`; enrollment and fee need `ChangeOptions`.
+    pub fn may_change_group(&self) -> (bool, bool) {
+        (self.has(CHANGE_IDENTITY), self.has(CHANGE_OPTIONS))
+    }
+
+    /// `GroupRules.MayChangeRole` (`GroupRules.cs` 150-151): a role's name,
+    /// description and title need `RoleProperties`; its abilities need
+    /// `ChangeActions`.
+    pub fn may_change_role(&self) -> (bool, bool) {
+        (self.has(ROLE_PROPERTIES), self.has(CHANGE_ACTIONS))
     }
 }
 

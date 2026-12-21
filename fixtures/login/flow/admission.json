@@ -1,0 +1,2035 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "admission",
+  "cases": [
+    {
+      "id": "client-allowed-space",
+      "rule": "a version carrying a space is checked alone and matches",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = ^firestorm\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "client-allowed-joined",
+      "rule": "a version without a space is checked joined to the channel and matches",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = ^login \n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "client-denied-by-allowed-regex",
+      "rule": "the joined name does not match the allowed pattern: refused before the account is read",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = ^firestorm\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Viewer 1.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.LoginBlockedProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "client-denied",
+      "rule": "the joined name matches the denied pattern",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDeniedClients = ^login \n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.LoginBlockedProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "denied-mac",
+      "rule": "the mac is refused by a substring match over the whole list",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDeniedMacs = xx02:00:00:00:00:aayy\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.LoginBlockedProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "denied-id0",
+      "rule": "the id0 is refused by a substring match over the whole list",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDeniedID0s = xxid0-01yy\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.LoginBlockedProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "unknown-account",
+      "rule": "the account service answers null",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": false, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "low-level",
+      "rule": "the account's level is under MinLoginLevel",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nMinLoginLevel = 9\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.LoginBlockedProblem",
+      "stubs": {
+        "account": {"found": true, "level": 4, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "god-agent",
+      "rule": "the principal is the services god agent",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "6571e388-6218-4574-87db-f9379718315e", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "scope-mismatch",
+      "rule": "the request's scope is one the account is not in",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000ff",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-4000-8000-0000000000ff, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "scope-unscoped-account",
+      "rule": "an account whose scope is zero is in every scope",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-4000-8000-0000000000ff",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-0000-0000-000000000000", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-4000-8000-0000000000ff, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "scope-zero",
+      "rule": "a zero request scope takes the account's own",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "wrong-password",
+      "rule": "the authentication service answers an empty token",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-0000-0000-000000000000)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "clear-password",
+      "rule": "a clear password: the recorded call carries the stripped prefix",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "double-marker-password",
+      "rule": "a password already carrying the marker twice: exactly three characters come off",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "$1$$1$abc",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"$1$abc\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "token-not-a-uuid",
+      "rule": "the token does not parse as a UUID",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "not-a-uuid", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "braced-token",
+      "rule": "the token is a UUID in the braced form",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "{00000000-0000-4000-8000-0000000000dd}", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "urn-token",
+      "rule": "the token is a UUID in the urn:uuid: form",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.UserProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "urn:uuid:00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "stale-online-flag",
+      "rule": "the record says online with no presence session: it is cleared and the login proceeds",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session",
+      "rule": "a live session: the god-kill is posted to the region and the login is refused",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n[Messaging]\nMessageKey = grid-key\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+        "{\"method\": \"grid_instant_message\", \"target\": \"http://127.0.0.1:<port>/\", \"bytes\": 1723, \"members\": [\"binary_bucket=string:AA==\", \"dialog=string:+g==\", \"from_agent_id=string:6571e388-6218-4574-87db-f9379718315e\", \"from_agent_name=string:GRID\", \"from_agent_session=string:00000000-0000-0000-0000-000000000000\", \"from_group=string:FALSE\", \"im_session_id=string:00000000-0000-0000-0000-000000000000\", \"message=string:New login detected\", \"message_key=string:grid-key\", \"offline=string:AA==\", \"parent_estate_id=string:0\", \"position_x=string:0\", \"position_y=string:0\", \"position_z=string:0\", \"region_handle=i4:0\", \"region_id=string:00000000-0000-4000-8000-0000000000bb\", \"timestamp=string:1796000000\", \"to_agent_id=string:00000000-0000-4000-8000-0000000000aa\"], \"normalized_sha256\": \"244b96df12005e6b456a36fbd9c90553b5c856b03d45c2b08bc150ca5bc33da1\" }"
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-no-message-key",
+      "rule": "with no [Messaging] key the posted body carries seventeen members",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+        "{\"method\": \"grid_instant_message\", \"target\": \"http://127.0.0.1:<port>/\", \"bytes\": 1642, \"members\": [\"binary_bucket=string:AA==\", \"dialog=string:+g==\", \"from_agent_id=string:6571e388-6218-4574-87db-f9379718315e\", \"from_agent_name=string:GRID\", \"from_agent_session=string:00000000-0000-0000-0000-000000000000\", \"from_group=string:FALSE\", \"im_session_id=string:00000000-0000-0000-0000-000000000000\", \"message=string:New login detected\", \"offline=string:AA==\", \"parent_estate_id=string:0\", \"position_x=string:0\", \"position_y=string:0\", \"position_z=string:0\", \"region_handle=i4:0\", \"region_id=string:00000000-0000-4000-8000-0000000000bb\", \"timestamp=string:1796000000\", \"to_agent_id=string:00000000-0000-4000-8000-0000000000aa\"], \"normalized_sha256\": \"821b9b93a9d4401d6bd8a0062f4dc7d2e05183262218a669e94cc9faca6c2869\" }"
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-message-key-controls",
+      "rule": "the posted key carries every character the writer's escaping turns on",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "config_memory": [
+        {"section": "Messaging", "key": "MessageKey", "value": "A\rB\nC\tD\u000bE\u000cF\u0000G\u007fH\u00a0I&J<K>L"}
+      ],
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+        "{\"method\": \"grid_instant_message\", \"target\": \"http://127.0.0.1:<port>/\", \"bytes\": 1761, \"members\": [\"binary_bucket=string:AA==\", \"dialog=string:+g==\", \"from_agent_id=string:6571e388-6218-4574-87db-f9379718315e\", \"from_agent_name=string:GRID\", \"from_agent_session=string:00000000-0000-0000-0000-000000000000\", \"from_group=string:FALSE\", \"im_session_id=string:00000000-0000-0000-0000-000000000000\", \"message=string:New login detected\", \"message_key=string:A\\rB\\nC\\tD&#xB;E&#xC;F&#x0;G\\u007fH\\u00a0I&amp;J&lt;K&gt;L\", \"offline=string:AA==\", \"parent_estate_id=string:0\", \"position_x=string:0\", \"position_y=string:0\", \"position_z=string:0\", \"region_handle=i4:0\", \"region_id=string:00000000-0000-4000-8000-0000000000bb\", \"timestamp=string:1796000000\", \"to_agent_id=string:00000000-0000-4000-8000-0000000000aa\"], \"normalized_sha256\": \"0970f3d42c4f0d21c82108931f67bcf5f7621bac64e91247935ac1fce469d337\" }"
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-dead-region",
+      "rule": "the region's ServerURI cannot be connected to",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000cc", "region_name": "Recorded Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-null-region",
+      "rule": "the grid service answers no region for the record's LastRegionID",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-nil-last-region",
+      "rule": "the record is online with a nil LastRegionID, so 511's test fails and the login goes past the duplicate-presence branch",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-0000-0000-000000000000", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "live-session-null-grid-user",
+      "rule": "the grid-user service answers no record, so 502's `guinfo is not null` fails and the branch is skipped whole",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"null": true},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "allow-duplicate-presences",
+      "rule": "the [PresenceService] key turns duplicate presences on, so the branch is skipped whole",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n[PresenceService]\nAllowDuplicatePresences = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "exception-null-skeleton",
+      "rule": "the skeleton is null and RequireInventory is off, so the count at 540 throws",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nRequireInventory = false\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InternalError",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "null", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "exception-store-refuses",
+      "rule": "the account service throws, which is the store's refusal",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InternalError",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": true},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "inventory-no-service",
+      "rule": "no inventory service and RequireInventory on: the gate at 527 refuses before the fetch",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": false, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "inventory-null-skeleton",
+      "rule": "the skeleton is null and RequireInventory on: the first conjunct of 540 refuses",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "null", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "presence-login-fails",
+      "rule": "the presence login answers false: GridProblem at 560",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.GridProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": false},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "destination-plain-string",
+      "rule": "a start location matching no form: the parse throws and the catch answers InternalError",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "somewhere",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InternalError",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "destination-absent-start",
+      "rule": "an absent start location: the same throw through the empty coordinate group",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InternalError",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "destination-uri-at-sign-logs-out",
+      "rule": "the uri answers no destination: LogoutAgent at 609 then GridProblem at 614",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "uri:Region@host&128&130&30",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.GridProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "fabricated-grid-user",
+      "rule": "the grid-user service answers null: the fabricated record, no defaults and no alternative, GridProblem",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "home",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.GridProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"null": true},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000)",
+        "IGridService.GetOnlineRegions(00000000-0000-4000-8000-0000000000bb, 256000, 256000, 10)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "godlike-flag",
+      "rule": "a level-200 account: the Godlike bit reaches CreateAgent's flags",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "home",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-4000-8000-0000000000c1", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": true, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000c1)",
+        "ISimulationService.QueryAccess(GridRegion{regionId=00000000-0000-4000-8000-0000000000c1, name=\"Home Region\", serverUri=\"\"}, 00000000-0000-4000-8000-0000000000aa, null, true, (127.5, 129.25, 31), features=[], out reason=)",
+        "ISimulationService.CreateAgent(null, GridRegion{regionId=00000000-0000-4000-8000-0000000000c1, name=\"Home Region\", serverUri=\"\"}, flags=672, agent=00000000-0000-4000-8000-0000000000aa, startpos=(127.5, 129.25, 31), out reason=)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 0, 0)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level",
+      "rule": "SetLevel with a level-200 account and a token that parses",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=True}",
+      "min_login_level": "137",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"secret\", 30)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-gated",
+      "rule": "SetLevel with AllowRemoteSetLoginLevel off",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-user-not-found",
+      "rule": "SetLevel for an account that does not exist",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": false, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-low",
+      "rule": "SetLevel for an account under level 200",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": true, "level": 3, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-bad-token",
+      "rule": "SetLevel whose authentication answers an empty token",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"secret\", 30)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-braced-token",
+      "rule": "SetLevel whose authentication answers a braced UUID",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "{00000000-0000-4000-8000-0000000000dd}", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"secret\", 30)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "set-level-urn-token",
+      "rule": "SetLevel whose authentication answers a urn:uuid: token",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowRemoteSetLoginLevel = true\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
+      "stubs": {
+        "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "urn:uuid:00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"secret\", 30)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "console-commands",
+      "rule": "the three console commands through the handler the constructor registered",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nMinLoginLevel = 25\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "console",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 1, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "empty", "folders": []},
+        "sim": {"installed": false, "query_access": true, "create_agent": false}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+
+      ],
+      "http": [
+
+      ],
+      "console": [
+        "--- login level 137",
+        "Set minimum login level to 137",
+        "--- login level not-a-number",
+        "ERROR: not-a-number is not a valid login level",
+        "--- login reset",
+        "Reset min login level to 25",
+        "--- login text typed\\nstored",
+        "Login welcome message set to 'typed\\nstored'",
+        "--- login level",
+        "--- login text",
+        "--- login unknown",
+        "--- state",
+        "welcome=typed\nstored",
+        "welcome_length=12",
+        "min_login_level=25"
+      ]
+    }
+  ]
+}

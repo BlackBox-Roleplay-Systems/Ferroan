@@ -30,6 +30,7 @@ fn service() -> GridService<NullRegionData, SystemClock> {
         Arc::new(NullRegionData::local()),
         Arc::new(SystemClock),
         GridSettings::default(),
+        Vec::new(),
     )
 }
 
@@ -285,13 +286,145 @@ async fn the_position_lookup_snaps_to_the_region_grid() {
     );
 }
 
+/// The three name lookups (`GridServerPostHandler.cs` 323–412) over the wire.
+///
+/// A refused `NAME` and one accepted with no matching row answer the same null
+/// document, so each case below is paired with the form that reaches the store:
+/// a bare name that finds a row against the four that answer null. The fixture
+/// replay in `tests/grid_service.rs` records the parse of every form beside the
+/// reply, which is what tells the two apart.
+#[tokio::test]
+async fn the_name_lookups_answer_over_the_wire() {
+    let service = service();
+    assert_eq!(
+        dispatch(&service, &register_body(1, 4352, 4352)).await,
+        SUCCESS_XML
+    );
+    let null_doc = "<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>"
+        .as_bytes()
+        .to_vec();
+
+    // A bare name is the region name, and the store compares case-insensitively
+    // (D163), so both spellings find the row.
+    for name in ["Region%201", "region%201"] {
+        let reply = dispatch(&service, &format!("METHOD=get_region_by_name&NAME={name}")).await;
+        let text = String::from_utf8(reply).unwrap();
+        assert!(
+            text.contains(&format!("<uuid>{}</uuid>", id(1))),
+            "{name}: {text}"
+        );
+    }
+    let reply = dispatch(&service, "METHOD=get_localregion_by_name&NAME=Region%201").await;
+    assert!(
+        String::from_utf8(reply)
+            .unwrap()
+            .contains(&format!("<uuid>{}</uuid>", id(1)))
+    );
+
+    // A host-bearing `NAME` answers as C# answers a non-local host with
+    // hypergrid map search off, and a form the parser refuses is not a lookup.
+    for body in [
+        "METHOD=get_region_by_name&NAME=http%3A%2F%2Fprobe.example.com%2FRegion%201",
+        "METHOD=get_localregion_by_name&NAME=http%3A%2F%2Fprobe.example.com%2FRegion%201",
+        "METHOD=get_regions_by_name&NAME=http%3A%2F%2Fprobe.example.com%2FRegion%201&MAX=5",
+        "METHOD=get_region_by_name&NAME=.Region%201",
+        "METHOD=get_localregion_by_name&NAME=.Region%201",
+        "METHOD=get_regions_by_name&NAME=.Region%201&MAX=5",
+        "METHOD=get_region_by_name",
+        "METHOD=get_region_by_name&NAME=",
+    ] {
+        assert_eq!(dispatch(&service, body).await, null_doc, "{body}");
+    }
+
+    // The type test the two single lookups use (326 and 330): a repeated key is
+    // a list, `nameo is string` fails and the service is never reached.
+    let repeated = "NAME[]=Region%201&NAME[]=Region%202";
+    assert_eq!(
+        dispatch(&service, &format!("METHOD=get_region_by_name&{repeated}")).await,
+        null_doc
+    );
+    assert_eq!(
+        dispatch(
+            &service,
+            &format!("METHOD=get_localregion_by_name&{repeated}")
+        )
+        .await,
+        null_doc
+    );
+    // `get_regions_by_name` reads with `ToString()` (379–382), so the same body
+    // reaches the service as the list's type name. That text carries dots, so
+    // the parser reads it as a host and the search answers empty — the same
+    // document, by a different route.
+    assert_eq!(
+        dispatch(
+            &service,
+            &format!("METHOD=get_regions_by_name&{repeated}&MAX=5")
+        )
+        .await,
+        null_doc
+    );
+
+    // The search numbers its rows the way `get_neighbours` does. An absent
+    // `MAX` keeps the zero the handler declares (384–387), and a zero on a
+    // single exact match is the pin's `RemoveAt(-1)`, so the same document
+    // answers as the explicit `MAX=0` below; that is the pin's answer and not a
+    // bound, and the row this store holds is the one that fires it.
+    let reply = dispatch(&service, "METHOD=get_regions_by_name&NAME=Region%201&MAX=5").await;
+    let text = String::from_utf8(reply).unwrap();
+    assert!(text.contains("<region0 type=\"List\">"), "{text}");
+    assert!(text.contains(&format!("<uuid>{}</uuid>", id(1))), "{text}");
+    assert_eq!(
+        dispatch(&service, "METHOD=get_regions_by_name&NAME=Region%201").await,
+        FAILURE_XML.to_vec()
+    );
+
+    // `grid.search-max` and `grid.name-bytes` refuse, and a refusal answers the
+    // bare failure document rather than the null one.
+    assert_eq!(
+        dispatch(
+            &service,
+            "METHOD=get_regions_by_name&NAME=Region%201&MAX=1025"
+        )
+        .await,
+        FAILURE_XML.to_vec()
+    );
+    assert_eq!(
+        dispatch(
+            &service,
+            &format!("METHOD=get_region_by_name&NAME={}", "a".repeat(8193))
+        )
+        .await,
+        FAILURE_XML.to_vec()
+    );
+    // A negative `MAX` is under the bound rather than over it, so the match
+    // answers; a `MAX` of 0 asks the pin for `RemoveAt(-1)` on its first match
+    // (`GridService.cs` 678), which is the bare failure document. Both are the
+    // pin's own answers and neither is a bound.
+    let reply = dispatch(
+        &service,
+        "METHOD=get_regions_by_name&NAME=Region%201&MAX=-1",
+    )
+    .await;
+    assert!(
+        String::from_utf8(reply)
+            .unwrap()
+            .contains("<region0 type=\"List\">")
+    );
+    assert_eq!(
+        dispatch(&service, "METHOD=get_regions_by_name&NAME=Region%201&MAX=0").await,
+        FAILURE_XML.to_vec()
+    );
+}
+
 #[tokio::test]
 async fn the_dispatcher_refuses_what_it_cannot_route() {
     let service = service();
-    // No METHOD, an unknown method, and a method the parse refuses.
+    // No METHOD, an unknown method, and a method the parse refuses. The three
+    // name lookups are served now, so `get_region_by_name` is no longer in this
+    // list; `the_name_lookups_answer_over_the_wire` covers it.
     for body in [
         "uuid=1",
-        "METHOD=get_region_by_name&NAME=Alpha",
+        "METHOD=get_region_by_namee&NAME=Alpha",
         "METHOD=",
         "METHOD[]=register",
     ] {
@@ -487,7 +620,16 @@ async fn open_refuses_the_spellings_the_pins_get_boolean_throws_on() {
     // start fails on each; the branch refuses the open the same way instead
     // of reading them as true (yes/on) or swallowing them to a default
     // (the section keys, which previously never failed at all).
+    // `AllowHypergridMapSearch` is in the list because `open.rs` reads it the
+    // same way and then drops it (D201): the refusal is the pin's, the dropping
+    // is the ruling, and a true value does not refuse the open.
     for value in ["yes", "on", "1", ""] {
+        let mut config = null_open_config();
+        config.set("GridService", "AllowHypergridMapSearch", value);
+        assert!(
+            open_error(&config).await.contains("not a boolean"),
+            "AllowHypergridMapSearch={value:?} refused"
+        );
         let mut config = null_open_config();
         config.set("GridService", "DeleteOnUnregister", value);
         assert!(
@@ -522,6 +664,23 @@ async fn open_accepts_the_pins_get_boolean_spellings() {
         assert!(
             GridHttp::open(&config).await.is_ok(),
             "the boolean {value:?} was accepted by the pin's rules but refused here"
+        );
+    }
+}
+
+/// The other half of the D201 ruling: `open.rs` reads
+/// `AllowHypergridMapSearch` the pin's way and then drops it, so a
+/// well-formed `true` warns and opens and a well-formed `false` opens
+/// without warning. The refusal test above names the ruling in its
+/// comment; this test is that comment's promise, asserted.
+#[tokio::test]
+async fn open_accepts_a_true_allow_hypergrid_map_search() {
+    for value in ["true", "TRUE", " true ", "false"] {
+        let mut config = null_open_config();
+        config.set("GridService", "AllowHypergridMapSearch", value);
+        assert!(
+            GridHttp::open(&config).await.is_ok(),
+            "AllowHypergridMapSearch={value:?} is the pin's boolean but refused here"
         );
     }
 }

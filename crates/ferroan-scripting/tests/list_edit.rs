@@ -347,6 +347,7 @@ fn a_region_start_sees_the_phlox_list_values() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

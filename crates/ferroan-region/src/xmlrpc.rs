@@ -459,8 +459,11 @@ impl XmlValue {
 /// where the routes differ and the outcome does not: the pin's parser throws,
 /// `ferroan_llsd::xml` makes no control-character check so this module sees the
 /// text, and the five-point trim does not cover it. Recorded in
-/// [docs/found/Q568.md](../../../docs/found/Q568.md).
-fn trim_pin_whitespace(text: &str) -> &str {
+/// [docs/found/Q568.md](../../../docs/found/Q568.md). The grid range read in
+/// [`crate::grid`] shares it: `IGridService.cs` 331-352 reads `locX`, `locY`,
+/// `sizeX`, `sizeY` and `access` through the same `Convert.ToInt32` and
+/// `Convert.ToByte`, and one cell it refuses empties the whole range.
+pub(crate) fn trim_pin_whitespace(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_ascii_whitespace())
 }
 
@@ -737,9 +740,18 @@ fn parse_value(value: &Element) -> XmlValue {
 
 /// One member as the serializers write it.
 #[derive(Clone, Debug)]
-enum Written {
+pub(crate) enum Written {
     Text(String),
     Number(i64),
+    /// `<boolean>`, written `1` or `0`. The pin's writer was measured doing
+    /// exactly that in `fixtures/money/currency.txt`, whose `success` member is
+    /// `<boolean>1</boolean>` and whose `landuse.upgrade` is
+    /// `<boolean>0</boolean>`.
+    Bool(bool),
+    /// A nested `<struct>`. An empty one is written `<struct />`, with the
+    /// space the pin's writer puts before the slash, as `XmlRpcReply::Empty`
+    /// already records for a value with nothing in it.
+    Struct(Vec<(&'static str, Written)>),
 }
 
 impl XmlRpcReply {
@@ -881,9 +893,68 @@ fn push_members(out: &mut String, members: &[(&str, Written)]) {
                 out.push_str(&number.to_string());
                 out.push_str("</i4>");
             }
+            Written::Bool(flag) => {
+                out.push_str("<boolean>");
+                out.push_str(if flag { "1" } else { "0" });
+                out.push_str("</boolean>");
+            }
+            Written::Struct(members) => push_struct(out, &members),
         }
         out.push_str("</value></member>");
     }
+}
+
+/// Write one `<struct>`, sorted the same way, and the self-closing form the
+/// pin's writer uses when it holds nothing.
+fn push_struct(out: &mut String, members: &[(&'static str, Written)]) {
+    if members.is_empty() {
+        out.push_str("<struct />");
+        return;
+    }
+    out.push_str("<struct>");
+    push_members(out, members);
+    out.push_str("</struct>");
+}
+
+/// The `methodResponse` body `BaseHttpServer.HandleXmlRpcRequests` (1406–1417)
+/// writes for a reply whose `Value` is one struct: the declaration, the
+/// `params/param/value` head, the members in ordinal key order, and the tail.
+///
+/// This is the shape `XmlRpcReply::body` writes for its `Fault` arm, and the
+/// two are not the same reply. `XMLRPCModule` sets `response.Value` to a
+/// `Hashtable` that happens to hold `faultCode` and `faultString`, so the pin's
+/// serializer wraps it in `params` (Q568's `reply-unknown-channel.xml`);
+/// `SetFault` sets the response's own fault, which the serializer writes under
+/// a `<fault>` element instead. [`reply_fault`] is that second shape.
+pub(crate) fn reply_struct(members: &[(&'static str, Written)]) -> String {
+    let mut out = String::from(DECLARATION);
+    out.push_str(REPLY_HEAD);
+    out.push('>');
+    push_struct(&mut out, members);
+    out.push_str("</value>");
+    out.push_str(REPLY_TAIL);
+    out
+}
+
+/// The `<fault>` body `SetFault` produces, which the dispatch answers for a
+/// method name it has no handler for (1399–1404, 1406–1417). The members are
+/// `faultCode` and `faultString`, in ordinal key order.
+///
+/// Measured at Pin10 in `fixtures/money/currency.txt`, case `unknown-method`:
+/// `<methodResponse><fault><value><struct><member><name>faultCode</name>...`,
+/// 304 bytes, with no `params` element at all.
+pub(crate) fn reply_fault(code: i32, text: &str) -> String {
+    let mut out = String::from(DECLARATION);
+    out.push_str("<methodResponse><fault><value>");
+    push_struct(
+        &mut out,
+        &[
+            ("faultCode", Written::Number(i64::from(code))),
+            ("faultString", Written::Text(text.to_owned())),
+        ],
+    );
+    out.push_str("</value></fault></methodResponse>");
+    out
 }
 
 /// The text of one element. `XmlTextWriter` escapes `&`, `<` and `>` in content
@@ -985,9 +1056,34 @@ pub fn try_parse_uuid(raw: &str) -> Option<Uuid> {
 /// fault, and a reply with an unreadable key never reaches the not-found
 /// warning.
 pub fn construct_uuid(raw: &str) -> Result<Uuid, Throw> {
-    uuid_head(raw)
-        .map(|(value, _)| value)
-        .ok_or(Throw::BadChannel)
+    construct_uuid_option(raw).ok_or(Throw::BadChannel)
+}
+
+/// The constructor's acceptance rule as an option: the uuid its head reads,
+/// or `None` for text the constructor throws on. [`construct_uuid`] is the
+/// channel path's form of the same rule, with the channel fault; this is the
+/// form a caller that answers the pin's own text wants. The cast
+/// `(UUID)(string)` at `RemoteAdminPlugin.cs` 2482 reaches this rule — the
+/// constructor's, not `TryParse`'s — and `messages.json`'s three
+/// trailing-junk cases record the faces at that call site: a canonical or a
+/// flat head followed by a trailing non-space is accepted and the head read,
+/// the tail ignored, and only the head's own shape refuses with the
+/// `Invalid UUID` the plugin's catch writes as the reply's `error`.
+pub fn construct_uuid_option(raw: &str) -> Option<Uuid> {
+    uuid_head(raw).map(|(value, _)| value)
+}
+
+/// The same head, with no fault to answer: `None` is the text the constructor
+/// and `UUID.Parse` both throw `FormatException` on.
+///
+/// `estate_console` (Q727) reads the console's `<uuid>` argument through
+/// `UUID.Parse` (`EstateManagementCommands.cs` 101, 140), which is this
+/// grammar — the tail after the fixed part is ignored, as
+/// `ferroan-scene`'s `parse_uuid_ignoring_tail` measures — and has no XML-RPC
+/// fault of its own, so [`Throw::BadChannel`] would name a request this row
+/// never sees.
+pub(crate) fn parse_uuid_head(raw: &str) -> Option<Uuid> {
+    uuid_head(raw).map(|(value, _)| value)
 }
 
 #[derive(Clone, Debug, Default)]

@@ -30,6 +30,8 @@ use std::sync::Arc;
 use ferroan_diag::{Kind, SCRIPT_SCENE_LIST_BYTES, SCRIPT_SCENE_LIST_DEPTH, refuse};
 use uuid::Uuid;
 
+use crate::runtime::SharedRuntime;
+
 /// The bytes one scene-call list carries (docs/LIMITS.md,
 /// `script.scene-list-bytes`): every element is charged its
 /// [`SCENE_ELEMENT_BYTES`] block and every text element its bytes, and the
@@ -92,6 +94,50 @@ pub(crate) fn charge_ok(entries: u64, text: u64, depth: u64) -> bool {
     true
 }
 
+/// The answer-side charge over one batch of answers a frame-side walk
+/// appended, run with the encoder's own accounting (Q501's review round):
+/// one element per item, every text and key element its bytes, a nested
+/// list's children at the depth the encoder would recurse them, and a
+/// refusal reported on the limit that tripped — the same [`charge_ok`]
+/// [`encode_items`] runs per item as it encodes. A frame's answer walk
+/// charges what it appends through this before it appends more, so an
+/// answer past the budget is refused before the frame builds it, on the
+/// id and the numbers the encoder's charge would have used; the prim-params
+/// getter walk is the first to run it. `false` means a refusal was reported
+/// and the walk must stop.
+pub fn charge_answer_items(
+    items: &[ListValue],
+    entries: &mut u64,
+    text: &mut u64,
+    depth: u64,
+) -> bool {
+    for item in items {
+        *entries = entries.saturating_add(1);
+        if !charge_ok(*entries, *text, depth) {
+            return false;
+        }
+        match item {
+            ListValue::List(children) => {
+                if !charge_answer_items(children, entries, text, depth + 1) {
+                    return false;
+                }
+            }
+            ListValue::Text(bytes) | ListValue::Key(bytes) => {
+                *text = (*text).saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                if !charge_ok(*entries, *text, depth) {
+                    return false;
+                }
+            }
+            ListValue::Null
+            | ListValue::Int(_)
+            | ListValue::Float(_)
+            | ListValue::Vector(_)
+            | ListValue::Rotation(_) => {}
+        }
+    }
+    true
+}
+
 /// The part a script belongs to, as the scene call names it. A region-start
 /// session knows its part by UUID (`StartRouting.object`); a rezzed script
 /// knows it by the part's local id (`RezRouting.object`, the `LocalId` the
@@ -103,6 +149,23 @@ pub enum SceneOwner {
     Part(Uuid),
     /// A rezzed script's part, by local id.
     Local(u64),
+}
+
+/// One script session's identity, the key its run-time mark is kept
+/// under (Q510). The pin keeps every script's run time in its own
+/// `RuntimeState` (`m_thisScript?.ScriptState`, `LSLSystemAPI.cs` 1932),
+/// so two scripts in one part have two run times and the mark cannot key
+/// on the part alone. The owner names the part a call belongs to; this
+/// names the script that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionId {
+    /// A region-start session, by its item id — the key the script
+    /// thread's held-session map holds and the frame's region start
+    /// carries.
+    Item(Uuid),
+    /// A rezzed default script, by the local id its rez named — the id
+    /// `Command::RezScript` carries and `derez` retires.
+    Rez(u64),
 }
 
 /// One element of a script's LSL list, as the flat array carries it: the
@@ -238,25 +301,76 @@ pub struct SceneArgs {
     pub lists: Vec<Vec<ListValue>>,
 }
 
-/// One scene call: the id, the part that owns the calling script and its
-/// arguments. The bridge carries it to the frame, which resolves the owner
-/// against the scene state it owns.
+/// One scene call: the id, the part that owns the calling script, the
+/// script itself, the item that made it and its arguments. The bridge
+/// carries it to the frame, which resolves the owner and the item against
+/// the scene state it owns, and the session against the run-time marks
+/// it shares with the script thread (Q510).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCall {
     /// The scene function id, a `crate::scene_ids::SCENE_*` constant.
     pub func: i32,
     /// The part the calling script belongs to.
     pub owner: SceneOwner,
+    /// The calling script's session, the key its run-time mark is kept
+    /// under (Q510).
+    pub session: SessionId,
+    /// The item the calling script is stored in — the pin's `m_itemID`, the
+    /// key the script's own permissions hang off (`TaskInventoryItem`,
+    /// `LSLSystemAPI.cs` 527-554 at Pin10) and the remote-data bodies key
+    /// their channels and events by (Q443:
+    /// `OpenXMLRPCChannel(m_localID, m_itemID, ...)` and
+    /// `PostScriptEvent(m_itemID, ...)`, `LSLSystemAPI.cs` 15494 and 15498).
+    /// `None` when the thread does not know it: a rezzed script's drive runs
+    /// without one, because `Command::Rez` knows the script by its local id
+    /// (`u64`), not by an item UUID. The region-start and held-session
+    /// drives carry their own item. A handler reads `None` as the pin's null
+    /// item — the animation handlers' silent branch — and the remote-data
+    /// handlers refuse it as the internal mismatch it is: every script the
+    /// pin runs has an item id (Q443).
+    pub item: Option<Uuid>,
     /// The decoded arguments.
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, or a refusal whose text stops the
+/// What the bridge answered: a value, a value with the pause or the shout
+/// the pin's body runs inside the call, or a refusal whose text stops the
 /// script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
+    /// The frame's answer with the call's own pause and error shout: `value`
+    /// the call returns, `sleep_ms` the milliseconds the pin's `ScriptSleep`
+    /// leaves on the script — which replaces the wake, so the engine sets the
+    /// sleep the way `format_invoke`'s answer sets it, and zero leaves the
+    /// script alone — and `shout` the DEBUG_CHANNEL text the pin's
+    /// `ShoutError` runs inside the call, already cut to the chat's 1024
+    /// bytes with the `"Script error: "` prefix (the pin cuts the whole line,
+    /// `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the shout first,
+    /// protected, sets the sleep, then pushes `value` — the order the pin's
+    /// bodies run in. Q375's notecard reads are the shape that carries the
+    /// pause; Q432d's inventory reads (Q557's and Q558's
+    /// `iwGetLinkInventory*`) the shape that carries the shout alone — the
+    /// shout names the item the selection has no, the answer the zero key or
+    /// the empty text, and `sleep_ms` zero, the shout's own 15 ms chat
+    /// throttle not modelled here. A value without either rides
+    /// [`SceneAnswer::Value`]; every answer this variant carries admits the
+    /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
+    /// suspends the handler where the pin's does — the engine's interrupt
+    /// yields it at the next checkpoint once the sleep is set, and the
+    /// scheduler resumes it when the wake is served, the readings the pin's
+    /// own harness takes (`Sleeps.cs`'s notecard section ends each handler in
+    /// the pause and reads the script suspended).
+    ValueDelayed {
+        /// The frame's answer.
+        value: SceneValue,
+        /// The milliseconds the call leaves asleep; 0 leaves the script alone.
+        sleep_ms: u32,
+        /// The shout the call runs, cut and prefixed as the pin cuts and
+        /// prefixes it; `None` runs no shout.
+        shout: Option<String>,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
 }
@@ -445,34 +559,47 @@ fn encode_items(
 
 // ── The thread's host context ─────────────────────────────────────────────
 
-/// The bridge and the owner a drive runs under.
+/// The bridge, the owner, the session and the script item a drive runs under.
 #[derive(Clone)]
 struct SceneContext {
     bridge: Arc<dyn SceneBridge>,
     owner: SceneOwner,
+    session: SessionId,
+    item: Option<Uuid>,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<SceneContext>> = const { RefCell::new(None) };
 }
 
-/// Installs the host context for one drive: the bridge the thread was given
-/// and the part the driven session belongs to. `None` when either is
-/// absent — a thread with no bridge installed, or a session with no owner
-/// (a restored script until P4.27c wires its routing) — and no context is
-/// installed: a scene call there is refused by the entry with its own text,
-/// as a call from a script the region did not start on a part is.
+/// Installs the host context for one drive: the bridge the thread was given,
+/// the part the driven session belongs to, the session's own identity (Q510)
+/// and the item its script is stored in (Q443: the remote-data bodies key
+/// their channels and events by it, the pin's `m_item.ItemID`). `None` when
+/// either of the first two is absent — a
+/// thread with no bridge installed, or a session with no owner (a restored
+/// script until P4.27c wires its routing) — and no context is installed: a
+/// scene call there is refused by the entry with its own text, as a call from
+/// a script the region did not start on a part is. The item rides the context
+/// as the thread knows it: a region-start drive carries its item, a rezzed
+/// drive carries none (its command has no item id), and a handler reads
+/// `None` as the pin's null item — the internal shape [`SceneCall::item`]
+/// documents, not a drive installed differently.
 ///
 /// The guard restores whatever context the thread ran under before, so the
 /// drives nest and a drive that ends leaves the thread as it found it.
 pub(crate) fn drive_context(
     bridge: Option<&Arc<dyn SceneBridge>>,
     owner: Option<SceneOwner>,
+    session: SessionId,
+    item: Option<Uuid>,
 ) -> Option<SceneDriveGuard> {
     let (bridge, owner) = (bridge?, owner?);
     let context = SceneContext {
         bridge: Arc::clone(bridge),
         owner,
+        session,
+        item,
     };
     let previous = CONTEXT.with(|cell| cell.replace(Some(context)));
     Some(SceneDriveGuard { previous })
@@ -495,11 +622,65 @@ impl Drop for SceneDriveGuard {
 /// the thread runs no drive: the entries call this to reach the bridge
 /// without holding the thread-local's borrow across the call itself.
 pub(crate) fn with_scene_context<T>(
-    f: impl FnOnce(SceneOwner, Arc<dyn SceneBridge>) -> T,
+    f: impl FnOnce(SceneOwner, SessionId, Option<Uuid>, Arc<dyn SceneBridge>) -> T,
 ) -> Option<T> {
     let context = CONTEXT.with(|cell| cell.borrow().clone());
     let context = context?;
-    Some(f(context.owner, context.bridge))
+    Some(f(
+        context.owner,
+        context.session,
+        context.item,
+        context.bridge,
+    ))
+}
+
+/// Whether the calling thread runs under a region drive's context — the
+/// presence [`with_scene_context`] reports `None` without. Q475's
+/// reconciliation reads it through the host-presence export in `executor.rs`:
+/// the region start's two reconciled slots answer from the frame when the
+/// thread has the host and from the session's own record when it does not
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+pub(crate) fn scene_context_present() -> bool {
+    CONTEXT.with(|cell| cell.borrow().is_some())
+}
+
+// ── The thread's accounting runtime (Q772) ────────────────────────────────
+
+thread_local! {
+    /// The script thread's accounting runtime, installed once at the
+    /// thread's start by [`install_accounting`]. The four object-detail
+    /// accounting codes read their per-session figures through it, and the
+    /// scene-call entry publishes each call's live VM memory sample
+    /// through it ([`note_call_memory`]). A thread-local and not a field
+    /// of [`SceneContext`]: the context is installed and restored per
+    /// drive and its helpers carry the runtime as a borrow, while the
+    /// runtime is the thread's for its whole life and the entry that
+    /// publishes through it is a free function the shim calls.
+    static ACCOUNTING: RefCell<Option<Arc<SharedRuntime>>> = const { RefCell::new(None) };
+}
+
+/// Installs the thread's accounting runtime (Q772). The script thread
+/// calls it once at its start; a thread that installs another replaces
+/// the first, as a test worker restarted on its own runtime does.
+pub(crate) fn install_accounting(runtime: &Arc<SharedRuntime>) {
+    ACCOUNTING.with(|cell| {
+        *cell.borrow_mut() = Some(Arc::clone(runtime));
+    });
+}
+
+/// Publishes one scene call's live VM memory sample for the session
+/// (Q772): the shim sampled `Script::getUsedMemory` at the call and the
+/// entry hands it here, the way the pin's `ScriptTotal` reads
+/// `ScriptState.MemInfo.MemoryUsed` at the call it answers
+/// (`PhloxEngine.cs` 2278-2290). A thread that installed no runtime — a
+/// test driving a script directly — publishes nothing: the four codes
+/// read only a live region's sessions, and an id the thread published no
+/// mark under is nothing to update.
+pub(crate) fn note_call_memory(session: SessionId, used_memory: i32) {
+    let runtime = ACCOUNTING.with(|cell| cell.borrow().clone());
+    if let Some(runtime) = runtime {
+        runtime.note_memory(session, used_memory);
+    }
 }
 
 #[cfg(test)]
@@ -611,6 +792,38 @@ mod tests {
         let short = vec![RawElement::Int(1)];
         // One slot but two children named: truncated.
         assert!(decode_list(&short, 2).is_err());
+    }
+
+    /// The decoder's half of the depth bound: an argument tree nested past
+    /// it is refused here, and the walks the frame's handlers run — the
+    /// notecard list spelling's recursion included — only ever see the
+    /// trees that passed this refusal and the shim's charged walk before
+    /// it, so their recursion depth is bounded by the bound and not by the
+    /// script. The mutation that dropped the decoder's depth check
+    /// reddens it.
+    #[test]
+    fn a_list_argument_nested_past_the_depth_is_refused() {
+        // The refused shape: the argument list's one element is a chain of
+        // seventeen nested lists over an integer — the wrappers in preorder,
+        // each naming its child span, the innermost last.
+        let past: Vec<RawElement<'static>> = (0..=SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH + 1 - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        let error = decode_list(&past, 1).expect_err("the nesting is past the depth");
+        assert!(error.contains("depth"), "{error}");
+        // Inside the bound the same shape answers: sixteen wrappers.
+        let inside: Vec<RawElement<'static>> = (0..SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        assert!(decode_list(&inside, 1).is_ok());
     }
 
     /// The charging's arithmetic: the block charge plus the text charge,

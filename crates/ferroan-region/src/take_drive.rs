@@ -227,15 +227,26 @@ async fn copy_bundle(
     }
     // The folder lookup rides the item owner's principal (794–806): the
     // object owner's Trash or Lost and Found folder for a delete, the taker's
-    // for a take — the same id the item carries as its owner.
-    let folder = resolve_folder(
-        bundle.folder,
-        action,
-        bundle.item_owner,
-        destination,
-        inventory,
-    )
-    .await;
+    // for a take — the same id the item carries as its owner. A return reads
+    // its own tail (813–833), which compares the object's owner with the
+    // returner, so it resolves apart.
+    let folder = if action == DerezAction::Return {
+        let object_owner = bundle
+            .groups
+            .first()
+            .and_then(|group| group.parts.first())
+            .map(|part| part.owner_id);
+        resolve_return_folder(bundle.item_owner, object_owner, agent, inventory).await
+    } else {
+        resolve_folder(
+            bundle.folder,
+            action,
+            bundle.item_owner,
+            destination,
+            inventory,
+        )
+        .await
+    };
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i32)
@@ -257,7 +268,8 @@ async fn copy_bundle(
         creator_id: bundle.root.creator_id.clone(),
         creator_data: bundle.root.creator_data.clone(),
         // `CreateItemForObject`'s `Owner = userID` (731–767, 879–886): the
-        // taker for a take, the object owner or last owner for a delete.
+        // taker for a take, the object owner or last owner for a delete or a
+        // return.
         owner: bundle.item_owner,
         group_id: Uuid::nil(),
         group_owned: false,
@@ -342,6 +354,59 @@ async fn resolve_folder(
             }
             destination
         }
+    }
+}
+
+/// `CreateItemForObject`'s folder for a return (807–811) with its 813–833
+/// tail. The Lost and Found lookup rides the item owner's principal; when it
+/// finds nothing, the object's own return asks Lost and Found again (829–832)
+/// and any other returner asks the Objects folder (820–828). The Objects
+/// branch's `FromFolderID = UUID.Zero` write (827) has no Ferroan counterpart:
+/// the group's own field dies with the group the return deletes, and no item
+/// field reads it. A lookup that fails twice leaves the zero destination
+/// `Scene.returnObjects` passed (3557), which `add_inventory_item` falls back
+/// from like any zero folder.
+async fn resolve_return_folder(
+    item_owner: Uuid,
+    object_owner: Option<Uuid>,
+    returner: Uuid,
+    inventory: &InventoryClient,
+) -> Uuid {
+    if let Some(folder) = folder_lookup(
+        inventory,
+        item_owner,
+        ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+    )
+    .await
+    {
+        return folder;
+    }
+    // 820: the pin compares the root part's owner with the returner — not the
+    // last owner the item may carry (748–767 sends a group-deeded object's
+    // folder to the last owner, and a group-deeded object's owner is the
+    // group, which no returner is).
+    let retry = object_owner.is_some_and(|owner| owner == returner);
+    let type_code = if retry {
+        ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND
+    } else {
+        ferroan_scene::FOLDER_TYPE_OBJECT
+    };
+    folder_lookup(inventory, item_owner, type_code)
+        .await
+        .unwrap_or_default()
+}
+
+/// One type-folder lookup: the id when the service answers one, `None` on a
+/// refusal, an empty answer or a transport failure, the states 813's
+/// `folder is null` reads.
+async fn folder_lookup(
+    inventory: &InventoryClient,
+    principal: Uuid,
+    type_code: i32,
+) -> Option<Uuid> {
+    match inventory.folder_for_type(principal, type_code).await {
+        Ok(Some(folder)) => Some(folder.id),
+        Ok(None) | Err(_) => None,
     }
 }
 
@@ -1074,6 +1139,222 @@ mod tests {
             item_fields(&adds[0]).get("Folder").map(String::as_str),
             Some(Uuid::from_u128(0x10).to_string().as_str()),
             "the Trash folder the repeat found"
+        );
+    }
+
+    /// A return's folder (Q657): the Lost and Found lookup rides the item
+    /// owner's principal (`CreateItemForObject` 807-811 dumps the copy to the
+    /// item owner's Lost and Found, whatever the returner asked for), and a
+    /// lookup that finds it stops the tail — one lookup, one add.
+    #[tokio::test]
+    async fn a_return_takes_the_lost_and_found_folder_it_first_finds() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let item_owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        bundle.item_owner = item_owner;
+        bundle.asset_creator = item_owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::Return,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND],
+            "the found lookup ends the tail"
+        );
+        assert_eq!(
+            services.lookup_principals(),
+            vec![item_owner],
+            "the lookup rides the item owner, not the returner"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str()),
+            "the folder the lookup found"
+        );
+    }
+
+    /// A return of the returner's own box repeats Lost and Found when the
+    /// first lookup finds nothing (829-832): the object's owner is the
+    /// returner, so the retry asks the same type again on the same principal.
+    #[tokio::test]
+    async fn a_return_of_one_s_own_box_repeats_lost_and_found() {
+        let (base, services) = mock_services(
+            MockMode::FirstLookupFails,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let item_owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        // The bundle's box belongs to uuid 1, and the returner is uuid 1.
+        bundle.item_owner = item_owner;
+        bundle.asset_creator = item_owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::Return,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![
+                ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+                ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND
+            ],
+            "the 829-832 retry, not a second folder type"
+        );
+        assert_eq!(
+            services.lookup_principals(),
+            vec![item_owner, item_owner],
+            "both lookups ride the item owner"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str()),
+            "the folder the retry found"
+        );
+    }
+
+    /// A return of another's box asks Objects, not Lost and Found (820-828):
+    /// the pin compares the root part's owner with the returner — not the
+    /// item's last owner, which a group-deeded box's item carries. Here the
+    /// returner is the box's last owner and item owner, and the box is the
+    /// group's: a worker that compared the item owner would retry Lost and
+    /// Found instead.
+    #[tokio::test]
+    async fn a_return_of_another_s_box_asks_objects_not_lost_and_found() {
+        let (base, services) = mock_services(
+            MockMode::FirstLookupFails,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let group = Uuid::from_u128(7);
+        let last_owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        let part = &mut bundle.groups[0].parts[0];
+        part.owner_id = group;
+        part.group_id = group;
+        part.last_owner_id = last_owner;
+        bundle.item_owner = last_owner;
+        bundle.asset_creator = last_owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                last_owner,
+                DerezAction::Return,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![
+                ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+                ferroan_scene::FOLDER_TYPE_OBJECT
+            ],
+            "the object's owner is the group, not the returner, so the tail asks Objects"
+        );
+        assert_eq!(
+            services.lookup_principals(),
+            vec![last_owner, last_owner],
+            "both lookups ride the item owner"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str()),
+            "the folder the Objects lookup found"
+        );
+    }
+
+    /// A return whose lookups all miss rides the zero folder `Scene.
+    /// returnObjects` passed (3557) into `AddInventoryItem`'s fallback (813-833
+    /// ends with the zero destination): the fallback's own type lookup misses,
+    /// the root folder answers, and the single add the fallback rode carries
+    /// it. (The mock's `RootFolder` mode refuses the first add, so the wire
+    /// evidence is the sequence and the folder the add rode, not an accepted
+    /// item.)
+    #[tokio::test]
+    async fn a_return_whose_lookups_all_miss_rides_the_zero_folder_to_the_root() {
+        let (base, services) = mock_services(
+            MockMode::RootFolder,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x21),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let item_owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        bundle.item_owner = item_owner;
+        bundle.asset_creator = item_owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(2),
+                DerezAction::Return,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![
+                ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+                ferroan_scene::FOLDER_TYPE_OBJECT,
+                ferroan_scene::FOLDER_TYPE_OBJECT,
+            ],
+            "the miss, the 820-828 Objects tail, and the fallback's type lookup — the zero folder's mark"
+        );
+        assert_eq!(services.bodies("GETROOTFOLDER").len(), 1);
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x21).to_string().as_str()),
+            "the add the fallback rode carries the root folder"
         );
     }
 

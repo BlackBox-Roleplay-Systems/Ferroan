@@ -29,16 +29,25 @@
 //   Addons/OpenSim.Addons.Groups/Service/GroupsService.cs
 //     250-300, 302-383, 466-482, 699-724, 748-843, 897-922,
 //     1074-1097, 1099-1136, 1164-1186, 1188-1216, 1269-1277
+//     106-248, 385-465, 484-590, 591-605, 607-698, 845-896, 946-1161,
+//     1231-1259, 1264-1364
 //   Addons/OpenSim.Addons.Groups/Service/GroupRules.cs
+//   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs (`GroupInviteInfo`,
+//     the record `GetAgentToGroupInvite` answers)
 //   Source/OpenSim.Framework/GroupData.cs (the record structs the seven
 //     read types mirror: `GroupRecord`, `GroupMembershipData`,
 //     `GroupMembersData`, `GroupRolesData`, `GroupRoleMembersData`,
 //     `GroupBanData` and `GroupNoticeData`)
+//   Source/OpenSim.Framework/Util.cs (`UnixTimeSinceEpoch` 1143-1147,
+//     `ParseUniversalUserIdentifier` 4333-4340: the seconds the ban and notice
+//     rows carry and the universal-identifier head the three hypergrid lookups
+//     retry with)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 service reads: `GroupsService`'s read half over the store.
+//! The Groups V2 service: `GroupsService`'s read half (Q33d) and its writes
+//! (Q33e, P1.10e) over the store.
 //!
 //! Every method here follows one named C# method and answers what it answers.
 //! Where the C# throws — a `new UUID(string)` on text that is not an id, an
@@ -48,19 +57,24 @@
 //! the failure document (`GroupsServiceRobustConnector.cs` 245-250). The
 //! handler turns either kind of error into that document.
 //!
-//! The writes (`CreateGroup`, `AddAgentToGroup`, `PutRole`, `Ban`, …) are
-//! P1.10e, Q33e, and are not here.
+//! The two parts of `GroupsService.cs` 106-167 that are not service behavior
+//! over the wire — the `groups import flotsam` console command
+//! (`RegisterImportCommand` 119-148, whose `FlotsamGroupsImport` is a row of
+//! its own) and the 24-hour cleanup timer (150-165, whose two statements the
+//! store already carries as `delete_old_notices` and `delete_old_invites`) —
+//! are not ported; `docs/found/Q33e.md` records both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use uuid::Uuid;
 
+use super::backend::GroupsStoreBackend;
 use super::model::{
-    BanData, GroupData, MembershipData, NoticeData, RoleData, RoleMembershipData, omv_uuid_ctor,
-    parse_u64,
+    BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
+    RoleMembershipData, omv_uuid_ctor, parse_u64,
 };
 use super::rules::{self, MEMBER_VISIBLE, owner_role_of, powers_of};
-use super::store::{GroupsStore, StoreError};
+use super::store::StoreError;
 use crate::dotnet;
 use crate::griduser::{GridUser, GridUserStore};
 
@@ -208,6 +222,53 @@ pub struct BanRecord {
     pub ban_time: String,
 }
 
+/// `GroupInviteInfo` as `GetAgentToGroupInvite` (591-605) builds it: the
+/// stored row's four declared fields, and nothing the `Data` dictionary
+/// carries — the invite's `TMStamp` is a column of its own and no form reads
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteInfo {
+    pub invite_id: Uuid,
+    pub group_id: Uuid,
+    pub role_id: Uuid,
+    pub agent_id: String,
+}
+
+/// `GroupsService.MaxBans` (1266): the most bans a group keeps, "as SL's ban
+/// list does". `BanAgents` enforces it at 1303 and Ferroan reports the hit
+/// under `groups.max-bans` (`docs/LIMITS.md`), keeping the pin's own shape:
+/// the loop stops adding and answers whatever it stored.
+pub const MAX_BANS: usize = 500;
+
+/// `GroupsService.DefaultEveryonePowers` (44-51): `AllowSetHome |
+/// Accountable | JoinChat | AllowVoiceChat | ReceiveNotices | StartProposal |
+/// VoteOnProposal`. The value is the sum of those OpenMetaverse `GroupPowers`
+/// bits, read out of the `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the pin
+/// ships (`docs/found/Q33e.md` records the dump); `CreateGroup` stores it as
+/// the new group's Everyone role, and the recorded rows of the
+/// `putgroup add` steps pin the sum.
+pub const DEFAULT_EVERYONE_POWERS: u64 = 62_672_565_501_952;
+
+/// `GroupsService.OfficersPowers` (53-87): `DefaultEveryonePowers` plus
+/// `AllowFly | AllowLandmark | AllowRez | AssignMemberLimited | ChangeIdentity
+/// | ChangeMedia | ChangeOptions | DeedObject | Eject | FindPlaces | Invite |
+/// LandChangeIdentity | LandDeed | LandDivideJoin | LandEdit |
+/// AllowEnvironment | LandEjectAndFreeze | LandGardening | LandManageAllowed
+/// | LandManageBanned | LandManagePasses | LandOptions | LandRelease |
+/// LandSetSale | MemberVisible | ModerateChat | ObjectManipulate |
+/// ObjectSetForSale | ReturnGroupOwned | ReturnGroupSet | ReturnNonGroup |
+/// RoleProperties | SendNotices | SetLandingPoint`. The same dump and the same
+/// recorded rows pin it.
+pub const OFFICERS_POWERS: u64 = 560_750_921_775_310;
+
+/// `GroupsService.OwnerPowers` (89-100): `OfficersPowers` plus `Accountable
+/// | AllowEditLand | AssignMember | ChangeActions | CreateRole | DeleteRole |
+/// ExperienceAdmin | ExperienceCreator | GroupBanAccess | HostEvent |
+/// RemoveMember` — every bit but `None`, so the owners role answers
+/// [`super::rules::ALL_POWERS`] through `GroupRules.PowersOf` whatever the
+/// stored mask, as the seed's zero-mask Owners roles already show.
+pub const OWNER_POWERS: u64 = 4_503_599_627_370_494;
+
 impl BanData {
     /// `b.Data.TryGetValue("BanTime", out t) ? t : "0"` (552).
     pub fn record(&self) -> BanRecord {
@@ -227,14 +288,14 @@ impl BanData {
 /// 84-90). The connector loads its own `IGridUserData` plugin instance, so
 /// this is a second pool over the same database, as in Robust.
 pub struct GroupsService {
-    store: GroupsStore,
+    store: GroupsStoreBackend,
     griduser: GridUserStore,
     groups_closer: ferroan_db::PoolCloser,
     user_closer: ferroan_db::PoolCloser,
 }
 
 impl GroupsService {
-    pub fn new(store: GroupsStore, griduser: GridUserStore) -> Self {
+    pub fn new(store: GroupsStoreBackend, griduser: GridUserStore) -> Self {
         let groups_closer = store.closer();
         let user_closer = griduser.closer();
         Self {
@@ -254,7 +315,7 @@ impl GroupsService {
         self.user_closer.clone().close().await;
     }
 
-    pub fn store(&self) -> &GroupsStore {
+    pub fn store(&self) -> &GroupsStoreBackend {
         &self.store
     }
 
@@ -714,6 +775,1315 @@ impl GroupsService {
         bound_rows(out.len(), "group-notices")?;
         Ok(out)
     }
+
+    // ------------------------------------------------------------ the writes
+    //
+    // The eleven `POST /groups` write methods of P1.10e and the service code
+    // behind them. Every method follows one named C# method, the pin's debug
+    // lines come across with it, and a C# throw — `UInt64.Parse`,
+    // `new UUID(string)`, `Int32.Parse` — answers [`GroupsError::Row`], as the
+    // read half's readers do, because `Dispatch` catches it and answers the
+    // failure document.
+
+    /// `CreateGroup` (169-215): a new group with its three roles and its
+    /// founder, or the reason it was not created. The three random ids are the
+    /// pin's `UUID.Random()` calls, and the fixture normalises them.
+    ///
+    /// The second `_AddAgentToGroup` call (212) is the pin's dead one: the
+    /// first call (211) has already stored the founder's membership, and
+    /// `_AddAgentToGroup` (973-975) returns on a membership that exists, so
+    /// the founder never joins the Officers role. It is ported as written and
+    /// TB331 records it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_group(
+        &self,
+        requesting_agent_id: &str,
+        name: &str,
+        charter: &str,
+        show_in_list: bool,
+        insignia_id: Uuid,
+        membership_fee: i32,
+        open_enrollment: bool,
+        allow_publish: bool,
+        mature_publish: bool,
+        founder_id: Uuid,
+    ) -> Result<(Uuid, String), GroupsError> {
+        // Check if the group already exists.
+        if self.store.retrieve_group_by_name(name).await?.is_some() {
+            return Ok((
+                Uuid::nil(),
+                "A group with that name already exists".to_string(),
+            ));
+        }
+
+        let group_id = Uuid::new_v4();
+        let owner_role_id = Uuid::new_v4();
+        let officers_role_id = Uuid::new_v4();
+
+        let mut data = BTreeMap::new();
+        data.insert("Name".to_string(), name.to_string());
+        data.insert("Charter".to_string(), charter.to_string());
+        data.insert("InsigniaID".to_string(), insignia_id.to_string());
+        data.insert("FounderID".to_string(), founder_id.to_string());
+        data.insert("MembershipFee".to_string(), membership_fee.to_string());
+        data.insert(
+            "OpenEnrollment".to_string(),
+            flag_text(open_enrollment).to_string(),
+        );
+        data.insert(
+            "ShowInList".to_string(),
+            flag_text(show_in_list).to_string(),
+        );
+        data.insert(
+            "AllowPublish".to_string(),
+            flag_text(allow_publish).to_string(),
+        );
+        data.insert(
+            "MaturePublish".to_string(),
+            flag_text(mature_publish).to_string(),
+        );
+        data.insert("OwnerRoleID".to_string(), owner_role_id.to_string());
+
+        // `Location` is not one of the ten `Data` keys (184-195), so the
+        // column keeps its default: the pin's `REPLACE INTO` names the columns
+        // the statement carries and SQLite answers the default for the rest
+        // (`SQLiteGenericTableHandler.Store` 247-285), as the Rust store's does.
+        if !self
+            .store
+            .store_group(&GroupData { group_id, data })
+            .await?
+        {
+            return Ok((Uuid::nil(), String::new()));
+        }
+
+        // Create Everyone role.
+        self.add_or_update_group_role(
+            requesting_agent_id,
+            group_id,
+            Uuid::nil(),
+            "Everyone",
+            "Everyone in the group is in the everyone role.",
+            &format!("Member of {name}"),
+            DEFAULT_EVERYONE_POWERS,
+            true,
+        )
+        .await?;
+
+        // Create Officers role.
+        self.add_or_update_group_role(
+            requesting_agent_id,
+            group_id,
+            officers_role_id,
+            "Officers",
+            "The officers of the group, with more powers than regular members.",
+            &format!("Officer of {name}"),
+            OFFICERS_POWERS,
+            true,
+        )
+        .await?;
+
+        // Create Owner role.
+        self.add_or_update_group_role(
+            requesting_agent_id,
+            group_id,
+            owner_role_id,
+            "Owners",
+            "Owners of the group",
+            &format!("Owner of {name}"),
+            OWNER_POWERS,
+            true,
+        )
+        .await?;
+
+        // Add founder to group. The second call is the pin's dead one and is
+        // kept as written: the membership the first call stored makes it a
+        // no-op (973-975), so the founder holds Everyone and Owners and not
+        // Officers (TB331).
+        self.add_agent_to_group_row(
+            requesting_agent_id,
+            &founder_id.to_string(),
+            group_id,
+            owner_role_id,
+            "",
+        )
+        .await?;
+        self.add_agent_to_group_row(
+            requesting_agent_id,
+            &founder_id.to_string(),
+            group_id,
+            officers_role_id,
+            "",
+        )
+        .await?;
+
+        Ok((group_id, String::new()))
+    }
+
+    /// `UpdateGroup` (217-248): each part of the settings by its own ability;
+    /// a requester with neither may change nothing, and the row stays.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_group(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        charter: &str,
+        show_in_list: bool,
+        insignia_id: Uuid,
+        membership_fee: i32,
+        open_enrollment: bool,
+        allow_publish: bool,
+        mature_publish: bool,
+    ) -> Result<(), GroupsError> {
+        let Some(mut data) = self.store.retrieve_group(group_id).await? else {
+            return Ok(());
+        };
+
+        // Each part of the settings by its own ability; the viewer sends them
+        // all, whichever its user may change.
+        let rules =
+            super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id).await?;
+        let (identity, enrollment) = rules.may_change_group();
+        if !identity && !enrollment {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at updating group {group_id} denied \
+                 because of lack of permission"
+            );
+            return Ok(());
+        }
+
+        data.group_id = group_id;
+        if identity {
+            data.data.insert("Charter".to_string(), charter.to_string());
+            data.data.insert(
+                "ShowInList".to_string(),
+                flag_text(show_in_list).to_string(),
+            );
+            data.data
+                .insert("InsigniaID".to_string(), insignia_id.to_string());
+            data.data.insert(
+                "AllowPublish".to_string(),
+                flag_text(allow_publish).to_string(),
+            );
+            data.data.insert(
+                "MaturePublish".to_string(),
+                flag_text(mature_publish).to_string(),
+            );
+        }
+        if enrollment {
+            data.data
+                .insert("MembershipFee".to_string(), membership_fee.to_string());
+            data.data.insert(
+                "OpenEnrollment".to_string(),
+                flag_text(open_enrollment).to_string(),
+            );
+        }
+
+        self.store.store_group(&data).await?;
+
+        Ok(())
+    }
+
+    /// `AddGroupRole` (385-398): the pin's `reason` ("Insufficient permission
+    /// to create role") has no reader — `HandlePutRole` discards it — so this
+    /// answers the bool alone.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_group_role(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        name: &str,
+        description: &str,
+        title: &str,
+        powers: u64,
+    ) -> Result<bool, GroupsError> {
+        // check that the requesting agent has permissions to add role
+        if !self
+            .has_power(requesting_agent_id, group_id, super::rules::CREATE_ROLE)
+            .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at creating role in group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        self.add_or_update_group_role(
+            requesting_agent_id,
+            group_id,
+            role_id,
+            name,
+            description,
+            title,
+            powers,
+            true,
+        )
+        .await
+    }
+
+    /// `UpdateGroupRole` (400-432): a role's name, description and title need
+    /// `RoleProperties`; its abilities need `ChangeActions`. The viewer sends
+    /// the whole role, so what the requester may not change is kept as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_group_role(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        name: &str,
+        description: &str,
+        title: &str,
+        powers: u64,
+    ) -> Result<bool, GroupsError> {
+        let rules =
+            super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id).await?;
+        let (properties, abilities) = rules.may_change_role();
+        // `if (current == null || (!properties && !abilities))` (408): one test,
+        // one log, one refusal.
+        let current = match self.store.retrieve_role(group_id, role_id).await? {
+            Some(current) if properties || abilities => current,
+            _ => {
+                tracing::debug!(
+                    "[Groups]: ({requesting_agent_id}) Attempt at changing role in group {group_id} \
+                     denied because of lack of permission"
+                );
+                return Ok(false);
+            }
+        };
+        let mut name = name.to_string();
+        let mut description = description.to_string();
+        let mut title = title.to_string();
+        let mut powers = powers;
+        if !properties {
+            name = text(&current.data, "Name")?.to_string();
+            description = text(&current.data, "Description")?.to_string();
+            title = text(&current.data, "Title")?.to_string();
+        }
+        if !abilities {
+            powers = u64_value(&current.data, "Powers")?;
+        }
+
+        // SL (wiki Group): "Owners always have all available abilities in the
+        // group", and "Owner and Everyone role are the only two roles which
+        // can't be renamed". The owners-role branch re-reads the stored powers
+        // whatever the request carried, as 425 does.
+        if role_id == rules.owner_role_id() {
+            powers = u64_value(&current.data, "Powers")?;
+            name = text(&current.data, "Name")?.to_string();
+        } else if role_id.is_nil() {
+            name = text(&current.data, "Name")?.to_string();
+        }
+
+        self.add_or_update_group_role(
+            requesting_agent_id,
+            group_id,
+            role_id,
+            &name,
+            &description,
+            &title,
+            powers,
+            false,
+        )
+        .await
+    }
+
+    /// `RemoveGroupRole` (434-464): Everyone and the group's own owners role
+    /// cannot be deleted, and the delete itself is the pin's — the role row
+    /// goes and its role memberships stay behind, because `DeleteRole`
+    /// (`SQLiteGroupsData.cs` 113-118) does not cascade.
+    pub async fn remove_group_role(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<(), GroupsError> {
+        // check perms
+        if !self
+            .has_power(requesting_agent_id, group_id, super::rules::DELETE_ROLE)
+            .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at deleting role from group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(());
+        }
+
+        // Can't delete Everyone and Owners roles.
+        if role_id.is_nil() {
+            tracing::debug!(
+                "[Groups]: Attempt at deleting Everyone role from group {group_id} denied"
+            );
+            return Ok(());
+        }
+
+        let Some(group) = self.store.retrieve_group(group_id).await? else {
+            tracing::debug!(
+                "[Groups]: Attempt at deleting role from non-existing group {group_id}"
+            );
+            return Ok(());
+        };
+
+        // `new UUID(group.Data["OwnerRoleID"])` (457), the constructor's
+        // acceptance: a group whose owners-role text is not an id throws here,
+        // and `Dispatch` answers the failure document.
+        let owner_role_id = omv_uuid_ctor(text(&group.data, "OwnerRoleID")?)
+            .map_err(|_| GroupsError::Row("the group has no OwnerRoleID".to_string()))?;
+        if role_id == owner_role_id {
+            tracing::debug!(
+                "[Groups]: Attempt at deleting Owners role from group {group_id} denied"
+            );
+            return Ok(());
+        }
+
+        self.store.delete_role(group_id, role_id).await?;
+
+        Ok(())
+    }
+
+    /// `AddAgentToGroup` (484-535), with the reason the handler answers on a
+    /// refusal.
+    pub async fn add_agent_to_group(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        token: &str,
+    ) -> Result<(bool, String), GroupsError> {
+        let Some(group) = self.store.retrieve_group(group_id).await? else {
+            return Ok((false, "No such group".to_string()));
+        };
+
+        if !role_id.is_nil() && self.store.retrieve_role(group_id, role_id).await?.is_none() {
+            return Ok((false, "No such role".to_string()));
+        }
+
+        // a banned avatar joins neither by itself nor through anyone, invited or not
+        if self.is_banned(group_id, agent_id).await? {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at adding {agent_id}, who is banned, \
+                 to group {group_id} denied"
+            );
+            return Ok((false, "You are banned from this group".to_string()));
+        }
+
+        // An agent joins through an invitation (to the role it names), or into
+        // the Everyone role of a group open to enrollment. Adding someone else
+        // needs the power to invite and to assign the role.
+        let invite = self.find_invitation(group_id, agent_id).await?;
+        let invited = invite
+            .as_ref()
+            .is_some_and(|invite| invite.role_id == role_id);
+        if !invited {
+            if same_principal(requesting_agent_id, agent_id) {
+                if !role_id.is_nil()
+                    || group
+                        .data
+                        .get("OpenEnrollment")
+                        .is_none_or(|open| open != "1")
+                {
+                    tracing::debug!(
+                        "[Groups]: ({requesting_agent_id}) Attempt at joining group {group_id} \
+                         denied: not open to enrollment and no invitation"
+                    );
+                    return Ok((false, "This group is not open to enrollment".to_string()));
+                }
+            } else if !self
+                .has_power(requesting_agent_id, group_id, super::rules::INVITE)
+                .await?
+                || !self
+                    .can_assign_role(requesting_agent_id, group_id, role_id)
+                    .await?
+            {
+                tracing::debug!(
+                    "[Groups]: ({requesting_agent_id}) Attempt at adding {agent_id} to group \
+                     {group_id} denied because of lack of permission"
+                );
+                return Ok((false, "Insufficient permission".to_string()));
+            }
+        }
+
+        self.add_agent_to_group_row(requesting_agent_id, agent_id, group_id, role_id, token)
+            .await?;
+
+        Ok((true, String::new()))
+    }
+
+    /// `RemoveAgentFromGroup` (537-553).
+    pub async fn remove_agent_from_group(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+    ) -> Result<bool, GroupsError> {
+        let agent_id = self.member_principal(group_id, agent_id).await?;
+        // check perms. Anyone may leave. SL (wiki Group): "An Owner can eject
+        // anyone except another Owner", and "a Member can be ejected from a
+        // group if, and only if, they're only in the Everyone Role" by anyone
+        // else.
+        let is_self = same_principal(requesting_agent_id, &agent_id);
+        if !is_self {
+            let ejector =
+                super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id).await?;
+            let member = ejector.for_other(&self.store, &agent_id).await?;
+            if !ejector.can_eject(&member, is_self) {
+                return Ok(false);
+            }
+        }
+
+        self.remove_agent_from_group_row(requesting_agent_id, &agent_id, group_id)
+            .await?;
+
+        Ok(true)
+    }
+
+    /// `AddAgentToGroupInvite` (555-589).
+    pub async fn add_agent_to_group_invite(
+        &self,
+        requesting_agent_id: &str,
+        invite_id: Uuid,
+        group_id: Uuid,
+        role_id: Uuid,
+        agent_id: &str,
+    ) -> Result<bool, GroupsError> {
+        // a banned avatar is not invited
+        if self.is_banned(group_id, agent_id).await? {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at inviting {agent_id}, who is \
+                 banned, to group {group_id} denied"
+            );
+            return Ok(false);
+        }
+
+        // Check whether the invitee is already a member of the group.
+        if self
+            .store
+            .retrieve_member(group_id, agent_id)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+
+        // Check permission to invite, and to assign the role the invitation
+        // is for.
+        if !self
+            .has_power(requesting_agent_id, group_id, super::rules::INVITE)
+            .await?
+            || !self
+                .can_assign_role(requesting_agent_id, group_id, role_id)
+                .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at inviting to group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        // Check whether there are pending invitations and delete them.
+        if let Some(invite) = self
+            .store
+            .retrieve_invitation_of(group_id, agent_id)
+            .await?
+        {
+            self.store.delete_invite(invite.invite_id).await?;
+        }
+
+        Ok(self
+            .store
+            .store_invitation(&InvitationData {
+                invite_id,
+                principal_id: agent_id.to_string(),
+                group_id,
+                role_id,
+                data: BTreeMap::new(),
+            })
+            .await?)
+    }
+
+    /// `GetAgentToGroupInvite` (591-605). The one read the dispatcher's
+    /// `INVITE` reaches, through `HandleInvite`'s `op == "GET"` branch
+    /// (803-814); `docs/found/Q33d.md` line 11 recorded it as unreachable and
+    /// `docs/found/Q33e.md` corrects that.
+    pub async fn agent_to_group_invite(
+        &self,
+        invite_id: Uuid,
+    ) -> Result<Option<InviteInfo>, GroupsError> {
+        let Some(data) = self.store.retrieve_invitation(invite_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(InviteInfo {
+            invite_id: data.invite_id,
+            group_id: data.group_id,
+            role_id: data.role_id,
+            agent_id: data.principal_id,
+        }))
+    }
+
+    /// `RemoveAgentToGroupInvite` (607-620): the invitee answers their
+    /// invitation; someone who may invite to the group may withdraw it.
+    pub async fn remove_agent_to_group_invite(
+        &self,
+        requesting_agent_id: &str,
+        invite_id: Uuid,
+    ) -> Result<(), GroupsError> {
+        let Some(invite) = self.store.retrieve_invitation(invite_id).await? else {
+            return Ok(());
+        };
+        if !same_invitee(&invite.principal_id, requesting_agent_id)
+            && !self
+                .has_power(requesting_agent_id, invite.group_id, super::rules::INVITE)
+                .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at removing invitation {invite_id}, \
+                 sent to {}, denied",
+                invite.principal_id
+            );
+            return Ok(());
+        }
+        self.store.delete_invite(invite_id).await?;
+
+        Ok(())
+    }
+
+    /// `AddAgentToGroupRole` (631-652): only a member of the group can hold
+    /// one of its roles, and a new role does not change the title the member
+    /// shows (`select: false`, 649).
+    pub async fn add_agent_to_group_role(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<bool, GroupsError> {
+        let agent_id = self.member_principal(group_id, agent_id).await?;
+
+        // check permissions
+        if !self
+            .can_assign_role(requesting_agent_id, group_id, role_id)
+            .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at assigning {agent_id} to role \
+                 {role_id} in group {group_id} denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        // only a member of the group can hold one of its roles
+        if self
+            .store
+            .retrieve_member(group_id, &agent_id)
+            .await?
+            .is_none()
+            || self.store.retrieve_role(group_id, role_id).await?.is_none()
+        {
+            return Ok(false);
+        }
+
+        self.add_agent_to_group_role_row(&agent_id, group_id, role_id, false)
+            .await?;
+
+        Ok(true)
+    }
+
+    /// `RemoveAgentFromGroupRole` (654-697).
+    pub async fn remove_agent_from_group_role(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<bool, GroupsError> {
+        let agent_id = self.member_principal(group_id, agent_id).await?;
+        // Don't remove from Everyone role!
+        if role_id.is_nil() {
+            return Ok(false);
+        }
+
+        // check permissions. SL (wiki Group): "Owners can't be removed"; the
+        // founder, like any owner, may leave the owners role. Removing members
+        // from other roles is the "Remove Members from Roles" ability
+        // (RemoveMember).
+        if !super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id)
+            .await?
+            .can_remove_from_role(role_id, same_principal(requesting_agent_id, &agent_id))
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at removing {agent_id} from role \
+                 {role_id} in group {group_id} denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        let Some(rolemember) = self
+            .store
+            .retrieve_role_member(group_id, role_id, &agent_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+
+        self.store.delete_role_member(&rolemember).await?;
+
+        // The member keeps the title they show, unless it was this role's:
+        // then another role they hold, or Everyone.
+        if let Some(mut member) = self.store.retrieve_member(group_id, &agent_id).await?
+            && member
+                .data
+                .get("SelectedRoleID")
+                .is_some_and(|selected| selected == &role_id.to_string())
+        {
+            let mut new_role_id = Uuid::nil(); // Everyone
+            for entry in self
+                .store
+                .retrieve_member_roles(group_id, &agent_id)
+                .await?
+            {
+                if !entry.role_id.is_nil() {
+                    new_role_id = entry.role_id;
+                    break;
+                }
+            }
+            member
+                .data
+                .insert("SelectedRoleID".to_string(), new_role_id.to_string());
+            self.store.store_member(&member).await?;
+        }
+
+        Ok(true)
+    }
+
+    /// `SetAgentActiveGroup` (726-746): an avatar chooses its own active
+    /// group, among the groups it is in (or none). The zero group is stored
+    /// and then answers no membership, so the handler's "Internal error"
+    /// follows a write the dump shows.
+    pub async fn set_agent_active_group(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+    ) -> Result<Option<MembershipRecord>, GroupsError> {
+        // An avatar chooses its own active group, among the groups it is in
+        // (or none).
+        if !same_principal(requesting_agent_id, agent_id) {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at choosing the active group of \
+                 {agent_id} denied"
+            );
+            return Ok(None);
+        }
+        if !group_id.is_nil()
+            && self
+                .store
+                .retrieve_member(group_id, agent_id)
+                .await?
+                .is_none()
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at making group {group_id}, which \
+                 they are not in, active denied"
+            );
+            return Ok(None);
+        }
+
+        self.store
+            .store_principal(&PrincipalData {
+                principal_id: agent_id.to_string(),
+                active_group_id: group_id,
+            })
+            .await?;
+
+        self.membership(agent_id, group_id).await
+    }
+
+    /// `SetAgentActiveGroupRole` (845-863): a member chooses their own title,
+    /// from the roles they hold.
+    pub async fn set_agent_active_group_role(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<(), GroupsError> {
+        // A member chooses their own title, from the roles they hold.
+        if !same_principal(requesting_agent_id, agent_id) {
+            return Ok(());
+        }
+
+        let Some(mut data) = self.store.retrieve_member(group_id, agent_id).await? else {
+            return Ok(());
+        };
+
+        if !role_id.is_nil()
+            && self
+                .store
+                .retrieve_role_member(group_id, role_id, agent_id)
+                .await?
+                .is_none()
+        {
+            tracing::debug!(
+                "[Groups]: ({agent_id}) Attempt at showing the title of role {role_id} in group \
+                 {group_id}, which they do not hold, denied"
+            );
+            return Ok(());
+        }
+
+        data.data
+            .insert("SelectedRoleID".to_string(), role_id.to_string());
+        self.store.store_member(&data).await?;
+
+        Ok(())
+    }
+
+    /// `UpdateMembership` (865-882): whether to take notices and to list the
+    /// group in one's profile are the member's own to choose.
+    pub async fn update_membership(
+        &self,
+        requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        accept_notices: bool,
+        list_in_profile: bool,
+    ) -> Result<(), GroupsError> {
+        // Whether to take notices and to list the group in one's profile are
+        // the member's own to choose.
+        if !same_principal(requesting_agent_id, agent_id) {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at changing the membership settings \
+                 of {agent_id} denied"
+            );
+            return Ok(());
+        }
+
+        let Some(mut membership) = self.store.retrieve_member(group_id, agent_id).await? else {
+            return Ok(());
+        };
+
+        membership.data.insert(
+            "AcceptNotices".to_string(),
+            flag_text(accept_notices).to_string(),
+        );
+        membership.data.insert(
+            "ListInProfile".to_string(),
+            flag_text(list_in_profile).to_string(),
+        );
+
+        self.store.store_member(&membership).await?;
+
+        Ok(())
+    }
+
+    /// `AddGroupNotice` (884-895) through `_AddNotice` (1138-1159).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_group_notice(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        notice_id: Uuid,
+        from_name: &str,
+        subject: &str,
+        message: &str,
+        has_attachment: bool,
+        attachment_type: u8,
+        attachment_name: &str,
+        attachment_item_id: Uuid,
+        attachment_owner_id: &str,
+    ) -> Result<bool, GroupsError> {
+        // Check perms.
+        if !self
+            .has_power(requesting_agent_id, group_id, super::rules::SEND_NOTICES)
+            .await?
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at sending notice to group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        let mut data = BTreeMap::from([
+            ("FromName".to_string(), from_name.to_string()),
+            ("Subject".to_string(), subject.to_string()),
+            ("Message".to_string(), message.to_string()),
+            (
+                "HasAttachment".to_string(),
+                flag_text(has_attachment).to_string(),
+            ),
+        ]);
+        if has_attachment {
+            data.insert("AttachmentType".to_string(), attachment_type.to_string());
+            data.insert("AttachmentName".to_string(), attachment_name.to_string());
+            data.insert(
+                "AttachmentItemID".to_string(),
+                attachment_item_id.to_string(),
+            );
+            data.insert(
+                "AttachmentOwnerID".to_string(),
+                attachment_owner_id.to_string(),
+            );
+        }
+        // `((uint)Util.UnixTimeSinceEpoch()).ToString()` (1156): the pin's
+        // `int` seconds cast to `uint`. The seconds saturate past 2038 as the
+        // pin's cast does (`unix_seconds_now`), and the `uint` cast of a
+        // non-negative `int` is the `int`, so the text carries the pin's
+        // number at every date.
+        data.insert(
+            "TMStamp".to_string(),
+            (unix_seconds_now() as u32).to_string(),
+        );
+
+        Ok(self
+            .store
+            .store_notice(&NoticeData {
+                group_id,
+                notice_id,
+                data,
+            })
+            .await?)
+    }
+
+    /// `BanAgents` (1284-1325): someone who may manage bans; never an owner
+    /// or oneself; at most [`MAX_BANS`]. A pending invitation of a banned
+    /// avatar is withdrawn. The viewer ejects banned members itself, so a
+    /// member stays one until ejected. False when nothing was banned.
+    pub async fn ban_agents(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        agents: &[String],
+    ) -> Result<bool, GroupsError> {
+        let rules =
+            super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id).await?;
+        if !rules.group_exists() || !rules.can_manage_bans() {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at banning from group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+
+        let mut count = self.store.retrieve_bans(group_id).await?.len();
+        let mut any = false;
+        // `.Where(a => !string.IsNullOrEmpty(a)).Distinct(StringComparer.OrdinalIgnoreCase)`
+        // (1297): the first spelling of each id wins, folded as `id_key` folds
+        // the principal column. A `HashSet`, because the request carries the
+        // list and a linear scan of up to `groups.request-bytes` entries would
+        // make the loop quadratic.
+        let mut seen: HashSet<String> = HashSet::new();
+        for agent in agents.iter().filter(|agent| !agent.is_empty()) {
+            if !seen.insert(id_key(agent)) {
+                continue;
+            }
+
+            if same_principal(agent, requesting_agent_id)
+                || rules.for_other(&self.store, agent).await?.is_owner()
+            {
+                continue; // not oneself, not an owner
+            }
+            if self.store.retrieve_ban(group_id, agent).await?.is_some() {
+                continue; // banned already
+            }
+            if count >= MAX_BANS {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_MAX_BANS,
+                    ferroan_diag::Kind::Soft,
+                    MAX_BANS as u64,
+                    (count + 1) as u64,
+                    "groups",
+                );
+                break;
+            }
+
+            // `Util.UnixTimeSinceEpoch().ToString()` (1313) is the `int`
+            // seconds, signed where the notice's `TMStamp` casts to `uint`.
+            let stored = self
+                .store
+                .store_ban(&BanData {
+                    group_id,
+                    principal_id: agent.clone(),
+                    data: BTreeMap::from([("BanTime".to_string(), unix_seconds_now().to_string())]),
+                })
+                .await?;
+            if !stored {
+                continue;
+            }
+            count += 1;
+            any = true;
+
+            if let Some(invite) = self.find_invitation(group_id, agent).await? {
+                self.store.delete_invite(invite.invite_id).await?;
+            }
+        }
+        Ok(any)
+    }
+
+    /// `UnbanAgents` (1328-1339): someone who may manage bans. False when
+    /// nothing was lifted. No distinct pass and no owner or ban test: every
+    /// named agent is lifted, and the bool is the OR of the deletes.
+    pub async fn unban_agents(
+        &self,
+        requesting_agent_id: &str,
+        group_id: Uuid,
+        agents: &[String],
+    ) -> Result<bool, GroupsError> {
+        if !super::rules::Rules::for_agent(&self.store, group_id, requesting_agent_id)
+            .await?
+            .can_manage_bans()
+        {
+            tracing::debug!(
+                "[Groups]: ({requesting_agent_id}) Attempt at unbanning from group {group_id} \
+                 denied because of lack of permission"
+            );
+            return Ok(false);
+        }
+        let mut any = false;
+        for agent in agents.iter().filter(|agent| !agent.is_empty()) {
+            any |= self.store.delete_ban(group_id, agent).await?;
+        }
+        Ok(any)
+    }
+
+    // ------------------------------------------- actions without permission
+    // checks (`GroupsService.cs` 946-1161)
+
+    /// `_AddAgentToGroup` (970-1003) with the token: the membership, the
+    /// Everyone role, the named role when it is not Everyone, and the active
+    /// group. An agent already in the group is left exactly as it is (973-975)
+    /// — the token and the selected role of an existing membership are not
+    /// rewritten.
+    async fn add_agent_to_group_row(
+        &self,
+        _requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        token: &str,
+    ) -> Result<(), GroupsError> {
+        // Check if it's already there.
+        if self
+            .store
+            .retrieve_member(group_id, agent_id)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+
+        // Add the membership.
+        let data = BTreeMap::from([
+            ("SelectedRoleID".to_string(), role_id.to_string()),
+            ("Contribution".to_string(), "0".to_string()),
+            ("ListInProfile".to_string(), "1".to_string()),
+            ("AcceptNotices".to_string(), "1".to_string()),
+            ("AccessToken".to_string(), token.to_string()),
+        ]);
+        self.store
+            .store_member(&MembershipData {
+                group_id,
+                principal_id: agent_id.to_string(),
+                data,
+            })
+            .await?;
+
+        // Add principal to everyone role.
+        self.add_agent_to_group_role_row(agent_id, group_id, Uuid::nil(), true)
+            .await?;
+
+        // Add principal to role, if different from everyone role.
+        if !role_id.is_nil() {
+            self.add_agent_to_group_role_row(agent_id, group_id, role_id, true)
+                .await?;
+        }
+
+        // Make this the active group.
+        self.store
+            .store_principal(&PrincipalData {
+                principal_id: agent_id.to_string(),
+                active_group_id: group_id,
+            })
+            .await?;
+
+        Ok(())
+    }
+
+    /// `_RemoveAgentFromGroup` (953-968): the membership, every role
+    /// membership, and the active group when it was this one.
+    async fn remove_agent_from_group_row(
+        &self,
+        _requesting_agent_id: &str,
+        agent_id: &str,
+        group_id: Uuid,
+    ) -> Result<(), GroupsError> {
+        // 1. Delete membership.
+        self.store.delete_member(group_id, agent_id).await?;
+
+        // 2. Remove from rolememberships.
+        self.store
+            .delete_member_all_roles(group_id, agent_id)
+            .await?;
+
+        // 3. if it was active group, inactivate it.
+        if let Some(mut principal) = self.store.retrieve_principal(agent_id).await?
+            && principal.active_group_id == group_id
+        {
+            principal.active_group_id = Uuid::nil();
+            self.store.store_principal(&principal).await?;
+        }
+
+        Ok(())
+    }
+
+    /// `_AddOrUpdateGroupRole` (1005-1033): the role row with its four `Data`
+    /// keys, created or updated as `add` says. A create over an existing role
+    /// and an update of a missing one both answer false, as the pin's two
+    /// guards do.
+    #[allow(clippy::too_many_arguments)]
+    async fn add_or_update_group_role(
+        &self,
+        _requesting_agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        name: &str,
+        description: &str,
+        title: &str,
+        powers: u64,
+        add: bool,
+    ) -> Result<bool, GroupsError> {
+        let existing = self.store.retrieve_role(group_id, role_id).await?;
+
+        if add && existing.is_some() {
+            // it already exists, can't create
+            tracing::debug!("[Groups]: Group {group_id} already exists. Can't create it again");
+            return Ok(false);
+        }
+
+        if !add && existing.is_none() {
+            // it doesn't exist, can't update
+            tracing::debug!("[Groups]: Group {group_id} doesn't exist. Can't update it");
+            return Ok(false);
+        }
+
+        let data = BTreeMap::from([
+            ("Name".to_string(), name.to_string()),
+            ("Description".to_string(), description.to_string()),
+            ("Title".to_string(), title.to_string()),
+            ("Powers".to_string(), powers.to_string()),
+        ]);
+
+        Ok(self
+            .store
+            .store_role(&RoleData {
+                group_id,
+                role_id,
+                data,
+            })
+            .await?)
+    }
+
+    /// `_AddAgentToGroupRole` (1040-1072), `select` saying whether the role
+    /// becomes the one whose title the member shows. A membership the role is
+    /// already held under answers without the select (1048-1050), so an
+    /// already-held role never rewrites `SelectedRoleID`.
+    async fn add_agent_to_group_role_row(
+        &self,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+        select: bool,
+    ) -> Result<(), GroupsError> {
+        if self
+            .store
+            .retrieve_role_member(group_id, role_id, agent_id)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+
+        self.store
+            .store_role_member(&RoleMembershipData {
+                group_id,
+                role_id,
+                principal_id: agent_id.to_string(),
+            })
+            .await?;
+
+        if !select {
+            return Ok(());
+        }
+
+        // Make it the SelectedRoleID.
+        let Some(mut membership) = self.store.retrieve_member(group_id, agent_id).await? else {
+            tracing::debug!("[Groups]: ({agent_id}) No such member in group {group_id}");
+            return Ok(());
+        };
+
+        membership
+            .data
+            .insert("SelectedRoleID".to_string(), role_id.to_string());
+        self.store.store_member(&membership).await?;
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ the helpers
+
+    /// `IsBanned` (1345-1353): a hypergrid visitor may be named by a universal
+    /// identifier (uuid;url;name) on one side and by the bare UUID on the
+    /// other (the viewer bans by UUID), so the UUID is tried too. The pin's
+    /// `&&` chain short-circuits, and so do the three tests below.
+    async fn is_banned(&self, group_id: Uuid, agent_id: &str) -> Result<bool, GroupsError> {
+        if agent_id.is_empty() {
+            return Ok(false);
+        }
+        if self.store.retrieve_ban(group_id, agent_id).await?.is_some() {
+            return Ok(true);
+        }
+        if agent_id.contains(';')
+            && let Ok(id) = super::model::parse_universal_uuid(agent_id)
+            && self
+                .store
+                .retrieve_ban(group_id, &id.to_string())
+                .await?
+                .is_some()
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `FindInvitation` (1231-1238): the pending invitation, the universal
+    /// identifier's UUID tried when the text carries one.
+    async fn find_invitation(
+        &self,
+        group_id: Uuid,
+        agent_id: &str,
+    ) -> Result<Option<InvitationData>, GroupsError> {
+        let invite = self
+            .store
+            .retrieve_invitation_of(group_id, agent_id)
+            .await?;
+        if invite.is_some() || !agent_id.contains(';') {
+            return Ok(invite);
+        }
+        if let Ok(id) = super::model::parse_universal_uuid(agent_id) {
+            return Ok(self
+                .store
+                .retrieve_invitation_of(group_id, &id.to_string())
+                .await?);
+        }
+        Ok(None)
+    }
+
+    /// `MemberPrincipal` (1246-1256): the member as the group stores them. A
+    /// bare UUID that is no member is looked for among the group's members by
+    /// that UUID's `uuid;` prefix, folded as `id_key` folds the column.
+    async fn member_principal(
+        &self,
+        group_id: Uuid,
+        agent_id: &str,
+    ) -> Result<String, GroupsError> {
+        if agent_id.is_empty()
+            || self
+                .store
+                .retrieve_member(group_id, agent_id)
+                .await?
+                .is_some()
+        {
+            return Ok(agent_id.to_string());
+        }
+        // `UUID.TryParse` (1250), the strict one, not the constructor's.
+        let Ok(id) = super::model::parse_uuid_strict(agent_id) else {
+            return Ok(agent_id.to_string());
+        };
+        if id.is_nil() {
+            return Ok(agent_id.to_string());
+        }
+        let prefix = id.to_string() + ";";
+        for member in self.store.retrieve_members(group_id).await? {
+            if member
+                .principal_id
+                .to_ascii_lowercase()
+                .starts_with(&prefix)
+            {
+                return Ok(member.principal_id);
+            }
+        }
+        Ok(agent_id.to_string())
+    }
+
+    /// `HasPower` (1356-1357).
+    async fn has_power(
+        &self,
+        agent_id: &str,
+        group_id: Uuid,
+        power: u64,
+    ) -> Result<bool, GroupsError> {
+        Ok(
+            super::rules::Rules::for_agent(&self.store, group_id, agent_id)
+                .await?
+                .has(power),
+        )
+    }
+
+    /// `CanAssignRole` (1363-1364): whether `agent_id` may put a member in
+    /// `role_id`; see [`super::rules::Rules::can_assign`].
+    async fn can_assign_role(
+        &self,
+        agent_id: &str,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<bool, GroupsError> {
+        Ok(
+            super::rules::Rules::for_agent(&self.store, group_id, agent_id)
+                .await?
+                .can_assign(role_id),
+        )
+    }
+}
+
+/// `string.Empty` or `"1"`, as every stored flag is written.
+fn flag_text(value: bool) -> &'static str {
+    if value { "1" } else { "0" }
+}
+
+/// `Util.UnixTimeSinceEpoch` (`Util.cs` 1143-1147): `(int)(DateTime.UtcNow -
+/// UnixEpoch).TotalSeconds`, the seconds as the pin's `int` carries them. A
+/// clock before the epoch answers 0 here where the pin would answer a negative
+/// count; no test or grid runs with one, and the value only ever lands in a
+/// `BanTime` or `TMStamp` cell. Past `i32::MAX` seconds the pin's double cast
+/// saturates rather than wraps: measured on .NET 10.0.15, the runtime the
+/// pin's assemblies carry, `(int)` of every positive out-of-range double
+/// answers `2147483647` where `as i32` would answer a negative number (the
+/// run is in `docs/found/Q33e.md`), so the seconds saturate here the same way
+/// and both cells carry the pin's number at every date.
+fn unix_seconds_now() -> i32 {
+    unix_seconds_at(std::time::SystemTime::now())
+}
+
+/// [`unix_seconds_now`] at one instant, so the cast's post-2038 shape has a
+/// recorded case: the seconds answer as the pin's `(int)` cast carries them.
+fn unix_seconds_at(now: std::time::SystemTime) -> i32 {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i32::try_from(elapsed.as_secs()).unwrap_or(i32::MAX)
+        })
+}
+
+/// `SameInvitee` (623-629): the invitee as stored, or by its UUID when one
+/// side names a hypergrid visitor by `uuid;url;name`.
+fn same_invitee(invitee: &str, agent_id: &str) -> bool {
+    if same_principal(invitee, agent_id) {
+        return true;
+    }
+    super::model::parse_universal_uuid(invitee).is_ok_and(|a| {
+        super::model::parse_universal_uuid(agent_id).is_ok_and(|b| !a.is_nil() && a == b)
+    })
 }
 
 /// `_NoticeDataToData` (1198-1216).
@@ -1230,5 +2600,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The pin's `(int)t.TotalSeconds` saturates where the cast leaves the
+    /// `int` range: measured on .NET 10.0.15, the runtime the pin's
+    /// assemblies carry, `(int)` of every positive out-of-range double answers
+    /// `2147483647`, NaN answers 0 and negative infinity answers `i32::MIN`
+    /// (`docs/found/Q33e.md` carries the run). The seconds the `BanTime` and
+    /// `TMStamp` cells store carry that cast, so the case pins the shape at
+    /// the boundary, one second past it, at 2^32 and at the probe's own
+    /// post-2038 instant.
+    #[test]
+    fn the_unix_seconds_saturate_as_the_pins_double_cast_does() {
+        let at =
+            |secs: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        // The boundary and the instant one second past it.
+        assert_eq!(unix_seconds_at(at(2147483647)), 2147483647);
+        assert_eq!(unix_seconds_at(at(2147483648)), i32::MAX);
+        // 2^32 seconds and the probe's 2039-06-15T12:00:00Z instant, where
+        // the pin's chain answers 2147483647 in both cells and a wrapping
+        // `as i32` answers -2103215296.
+        assert_eq!(unix_seconds_at(at(4294967296)), i32::MAX);
+        assert_eq!(unix_seconds_at(at(2191752000)), i32::MAX);
+        // The real clock answers a positive number the cast carries unchanged
+        // until 2038, so the fixture's stamps keep answering their own run.
+        assert!(unix_seconds_now() > 1_700_000_000);
     }
 }

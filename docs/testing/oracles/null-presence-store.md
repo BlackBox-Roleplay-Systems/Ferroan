@@ -1,0 +1,7 @@
+## Null Presence store
+
+`cargo xtask presence generate` records the Pin8 Null provider's calls and results. `cargo xtask presence verify` repeats them with two provider instances in one process. The live workflow runs `cargo xtask presence verify`. The Rust test `two_null_providers_match_the_pin8_sequence` replays the committed operations and compares every result, including row order and held references. [Fixture and commands](../../../fixtures/presence/README.md).
+
+`cargo xtask presence cross mysql` runs the Pin8 Presence migration and exercises both write directions on one MySQL 8.4 database. It checks session replacement, field lookup and delete, secure-session verification, selective region logout, the database clock on insert and report, and the fetched timestamp on re-store (TB104, D84). The Linux workspace check exercises the 1024-row lookup limit and bulk logout on the Pin8 schema. [Connection settings](../../../tools/presence-oracle/README.md)
+
+`cargo xtask presence cross postgres` runs the Pin8 PostgreSQL migration and cross-reads the same v4 table in both directions. It compares partial stores, verification, reports, region logout and field operations. The plugin and a native timestamp read check D84's re-store down to the microsecond. The report names TB105 and TB114. With `FERROAN_POSTGRES_URL` set, the workspace tests also exercise the 1024-row lookup boundary and removal of a 1025-session region. [Connection settings](../../../tools/presence-oracle/README.md)

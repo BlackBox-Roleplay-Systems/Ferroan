@@ -1,0 +1,337 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "mode": "experience-whitespace",
+  "runtime": ".NET 10",
+  "enumeration": {
+    "basic_multilingual_plane": "U\u002B0000..U\u002BFFFF, surrogates skipped",
+    "supplementary": "U\u002B10000..U\u002B10FFFF",
+    "supplementary_space_separators": 0
+  },
+  "whitespace_count": 25,
+  "whitespace": [
+    "0009",
+    "000a",
+    "000b",
+    "000c",
+    "000d",
+    "0020",
+    "0085",
+    "00a0",
+    "1680",
+    "2000",
+    "2001",
+    "2002",
+    "2003",
+    "2004",
+    "2005",
+    "2006",
+    "2007",
+    "2008",
+    "2009",
+    "200a",
+    "2028",
+    "2029",
+    "202f",
+    "205f",
+    "3000"
+  ],
+  "disputed": [
+    "0000",
+    "001c",
+    "001d",
+    "001e",
+    "001f",
+    "200b",
+    "feff"
+  ],
+  "measured": [
+    {
+      "code": "0009",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "000a",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "000b",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "000c",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "000d",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "0020",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "0085",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "00a0",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "1680",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2000",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2001",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2002",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2003",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2004",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2005",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2006",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2007",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2008",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2009",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "200a",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2028",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "2029",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "202f",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "205f",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "3000",
+      "is_whitespace": true,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0054 0072 0075 0065 ",
+      "trim_compare": "True"
+    },
+    {
+      "code": "0000",
+      "is_whitespace": false,
+      "lead": "true",
+      "trail": "true",
+      "both": "true",
+      "trim": "0000 0054 0072 0075 0065 0000 ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "001c",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "001c 0054 0072 0075 0065 001c ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "001d",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "001d 0054 0072 0075 0065 001d ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "001e",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "001e 0054 0072 0075 0065 001e ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "001f",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "001f 0054 0072 0075 0065 001f ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "200b",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "200b 0054 0072 0075 0065 200b ",
+      "trim_compare": "False"
+    },
+    {
+      "code": "feff",
+      "is_whitespace": false,
+      "lead": "THREW FormatException",
+      "trail": "THREW FormatException",
+      "both": "THREW FormatException",
+      "trim": "feff 0054 0072 0075 0065 feff ",
+      "trim_compare": "False"
+    }
+  ]
+}

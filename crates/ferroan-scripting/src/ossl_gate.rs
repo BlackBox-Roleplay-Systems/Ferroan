@@ -291,6 +291,45 @@ pub struct CallContext<'a> {
     pub item: Option<&'a ItemFacts>,
 }
 
+/// The host and item facts one script's gated calls read, held by the script
+/// thread for the drives of a rezzed session (Q347). The pin reads them off
+/// the host prim and the item at the call itself (`OsslGate.cs` 121); the
+/// thread holds them for the session instead, because the shim's drive does
+/// not cross the boundary. A script whose facts the thread does not hold — a
+/// restored thread, a default-script run — drives with the nil host and no
+/// item, which refuses the owner and creator grants those reads would have
+/// answered and leaves the threat test and the `Allow_` lines standing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateFacts {
+    /// `host.OwnerID`.
+    pub host_owner: Uuid,
+    /// `host.AbsolutePosition`, the land lookup position.
+    pub host_position: [f32; 3],
+    /// The script's inventory item, or `None` when the pin has none.
+    pub item: Option<ItemFacts>,
+}
+
+impl Default for GateFacts {
+    fn default() -> Self {
+        Self {
+            host_owner: Uuid::nil(),
+            host_position: [0.0; 3],
+            item: None,
+        }
+    }
+}
+
+impl GateFacts {
+    /// The call context one gated call reads.
+    pub fn call_context(&self) -> CallContext<'_> {
+        CallContext {
+            host_owner: self.host_owner,
+            host_position: self.host_position,
+            item: self.item.as_ref(),
+        }
+    }
+}
+
 /// What a denied call carries. `Denied` holds the exact text the pin throws
 /// (the `(OWNER)` prefix included, for [`OsslGate::check`] and
 /// [`OsslGate::check_call`]); a later `os*` row turns it into the script stop.
@@ -771,7 +810,12 @@ pub(crate) fn dotnet_bool(text: &str) -> Option<bool> {
 /// after unit 35, or 32 hex digits with only spaces after unit 31; every hex
 /// position one of `0-9`, `a-f`, `A-F`. Indices are UTF-16 code units, as
 /// `char*` is in the pin; a surrogate pair counts as two.
-fn parse_openmetaverse_uuid(text: &str) -> Option<Uuid> {
+///
+/// The gate reads an owner list with it, and the scene's inventory lookups
+/// read the pin's `UUID.TryParse` with it too (Q535's `osGetInventoryName`
+/// and `OsslItemByNameOrId`, `LSLSystemAPI.cs` 13951-13955 and 14242-14246),
+/// so the two share this one port rather than a second copy of the rule.
+pub fn parse_openmetaverse_uuid(text: &str) -> Option<Uuid> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut start = 0;
     while start < units.len() && units[start] == u16::from(b' ') {

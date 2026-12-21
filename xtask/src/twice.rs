@@ -53,7 +53,9 @@ direction must have the resent flag, original message ID and same decoded body. 
 Other wildcards: appended acknowledgements (which packets have arrived); session, agent, \
 circuit, name and IP (scrubbed; each login is a new session); AgentMovementComplete \
 timestamp (simulator clock); AgentMovementComplete position Z and the ObjectUpdate \
-packed position Z (terrain height at the spawn point; not bit-stable); ObjectUpdate \
+packed position Z (terrain height at the spawn point; not bit-stable), the ObjectUpdate \
+avatar collision plane (the physics state when the update goes out decides it; the \
+pin's own terse path writes UnitW over a zero plane); ObjectUpdate \
 local id and CRC (the region allocates a new avatar); AvatarAnimation sequence \
 (animation counter)";
 
@@ -326,9 +328,17 @@ fn normalize(name: &str, body: &[u8]) -> Result<Vec<u8>, String> {
             for object in &mut message.object_data {
                 object.id = 0;
                 object.crc = 0;
-                // 76-byte avatar blob: collision plane, then position at byte 16.
-                // Only Z follows the terrain. OpenMetaverse ObjectManager case 76.
+                // 76-byte avatar blob: collision plane (16 bytes), then position
+                // at byte 16. OpenMetaverse ObjectManager case 76. The plane is
+                // the avatar's contact state when the update goes out: reset to
+                // UnitW at spawn and rewritten from the landing position only
+                // when the landing force runs (ScenePresence.cs 311, 1802,
+                // 2022-2024 at Pin10; the terse path writes UnitW over a zero
+                // plane, LLClientView.cs 7102-7113), so the two logins of one
+                // recording need not agree on it. Position Z follows the terrain.
+                // Zero both; every other blob byte still compares.
                 if object.object_data.len() == 76 {
+                    object.object_data[0..16].fill(0);
                     object.object_data[24..28].fill(0);
                 }
             }
@@ -385,6 +395,10 @@ mod tests {
     }
 
     fn session(seed: u32) -> Vec<Record> {
+        session_with_plane(seed, [0u8; 16])
+    }
+
+    fn session_with_plane(seed: u32, plane: [u8; 16]) -> Vec<Record> {
         let mut circuit = UseCircuitCode::default();
         circuit.circuit_code.code = 1_000 + seed;
         circuit.circuit_code.session_id = Uuid::from_u128(10 + u128::from(seed));
@@ -397,6 +411,7 @@ mod tests {
         movement.data.position.z = 25.0 + seed as f32;
 
         let mut packed = vec![0u8; 76];
+        packed[0..16].copy_from_slice(&plane);
         packed[16..20].copy_from_slice(&128.0f32.to_le_bytes());
         packed[20..24].copy_from_slice(&128.0f32.to_le_bytes());
         packed[24..28].copy_from_slice(&(25.0 + seed as f32).to_le_bytes());
@@ -555,6 +570,52 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("position Z"), "{report}");
+    }
+
+    /// The spawn plane, `Vector4.UnitW` as four little-endian floats.
+    const UNIT_W_PLANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0, 0];
+
+    /// The grounded plane the landing force writes: `(0, 0, 0, z - height / 6)`.
+    fn grounded_plane(height: f32) -> [u8; 16] {
+        let mut plane = [0u8; 16];
+        plane[12..16].copy_from_slice(&height.to_le_bytes());
+        plane
+    }
+
+    #[test]
+    fn the_avatar_collision_plane_is_a_wildcard() {
+        // One login caught with the spawn plane, the other after the landing
+        // force wrote the grounded plane: the comparison still matches.
+        let mut records = session_with_plane(0, UNIT_W_PLANE);
+        records.extend(session_with_plane(1, grounded_plane(24.75)));
+        let report = compare_capture(&capture(&records)).unwrap();
+        assert!(report.contains("values: matched"), "{report}");
+    }
+
+    #[test]
+    fn a_blob_byte_outside_the_wildcards_still_fails() {
+        let mut right = session_with_plane(1, UNIT_W_PLANE);
+        // Move the right login's avatar 1 m east in the blob's position X,
+        // which the wildcards do not cover.
+        let index = message_positions(&right, ObjectUpdate::ID)[0];
+        let parsed = parse_packet(&right[index].bytes).unwrap();
+        let mut message = ObjectUpdate::decode(&parsed.body).unwrap();
+        let object = &mut message.object_data[0];
+        object.object_data[16..20].copy_from_slice(&129.0f32.to_le_bytes());
+        let mut bytes = Vec::new();
+        build_packet(
+            &message,
+            parsed.sequence,
+            parsed.reliable(),
+            parsed.resent(),
+            &parsed.acks,
+            &mut bytes,
+        );
+        right[index].bytes = bytes;
+        let mut records = session_with_plane(0, UNIT_W_PLANE);
+        records.extend(right);
+        let error = compare_capture(&capture(&records)).unwrap_err();
+        assert!(error.contains("body differs"), "{error}");
     }
 
     #[test]

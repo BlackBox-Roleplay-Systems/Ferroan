@@ -461,9 +461,11 @@ pub fn region_document(region: Option<&GridRegion>) -> Result<Vec<u8>, GridRegio
     document(&outer)
 }
 
-/// The `get_neighbours` document: `region0`, `region1`, … in the store's
-/// answer order, or the string `null` for an empty list
-/// (`GridServerPostHandler.cs` 241–253).
+/// The numbered-regions document: `region0`, `region1`, … in the store's
+/// answer order, or the string `null` for an empty list.
+/// `GridServerPostHandler.cs` builds the same one twice, for `get_neighbours`
+/// at 241–253 and for `get_regions_by_name` at 394–408, so this is that shape
+/// rather than either caller's.
 ///
 /// One key per row and no bound of its own, because the slice cannot outgrow
 /// what the store answers. `regions.results` is 1,024 rows per lookup
@@ -474,7 +476,12 @@ pub fn region_document(region: Option<&GridRegion>) -> Result<Vec<u8>, GridRegio
 /// bound here could not fire and would report a limit the store has already
 /// refused. It is tested where it is enforced, at `regions/mysql_tests.rs`
 /// 754 and 774 and `regions/pgsql_tests.rs` 1002.
-pub fn neighbours_document(regions: &[GridRegion]) -> Result<Vec<u8>, GridRegionError> {
+///
+/// `get_regions_by_name` reaches the same 1,024 through a different path:
+/// `GetRegionsByURI` adds at most one row per row `get_by_name` returned, so
+/// the list cannot outgrow the store's answer either
+/// (`GridService.cs` 672–682).
+pub fn regions_document(regions: &[GridRegion]) -> Result<Vec<u8>, GridRegionError> {
     let mut outer = FieldMap::new();
     if regions.is_empty() {
         outer.insert("result".to_owned(), Field::Str("null".to_owned()));
@@ -720,30 +727,94 @@ fn parse_flag_name(name: &str, ignore_case: bool) -> Option<i32> {
         return None;
     }
     let name = trimmed.trim_end_matches(char::is_whitespace);
-    let names: [(&str, i32); 11] = [
-        ("DefaultRegion", 1),
-        ("FallbackRegion", 2),
-        ("RegionOnline", 4),
-        ("NoDirectLogin", 8),
-        ("Persistent", 16),
-        ("LockedOut", 32),
-        ("NoMove", 64),
-        ("Reservation", 128),
-        ("Authenticate", 256),
-        ("Hyperlink", 512),
-        ("DefaultHgRegion", 1024),
-    ];
     if ignore_case {
-        names
+        FLAG_NAMES
             .iter()
             .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
             .map(|(_, value)| *value)
     } else {
-        names
+        FLAG_NAMES
             .iter()
             .find(|(candidate, _)| *candidate == name)
             .map(|(_, value)| *value)
     }
+}
+
+/// `RegionFlags.cs` 40–50, in declaration order: the names `Enum.Parse`
+/// resolves and `region_flags_to_string` writes.
+const FLAG_NAMES: [(&str, i32); 11] = [
+    ("DefaultRegion", 1),
+    ("FallbackRegion", 2),
+    ("RegionOnline", 4),
+    ("NoDirectLogin", 8),
+    ("Persistent", 16),
+    ("LockedOut", 32),
+    ("NoMove", 64),
+    ("Reservation", 128),
+    ("Authenticate", 256),
+    ("Hyperlink", 512),
+    ("DefaultHGRegion", 1024),
+];
+
+/// `[Flags]` enum `ToString()` over `RegionFlags`, as the console writes it
+/// (`GridService.cs` 1040, 1068 and 1136): the names of the set bits in
+/// declaration order joined with `", "` when every bit of the value is
+/// defined, and the whole number with no member names at all when any bit
+/// is undefined — .NET 10's behaviour, verified by compiling the pin's own
+/// `RegionFlags.cs` unmodified and running it (66560 renders "66560", 2049
+/// "2049", 1073741827 itself and the negatives themselves, while the fully
+/// named 513 and 1028 keep theirs); `0` alone writes `"0"`. The recording in
+/// `fixtures/grid/service.json` measures the named-bits arm only: every
+/// value the recorded `set region flags` steps render is fully named
+/// ("DefaultRegion, RegionOnline, NoMove" and its successors). The
+/// undefined-bit arm is carried by the console steps that set a bare number
+/// with an undefined bit (66560, whose 65536 bit no member defines): the
+/// pin's own `HandleSetFlags` writes those rendered lines, the replay
+/// compares them byte for byte, and
+/// `the_flags_string_spells_the_pins_member_names` pins the arm's spellings.
+pub fn region_flags_to_string(flags: i32) -> String {
+    if flags == 0 {
+        return "0".to_owned();
+    }
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut rest = flags;
+    for (name, bit) in FLAG_NAMES {
+        if rest & bit == bit {
+            names.push(name);
+            rest &= !bit;
+        }
+    }
+    if rest == 0 {
+        names.join(", ")
+    } else {
+        // Any undefined bit and .NET's `[Flags]` `ToString()` drops every
+        // member name: the whole number comes out (the probe above). The
+        // port's first spelling here — the names with the leftover number
+        // behind them — is neither .NET's nor the pin's.
+        flags.to_string()
+    }
+}
+
+/// The `get_region_flags` document (`GridServerPostHandler.cs` 641–665): the
+/// flags integer as the `result` text.
+pub fn flags_document(flags: i32) -> Result<Vec<u8>, GridRegionError> {
+    let mut outer = FieldMap::new();
+    outer.insert("result".to_owned(), Field::Str(flags.to_string()));
+    document(&outer)
+}
+
+/// The `get_grid_extra_features` document (`GridServerPostHandler.cs`
+/// 667–681): the extra-features dictionary copied key for key into the reply
+/// and written by the same `BuildXmlResponse`. The pairs keep their insertion
+/// order, as the pin's `Dictionary<string, object>` does. An empty dictionary
+/// writes the self-closed `ServerResponse`, as the writer answers a map with
+/// no children.
+pub fn pairs_document(pairs: &[(String, String)]) -> Result<Vec<u8>, GridRegionError> {
+    let mut outer = FieldMap::new();
+    for (key, value) in pairs {
+        outer.insert(key.clone(), Field::Str(value.clone()));
+    }
+    document(&outer)
 }
 
 #[cfg(test)]
@@ -1174,6 +1245,29 @@ mod tests {
         }
     }
 
+    /// The bit-1024 member on the parse side. The unified table carries the
+    /// pin's spelling — `RegionFlags.cs` 50, capital HG, the very
+    /// transcription the fixture caught on the output side
+    /// (docs/found/Q29e.md) — and the pin's bare arm parses case-sensitively
+    /// (`ParseFlags` 1096's `Enum.Parse` carries no ignore-case, while the
+    /// signed arms at 1090 and 1094 do), so the bare form accepts the pin's
+    /// name and refuses the old typo while the signed arms take either. No
+    /// recorded `set region flags` step names either spelling and the case
+    /// rules above are pinned through `DefaultRegion` alone, so this is the
+    /// member's own witness in both directions.
+    #[test]
+    fn the_hg_member_parses_in_the_pins_spelling_only() {
+        assert_eq!(parse_flag_name("DefaultHGRegion", false), Some(1024));
+        assert_eq!(parse_flag_name("DefaultHgRegion", false), None);
+        // The signed arms are the pin's ignore-case ones: both spellings and
+        // the all-lowercase form reach the bit, and the bare form still
+        // refuses every case that is not the pin's.
+        assert_eq!(parse_flag_name("DefaultHGRegion", true), Some(1024));
+        assert_eq!(parse_flag_name("DefaultHgRegion", true), Some(1024));
+        assert_eq!(parse_flag_name("defaulthgregion", true), Some(1024));
+        assert_eq!(parse_flag_name("defaulthgregion", false), None);
+    }
+
     #[test]
     fn the_flag_parser_mirrors_the_probed_enum_parse_edges() {
         // The round-five probes on the .NET the pin ships (the table is
@@ -1284,5 +1378,34 @@ mod tests {
         assert_eq!(escape_for_like("foo_bar%baz\\"), "foo\\_bar\\%baz\\\\");
         assert_eq!(escape_for_like("plain"), "plain");
         assert_eq!(escape_for_like(""), "");
+    }
+
+    #[test]
+    fn the_flags_string_spells_the_pins_member_names() {
+        // The console writes `[Flags]` `ToString()` over the pin's
+        // `RegionFlags` (RegionFlags.cs 40–51): the member names in
+        // declaration order joined with ", " when every bit is defined,
+        // the whole number with no names when any bit is undefined, and
+        // `0` alone as "0". The expected values are the pin's own enum
+        // compiled unmodified and run on .NET 10 — the probe `docs/found/
+        // Q29e.md` records — not a decoding of the input. The spelling is
+        // the pin's own — `DefaultHGRegion` with its two capitals — and a
+        // regression keeps the bit while changing only the string, so
+        // the test asserts the whole of each answer.
+        assert_eq!(region_flags_to_string(0), "0");
+        assert_eq!(
+            region_flags_to_string(1028),
+            "RegionOnline, DefaultHGRegion"
+        );
+        assert_eq!(region_flags_to_string(513), "DefaultRegion, Hyperlink");
+        // The undefined-bit arm: the whole number, no member names —
+        // the first-pass review's FIX, the port's old "names, then the
+        // leftover number" spelling measured against the probe here.
+        assert_eq!(region_flags_to_string(66560), "66560");
+        assert_eq!(region_flags_to_string(2049), "2049");
+        assert_eq!(region_flags_to_string(2048), "2048");
+        assert_eq!(region_flags_to_string(65536), "65536");
+        assert_eq!(region_flags_to_string(1073741827), "1073741827");
+        assert_eq!(region_flags_to_string(-1), "-1");
     }
 }

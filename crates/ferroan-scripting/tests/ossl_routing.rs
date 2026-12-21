@@ -167,13 +167,15 @@ fn the_declarations_are_the_pins_phlox_table() {
     let forms = forms();
     let os: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("os")).collect();
     let iw: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("iw")).collect();
+    let bot: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("bot")).collect();
     assert_eq!(
-        os.len() + iw.len(),
+        os.len() + iw.len() + bot.len(),
         forms.len(),
-        "a name is neither os* nor iw*"
+        "a name is neither os*, iw* nor bot*"
     );
     // The pin's Phlox table: 291 os* signatures under 260 names, 85 iw*
-    // functions with one signature each.
+    // functions with one signature each, and the 58 bot* functions Q548
+    // routes, one signature each.
     assert_eq!(os.len(), 291);
     assert_eq!(
         os.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
@@ -183,6 +185,11 @@ fn the_declarations_are_the_pins_phlox_table() {
     assert_eq!(
         iw.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
         85
+    );
+    assert_eq!(bot.len(), 58);
+    assert_eq!(
+        bot.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
+        58
     );
     for form in &forms {
         assert!(
@@ -305,6 +312,8 @@ fn no_overload_of_the_pin_set_ties() {
     );
 }
 
+/// A gate from ini text, shared the way the region frame shares it: the
+/// script thread holds an `Arc` of the same gate the frame installed.
 fn gate(ini: &str) -> Arc<OsslGate> {
     Arc::new(
         OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
@@ -365,6 +374,7 @@ fn start(
             true,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -385,22 +395,19 @@ fn said(text: &str) -> HostSay {
 }
 
 /// The pair through a compiled LSL script: each call reaches its own
-/// table's entry (the placeholder names it), and each answers its own
-/// return type's zero, an empty list and the integer 0.
+/// table's entry, and each answers its own return type. `osMatchString`'s
+/// list carries the group's value and its index, so one group of one match
+/// is two entries; `iwMatchString`'s integer is the match count, and a
+/// pattern the source does not hold counts none. Neither call shouts: both
+/// are bound (Q347 replaced the placeholders this test was written
+/// against).
 #[test]
 fn os_and_iw_match_string_reach_their_own_tables() {
-    let source = b"default\n{\n    state_entry()\n    {\n        list l = osMatchString(\"a\", \"a\", 0);\n        integer i = iwMatchString(\"a\", \"a\", 0);\n        llSay(0, \"os \" + (string)llGetListLength(l) + \" iw \" + (string)i);\n    }\n}\n";
+    let source = b"default\n{\n    state_entry()\n    {\n        list l = osMatchString(\"abc\", \"b\", 0);\n        integer i = iwMatchString(\"abc\", \"z\", 4);\n        llSay(0, \"os \" + (string)llGetListLength(l) + \" iw \" + (string)i);\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     let (result, notes) = start(&worker, 0x4180_0001, Uuid::nil(), source);
     result.unwrap();
-    assert_eq!(
-        says(&notes),
-        [
-            shout("osMatchString"),
-            shout("iwMatchString"),
-            said("os 0 iw 0")
-        ]
-    );
+    assert_eq!(says(&notes), [said("os 2 iw 0")]);
     worker.stop().unwrap();
 }
 
@@ -444,10 +451,12 @@ fn the_overload_reaches_the_form_its_arguments_pick() {
 }
 
 /// `iw*` functions are not OSSL: with the gate's master switch off an `iw*`
-/// call still answers, while the next `os*` call stops the script.
+/// call still answers, while the next `os*` call stops the script. The two
+/// answers are the bound functions' own — the integer 1 and the two-entry
+/// list — so the said text shows each call reaching its own table.
 #[test]
 fn the_gate_stops_os_calls_and_not_iw_calls() {
-    let source = b"default\n{\n    state_entry()\n    {\n        integer i = iwMatchString(\"a\", \"a\", 0);\n        llSay(0, \"iw \" + (string)i);\n        list l = osMatchString(\"a\", \"a\", 0);\n        llSay(0, \"os\");\n    }\n}\n";
+    let source = b"default\n{\n    state_entry()\n    {\n        integer i = iwMatchString(\"a\", \"a\", 0);\n        llSay(0, \"iw \" + (string)i);\n        list l = osMatchString(\"a\", \"a\", 0);\n        llSay(0, \"os \" + (string)llGetListLength(l));\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
         .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
@@ -459,8 +468,7 @@ fn the_gate_stops_os_calls_and_not_iw_calls() {
     assert_eq!(
         says(&notes),
         [
-            shout("iwMatchString"),
-            said("iw 0"),
+            said("iw 1"),
             HostSay {
                 channel: DEBUG_CHANNEL,
                 message: format!(
@@ -481,15 +489,7 @@ fn the_gate_stops_os_calls_and_not_iw_calls() {
         .unwrap();
     let (result, notes) = start(&worker, 0x4180_0004, asset, source);
     result.unwrap();
-    assert_eq!(
-        says(&notes),
-        [
-            shout("iwMatchString"),
-            said("iw 0"),
-            shout("osMatchString"),
-            said("os"),
-        ]
-    );
+    assert_eq!(says(&notes), [said("iw 1"), said("os 2")]);
     worker.stop().unwrap();
 }
 
@@ -681,7 +681,7 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(
@@ -735,6 +735,7 @@ fn the_compile_cases_match_the_phlox_recording() {
             false,
             sink,
             test_routing(),
+            None,
         );
         if *compiled {
             assert!(

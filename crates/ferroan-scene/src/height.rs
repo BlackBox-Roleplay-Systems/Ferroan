@@ -32,6 +32,51 @@
 //   Source/OpenSim.Framework/TerrainData.cs
 //     (GetDatabaseBlob, ToCompressedTerrainSerializationV2DGzip)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (TriangleNormal, NormalToSlope, CellCorners and TriangleNormalAt,
+//      10210-10251: the four triangle helpers llGroundSlope's answer runs,
+//      ported from Halcyon's TerrainChannel.cs as the pin's own comments
+//      name them; GroundPoint's clamp is the frame handler's own, inline in
+//      frame.rs's scene_ground_slope)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1-7 and 9-37. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -58,6 +103,10 @@ pub const MAX_EDGE: i32 = 4096;
 pub const BLOB_CAP: usize = 8 + 4096 * 4096 * 4;
 
 const PATCH: i32 = 16;
+/// `Constants.TerrainPatchSize` (Constants.cs), the 16 m patch edge the
+/// taint bits, the estate-limit walk and the viewer's `LayerData` patches
+/// step by.
+pub(crate) const PATCH_SIZE: i32 = PATCH;
 const REVISION_V2: i32 = 22;
 /// `DBTerrainRevision.Variable2DGzip`, the revision `GetDatabaseBlob` writes.
 pub const REVISION_V2_GZIP: i32 = 23;
@@ -77,6 +126,44 @@ pub struct Heightmap {
     save_pending: bool,
 }
 
+/// The shape the frame's terrain tick hands the region's store worker: one
+/// cell changed over the default height, the patch check run, and the save
+/// flag raised — [`Heightmap::check_terrain_updates`]'s answer to a taint.
+/// The region crate's store worker tests compile this crate as a dependency,
+/// so `cfg(test)` would hide them, and no public constructor sets the flag:
+/// `from_blob` clears it and `assign_cell` stays crate-private until the
+/// terrain editor (P5.18k, Q624) is the first writer of the running map.
+/// Not a production path: no production caller exists, and the contract is
+/// positive dimensions from the test callers' literals — the assert below
+/// refuses anything else loudly instead of letting it wrap through
+/// `as usize` into an allocation-sized overflow.
+#[doc(hidden)]
+pub fn heightmap_with_pending_save(
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    value: f32,
+) -> Heightmap {
+    // The assert is the contract and the refusal: the workspace lints deny
+    // `expect` in library code — this `#[doc(hidden)]` helper is compiled
+    // for every target, test or not — so the size math carries no loud form
+    // of its own. With both factors positive, `as usize` carries the same
+    // value, and the product of two positive `i32`s cannot wrap a 64-bit
+    // `usize`; `saturating_mul` keeps a narrower target's residual loud —
+    // the allocation-sized overflow the canary's mutation measured — rather
+    // than silent.
+    assert!(
+        width > 0 && height > 0,
+        "the test helper needs positive dimensions, got {width}x{height}"
+    );
+    let len = (width as usize).saturating_mul(height as usize).max(1);
+    let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
+    map.assign_cell(x, y, value);
+    map.check_terrain_updates();
+    map
+}
+
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
     /// the edges and the length. Patch taints start clear. That matches a
@@ -84,7 +171,7 @@ impl Heightmap {
     /// `PinHeadIsland` writes through the indexer, so a newly generated
     /// island starts tainted and the first tick after startup stores the
     /// same row again. `from_cells` does not taint.
-    pub(crate) fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+    pub fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
         Self::with_cells(width, height, cells)
     }
 
@@ -187,20 +274,51 @@ impl Heightmap {
         }
     }
 
-    /// `EventManager_TerrainCheckUpdatesAsync` for the save flag. Every
-    /// tainted patch is cleared. If one was set, `m_tainted` becomes true.
-    /// The client patch send in that method is not this path.
-    pub fn check_terrain_updates(&mut self) {
-        let mut changed = false;
-        for patch in &mut self.patch_tainted {
+    /// `EventManager_TerrainCheckUpdatesAsync`'s taint walk (Q624): the
+    /// pin's walk loops on `terrData.GetAndClearNextTaint(nextChanged)` until
+    /// it answers -1 (`while((nextChanged = ...) >= 0)`), answering each
+    /// tainted patch index in ascending order and clearing it as it goes
+    /// (`TerrainTaintsArray.GetAndClearNextTrue`, TerrainTaintsArray.cs 291).
+    /// Every tainted patch is cleared; if one was set, `m_tainted` becomes
+    /// true. The returned indices are the patches the pin's `SendToClients`
+    /// sends, in the pin's order; the other callers keep the save-flag half
+    /// alone.
+    pub fn check_terrain_updates(&mut self) -> Vec<i32> {
+        let mut found = Vec::new();
+        for (index, patch) in self.patch_tainted.iter_mut().enumerate() {
             if *patch {
                 *patch = false;
-                changed = true;
+                found.push(index as i32);
             }
         }
-        if changed {
+        if !found.is_empty() {
             self.save_pending = true;
         }
+        found
+    }
+
+    /// `TerrainData.IsTaintedAt(xx, yy)` (TerrainData.cs 263-267), the
+    /// clearing-free read `EnforceEstateLimits` takes: the cell folds into
+    /// its 16 m patch, and the patch index is the pin's
+    /// `xx / 16 + (yy / 16) * patches_x`. The pin's `Get` (TerrainTaintsArray.cs
+    /// 86-91) indexes without a bound, so a folded index past the array throws;
+    /// the pin's own caller cannot reach it (`EnforceEstateLimits` walks
+    /// `startX..=endX`, both clamped inside the map). The Rust guard answers
+    /// false for a fold past the map instead of panicking, on an input the
+    /// ported call sites never produce.
+    pub(crate) fn is_tainted_at(&self, x: i32, y: i32) -> bool {
+        let patches_x = self.width / PATCH;
+        let patches_y = self.height / PATCH;
+        if patches_x <= 0 || patches_y <= 0 {
+            return false;
+        }
+        let px = x / PATCH;
+        let py = y / PATCH;
+        if px < 0 || py < 0 || px >= patches_x || py >= patches_y {
+            return false;
+        }
+        let index = (py as usize) * (patches_x as usize) + (px as usize);
+        self.patch_tainted.get(index).copied().unwrap_or(false)
     }
 
     /// The terrain tick reads `m_tainted` and clears it before `SaveTerrain`.
@@ -208,6 +326,14 @@ impl Heightmap {
         let pending = self.save_pending;
         self.save_pending = false;
         pending
+    }
+
+    /// `EventManager_OnTerrainTick`'s `if (m_tainted)` (`TerrainModule.cs`
+    /// 955): the read-only look the frame's tick takes before it hands the
+    /// map to the region's store worker. A clear flag hands nothing, as the
+    /// pin's clear flag stores nothing.
+    pub(crate) fn terrain_tick_pending(&self) -> bool {
+        self.save_pending
     }
 
     #[cfg(test)]
@@ -359,6 +485,112 @@ impl Heightmap {
         let index = (y as usize) * (self.width as usize) + (x as usize);
         self.cells.get(index).copied().unwrap_or(0.0)
     }
+
+    /// `TerrainChannel.MaxHeight()` (TerrainChannel.cs 174-186): the highest
+    /// cell plus one. The scan starts at `float.MinValue` and replaces only
+    /// on a strict `>`, so NaN and negative infinity never win the maximum
+    /// and an all-NaN or empty map keeps the starting value, while positive
+    /// infinity wins it. The `(int)` cast saturates on the runtime the pin's
+    /// recordings were made on —
+    /// [`float_to_i32`] — and the `+ 1` is an unchecked int add, so it wraps:
+    /// a flat 3e9 channel answers `int.MaxValue + 1`, which is
+    /// `int.MinValue`, as the fixture records, and a flat positive-infinity
+    /// channel saturates the same way. `SaveToStream`'s gate
+    /// (TerrainModule.cs 568) compares every loader's `SupportedHeight`
+    /// against this, strictly.
+    pub fn max_height(&self) -> i32 {
+        let mut max = f32::MIN;
+        for &current in &self.cells {
+            if current > max {
+                max = current;
+            }
+        }
+        float_to_i32(max).wrapping_add(1)
+    }
+
+    /// `TerrainChannel.CalculateNormalAt`, as the pin's `TriangleNormalAt`
+    /// runs it (`LSLSystemAPI.cs` 10244-10251 at Pin10, from Halcyon's
+    /// `TerrainChannel.cs` as the pin's comments name it): the normal of the
+    /// triangle the point is in. Cells split like [/] — the upper-left
+    /// (NW) triangle when `xOffset + (1 - yOffset) < 1`, the lower-right
+    /// (SE) otherwise, the comparison strict, so a point exactly on the
+    /// diagonal takes the SE triangle. The cell's four corners are
+    /// `CellCorners` (10229-10238): the point's cell and its east and north
+    /// neighbours, the last column and row repeating themselves, which is
+    /// what makes `TriangleNormal`'s zero-delta arms reachable at the right
+    /// and top edges.
+    ///
+    /// The point must already be held on the map: `GroundPoint`
+    /// (`LSLSystemAPI.cs` 10200-10207) clamps it into
+    /// `[0, Width - 0.01] × [0, Height - 0.01]` before the call, and that
+    /// clamp is the frame handler's, not this one's. A NaN offset survives
+    /// the pin's `Math.Clamp` and reaches the `(int)` casts, where the
+    /// runtime's answer is undefined and Rust's cast saturates to 0 and reads
+    /// cell 0 — a divergence recorded in `docs/found/Q457.md`, and the
+    /// recording carries no NaN case.
+    pub(crate) fn triangle_normal_at(&self, x: f32, y: f32) -> [f32; 3] {
+        let cx = x as i32;
+        let cy = y as i32;
+        let x1 = (cx + 1).min(self.width - 1);
+        let y1 = (cy + 1).min(self.height - 1);
+        let p0 = [cx as f32, cy as f32, self.cell(cx, cy)];
+        let p1 = [x1 as f32, cy as f32, self.cell(x1, cy)];
+        let p2 = [cx as f32, y1 as f32, self.cell(cx, y1)];
+        let p3 = [x1 as f32, y1 as f32, self.cell(x1, y1)];
+        let x_offset = x - cx as f32;
+        let y_offset = y - cy as f32;
+        if x_offset + (1.0 - y_offset) < 1.0 {
+            triangle_normal(&sub(&p2, &p3), &sub(&p0, &p2))
+        } else {
+            triangle_normal(&sub(&p0, &p1), &sub(&p1, &p3))
+        }
+    }
+}
+
+/// `TerrainChannel.TriangleNormal` (`LSLSystemAPI.cs` 10210-10218): the cross
+/// product of two edge deltas, with Halcyon's two zero-delta arms. An arm
+/// answers when a delta is exactly zero — the right and top edges' repeated
+/// corner columns and rows make that reachable there — and the first arm's Y
+/// is `delta2.Y * -delta1.Z` over a zero `delta1.Z`, a signed zero the
+/// recording's exact text carries. The array equality is the pin's
+/// component-wise `Vector3` equality: a delta built by subtracting corner
+/// coordinates and heights is never `-0.0` in a component, so the two agree
+/// on every input the callers produce.
+fn triangle_normal(d1: &[f32; 3], d2: &[f32; 3]) -> [f32; 3] {
+    if *d1 == [0.0; 3] {
+        return [0.0, d2[1] * -d1[2], 1.0];
+    }
+    if *d2 == [0.0; 3] {
+        return [d1[0] * -d1[2], 0.0, 1.0];
+    }
+    [
+        d1[1] * d2[2] - d1[2] * d2[1],
+        d1[2] * d2[0] - d1[0] * d2[2],
+        d1[0] * d2[1] - d1[1] * d2[0],
+    ]
+}
+
+/// `TerrainChannel.NormalToSlope` (`LSLSystemAPI.cs` 10221-10226): the
+/// downhill vector of the normal, not normalised. A zero Z answers 1;
+/// otherwise Z is the squared horizontal length over `-Z` — the pin writes
+/// the divisor as `-1f * normal.Z`, and `-normal[2]` is that product bit for
+/// bit, both being exact sign flips — so flat ground's `(0, 0, 1)` normal
+/// answers the slope `(0, 0, -0)`: `0.0 / -1.0` is negative zero in .NET and
+/// in Rust alike, and the recording's exact text carries the sign.
+pub(crate) fn normal_to_slope(normal: [f32; 3]) -> [f32; 3] {
+    let mut slope = normal;
+    slope[2] = if normal[2] == 0.0 {
+        1.0
+    } else {
+        (normal[0] * normal[0] + normal[1] * normal[1]) / -normal[2]
+    };
+    slope
+}
+
+/// One corner vector minus another, component by component: the pin's
+/// `Vector3 - Vector3`.
+fn sub(a: &[f32; 3], b: &[f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// `MakeRootAgent` with no appearance and no physics: half-height is 0.8.
@@ -378,6 +610,31 @@ pub(crate) fn round3_away(x: f32) -> f32 {
     let scaled = x * 1000.0;
     let half = f32::from_bits(0.5f32.to_bits() - 1);
     (scaled + half.copysign(scaled)).trunc() / 1000.0
+}
+
+/// C#'s `(int)` of a float, as measured on the .NET 10 x64 runtime the
+/// oracle builds against (Q733's cast probe, corroborated by the fixture's
+/// own `save scene 3e9 max-height -2147483648`): the conversion **saturates**
+/// — `3e9` answers `int.MaxValue`, `float.MinValue` answers `int.MinValue`,
+/// each infinity answers the nearer bound — and NaN answers 0. An in-range
+/// value truncates toward zero. That is exactly Rust's own `as` cast, so the
+/// helper is the cast with the measured contract written down; the terrain
+/// numerics that carry the pin's casts go through it ([`Heightmap::max_height`]
+/// and `crate::merge`), and the recorded gate value proves the saturating
+/// reading: `MaxHeight()` over a flat 3e9 channel is `int.MaxValue + 1`,
+/// which wraps to `int.MinValue`.
+pub(crate) fn float_to_i32(value: f32) -> i32 {
+    value as i32
+}
+
+/// The same `(int)` of a double, for `TerrainChannel.Merge`'s rotation casts
+/// (`TerrainChannel.cs` 249-255): the same saturating, NaN-answers-0
+/// conversion the probe measured for floats, which is Rust's `as` cast again.
+/// The rotation casts' inputs are bounded by the displacement's magnitude, so
+/// the saturation never fires there; the helper carries the measured contract
+/// regardless.
+pub(crate) fn double_to_i32(value: f64) -> i32 {
+    value as i32
 }
 
 pub(crate) fn check_edge(side: i32) -> Result<(), TerrainError> {
@@ -535,6 +792,15 @@ mod tests {
         Heightmap::from_cells(side, side, vec![height; n])
     }
 
+    /// The helper's contract, pinned: a non-positive dimension is refused by
+    /// the assert with its own message, not wrapped through `as usize` into
+    /// an allocation-sized overflow that aborts the process.
+    #[test]
+    #[should_panic(expected = "the test helper needs positive dimensions")]
+    fn the_pending_save_helper_refuses_non_positive_dimensions() {
+        let _ = heightmap_with_pending_save(-1, 16, 0, 0, 22.0);
+    }
+
     #[test]
     fn an_unchanged_cell_does_not_ask_for_a_save() {
         let mut map = flat(16, 21.0);
@@ -665,5 +931,75 @@ mod tests {
             Err(TerrainError::Damaged)
         ));
         assert!(std::panic::catch_unwind(|| read_clipped(&bytes, 256, 256)).is_err());
+    }
+
+    /// The pin's own flat-ground answer (`TerrainWindMediaBoxTests.cs`
+    /// 86-95, `FlatGroundHasNoSlopeAnUpNormalAndNoContour`): flat ground has
+    /// no slope, an up normal and no contour. The normal is `(0, 0, 1)` and
+    /// the slope's Z is `0.0 / -1.0` — negative zero, which the pin's test
+    /// cannot see through its distance compare and the recording's exact text
+    /// can, so this asserts the sign by bits.
+    #[test]
+    fn a_flat_map_answers_the_pins_flat_ground_vectors() {
+        let map = flat(16, 21.0);
+        let normal = map.triangle_normal_at(4.5, 4.5);
+        assert_eq!(normal, [0.0, 0.0, 1.0]);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[2].to_bits(), (-0.0f32).to_bits());
+    }
+
+    /// The pin's one-in-one slope (`TerrainWindMediaBoxTests.cs` 97-108,
+    /// `AOneInOneSlopeGivesHalcyonsVectors`): ground rising one metre per
+    /// metre east, the point at (128.3, 128.6) exactly as the pin's `At`
+    /// places its prim, answers the NW triangle's normal `(-1, 0, 1)`, the
+    /// slope `(-1, 0, -1)`, the contour `(0, -1, 0)` and the normal function's
+    /// `(-1, 0, 1)`.
+    #[test]
+    fn a_one_in_one_slope_answers_the_pins_vectors() {
+        let mut cells = vec![0.0f32; 256 * 256];
+        for y in 0..256i32 {
+            for x in 0..256i32 {
+                cells[y as usize * 256 + x as usize] = x as f32;
+            }
+        }
+        let map = Heightmap::from_cells(256, 256, cells);
+        let normal = map.triangle_normal_at(128.3, 128.6);
+        assert_eq!(normal, [-1.0, 0.0, 1.0]);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope, [-1.0, 0.0, -1.0]);
+        // llGroundContour's `(-slope.y, slope.x, 0)`.
+        assert_eq!([-slope[1], slope[0], 0.0], [0.0, -1.0, 0.0]);
+        // llGroundNormal's `(slope.x, slope.y, 1)`.
+        assert_eq!([slope[0], slope[1], 1.0], [-1.0, 0.0, 1.0]);
+    }
+
+    /// The right edge's repeated corner column: at x = 255.99 the cell's two
+    /// east corners coincide, the first delta is exactly zero, and Halcyon's
+    /// first arm answers the normal `(0, ±0, 1)` — here `+0`, because the
+    /// arm's `delta2.Y * -delta1.Z` is `-1 * -0.0`. The slope is then
+    /// `(+0, +0, -0)`, and the sign bits are the point: a mutant that drops
+    /// the zero arm cross-products a zero delta and answers a different
+    /// vector, and a mutant that loses the signed zeros answers text the
+    /// recording refuses.
+    #[test]
+    fn the_right_edge_answers_the_pins_zero_delta_arm() {
+        let mut cells = vec![0.0f32; 256 * 256];
+        for y in 0..256i32 {
+            for x in 0..256i32 {
+                cells[y as usize * 256 + x as usize] = x as f32;
+            }
+        }
+        let map = Heightmap::from_cells(256, 256, cells);
+        // (255.99, 100.5): the SE triangle, the first delta zero.
+        let normal = map.triangle_normal_at(255.99, 100.5);
+        assert_eq!(normal[0], 0.0);
+        assert_eq!(normal[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(normal[2], 1.0);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[2].to_bits(), (-0.0f32).to_bits());
     }
 }

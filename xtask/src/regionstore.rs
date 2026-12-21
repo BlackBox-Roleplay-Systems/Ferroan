@@ -17,8 +17,14 @@ use crate::asset_oracle::{
     reference_root,
 };
 use crate::oracle_reference::prepare;
+use sha2::{Digest, Sha256};
 
 const LABEL: &str = "regionstore";
+/// The one region-write fixture group the Q717 reopen proofs read at runtime:
+/// the `flags` lines of `fixtures/region-write/cases/flags.txt`. The gate
+/// names it because the pairing check cannot see a group whose file and digest
+/// were removed together.
+const PROOF_GROUP: &str = "flags";
 const ARTIFACTS: &str = ".scratch/regionstore-oracle/artifacts";
 const PROJECT: &str = "tools/regionstore-oracle/RegionStoreOracle.csproj";
 const DLL: &str = "bin/RegionStoreOracle/release/RegionStoreOracle.dll";
@@ -35,6 +41,7 @@ const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root
 const REGION: &str = "11111111-1111-1111-1111-111111111111";
 const SCALE_FIXTURE: &str = "fixtures/prim-scale/pin8-scales.txt";
 const INERTIA_FIXTURE: &str = "fixtures/regionstore/inertia.json";
+const ENVIRONMENT_CELL_FIXTURE: &str = "fixtures/regionstore/environment-cell.json";
 struct RegionstoreRun {
     mysql_name: String,
     mysql_port: u16,
@@ -323,6 +330,73 @@ pub fn environment_apply() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: wrote {}", path.display());
+    ExitCode::SUCCESS
+}
+
+/// Record the cell's own observations at the pin (Q569b / P5.80b): the stored
+/// text and its round trip, the five tracks in `CompareTrackEntries` order,
+/// `FindTrack` and `FindSkies` at four altitudes and four day fractions, and
+/// the sun and moon direction and rotation at each, every float as raw bits.
+/// Five cases share one file: the fixed environment, the missing-frames cell
+/// whose geometry rows carry the `FindSkies` arm the pin's branch structure
+/// took, the WindLight array, the generic cell whose every sky frame carries
+/// four non-zero rotation components so its recorded directions tell a
+/// pairwise `Quaternion.Normalize` sum from a left-to-right one, and the
+/// orphan-water cell no serializer can write, recorded as the array shape and
+/// every serializer's refusal; a top-level `slerp` section records ten vectors
+/// OpenMetaverse's `Quaternion.Slerp` answered.
+///
+/// A second fixture beside `environment-apply.json`, which stays at Pin9: that
+/// file's pin is asserted inside `stored_environment_matches_the_pin9_apply_fixture`
+/// in `crates/ferroan-scene/src/environment.rs`, so regenerating it would fail
+/// the DONE tests in that file. The row records the disposition in
+/// `docs/found/Q569.md` and asks the manager only whether the Pin9 file
+/// eventually moves.
+///
+/// The recorded floats are the recording host's and not the pin's alone: the
+/// package's `MathF` trigonometry is `InternalCall`, so it answers through the
+/// host C library's own `sin` and `acos`, and the file was recorded on linux-x64,
+/// the host D150 closes bit-exact C# recordings on. A regeneration on another
+/// host writes different bits, which `cargo xtask check` on linux-x64 then
+/// rejects, so the recorder runs on the host the recording was made on.
+pub fn environment_cell(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match oracle_stdout(&dll, &["environment-cell", &pin]) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(ENVIRONMENT_CELL_FIXTURE);
+    if writing {
+        if let Err(error) = fs::write(&path, &text) {
+            eprintln!("{LABEL}: could not write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{LABEL}: wrote {ENVIRONMENT_CELL_FIXTURE}");
+        return ExitCode::SUCCESS;
+    }
+    let committed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if committed != text.as_bytes() {
+        eprintln!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} differs from the pin");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} matches the pin");
     ExitCode::SUCCESS
 }
 
@@ -1071,6 +1145,226 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The `.txt` names `directory` holds, sorted, `folder` naming it in a
+/// refusal. Q796 split the one `cases.txt` into one file per group, so the
+/// gate reads the folder rather than a name it would have to keep in step
+/// with the oracle's groups.
+fn group_file_names(directory: &Path, folder: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("could not read {folder}: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read a {folder} entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().extension().and_then(|ext| ext.to_str()) != Some("txt") {
+            return Err(format!("{folder}/{name} is not a .txt file"));
+        }
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(format!("{folder} holds no group file"));
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Pin the region-write fixture the reopen proofs read at runtime: the bytes
+/// of every group file under `fixtures/region-write/cases/` must hash to the
+/// digest of the same name under `fixtures/region-write/digests/`, the two
+/// folders must pair one for one, and `revision.txt` must record the pin
+/// `docs/REFERENCES.md` carries. Q796 replaced the single `cases.txt` and
+/// `digest.txt` this used to read with one file and one digest per group, so
+/// the pairing is checked across both folders: a group file with no digest, a
+/// digest with no group file and the pre-Q796 single-file recording sitting
+/// beside them are all refused, and the `flags` group the proofs read must be
+/// present in both folders — a pair removed together would otherwise pair
+/// cleanly with nothing to compare against. A mismatch means a stale,
+/// hand-edited or another pin's fixture, and the proofs' viewer-side expected
+/// values stop being the pin's recorded answer; the gate refuses it with a
+/// printed reason instead of consuming it quietly.
+fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
+    let fail = |reason: String| -> ExitCode {
+        eprintln!("{LABEL}: {reason}");
+        ExitCode::FAILURE
+    };
+    let fixture = root.join("fixtures/region-write");
+    for stale in ["cases.txt", "digest.txt"] {
+        if fixture.join(stale).exists() {
+            return Err(fail(format!(
+                "fixtures/region-write/{stale} is the pre-Q796 single-file recording; remove it and regenerate with `cargo xtask region-write generate`"
+            )));
+        }
+    }
+    let cases = fixture.join("cases");
+    let digests = fixture.join("digests");
+    let names = match group_file_names(&cases, "fixtures/region-write/cases") {
+        Ok(names) => names,
+        Err(error) => return Err(fail(error)),
+    };
+    let digest_names = match group_file_names(&digests, "fixtures/region-write/digests") {
+        Ok(digest_names) => digest_names,
+        Err(error) => return Err(fail(error)),
+    };
+    // The group these proofs read. The pairing below cannot catch it missing:
+    // a group file and its digest removed *together* pair cleanly with
+    // nothing left to compare them against, and the proofs would then die on
+    // `flags_row`'s file-read panic after an oracle build instead of here,
+    // with a printed reason. The gate therefore names the group it needs
+    // rather than learning the whole set from the folders, which it cannot do
+    // without committing the list of group names — the shared list Q796
+    // removed. `cargo xtask region-write verify` is what catches a group
+    // missing from both folders in general: it iterates the groups it
+    // recomputed from the pin, so no committed list has to keep step.
+    let proof = format!("{PROOF_GROUP}.txt");
+    if !names.contains(&proof) || !digest_names.contains(&proof) {
+        return Err(fail(format!(
+            "fixtures/region-write does not carry the {PROOF_GROUP} group the reopen proofs read at runtime: cases/{proof} and digests/{proof} must both be there — regenerate with `cargo xtask region-write generate` at the pin"
+        )));
+    }
+    if digest_names != names {
+        return Err(fail(format!(
+            "fixtures/region-write/cases and fixtures/region-write/digests do not pair one for one (cases: {}; digests: {})",
+            names.join(", "),
+            digest_names.join(", ")
+        )));
+    }
+    for name in &names {
+        let bytes = match fs::read(cases.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/cases/{name}: {error}"
+                )));
+            }
+        };
+        let expected = match fs::read_to_string(digests.join(name)) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/digests/{name}: {error}"
+                )));
+            }
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected {
+            return Err(fail(format!(
+                "fixtures/region-write/cases/{name} does not match fixtures/region-write/digests/{name} ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+            )));
+        }
+    }
+    let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
+        Ok(text) => text,
+        Err(error) => return Err(fail(format!("could not read docs/REFERENCES.md: {error}"))),
+    };
+    let pinned = match pinned_revision(&references) {
+        Ok(pin) => pin,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read the pin from docs/REFERENCES.md: {error}"
+            )));
+        }
+    };
+    let recorded = match fs::read_to_string(root.join("fixtures/region-write/revision.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/revision.txt: {error}"
+            )));
+        }
+    };
+    if recorded != pinned {
+        return Err(fail(format!(
+            "fixtures/region-write/revision.txt records {recorded}, not the pin {pinned} that docs/REFERENCES.md carries"
+        )));
+    }
+    Ok(())
+}
+
+/// Q717 (P5.13g): the region-settings reopen proofs. Builds the region-store
+/// oracle and runs the two `regionwrite_reopen` tests in `ferroan-region`
+/// against it: a viewer region-info write whose row the pin's own loader
+/// reopens, and a pin-written decoy row Ferroan reopens and its viewer sees.
+/// The judge on the store side is the pin's `settings-read`/`settings-store`;
+/// on the viewer side it is the region-write fixture's `flags` lines, the
+/// pin's `HandleRegionInfoRequest` block for the same values.
+///
+/// The proof requires the harness's own lines for both tests and their
+/// run sentinels, the way the D180 load proof does: both tests skip green
+/// without the oracle environment, so a skip must not read as a pass.
+///
+/// The gate pins the viewer-side judge before it runs: the proofs read the
+/// region-write fixture's `cases/flags.txt` lines at runtime, so the gate
+/// checks every group file's bytes against the digest of its own name under
+/// `fixtures/region-write/digests/` (Q796 split the recording one file per
+/// group) and the recorded revision against the pin `docs/REFERENCES.md`
+/// carries, and refuses a stale, hand-edited or another pin's fixture with a
+/// printed reason — the way the store side asserts the dump's own pin before
+/// a single cell is compared.
+pub fn reopen() -> ExitCode {
+    let root = crate::repo_root();
+    if let Err(code) = pin_fixture(&root) {
+        return code;
+    }
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONSTORE", "1")
+        .env("FERROAN_REGIONSTORE_ORACLE", &dll)
+        .args([
+            "test",
+            "-p",
+            "ferroan-region",
+            "--lib",
+            "regionwrite_reopen",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-region --lib regionwrite_reopen");
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                eprintln!("{LABEL}: the reopen proofs exited with {}", output.status);
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                return ExitCode::FAILURE;
+            }
+            let proof_ran = stdout
+                .contains("regionwrite_reopen_viewer_write_pin_reads_the_same_flags ... ")
+                && stdout
+                    .contains("regionwrite_reopen_pin_written_row_viewer_sees_the_same_flags ... ")
+                && stdout.contains("regionwrite reopen: the viewer write ran")
+                && stdout.contains("regionwrite reopen: the pin-written row ran")
+                && stdout.contains("test result: ok. 2 passed");
+            if proof_ran {
+                print!("{stdout}");
+                ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:"
+                );
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn verify_fixture(root: &Path, dll: &Path) -> ExitCode {
     let mut command = Command::new("cargo");
     command
@@ -1127,6 +1421,299 @@ fn oracle_stdout(dll: &Path, args: &[&str]) -> Option<String> {
         Err(error) => {
             eprintln!("{LABEL}: could not run dotnet: {error}");
             None
+        }
+    }
+}
+
+/// The gate's refusals, one test per shape the reopen proofs must not
+/// consume. Q796 split the recording into one case file and one digest per
+/// group, and the gate grew a refusal per new shape: a non-`.txt` entry, an
+/// empty folder, the two folders not pairing one for one, the `flags` pair the
+/// proofs read gone from either folder, and the pre-Q796 single-file recording
+/// back beside them. A hand-run mutation battery proved each one bites
+/// ([docs/found/Q796.md](../../docs/found/Q796.md)); these tests keep it
+/// biting, because a later refactor of `pin_fixture` or `group_file_names` can
+/// drop a refusal with no other CI signal — the missing `flags` pair refusal
+/// is itself a regression this item found only by hand. The refusal tests
+/// drive the real functions on a temporary root shaped like the committed
+/// fixture, never a copy of the gate's logic; the last two drive them on the
+/// committed tree itself, because on a pull request nothing else exercises
+/// the gate against what is committed.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_testkit::TempDir;
+    use std::path::PathBuf;
+
+    /// The pin the synthetic `docs/REFERENCES.md` row carries and the
+    /// `revision.txt` beside it must repeat, so the gate's pin check sees the
+    /// committed tree's own consistent pair.
+    const TEST_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A root shaped like the committed fixture: the `flags` group the reopen
+    /// proofs read plus one more group, each case file's SHA-256 beside it
+    /// under `digests/`, and a `revision.txt` repeating the pin the synthetic
+    /// `docs/REFERENCES.md` row carries. Every refusal test starts from here
+    /// and changes one thing.
+    fn committed_root(label: &str) -> (PathBuf, TempDir) {
+        let dir = TempDir::new(&format!("ferroan-q796-{label}"));
+        let root = dir.path().to_path_buf();
+        write(
+            &root.join("docs/REFERENCES.md"),
+            &format!("| `OpenSim-Tranquillity` | `develop` | `{TEST_PIN}` |\n"),
+        );
+        for (group, body) in [
+            (PROOF_GROUP, "flags water 12\n"),
+            ("water260", "water 260\n"),
+        ] {
+            write(
+                &root
+                    .join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+                body,
+            );
+            write(
+                &root
+                    .join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+                &sha256_hex(body.as_bytes()),
+            );
+        }
+        write(&root.join("fixtures/region-write/revision.txt"), TEST_PIN);
+        (root, dir)
+    }
+
+    #[test]
+    fn the_committed_shape_passes_the_gate() {
+        let (root, _dir) = committed_root("shape");
+        assert!(
+            pin_fixture(&root).is_ok(),
+            "the gate must accept the committed shape"
+        );
+    }
+
+    #[test]
+    fn a_flipped_digest_byte_is_refused() {
+        let (root, _dir) = committed_root("flipped-digest");
+        let path = root.join("fixtures/region-write/digests/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut chars = text.chars();
+        let first = chars.next().unwrap();
+        let flipped: String = std::iter::once(if first == '0' { '1' } else { '0' })
+            .chain(chars)
+            .collect();
+        assert_ne!(flipped, text, "the mutation must change the digest");
+        write(&path, &flipped);
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest that does not match its case file must be refused"
+        );
+    }
+
+    #[test]
+    fn a_case_file_without_a_digest_is_refused() {
+        let (root, _dir) = committed_root("case-without-digest");
+        write(
+            &root.join("fixtures/region-write/cases/extra.txt"),
+            "extra\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a case file with no digest beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_digest_without_a_case_file_is_refused() {
+        let (root, _dir) = committed_root("digest-without-case");
+        let body = "extra\n";
+        write(
+            &root.join("fixtures/region-write/digests/extra.txt"),
+            &sha256_hex(body.as_bytes()),
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest with no case file beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_non_txt_entry_is_refused() {
+        let (root, _dir) = committed_root("non-txt-entry");
+        write(
+            &root.join("fixtures/region-write/cases/notes.md"),
+            "# notes\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a non-.txt entry in the cases folder must be refused"
+        );
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused() {
+        let (root, _dir) = committed_root("empty-cases");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty cases folder must be refused"
+        );
+
+        let (root, _dir) = committed_root("empty-digests");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty digests folder must be refused"
+        );
+    }
+
+    #[test]
+    fn the_pre_split_single_file_recording_is_refused() {
+        let (root, _dir) = committed_root("stale-cases-txt");
+        write(
+            &root.join("fixtures/region-write/cases.txt"),
+            "flags water 12\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 cases.txt beside the folders must be refused"
+        );
+
+        let (root, _dir) = committed_root("stale-digest-txt");
+        write(&root.join("fixtures/region-write/digest.txt"), "00\n");
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 digest.txt beside the folders must be refused"
+        );
+    }
+
+    #[test]
+    fn the_proof_group_missing_from_either_folder_is_refused() {
+        let (root, _dir) = committed_root("flags-cases-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from cases must be refused"
+        );
+
+        let (root, _dir) = committed_root("flags-digests-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from digests must be refused"
+        );
+
+        // Both gone pairs cleanly with nothing left to compare against, which
+        // is the regression the gate's named group refuses and the pairing
+        // check alone cannot see.
+        let (root, _dir) = committed_root("flags-both-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from both folders must be refused"
+        );
+    }
+
+    #[test]
+    fn group_file_names_refuses_a_non_txt_entry_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-names");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        fs::write(cases.join("flags.txt"), "flags water 12\n").unwrap();
+        fs::write(cases.join("notes.md"), "# notes\n").unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("notes.md"), "{error}");
+        assert!(error.contains("not a .txt"), "{error}");
+    }
+
+    #[test]
+    fn group_file_names_refuses_an_empty_folder_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-empty");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("holds no group file"), "{error}");
+    }
+
+    /// The committed tree the gate must accept. Every refusal test above
+    /// builds a synthetic root, so without this one a corrupted, hand-edited
+    /// or half-regenerated committed group file leaves `cargo test` green —
+    /// and on a pull request nothing else looks: the live workflow's
+    /// `region-write verify` step does not run on PRs, and the reopen gate
+    /// runs only when someone runs `cargo xtask regionstore reopen`.
+    #[test]
+    fn the_committed_tree_passes_the_gate() {
+        let result = pin_fixture(&crate::repo_root());
+        assert!(
+            result.is_ok(),
+            "the committed fixtures/region-write tree must pass the reopen gate: {result:?}"
+        );
+    }
+
+    /// The two `flags` rows the reopen proofs consume from the committed
+    /// `cases/flags.txt`: `flags_row` in
+    /// `crates/ferroan-region/src/region_info_write.rs` finds
+    /// `flags cap_write_alt -> ` and `flags reopen_decoy -> ` by prefix and
+    /// refuses a token without `=` rather than truncating a recorded value a
+    /// space split. The proofs skip green without the oracle environment, so
+    /// plain `cargo test` would never read the lines; a row missing, empty or
+    /// carrying a space-split token fails here. The parse mirrors
+    /// `flags_row`, which this crate cannot call — it is test code of
+    /// another crate — so the contract, not the function, is what is copied.
+    #[test]
+    fn the_committed_flags_file_carries_the_rows_the_proofs_consume() {
+        let path = crate::repo_root().join("fixtures/region-write/cases/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        for name in ["cap_write_alt", "reopen_decoy"] {
+            let prefix = format!("flags {name} -> ");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the committed flags file carries no line starting `{prefix}`, which the reopen proofs read"
+                    )
+                });
+            for token in line[prefix.len()..].split(' ') {
+                assert!(
+                    token.contains('='),
+                    "the `flags {name}` row carries a token without `=`: {token:?}"
+                );
+            }
         }
     }
 }

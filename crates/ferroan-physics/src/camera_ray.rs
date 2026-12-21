@@ -656,10 +656,12 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 42,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         // Four metres tall before its rotation, lying along Y after it.
         let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
@@ -674,10 +676,12 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 43,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let detector = crate::ScenePrim {
             local: 44,
@@ -688,10 +692,12 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 44,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let placed = physics
             .sync_scene_prims(Vec::new(), vec![wall, log, detector])
@@ -773,10 +779,12 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 0,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let at = |local: u32, x: f32| crate::ScenePrim {
             local,
@@ -1024,6 +1032,7 @@ mod tests {
                 phantom: false,
                 physical: field("physical") == "1",
                 convex: field("convex") == "1",
+                shape_none: false,
                 // The harness's `AddPart` sets density 1000.
                 dynamics: (field("physical") == "1").then(|| crate::PrimDynamics {
                     density: 1000.0,
@@ -1033,6 +1042,7 @@ mod tests {
                 link_root: t[1].parse().expect("local"),
                 friction: 0.6,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             });
         }
         assert_eq!(prims.len(), 7);
@@ -1275,6 +1285,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: bits(shape[at("density")]),
                     gravity_modifier: 1.0,
@@ -1283,6 +1294,7 @@ mod tests {
                 link_root: shape[at("link")].parse().expect("link"),
                 friction: 0.6,
                 restitution: bits(shape[at("restitution")]),
+                rotation_axis_locks: 0,
             });
         }
         prims

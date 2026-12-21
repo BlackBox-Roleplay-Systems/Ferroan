@@ -120,12 +120,21 @@ pub struct AvatarFull {
     pub local_id: u32,
     pub look: Arc<AvatarLook>,
     pub collision_plane: [f32; 4],
-    /// `OffsetPosition`: the region position of an avatar that does not sit.
+    /// `OffsetPosition`: the region position of an avatar that does not sit,
+    /// and the group-relative seat offset (`m_pos`) of one that does.
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     /// `Rotation`, with X and Y already zeroed when the avatar neither flies
     /// nor sits on an object.
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    /// `ParentPart.ParentGroup.LocalId`, the seat group's root local id
+    /// (`LLClientView.cs` 7537–7541, `SceneObjectGroup.cs` 2026–2029: the
+    /// group's local id is its root's), and zero when the avatar does not sit
+    /// (`AddZeros(4)`). It is the local id of the part the avatar sits on's
+    /// group root, not of the part itself: a child sit names the root.
+    pub parent: u32,
 }
 
 /// One packet for one viewer, in queue order.
@@ -146,9 +155,18 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
-    /// `SendAgentAlertMessage(text, false)`: the non-modal alert. The circuit
-    /// adds the leading slash the pin adds (`LLClientView.cs` 3232–3244).
+    /// `SendAgentAlertMessage` to the receiving viewer (P3.61, Q181): the
+    /// dialog body the region task carries. `LLClientView.SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3243) stamps the viewer's own agent id and
+    /// prepends the "/" when the circuit builds the packet.
     AgentAlert(String),
+    /// `SendAgentAlertMessage` with the pin's own modal flag (Q712): the two
+    /// money-path alerts of `ClientParcelBuyPass`
+    /// (`LandManagementModule.cs` 644, 652) pass `true`, and a modal message
+    /// keeps its text without the "/" the circuit's non-modal rule prepends.
+    /// The flag rides with the text to the circuit, which builds the packet
+    /// the same way [`AgentAlert`] does.
+    AgentAlertModal(String, bool),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
@@ -156,6 +174,13 @@ pub enum AvatarPacket {
     /// category; Ferroan's circuit carries it with the other avatar packets
     /// on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendBulkUpdateInventory`'s folder packet (Q683): one packet of the
+    /// walk `LLClientView.SendBulkUpdateInventoryFolder` runs over a folder
+    /// `load iar` placed, for a logged-in owner. C# writes it on the
+    /// `Asset` throttle category; Ferroan's circuit carries it with the
+    /// other avatar packets on the task outbox, the Q213 deviation
+    /// (docs/found/Q683.md).
+    BulkUpdate(Box<ferroan_protocol::msgs::BulkUpdateInventory>),
     /// `SendEconomyData` (Q614): the money module's answer to an
     /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
     /// flag and writes it on the task category (3062–3088).
@@ -163,6 +188,16 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, written
     /// on the task category (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendInstantMessage` (Q625): the rewritten offer a recipient in the
+    /// region is sent once the copy is in their inventory
+    /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
+    /// resolved recipient. C# writes it on the `Unknown` throttle category
+    /// (`m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`,
+    /// `LLClientView.cs` 1255); Ferroan's circuit models only the LAND, RESEND,
+    /// TASK and WIND categories, so it carries this with the other avatar
+    /// packets on the task outbox, as it does `CreateUpdate` above whose pin
+    /// category is `Asset`.
+    InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
     /// `SendPayPrice` (Q615): the money module's pay price reply, written
     /// on the task category (`LLClientView.cs` 2339–2371). The packet class
     /// defaults the reliable flag on and the template leaves it unencoded,
@@ -175,10 +210,40 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and zero-coded like the other task
     /// packets.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateCovenantInformation` (Q724): the `EstateCovenantReply` (204)
+    /// the (203) `EstateCovenantRequest` answers, built by
+    /// [`crate::region_info::RegionInfoModel::estate_covenant_reply`] from the
+    /// live model. C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
+    /// marks it `Unencoded`, so the circuit carries it reliable and plain.
+    EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendEstateList` (Q617): one chunk of the estate access list reply —
+    /// the `setaccess` method of the estate owner message — built by
+    /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
+    /// on the `Task` category (`LLClientView.cs` 6562–6563), so the circuit
+    /// carries it reliable and, as the template marks 260, zero-coded. The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this
+    /// side stamps the circuit's own session, which is what `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
+    /// write resends, built by the region's installed
+    /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and
+    /// carrying that viewer's post-write terrain. C# writes it
+    /// with `SendUDPPacket` on the `Unknown` category
+    /// (`LLClientView.cs` 1049), a category Ferroan's circuit does not model,
+    /// so the circuit carries it on the task outbox as it does `CreateUpdate`
+    /// and `BulkUpdate` above (docs/found/Q213.md, docs/found/Q683.md). The
+    /// packet's own coding is the template's: reliable and zero-coded, the same
+    /// bytes the login send writes.
+    RegionHandshake(Box<ferroan_protocol::msgs::RegionHandshake>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a
+    /// viewer that asked to sit on a prim. `LLClientView.SendSitResponse`
+    /// (3498–3512) writes it on the task throttle.
+    SitResponse(ferroan_protocol::msgs::AvatarSitResponse),
     /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
     /// message text from `UUID.Zero` and the empty name
     /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not
@@ -194,6 +259,177 @@ pub enum AvatarPacket {
     /// other avatar packets on the task outbox, as the create-update reply
     /// does (docs/found/Q213.md).
     Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
+    /// `SendParcelOverlay` (Q647): one 4 m-cell chunk of the region's parcel
+    /// map, built for this recipient (`LandManagementModule.SendParcelOverlay`
+    /// 1429+). The C# category is land, not avatar; this rides the avatar
+    /// feed the way `CreateUpdate` rides the asset one, because a post-edit
+    /// re-send has no other route to a seated viewer and the arrival path
+    /// only ever sends the circuit's staged copy.
+    ParcelOverlay {
+        sequence_id: i32,
+        data: Box<[u8; 1024]>,
+    },
+    /// `SendParcelDwellReply` (Q654): the dwell answer to one viewer's
+    /// `ParcelDwellRequest`, built for the recipient with its own agent id
+    /// (`DwellModule.cs` 97-106, `LLClientView.cs` 4437-4450). C# writes it
+    /// on the land category; the circuit encodes it from the land bucket.
+    ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply),
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the
+    /// `ParcelInfoRequest` handler answers with, built by
+    /// [`crate::parcels::info::reply_packet`] from the 30-second cache or a
+    /// fresh lookup (`LandManagementModule.cs` 2296-2373,
+    /// `LLClientView.cs` 3836-3868). The C# category is land, not avatar;
+    /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
+    /// zero-coded as the template marks packet 55.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer
+    /// (`LLClientView.cs` 6920-6962). `reset_list` is the packet's
+    /// `Header.ResetList`, set on the first chunk of a selection and clear on
+    /// the rest. The frame chunks at `MAX_OBJECTS_PER_PACKET` (251) and sends
+    /// nothing for an empty selection, as the pin's loop does. C# writes it on
+    /// the task category with `Header.Zerocoded` set (6959) and never clears
+    /// the reliable bit the constructed header carries, so it leaves reliable;
+    /// the circuit zero codes it the way the terse update does and `build_raw`
+    /// clears the flag when coding does not help, as `SendPacketData` does.
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
+    /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
+    /// `SoundTrigger`. `SoundModule.TriggerSound` and
+    /// `TriggerSoundLimited` send one per root presence they serve.
+    TriggeredSound(TriggeredSound),
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// parcel access and ban lists, built by the frame for the requesting
+    /// viewer (`LandObject.SendAccessList` 1075-1113,
+    /// `LLClientView.SendLandAccessListData` 6895-6920). C# writes it on the
+    /// task category, reliable and zero-coded (`OutPacket`, 6917); the packet
+    /// class defaults the reliable flag and the template marks 216 zerocoded,
+    /// which is what the circuit's default encoding gives.
+    AccessListReply(Box<ferroan_protocol::msgs::ParcelAccessListReply>),
+    /// `LLClientView.SendAttachedSoundGainChange` (3341–3348): one viewer's
+    /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
+    AttachedSoundGainChange(AttachedSoundGainChange),
+    /// `LLClientView.SendPlayAttachedSound` (3306–3318): one viewer's
+    /// `AttachedSound`. `SoundModule.PlayAttachedSound` (`SoundModule.cs`
+    /// 147–148 and 158–159) sends one to every root presence it serves —
+    /// the wearer alone at a private attachment point, and nobody at all
+    /// while Ferroan carries no wearer to look up.
+    AttachedSound(AttachedSound),
+    /// `LLClientView.SendPreLoadSound` (3291–3304): one viewer's
+    /// `PreloadSound`. `SoundModule.PreloadSound` (291 and 311) sends one to
+    /// every root presence inside twice the part's radius. The sender sets
+    /// `Header.Zerocoded` (3302), the one header field of the four sound
+    /// senders that touches one; the send path keeps the zero coding only
+    /// when it is not longer (`LLUDPServer.cs` 774–792), which is what the
+    /// circuit's zero-coding request reproduces.
+    PreloadSound(PreloadSound),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply — the `estateupdateinfo` packet or one `setaccess`
+    /// list — built by [`crate::estate_floater::estate_floater`] for the one
+    /// client that opened the floater. C# writes both through
+    /// `LLClientView.OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6563 and 6724), so this rides the task outbox reliable and zero-coded
+    /// as the template marks 260. On the `setaccess` packets the frame stamps
+    /// `AgentID` and `TransactionID` and leaves `SessionID` nil; the
+    /// `estateupdateinfo` packet leaves both ids nil (6698-6701), so the
+    /// circuit stamps a session into neither.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `LLClientView.SendParcelMediaUpdate` (Q661, 13081-13097): one viewer's
+    /// `ParcelMediaUpdate` (420), built by
+    /// [`crate::parcel_media::parcel_media_update`] from the eight fields the
+    /// parcel's media change carries. `LandManagementModule`'s cap path does
+    /// not send this; the script rows do (P4.G10.5, Q491). C# writes it with
+    /// `OutPacket` on the `Task` category (13096), and the template marks 420
+    /// `Unencoded` (`message_template.msg` 8991), so the circuit carries it
+    /// reliable and plain as the pin's own packet class does — the recording
+    /// in `fixtures/parcel-media` shows the `0x40` reliable flag and no zero
+    /// coding.
+    ParcelMediaUpdate(Box<ferroan_protocol::msgs::ParcelMediaUpdate>),
+    /// `LLClientView.SendParcelMediaCommand` (Q661, 13071-13079): one viewer's
+    /// `ParcelMediaCommandMessage` (419), the flags, the command and the time
+    /// a play, pause, stop or seek carries. Built by
+    /// [`crate::parcel_media::parcel_media_command`]. The same `Task` category
+    /// (13078) and the same `Unencoded` marking (8978) as the update above.
+    ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
+    /// `LLClientView.SendTakeControls` (Q475, 2948-2964): one viewer's
+    /// `ScriptControlChange` (189), the controls word a script took and the
+    /// two flags the pin's three sends per registration and two per
+    /// unregistration carry (`ScenePresence.cs` 6461-6462, 6510, 6662-6663).
+    /// C# writes it with `OutPacket` on the `Task` category and the template
+    /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
+    /// as the pin's own packet class does.
+    ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+}
+
+/// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348) writes into `DataBlock`: the part's own UUID and the gain it
+/// narrows from the `double` `AdjustSoundGain` clamped (`SceneObjectPart.cs`
+/// 2211–2214, 2218).
+///
+/// `gain` stays an `f32` because the packet carries an `F32`, and the clamp
+/// that produced it is `AdjustSoundGain`'s own pair of `if`s, not
+/// `SendSound`'s `Utils.Clamp`: a NaN survives the first and reaches the
+/// packet, while the second answers 1 for it (`crate::sound`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSoundGainChange {
+    /// `DataBlock.ObjectID`: `SceneObjectPart.UUID`, the part the volume
+    /// belongs to. The packet carries no sound id, so the viewer reads it off
+    /// the object it already knows.
+    pub object_id: Uuid,
+    /// `DataBlock.Gain`, already narrowed as 2218 narrows it.
+    pub gain: f32,
+}
+
+/// The seven fields `SendTriggeredSound` writes into `SoundData`, in the
+/// order the packet carries them. `handle` is the region handle for
+/// `TriggerSoundLimited` (451) and the packet's own `Handle` for
+/// `TriggerSound` (206), which `HandleSoundTrigger` reads from the viewer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TriggeredSound {
+    pub sound_id: Uuid,
+    pub owner_id: Uuid,
+    pub object_id: Uuid,
+    pub parent_id: Uuid,
+    pub handle: u64,
+    /// `Position`: the region-local position the sound is triggered at.
+    pub position: [f32; 3],
+    /// `Gain`, already narrowed to a `float` as the pin narrows it.
+    pub gain: f32,
+}
+
+/// The five fields `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318)
+/// writes into `DataBlock`, in the packet's own order — the block carries
+/// `SoundID`, `ObjectID`, `OwnerID`, `Gain` and `Flags`, and the sender's
+/// parameter order at the two call sites is
+/// `(soundID, objectID, ownerID, (float)gain, flags)` (`SoundModule.cs`
+/// 147–148 and 158–159), object before owner.
+///
+/// `gain` stays an `f32` because the packet carries an `F32` and the pin
+/// narrows at 147 and 158; `flags` is the word `PlayAttachedSound` sends —
+/// the caller's `bflags` with the part's queue bit OR-ed in when the part
+/// queues (132–133). The pin's `position` parameter never reaches this
+/// packet: the method's body never reads it (docs/found/Q613.md).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSound {
+    pub sound_id: Uuid,
+    pub object_id: Uuid,
+    pub owner_id: Uuid,
+    pub gain: f32,
+    pub flags: u8,
+}
+
+/// The three fields `SendPreLoadSound` (`LLClientView.cs` 3291–3304) writes
+/// into its one `DataBlock`, in the packet's own order — `ObjectID`,
+/// `OwnerID`, `SoundID`. Both `PreloadSound` overloads send the part's own
+/// uuid and owner (`SoundModule.cs` 291 and 311).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreloadSound {
+    pub object_id: Uuid,
+    pub owner_id: Uuid,
+    pub sound_id: Uuid,
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

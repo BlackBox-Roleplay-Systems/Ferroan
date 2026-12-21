@@ -4,7 +4,8 @@
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
-//! stores, the agent preferences service, the raw avatar service, the viewer
+//! stores, the agent preferences service, the raw avatar service, the offline
+//! IM service, the viewer
 //! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
 //! regions stores, the grid service, the SQLite profiles store, and the
 //! inventory service reads and their `POST /xinventory` forms on SQLite.
@@ -39,6 +40,7 @@ pub mod inventory;
 pub mod library;
 pub mod login;
 pub mod mutelist;
+pub mod offlineim;
 pub mod presence;
 pub mod profiles;
 pub mod regions;
@@ -56,16 +58,20 @@ pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
 pub use dotnet::parse_i32;
+pub use dotnet::parse_u32;
+pub use dotnet::parse_u64;
 pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
-pub use groups::{GroupData, GroupsHttp, GroupsStore, MysqlGroupsStore};
+pub use groups::{GroupData, GroupsHttp, GroupsStore, GroupsStoreBackend, MysqlGroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
 pub use login::{LoginError, LoginHttp, LoginSetup};
 pub use mutelist::MuteListHttp;
+pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
+pub use profiles::{ProfilesError, ProfilesHttp};
 
 pub use asset::{
     Asset, AssetClock, AssetError, AssetHttp, AssetMetadata, AssetOptions, AssetStore, DeleteMode,

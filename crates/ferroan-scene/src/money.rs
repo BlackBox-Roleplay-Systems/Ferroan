@@ -31,8 +31,21 @@
 //      `GetFundsForAgentID` 579–584, `GetBalance` 780–783,
 //      `UploadCovered`/`AmountCovered` 788–795, `doMoneyTransfer` 314–317,
 //      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
-//      615–627, `requestPayPrice` 667–680 and `ObjectBuy`'s two gates
-//      799–813)
+//      615–627, `requestPayPrice` 667–680, `ObjectBuy`'s two gates 799–813,
+//      `ValidateLandBuy`/`processLandBuy` 708–728 and the `OnValidateLandBuy`
+//      and `OnLandBuy` subscriptions 168–169,
+//      the `AddRegion` registration of the two currency paths and the four
+//      method names 130–171, `RegionLoaded` 177–190, `processPHP` 192–195,
+//      `quote_func` 468–496, `buy_func` 498–509, `preflightBuyLandPrep_func`
+//      511–544, `landBuy_func` 546–559 and the two `MoveMoney` stubs
+//      864–871, the last the buy-pass money path calls (Q712))
+//   Source/OpenSim.Framework/Util.cs (`AppendEndSlash` 2808–2815)
+//   Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs
+//     (`AddOpenSimExtraFeature` 254–268, `TryGetOpenSimExtraFeature` 282–291,
+//      `OpenSimExtraFeatureContains` 292–300)
+//   Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs
+//     (`HandleXmlRpcRequests` 1289–1422, the dispatch `processPHP` delegates
+//      to; the transport that runs it is `ferroan-region`'s `currency.rs`)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (`SendMoneyBalance` 2320–2338, `SendEconomyData` 3062–3088,
 //      `HandleRequestPayPrice` 11437–11441 and `SendPayPrice` 2339–2371, the
@@ -55,20 +68,53 @@
 // shipped defaults are therefore the code defaults here. `ObjectBuy`'s two
 // gates (799–813) are Q711's, ported as [`MoneyModule::object_buy`]; the rest
 // of `ObjectBuy` (815–862, the scene lookup and the `BuyObject` walk) is the
-// frame's buy path. The currency endpoints and `RegionLoaded` 176–190,
-// `ValidateLandBuy`/`processLandBuy` 708–728 and `MoneyTransferAction`
-// 736–738 belong to P5.39, P5.10 and P5.38 and are not ported;
-// `requestPayPrice` 667–680 is P5.36b, ported as [`MoneyModule::request_pay_price`].
+// frame's buy path. The currency endpoints and `RegionLoaded` 176–190 are
+// P5.39; `ValidateLandBuy`/`processLandBuy` 708–728 are P5.38 (Q713), ported
+// as [`MoneyModule::validate_land_buy`] and [`MoneyModule::process_land_buy`],
+// which the frame subscribes to the two events behind the same `if (m_enabled)`
+// guard (132); `requestPayPrice` 667–680 is P5.36b, ported as
+// [`MoneyModule::request_pay_price`].
+// `MoneyTransferAction` 736–738 is P5.38's too and its body is empty at the
+// pin, so a pay-avatar and a pay-object change nothing: no debit, no balance
+// reply and no `OnObjectPaid` (107 declares the event and nothing raises it).
+// Ferroan reaches the same outcome without a handler to leave empty — the
+// circuit decodes no `MoneyTransferRequest`, the crate holds no `OnObjectPaid`
+// event, and the module's give answer is [`MoneyModule::do_money_transfer`]'s
+// true over [`MoneyModule::get_balance`]'s 0 — so the empty body is recorded
+// here and in the oracle rather than ported as a method with no caller.
 // `BalanceUpdate`/`ObjectGiveMoney` 212–222 and 396–413 wait on the give
-// row (P5.47a); `doMoneyTransfer` is the `true` those rows call, kept here
-// as [`MoneyModule::do_money_transfer`].
+// row (P5.47a), whose callers are `NPCAvatar.GiveMoney` 163–166 (Q637) and the
+// LSL `llGiveMoney` (Q486, blocked); `doMoneyTransfer` is the `true` those rows
+// call, kept here as [`MoneyModule::do_money_transfer`].
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region's money module: which one a stock region registers, the
 //! economy data it advertises, the balance reply it sends (Q614), the pay
-//! price reply it answers with (Q615) and the two gates every `ObjectBuy`
-//! block passes through before the frame buys (Q711).
+//! price reply it answers with (Q615), the two gates every `ObjectBuy`
+//! block passes through before the frame buys (Q711), the two currency
+//! endpoints it registers and the feature key it publishes (Q709), and the
+//! two land-buy handlers that answer the validate and buy phases of a
+//! `ParcelBuy` (Q713).
+//!
+//! The land buy's money half is [`MoneyModule::validate_land_buy`] and
+//! [`MoneyModule::process_land_buy`] (`SampleMoneyModule.cs` 708–728), the two
+//! handlers `AddRegion` subscribes at 168–169 and the only writers of
+//! `economyValidated` and `amountDebited`. The frame installs them as the
+//! region's two listener lists when it installs the module, behind the same
+//! `if (m_enabled)` guard (132): a region that names another module subscribes
+//! neither, the flags keep their initial values and no buy transfers, price 0
+//! included. `SellEnabled` is the switch [`MoneyModule::object_buy`] gates on
+//! too, and the two paths do not agree about a price of 0 — TB220.
+//!
+//! A pay-avatar and a pay-object change nothing. `MoneyTransferAction`
+//! (736–738), subscribed at 164, has an empty body, and `ObjectGiveMoney`
+//! (212–222) returns `doMoneyTransfer`'s `true` (314–317) over a balance of 0
+//! (`GetFundsForAgentID` 579–584, `GetBalance` 780–783) without raising
+//! `OnObjectPaid` (107). Ferroan holds no `MoneyTransferRequest` handler and no
+//! `OnObjectPaid` event, so the same three outcomes need no empty method here;
+//! the module's halves are [`MoneyModule::do_money_transfer`] and
+//! [`MoneyModule::get_balance`].
 //!
 //! Tranquillity ships [`NAME`] (`SampleMoneyModule`): a module that keeps no
 //! money. It is registered when the `[Economy]` section names it or names
@@ -97,8 +143,12 @@
 //! no module holds none, and the cap prices the upload at 0 and runs neither
 //! check, as the pin's null-module paths do.
 
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+use crate::features::SimulatorFeatures;
+use crate::parcels::buy::LandBuyArgs;
 use ferroan_protocol::msgs::{
     EconomyData, MoneyBalanceReply, PayPriceReply, economy_data, money_balance_reply,
     pay_price_reply,
@@ -245,6 +295,36 @@ pub enum BuyAction {
 #[derive(Clone, Debug)]
 pub struct MoneyModule {
     config: MoneyModuleConfig,
+    /// Q712's test-only call capture: the log a [`MoneyModule::recording`]
+    /// module shares through its `Arc`, or `None` for a module that records
+    /// nothing. The shipped stubs discard every argument, so this is the
+    /// only place a test can read the arguments a caller passed.
+    #[cfg(test)]
+    calls: Option<Arc<Mutex<Vec<MoneyCall>>>>,
+}
+
+/// One call the money path made against the module (Q712). The shipped
+/// stubs answer true and discard every argument (792–795, 868–871), so a
+/// recording module is the only place a test can read what a caller passed.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoneyCall {
+    /// `AmountCovered` (792–795): the pin's caller passes the agent and the
+    /// cost (`LandManagementModule.cs` 642) but the stub reads neither, so
+    /// the capture pins the call's place in the log and nothing of its
+    /// input.
+    AmountCovered,
+    /// `MoveMoney`'s five arguments (868–871), as the pass row (Q712) passes
+    /// them from `LandManagementModule.cs` 650: the buyer, the parcel's
+    /// owner, the cost, the `LandPassSale` type (5006) and the description
+    /// (648).
+    MoveMoney {
+        from: Uuid,
+        to: Uuid,
+        amount: i32,
+        transaction_type: i32,
+        text: String,
+    },
 }
 
 impl Default for MoneyModule {
@@ -256,7 +336,36 @@ impl Default for MoneyModule {
 impl MoneyModule {
     /// The module over one resolved `[Economy]` section.
     pub fn new(config: MoneyModuleConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            #[cfg(test)]
+            calls: None,
+        }
+    }
+
+    /// A module whose every call a test records (Q712): the log and the
+    /// module share it through the module's `Arc`, so the caller reads the
+    /// log after clones of the module — the frame clones the module for the
+    /// paths that touch it, and the capture has to survive the clone.
+    #[cfg(test)]
+    pub fn recording() -> (Self, Arc<Mutex<Vec<MoneyCall>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                config: MoneyModuleConfig::default(),
+                calls: Some(Arc::clone(&log)),
+            },
+            log,
+        )
+    }
+
+    #[cfg(test)]
+    fn record(&self, call: MoneyCall) {
+        if let Some(log) = &self.calls
+            && let Ok(mut calls) = log.lock()
+        {
+            calls.push(call);
+        }
     }
 
     /// The resolved section.
@@ -288,6 +397,8 @@ impl MoneyModule {
     /// `AmountCovered` (792–795): always true. Group create
     /// (`GroupsModule.cs` 994–1002) refuses only a false answer.
     pub fn amount_covered(&self) -> bool {
+        #[cfg(test)]
+        self.record(MoneyCall::AmountCovered);
         true
     }
 
@@ -301,6 +412,35 @@ impl MoneyModule {
         _transaction_type: i32,
         _description: &str,
     ) -> bool {
+        true
+    }
+
+    /// `MoveMoney(fromUser, toUser, amount, type, text)` (868–871): always
+    /// true, and moves nothing — the balance stays where it was, 0 under
+    /// this module (`GetBalance` 780–783). The pass row (Q712) calls it from
+    /// the buy-pass money path (`LandManagementModule.cs` 650) with the
+    /// `LandPassSale` type (5006,
+    /// `parcels::buy_pass::LAND_PASS_SALE`); the four-argument `MoveMoney`
+    /// (864–866), which the pass path never reaches, moves nothing either.
+    pub fn move_money(
+        &self,
+        from: Uuid,
+        to: Uuid,
+        amount: i32,
+        transaction_type: i32,
+        text: &str,
+    ) -> bool {
+        #[cfg(test)]
+        self.record(MoneyCall::MoveMoney {
+            from,
+            to,
+            amount,
+            transaction_type,
+            text: text.to_owned(),
+        });
+        // The production build has no log, and the stub reads nothing.
+        #[cfg(not(test))]
+        let _ = (&from, &to, amount, transaction_type, text);
         true
     }
 
@@ -436,6 +576,54 @@ impl MoneyModule {
         }
         BuyAction::Proceed
     }
+
+    /// `SampleMoneyModule.ValidateLandBuy` (708–718), the `OnValidateLandBuy`
+    /// handler `AddRegion` subscribes at 168: the money half of the land buy's
+    /// validate phase, and the only handler that writes `economyValidated`.
+    ///
+    /// The guard is `!m_sellEnabled && e.parcelPrice > 0` (711), so `SellEnabled`
+    /// off refuses a buy with a price **above** zero and leaves the flag false,
+    /// and every other price — zero included — validates. The comment at 710
+    /// claims the object path does the same; it does not. `ObjectBuy` under the
+    /// same switch refuses every price, 0 with it (803–807), which is TB220's
+    /// false parity, and the ini comment at `RegionServerDefaults.ini`
+    /// 2375–2376 says the key enables selling for 0. Both land outcomes stand
+    /// if the comment is corrected later, and so does the row's: a priced buy
+    /// stays unvalidated with the switch off, and price 0 is still validated.
+    ///
+    /// The handler reads the price and writes the flag, and looks at neither the
+    /// parcel nor the buyer: it runs whatever the land half answered, and it
+    /// runs for a parcel the land module could not find, because the lookup is
+    /// the land handler's own (1831–1836) and this one has none. A module named
+    /// elsewhere never subscribed it (`AddRegion`'s `if (m_enabled)` guard, 132),
+    /// so the flag stays at its initial false and nothing transfers.
+    pub fn validate_land_buy(&self, args: &mut LandBuyArgs) {
+        if !self.config.sell_enabled && args.parcel_price > 0 {
+            return;
+        }
+        args.economy_validated = true;
+    }
+
+    /// `SampleMoneyModule.processLandBuy` (720–729), the `OnLandBuy` handler
+    /// `AddRegion` subscribes at 169. `TriggerLandBuy` (EventManager.cs
+    /// 2317–2337) runs every `OnLandBuy` handler before every
+    /// `OnLandBuyTransfer` handler, so the debit is recorded by the time the
+    /// land module's transfer gate (1806–1820) reads it, whatever order the two
+    /// modules were added in.
+    ///
+    /// The module keeps no money, so a buy it validated is paid in full:
+    /// `amountDebited` becomes the parcel price and no ledger moves
+    /// (`doMoneyTransfer` 314–317 returns true and stores nothing). A buy it did
+    /// not validate leaves the field at what it was, which in production is the
+    /// initial 0 — and the gate's coverage term (`parcelPrice <= 0 ||
+    /// amountDebited >= parcelPrice`, 1808) then refuses a priced buy while
+    /// still admitting a free one, which is why TB220's price-0 outcome needs
+    /// the validate handler above and not this one.
+    pub fn process_land_buy(&self, args: &mut LandBuyArgs) {
+        if args.economy_validated {
+            args.amount_debited = args.parcel_price;
+        }
+    }
 }
 
 /// The `IMoneyModule` members the upload cap reads (`IMoneyModule.cs` 39,
@@ -481,6 +669,270 @@ impl UploadMoney for MoneyModule {
     /// as the frame's registered module (D189): a module that debits with
     /// local state must share one instance before this path charges.
     fn apply_upload_charge(&self, _agent: Uuid, _amount: i32, _text: &str) {}
+}
+
+// P5.39 (Q709): the currency endpoints and the feature key.
+//
+// `AddRegion` (130–171) puts two paths and four method names on the region's
+// default HTTP server when the module is registered, and `processPHP` (192–195)
+// hands every request to the XML-RPC dispatch with those four names. The
+// handlers themselves are the "standalone box enablers" block (466–561): the
+// module keeps no ledger, so a quote answers a fixed cost and a fixed
+// `confirm` string whatever it is asked for, and both buys answer success.
+//
+// This file holds the decision; `ferroan-region`'s `currency.rs` is the
+// transport that reads the body, bounds it, writes the reply and answers the
+// status the dispatch's own refusals carry.
+
+/// The two paths `AddRegion` registers (149–150). Both take the same handler,
+/// `processPHP`, and `SimpleStreamHandler` carries no verb, so either method
+/// reaches it (the pin's dispatch is reached from 706 with no method check).
+pub const CURRENCY_PATH: &str = "/currency.php";
+pub const LAND_TOOL_PATH: &str = "/landtool.php";
+
+/// The four method names `AddRegion` puts in `m_rpcHandlers` (143–146). A name
+/// the dictionary does not hold is the fault at 1399–1404.
+pub const METHOD_QUOTE: &str = "getCurrencyQuote";
+pub const METHOD_BUY: &str = "buyCurrency";
+pub const METHOD_LAND_PREP: &str = "preflightBuyLandPrep";
+pub const METHOD_LAND_BUY: &str = "buyLandPrep";
+
+/// `quoteResponse["confirm"]` (488), the string a quote answers.
+pub const QUOTE_CONFIRM: &str = "asdfad9fj39ma9fj";
+
+/// `retparam["confirm"]` (539), the string the land preflight answers.
+pub const LAND_PREP_CONFIRM: &str = "asdfajsdkfjasdkfjalsdfjasdf";
+
+/// `landuse["action"]` (525). The same string is put into `membershiplevels`
+/// (532), a hashtable the handler builds and never answers with, as is the
+/// level list at 515–520: 521's `Add` is commented out and 533 adds
+/// `membershiplevels` to itself. Neither reaches the reply.
+pub const LAND_PREP_ACTION: &str = "http://invaliddomaininvalid.com/";
+
+/// The extra feature `RegionLoaded` publishes (186, 188).
+pub const CURRENCY_BASE_URI: &str = "currency-base-uri";
+
+/// `XmlRpcErrorCodes.SERVER_ERROR_METHOD`, the fault code the dispatch answers
+/// for a method name it has no handler for (1401–1403). Measured at Pin10
+/// through the pin's own `Library/xmlrpc.dll`: −32601.
+pub const SERVER_ERROR_METHOD: i32 = -32601;
+
+/// One value of a handler's reply, as the pin's `Hashtable` holds it. Every
+/// value the four handlers write is a compile-time constant, so the text is
+/// borrowed and the tree costs nothing to build.
+///
+/// An empty `Struct` is the pin's empty `Hashtable`: the land preflight's
+/// `membership` (530, 537), which the serializer writes as `<struct />`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CurrencyValue {
+    /// `success` (486, 506, 535, 555) and `landuse["upgrade"]` (524).
+    Bool(bool),
+    /// An `int`: `estimatedCost` 0 (480, 528) and `currencyBuy` (483).
+    Int(i32),
+    /// A `string`: a `confirm` (488, 539) and `landuse["action"]` (525).
+    Text(&'static str),
+    /// A nested `Hashtable`: `currency` (487, 536), `membership` (537) and
+    /// `landuse` (538).
+    Struct(Vec<(&'static str, CurrencyValue)>),
+}
+
+/// One member of the request's first parameter, reduced to what `quote_func`'s
+/// cast can read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestMember {
+    /// An XML-RPC integer that fits an `Int32`, which `(int)` (475) unboxes.
+    Int(i32),
+    /// Every other shape the pin's deserializer can deliver: text, a boolean,
+    /// a double, a nested struct or array, an empty `<value />`, or an integer
+    /// past `Int32`. The cast throws and the `catch` at 477 leaves `amount` at
+    /// 0.
+    Other,
+}
+
+/// A parsed `methodCall` as the dispatch sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrencyCall<'a> {
+    /// `<methodName>`, read at 1343. A null or whitespace name never reaches
+    /// the dispatch: 1344–1349 answers 404 first, which is [`method_blank`].
+    pub method: &'a str,
+    /// The first `<param>`'s struct members, or `None` when the document
+    /// carries no parameter or its first parameter is not a struct. Both make
+    /// `(Hashtable) request.Params[0]` (474) throw, which the `catch` answers
+    /// with `amount` 0.
+    pub members: Option<&'a [(String, RequestMember)]>,
+}
+
+/// What the dispatch answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CurrencyReply {
+    /// `XmlRpcResponse.Value` (494, 507, 541, 556), serialized by the pin's
+    /// `XmlRpcResponseSerializer` the way 1406–1417 does it.
+    Answered(CurrencyValue),
+    /// The fault for a name the dictionary does not hold (1399–1404):
+    /// `SetFault(SERVER_ERROR_METHOD, "Requested method [{0}] not found")`.
+    Fault { code: i32, message: String },
+}
+
+/// `string.IsNullOrWhiteSpace(methodName)` (1344): the dispatch answers 404 on
+/// it before it looks the name up, so a blank name is not a fault.
+#[must_use]
+pub fn method_blank(method: &str) -> bool {
+    method.trim().is_empty()
+}
+
+/// The four names dispatched, in the order `AddRegion` adds them (143–146).
+#[must_use]
+pub const fn currency_methods() -> [&'static str; 4] {
+    [METHOD_QUOTE, METHOD_BUY, METHOD_LAND_PREP, METHOD_LAND_BUY]
+}
+
+/// `HandleXmlRpcRequests`'s lookup over the four names (1353): the reply a
+/// registered method answers, or the fault for any other name.
+#[must_use]
+pub fn currency_dispatch(call: &CurrencyCall<'_>) -> CurrencyReply {
+    match call.method {
+        METHOD_QUOTE => CurrencyReply::Answered(quote(call.members)),
+        METHOD_BUY => CurrencyReply::Answered(buy()),
+        METHOD_LAND_PREP => CurrencyReply::Answered(land_prep()),
+        METHOD_LAND_BUY => CurrencyReply::Answered(land_buy()),
+        _ => CurrencyReply::Fault {
+            code: SERVER_ERROR_METHOD,
+            message: format!("Requested method [{}] not found", call.method),
+        },
+    }
+}
+
+/// `quote_func` (468–496). `int amount = 0` (471) survives every failure of
+/// the cast inside the `try` (472–477), so the reply carries the request's own
+/// `currencyBuy` when it is an integer and 0 when it is not, absent, or the
+/// parameter is not a struct at all. The cost is 0 whatever was asked for.
+fn quote(members: Option<&[(String, RequestMember)]>) -> CurrencyValue {
+    let amount = members
+        .and_then(|members| members.iter().find(|(name, _)| name == "currencyBuy"))
+        .and_then(|(_, value)| match value {
+            RequestMember::Int(number) => Some(*number),
+            RequestMember::Other => None,
+        })
+        .unwrap_or(0);
+    CurrencyValue::Struct(vec![
+        ("success", CurrencyValue::Bool(true)),
+        (
+            "currency",
+            CurrencyValue::Struct(vec![
+                ("estimatedCost", CurrencyValue::Int(0)),
+                ("currencyBuy", CurrencyValue::Int(amount)),
+            ]),
+        ),
+        ("confirm", CurrencyValue::Text(QUOTE_CONFIRM)),
+    ])
+}
+
+/// `buy_func` (498–509): success, and nothing the request carried is read. The
+/// three reads the handler comments out (500–502) stay comments.
+fn buy() -> CurrencyValue {
+    CurrencyValue::Struct(vec![("success", CurrencyValue::Bool(true))])
+}
+
+/// `preflightBuyLandPrep_func` (511–544): success, a zero cost, the empty
+/// `membership`, the `landuse` pair and its own `confirm`.
+fn land_prep() -> CurrencyValue {
+    CurrencyValue::Struct(vec![
+        ("success", CurrencyValue::Bool(true)),
+        (
+            "currency",
+            CurrencyValue::Struct(vec![("estimatedCost", CurrencyValue::Int(0))]),
+        ),
+        ("membership", CurrencyValue::Struct(Vec::new())),
+        (
+            "landuse",
+            CurrencyValue::Struct(vec![
+                ("upgrade", CurrencyValue::Bool(false)),
+                ("action", CurrencyValue::Text(LAND_PREP_ACTION)),
+            ]),
+        ),
+        ("confirm", CurrencyValue::Text(LAND_PREP_CONFIRM)),
+    ])
+}
+
+/// `landBuy_func` (546–559): success, and nothing the request carried is read.
+fn land_buy() -> CurrencyValue {
+    CurrencyValue::Struct(vec![("success", CurrencyValue::Bool(true))])
+}
+
+/// `Util.AppendEndSlash` (2808–2815): a slash is appended only when the string
+/// holds more than one character and does not already end in one. The pin's
+/// `--len` leaves the index of the last character, so `len > 0` means two or
+/// more: an empty string and a single character come back unchanged whatever
+/// they hold, and a string of two spaces gains a slash.
+///
+/// The count is UTF-16 units, as .NET's index is, so one character outside the
+/// BMP is two units and gains the slash.
+#[must_use]
+pub fn append_end_slash(path: &str) -> String {
+    if path.encode_utf16().count() > 1 && !path.ends_with('/') {
+        let mut out = String::with_capacity(path.len() + 1);
+        out.push_str(path);
+        out.push('/');
+        out
+    } else {
+        path.to_owned()
+    }
+}
+
+/// What `RegionLoaded` (177–190) publishes for the region's own server URI, or
+/// `None` when it leaves the key alone.
+///
+/// The four guards, in the pin's order:
+///
+/// 1. `if (!m_enabled) return;` (179–180). A module named elsewhere registers
+///    nothing, so it publishes nothing.
+/// 2. `if (scene.SceneGridInfo != null && !string.IsNullOrEmpty(scene.SceneGridInfo.EconomyURL))
+///    return;` (181–182). A region whose config supplies an economy URL owns
+///    the key: `SceneGridInfo` is never null — `Scene.cs` 948 builds it from
+///    the region's own config — and `Scene.AllModulesLoaded` (1374–1378) then
+///    publishes that URL itself, because it runs after every module's
+///    `RegionLoaded` and guards its own write with `OpenSimExtraFeatureContains`.
+///    An empty economy URL is not a grid URL and the module publishes anyway.
+/// 3. `fm != null` (183–184). Ferroan's region owns one features store, so
+///    this guard cannot fail here; [`SimulatorFeatures`] stands in for the
+///    module.
+/// 4. `!string.IsNullOrWhiteSpace(m_localEconomyURL)` (184), where
+///    `m_localEconomyURL` is `scene.RegionInfo.ServerURI` (141), and then
+///    `if (fm.TryGetOpenSimExtraFeature("currency-base-uri", out tmp)) return;`
+///    (186–187): a key another module published first is left alone.
+///
+/// What is published is [`append_end_slash`] of the server URI (188).
+///
+/// `grid_economy_url` is the region's configured economy URL, and production
+/// passes it: the pin's `SceneGridInfo` is never null — `Scene.cs` 948 builds
+/// it from the region's own config — and its `EconomyURL` reads `economy`
+/// from `[Economy]`, then `[GridInfo]`, the later section overwriting
+/// (`GridInfo.cs` 507, `Util.cs` 2135–2173), which the region config's
+/// `grid_economy_url` field reproduces. `None` is the unset key; the guard
+/// treats it and an empty `Some` alike, as the pin's `IsNullOrEmpty` treats
+/// null and "". The tests and the oracle's `feature-grid-economy-url` case
+/// exercise the guard, and the oracle's `=== economy` block measures the
+/// config read over the pin's own Nini and `Util`.
+#[must_use]
+pub fn currency_base_uri(
+    enabled: bool,
+    grid_economy_url: Option<&str>,
+    server_uri: &str,
+    features: &SimulatorFeatures,
+) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    if grid_economy_url.is_some_and(|url| !url.is_empty()) {
+        return None;
+    }
+    if server_uri.trim().is_empty() {
+        return None;
+    }
+    if features.open_sim_extra_feature_contains(CURRENCY_BASE_URI) {
+        return None;
+    }
+    Some(append_end_slash(server_uri))
 }
 
 #[cfg(test)]
@@ -596,6 +1048,66 @@ mod tests {
         let data = module.economy_data(0).expect("enabled");
         assert_eq!(data.info.price_upload, 7);
         assert_eq!(data.info.price_group_create, 3);
+    }
+
+    /// Q712: `MoveMoney` (868–871) answers true and moves nothing — the
+    /// buy-pass money path calls it with the `LandPassSale` type (5006,
+    /// `parcels::buy_pass::LAND_PASS_SALE`), and the balance stays where it
+    /// was, 0 (`GetBalance` 780–783). The stub keeps no ledger, so every
+    /// amount answers the same.
+    #[test]
+    fn move_money_answers_true_and_moves_nothing() {
+        let module = MoneyModule::default();
+        let from = Uuid::from_u128(0xAA);
+        let to = Uuid::from_u128(0xBB);
+        assert!(module.amount_covered());
+        assert!(module.move_money(
+            from,
+            to,
+            500,
+            crate::parcels::buy_pass::LAND_PASS_SALE,
+            "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass"
+        ));
+        assert_eq!(module.get_balance(), 0);
+        assert!(module.move_money(from, to, 0, 2, ""));
+        assert_eq!(module.get_balance(), 0);
+    }
+
+    /// Q712's review seam: the recording module's log carries every call
+    /// with its arguments, through clones of the module — the frame clones
+    /// the module for the paths that touch it, so a capture that died in
+    /// the clone would pin nothing.
+    #[test]
+    fn recording_logs_the_calls_a_cloned_module_makes() {
+        let (module, log) = MoneyModule::recording();
+        assert!(
+            module.enabled(),
+            "the recording module stands for the shipped one"
+        );
+        let clone = module.clone();
+        assert!(clone.amount_covered());
+        assert!(clone.move_money(
+            Uuid::from_u128(0xAA),
+            Uuid::from_u128(0xBB),
+            500,
+            crate::parcels::buy_pass::LAND_PASS_SALE,
+            "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass",
+        ));
+        let calls = log.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                MoneyCall::AmountCovered,
+                MoneyCall::MoveMoney {
+                    from: Uuid::from_u128(0xAA),
+                    to: Uuid::from_u128(0xBB),
+                    amount: 500,
+                    transaction_type: crate::parcels::buy_pass::LAND_PASS_SALE,
+                    text: "Parcel 'Your Parcel' at region 'Fixture 1 hours access pass".to_owned(),
+                },
+            ],
+            "the log carries the call's place and every argument"
+        );
     }
 
     /// Q615: the shipped field initial is the five −2s
@@ -727,5 +1239,484 @@ mod tests {
             ..MoneyModuleConfig::default()
         });
         assert_eq!(disabled_and_unsellable.object_buy(0), BuyAction::Disabled);
+    }
+
+    // ---- P5.39 (Q709): the currency endpoints and the feature key ----
+    //
+    // Every expected value here is one the money oracle recorded from the
+    // pinned handlers at Pin10 in `fixtures/money/currency.txt`, and the case
+    // it came from is named on the test. The byte-for-byte comparison of the
+    // serialized replies, and the statuses the dispatch's refusals carry, are
+    // in `crates/ferroan-region/tests/currency_endpoints.rs`; these are the
+    // decisions the transport carries.
+
+    /// The two paths and the four names `AddRegion` registers (143–150), in the
+    /// order it adds them, and the fault code the dispatch answers for a name
+    /// the dictionary does not hold. The fixture's `registered paths`,
+    /// `registered methods` and `fault_code` lines are the same values.
+    #[test]
+    fn the_registration_is_the_two_paths_and_the_four_names() {
+        assert_eq!(CURRENCY_PATH, "/currency.php");
+        assert_eq!(LAND_TOOL_PATH, "/landtool.php");
+        assert_eq!(
+            currency_methods(),
+            [
+                "getCurrencyQuote",
+                "buyCurrency",
+                "preflightBuyLandPrep",
+                "buyLandPrep"
+            ]
+        );
+        // `XmlRpcErrorCodes.SERVER_ERROR_METHOD`, measured through the pin's own
+        // `Library/xmlrpc.dll`.
+        assert_eq!(SERVER_ERROR_METHOD, -32601);
+        assert_eq!(CURRENCY_BASE_URI, "currency-base-uri");
+    }
+
+    /// `quote-no-params`, `quote-param-not-a-struct` and `quote-empty-struct`:
+    /// all three answers are the same bytes, because every failure of
+    /// `(Hashtable) request.Params[0]` (474) lands in the `catch` (477) and
+    /// leaves `int amount = 0` (471). The cost is 0 whatever was asked for.
+    #[test]
+    fn a_quote_with_no_readable_parameter_answers_zero() {
+        // `None` is both "no parameter at all" and "the first parameter is not a
+        // struct": `(Hashtable) request.Params[0]` throws on either and the
+        // transport hands the dispatch the same `None`.
+        let empty: Vec<(String, RequestMember)> = Vec::new();
+        for members in [None, Some(empty.as_slice())] {
+            assert_eq!(
+                currency_dispatch(&CurrencyCall {
+                    method: METHOD_QUOTE,
+                    members,
+                }),
+                CurrencyReply::Answered(quote_reply(0)),
+                "a document with no readable currencyBuy answers 0"
+            );
+        }
+    }
+
+    /// `quote-int`, `quote-negative-int`, `quote-zero-int` and `quote-max-int`
+    /// echo the integer; `quote-string`, `quote-bool`, `quote-double` and
+    /// `quote-missing-member` are casts the pin throws and the `catch` answers
+    /// with 0. The confirm string and the zero cost do not move with either.
+    #[test]
+    fn a_quote_echoes_an_integer_and_zeroes_every_other_shape() {
+        for (amount, shape) in [
+            (5, RequestMember::Int(5)),
+            (-3, RequestMember::Int(-3)),
+            (0, RequestMember::Int(0)),
+            (i32::MAX, RequestMember::Int(i32::MAX)),
+            (0, RequestMember::Other),
+        ] {
+            let label = format!("{shape:?}");
+            let members = vec![("currencyBuy".to_owned(), shape)];
+            assert_eq!(
+                currency_dispatch(&CurrencyCall {
+                    method: METHOD_QUOTE,
+                    members: Some(&members),
+                }),
+                CurrencyReply::Answered(quote_reply(amount)),
+                "the shape {label} answers {amount}"
+            );
+        }
+        // A member under another name is not `currencyBuy`, so the read at 475
+        // finds nothing and the cast throws on null.
+        let members = vec![("other".to_owned(), RequestMember::Int(5))];
+        assert_eq!(
+            currency_dispatch(&CurrencyCall {
+                method: METHOD_QUOTE,
+                members: Some(&members),
+            }),
+            CurrencyReply::Answered(quote_reply(0))
+        );
+    }
+
+    /// `buy-currency` and `land-buy-prep`: one member each, success, and the
+    /// same bytes. A buy reads nothing the request carried — the three reads
+    /// `buy_func` comments out (500–502) stay comments — so a price in the
+    /// request does not change the answer.
+    #[test]
+    fn the_two_buys_answer_success_and_nothing_else() {
+        let success = CurrencyReply::Answered(CurrencyValue::Struct(vec![(
+            "success",
+            CurrencyValue::Bool(true),
+        )]));
+        let members = vec![("currencyBuy".to_owned(), RequestMember::Int(7))];
+        for method in [METHOD_BUY, METHOD_LAND_BUY] {
+            assert_eq!(
+                currency_dispatch(&CurrencyCall {
+                    method,
+                    members: Some(&members),
+                }),
+                success,
+                "{method} answers success"
+            );
+            assert_eq!(
+                currency_dispatch(&CurrencyCall {
+                    method,
+                    members: None,
+                }),
+                success,
+                "{method} answers success with no parameter"
+            );
+        }
+    }
+
+    /// `buy-land-prep`: the five members, the empty `membership`, the
+    /// `landuse` pair and its own confirm. The `levels` list and the
+    /// self-referential `membershiplevels` the handler builds (515–533) are not
+    /// in the reply: 521's `Add` is commented out and nothing puts
+    /// `membershiplevels` into `retparam`.
+    #[test]
+    fn the_land_preflight_answers_the_five_members() {
+        assert_eq!(
+            currency_dispatch(&CurrencyCall {
+                method: METHOD_LAND_PREP,
+                members: None,
+            }),
+            CurrencyReply::Answered(CurrencyValue::Struct(vec![
+                ("success", CurrencyValue::Bool(true)),
+                (
+                    "currency",
+                    CurrencyValue::Struct(vec![("estimatedCost", CurrencyValue::Int(0))]),
+                ),
+                ("membership", CurrencyValue::Struct(Vec::new())),
+                (
+                    "landuse",
+                    CurrencyValue::Struct(vec![
+                        ("upgrade", CurrencyValue::Bool(false)),
+                        ("action", CurrencyValue::Text(LAND_PREP_ACTION)),
+                    ]),
+                ),
+                ("confirm", CurrencyValue::Text(LAND_PREP_CONFIRM)),
+            ]))
+        );
+        assert_eq!(LAND_PREP_ACTION, "http://invaliddomaininvalid.com/");
+        assert_eq!(LAND_PREP_CONFIRM, "asdfajsdkfjasdkfjalsdfjasdf");
+        assert_eq!(QUOTE_CONFIRM, "asdfad9fj39ma9fj");
+    }
+
+    /// `unknown-method`: a name one character short of `getCurrencyQuote` is
+    /// the `-32601` fault with the pin's own text, and every registered name
+    /// answers instead. A blank name never reaches the dispatch: 1344–1349
+    /// answers 404 first.
+    #[test]
+    fn an_unknown_method_is_the_fault_and_a_blank_name_is_not() {
+        assert_eq!(
+            currency_dispatch(&CurrencyCall {
+                method: "getCurrencyQuot",
+                members: None,
+            }),
+            CurrencyReply::Fault {
+                code: SERVER_ERROR_METHOD,
+                message: "Requested method [getCurrencyQuot] not found".to_owned(),
+            }
+        );
+        for method in currency_methods() {
+            assert!(
+                !matches!(
+                    currency_dispatch(&CurrencyCall {
+                        method,
+                        members: None,
+                    }),
+                    CurrencyReply::Fault { .. }
+                ),
+                "{method} is registered"
+            );
+        }
+        for blank in ["", " ", "\t", "\n", "  \t "] {
+            assert!(method_blank(blank), "{blank:?} is blank");
+        }
+        for name in currency_methods() {
+            assert!(!method_blank(name), "{name} is not blank");
+        }
+    }
+
+    /// `Util.AppendEndSlash` (2808–2815), measured on the pin's own. The
+    /// fixture's eleven `append_end_slash` lines are these pairs.
+    #[test]
+    fn append_end_slash_is_the_pins_own() {
+        for (input, expected) in [
+            ("", ""),
+            ("a", "a"),
+            ("ab", "ab/"),
+            ("/", "/"),
+            ("//", "//"),
+            (" ", " "),
+            ("  ", "  /"),
+            ("abc/", "abc/"),
+            ("abc", "abc/"),
+            ("http://host.example:9000/", "http://host.example:9000/"),
+            ("http://host.example:9000", "http://host.example:9000/"),
+        ] {
+            assert_eq!(append_end_slash(input), expected, "the input {input:?}");
+        }
+        // One character outside the BMP is two UTF-16 units, as .NET's index
+        // counts, so it gains the slash where a single Latin character does not.
+        assert_eq!(append_end_slash("🦊"), "🦊/");
+    }
+
+    /// `RegionLoaded`'s four guards (177–190), over the nine cases the oracle
+    /// recorded. A grid economy URL, a key already published, a blank server
+    /// URI and a module that is not registered each leave the key alone; the
+    /// rest publish the server URI with its trailing slash.
+    #[test]
+    fn the_feature_key_follows_the_pins_four_guards() {
+        let uri = "http://host.example:9000/";
+        // feature-shipped, feature-trailing-slash, feature-grid-economy-url-empty
+        assert_eq!(
+            currency_base_uri(true, None, uri, &SimulatorFeatures::new()),
+            Some(uri.to_owned())
+        );
+        assert_eq!(
+            currency_base_uri(
+                true,
+                None,
+                "http://host.example:9000/",
+                &SimulatorFeatures::new()
+            ),
+            Some(uri.to_owned())
+        );
+        // feature-grid-economy-url-empty: an empty economy URL is not a grid URL.
+        assert_eq!(
+            currency_base_uri(true, Some(""), uri, &SimulatorFeatures::new()),
+            Some(uri.to_owned())
+        );
+        // feature-no-trailing-slash: the slash is appended, not assumed.
+        assert_eq!(
+            currency_base_uri(
+                true,
+                None,
+                "http://host.example:9000",
+                &SimulatorFeatures::new()
+            ),
+            Some(uri.to_owned())
+        );
+        // feature-grid-economy-url: a grid economy URL owns the key.
+        assert_eq!(
+            currency_base_uri(
+                true,
+                Some("http://economy.example/"),
+                uri,
+                &SimulatorFeatures::new()
+            ),
+            None
+        );
+        // feature-already-set: the value another module published survives.
+        let mut features = SimulatorFeatures::new();
+        features.add_open_sim_extra_feature(CURRENCY_BASE_URI, "http://preset.example/");
+        assert_eq!(
+            currency_base_uri(true, None, "http://host.example:9000", &features),
+            None
+        );
+        assert_eq!(
+            features
+                .try_get_open_sim_extra_feature(CURRENCY_BASE_URI)
+                .expect("left alone"),
+            "http://preset.example/"
+        );
+        // feature-unset-local-uri and feature-blank-local-uri.
+        assert_eq!(
+            currency_base_uri(true, None, "", &SimulatorFeatures::new()),
+            None
+        );
+        assert_eq!(
+            currency_base_uri(true, None, "   ", &SimulatorFeatures::new()),
+            None
+        );
+        // feature-disabled-module.
+        assert_eq!(
+            currency_base_uri(false, None, uri, &SimulatorFeatures::new()),
+            None
+        );
+    }
+
+    /// The blank-URI guard against the pin's recorded verdicts: the oracle's
+    /// `blank_uri_guard` lines carry `string.IsNullOrWhiteSpace` (the guard at
+    /// 184) and `Util.AppendEndSlash` (188) over the characters that decide
+    /// the guard - every character of the Unicode White_Space property .NET's
+    /// documented set spans, plus the ones that could divide the runtimes
+    /// (NUL, the separators U+001C-U+001F, U+180E and U+200B). The test reads
+    /// the verdicts from the fixture instead of hard-coding literals, so a
+    /// pin move re-checks both sides; it replaced hard-coded expectations
+    /// that rested on a hand-run probe no committed artifact kept (Q709's
+    /// self-review), and the "measured character by character" claim in
+    /// [docs/found/Q709.md](../../../docs/found/Q709.md) now has that
+    /// artifact behind it. A production server URI can never reach the
+    /// interesting end at all - `config.rs` rejects a whitespace
+    /// `ExternalHostName` and builds `http://{host}:{port}/`, so the URI is
+    /// never wholly blank - but the function is public and its guard mirrors
+    /// the pin's for whatever it is given.
+    #[test]
+    fn the_blank_uri_guard_matches_the_pins_whitespace_set() {
+        let features = SimulatorFeatures::new();
+        let table = include_str!("../../../fixtures/money/currency.txt");
+        let mut checked = 0;
+        for line in table.lines() {
+            let Some(rest) = line.strip_prefix("blank_uri_guard ") else {
+                continue;
+            };
+            // `<hex units> is_null_or_whitespace <bool> all_chars_whitespace
+            // <bool> append_end_slash <hex units>`: the hex fields hold only
+            // digits and spaces, so a separator cannot occur inside one.
+            let (cps, rest) = rest
+                .split_once(" is_null_or_whitespace ")
+                .expect("the oracle writes every guard line whole");
+            let (verdict, rest) = rest
+                .split_once(" all_chars_whitespace ")
+                .expect("the oracle writes every guard line whole");
+            let (_, slash) = rest
+                .split_once(" append_end_slash ")
+                .expect("the oracle writes every guard line whole");
+            let candidate = from_hex_units(cps);
+            assert_eq!(
+                verdict == "true",
+                candidate.chars().all(char::is_whitespace),
+                "{cps}: the pin's string-level and character-level verdicts agree"
+            );
+            let published = currency_base_uri(true, None, &candidate, &features);
+            if verdict == "true" {
+                assert_eq!(
+                    published, None,
+                    "{cps} is whitespace to the pin (184), so the guard leaves the key alone"
+                );
+            } else {
+                assert_eq!(
+                    published,
+                    Some(from_hex_units(slash)),
+                    "{cps} is not whitespace to the pin, so the guard publishes its recorded AppendEndSlash"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 33, "the fixture records every candidate");
+    }
+
+    /// The fixture's hex spelling of a string's UTF-16 code units back into
+    /// the string. Every candidate is BMP, so its units are its code points.
+    fn from_hex_units(hex: &str) -> String {
+        let units: Vec<u16> = hex
+            .split(' ')
+            .map(|unit| u16::from_str_radix(unit, 16).expect("the fixture's hex is hex"))
+            .collect();
+        String::from_utf16(&units).expect("BMP units are valid UTF-16")
+    }
+
+    /// The quote's reply tree, spelled out once so a test above cannot agree
+    /// with a wrong implementation by repeating it.
+    fn quote_reply(amount: i32) -> CurrencyValue {
+        CurrencyValue::Struct(vec![
+            ("success", CurrencyValue::Bool(true)),
+            (
+                "currency",
+                CurrencyValue::Struct(vec![
+                    ("estimatedCost", CurrencyValue::Int(0)),
+                    ("currencyBuy", CurrencyValue::Int(amount)),
+                ]),
+            ),
+            ("confirm", CurrencyValue::Text(QUOTE_CONFIRM)),
+        ])
+    }
+    /// `ValidateLandBuy` (708–718): `SellEnabled` off refuses a price above
+    /// zero and leaves `economyValidated` false; every other price — zero and
+    /// negative included — validates. TB220's land half, and the guard's shape
+    /// is the whole of it: `!m_sellEnabled && e.parcelPrice > 0` (711).
+    #[test]
+    fn the_land_buy_validate_handler_reads_the_price_and_the_switch() {
+        let on = MoneyModule::default();
+        for price in [0, 500, -1] {
+            let mut args = LandBuyArgs {
+                parcel_price: price,
+                ..Default::default()
+            };
+            on.validate_land_buy(&mut args);
+            assert!(
+                args.economy_validated,
+                "price {price} validates with the switch on"
+            );
+            assert_eq!(
+                args.amount_debited, 0,
+                "the validate handler writes no debit"
+            );
+        }
+
+        let off = MoneyModule::new(MoneyModuleConfig {
+            sell_enabled: false,
+            ..Default::default()
+        });
+        let mut priced = LandBuyArgs {
+            parcel_price: 500,
+            ..Default::default()
+        };
+        off.validate_land_buy(&mut priced);
+        assert!(
+            !priced.economy_validated,
+            "a priced buy stays unvalidated with the switch off (711)"
+        );
+
+        let mut free = LandBuyArgs::default();
+        off.validate_land_buy(&mut free);
+        assert!(
+            free.economy_validated,
+            "price 0 is still validated with the switch off (TB220)"
+        );
+
+        let mut negative = LandBuyArgs {
+            parcel_price: -1,
+            ..Default::default()
+        };
+        off.validate_land_buy(&mut negative);
+        assert!(
+            negative.economy_validated,
+            "the guard is `> 0`, so a negative price passes too (711)"
+        );
+    }
+
+    /// `processLandBuy` (720–729): the module keeps no money, so a buy it
+    /// validated is paid in full and one it did not validate leaves the debit
+    /// where it was. The gate's coverage term (1808) then reads 0 for the
+    /// refused buy and the price for the admitted one.
+    #[test]
+    fn the_land_buy_process_handler_debits_what_it_validated() {
+        let module = MoneyModule::default();
+
+        let mut validated = LandBuyArgs {
+            parcel_price: 500,
+            economy_validated: true,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut validated);
+        assert_eq!(
+            validated.amount_debited, 500,
+            "a validated buy is paid in full"
+        );
+
+        let mut refused = LandBuyArgs {
+            parcel_price: 500,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut refused);
+        assert_eq!(
+            refused.amount_debited, 0,
+            "an unvalidated buy records no debit"
+        );
+
+        let mut kept = LandBuyArgs {
+            parcel_price: 500,
+            amount_debited: 700,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut kept);
+        assert_eq!(
+            kept.amount_debited, 700,
+            "the handler writes nothing when it did not validate"
+        );
+
+        let mut free = LandBuyArgs {
+            economy_validated: true,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut free);
+        assert_eq!(free.amount_debited, 0, "a free buy debits nothing");
     }
 }

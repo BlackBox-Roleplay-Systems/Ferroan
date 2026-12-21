@@ -1,0 +1,5 @@
+# TB195
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB195 | 26 Nov 2026, Q214 | `ArchiveReadRequest.cs` `LoadControlFile` (1313–1366) at `c401bceecd` | A control file without whitespace between elements loses the element after each datetime, id, dir or size_in_meters. A single-region archive loses its region id. A multi-region archive loads no region and still reports success. `ReadElementContentAsString` consumes the end element, and the next `while (xtr.Read())` skips one more node. `CreateControlFile` indents the XML, so that node is whitespace and an archive Pin8 wrote still reads every element. `fixtures/oar-control` `compact-skip` reads creation time `1700000000` and the size, and leaves `default_original_id` empty. `rv-compact-multi` loads no region. | Nothing depends on a load that silently loads nothing. | Load the element Pin8 skips (D132). A compact single-region archive keeps its original id. A compact multi-region archive loads its regions. `compact-skip` and `rv-compact-multi` record Pin8's result. | Not filed yet |

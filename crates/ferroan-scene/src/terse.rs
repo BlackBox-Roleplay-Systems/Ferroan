@@ -72,19 +72,21 @@
 //! The block is built then, from the live values on the [`AvatarBoard`], as
 //! C# reads the presence when it writes the packet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
+use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
 use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket, KILL,
-    MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
+    ANIMATIONS, CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket,
+    KILL, MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, TEXTURES, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -125,8 +127,17 @@ pub enum ViewerUpdate {
         flags: u32,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
-    /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
-    PrimTerse([u8; PRIM_TERSE_LEN]),
+    /// `CreatePartImprovedTerseBlock` without the size byte and the texture
+    /// length, plus the texture-entry section the block carries when the
+    /// queued word set `Textures` (Q604): the part's stored entry behind
+    /// its `u32` length, which is what the template's `TextureEntry`
+    /// variable field writes behind its `u16` count. Empty when the word
+    /// carried no `Textures` bit — the block then ends with the two zero
+    /// bytes the template's empty field writes.
+    PrimTerse {
+        block: [u8; PRIM_TERSE_LEN],
+        texture_entry: Vec<u8>,
+    },
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
     Kill {
         local_id: u32,
@@ -449,6 +460,30 @@ pub fn prim_block(
     out
 }
 
+/// The `CreatePartImprovedTerseBlock` texture section (LLClientView.cs
+/// 7262-7279 at Pin10) for a queued word that carries `Textures` (Q604):
+/// the part's stored entry behind its `u32` length, the length masked to
+/// 15 bits as the pin's is. The pin selects the section with a conjunction,
+/// `includeTexture && part.Shape.TextureEntry != null` (7263), and the
+/// terse call site passes the queued word's own bit as `includeTexture`,
+/// `(eu.Flags & PrimUpdateFlags.Textures) != 0` (`LLClientView.cs` 5635).
+/// The flag is therefore the pin's gate, not a Ferroan addition: a word
+/// without the bit drains none, and the block ends with the two zero bytes
+/// the pin's else arm writes (7274-7278). The null check is the conjunction's
+/// second half and cannot miss here: the entry's setter turns a null into one
+/// byte, and Ferroan's stored entry is always a buffer.
+fn texture_section(part: &crate::ObjectPart, flags: u32) -> Vec<u8> {
+    if flags & TEXTURES == 0 {
+        return Vec::new();
+    }
+    let entry = &part.shape.texture;
+    let len = entry.len() & 0x7fff;
+    let mut out = Vec::with_capacity(4 + len);
+    out.extend_from_slice(&(len as u32).to_le_bytes());
+    out.extend_from_slice(&entry[..len]);
+    out
+}
+
 /// `ScenePresence.Lookat` (lines 648–655): the stored camera at axis, which
 /// C# never normalises (TB86), with Z dropped, then `Vector3.Normalize` on
 /// its SSE4.1 path (`Vector3.cs` lines 227–243), which divides each axis by
@@ -523,7 +558,23 @@ pub struct ViewerFeed {
     /// minimap update is replaced (`AvatarPackets::push`). The circuit takes
     /// the newest onto its wind slot.
     wind: Mutex<Option<WindPacket>>,
+    /// The terrain patch `LayerData` packets this viewer's terrain checks
+    /// produced (Q624). Unlike wind, every patch rides: the pin writes each
+    /// tainted patch out the moment the check finds it, and dropping one here
+    /// would leave the viewer without that patch until it taints again. Past
+    /// [`MAX_TERRAIN_PATCHES`] the newest is refused and reported
+    /// (`region.terrain-patches`), as `AvatarPackets::push` does.
+    terrain_patches: Mutex<VecDeque<TerrainLayer>>,
 }
+
+/// The bound on one viewer's waiting terrain patches: a 256 m region holds
+/// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
+/// before a viewer that stops acknowledging costs a refused push and a
+/// readout — the count [docs/limits/region.terrain-patches.md](../../../docs/limits/region.terrain-patches.md) states for
+/// `region.terrain-patches`, this same constant. The circuit moves them onto
+/// its land bucket every drain pass, so a live viewer never comes near the
+/// bound.
+pub const MAX_TERRAIN_PATCHES: usize = 4096;
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
 /// so the first cache-on pass still sends full updates and then clears it.
@@ -630,6 +681,7 @@ impl ViewerFeed {
             needs_full: Mutex::new(NeedsFull::default()),
             time_dilation,
             wind: Mutex::new(None),
+            terrain_patches: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -947,6 +999,51 @@ impl ViewerFeed {
             .take()
     }
 
+    /// One terrain patch `LayerData` for this viewer, queued by the frame's
+    /// terrain check (Q624): the pin's `SendToClients` legacy branch writes
+    /// `SendLayerData([px, py])` to every client the moment it finds the
+    /// patch tainted (`TerrainModule.cs` 1153-1161), and the circuit carries
+    /// each one out on its land bucket. Past [`MAX_TERRAIN_PATCHES`] waiting,
+    /// the newest patch is refused and reported (`region.terrain-patches`),
+    /// the bound [`AvatarPackets::push`] takes for the avatar queue.
+    pub fn push_terrain_patch(&self, layer: TerrainLayer) {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if patches.len() >= MAX_TERRAIN_PATCHES {
+            refuse(
+                REGION_TERRAIN_PATCHES,
+                Kind::Hard,
+                MAX_TERRAIN_PATCHES as u64,
+                (MAX_TERRAIN_PATCHES + 1) as u64,
+                "terrain-patches",
+            );
+            return;
+        }
+        patches.push_back(layer);
+        drop(patches);
+        self.wake.notify_one();
+    }
+
+    /// At most `max` waiting terrain patches, oldest first. A later call is
+    /// empty until the frame's next check produces more. The circuit asks for
+    /// a bounded number per pass — the room the land bucket's reliable window
+    /// leaves — and what it does not take stays here, where
+    /// [`MAX_TERRAIN_PATCHES`] bounds the queue and `region.terrain-patches`
+    /// reports the refusal, the shape [`Self::take_avatar_packets`] gives the
+    /// avatar queue.
+    pub fn take_terrain_patches(&self, max: usize) -> Vec<TerrainLayer> {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // The oldest `max`, the clamp `AvatarPackets::take` makes: a `drain`
+        // past the queue's own length is a panic, not an empty answer.
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
+    }
+
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
         self.queue
             .lock()
@@ -1082,6 +1179,32 @@ impl ViewerFeed {
         let queued = self
             .queue()
             .enqueue(priority, local_id, FULL_UPDATE_WITH_ANIM);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.Animations)` for a part whose group is
+    /// no attachment (Q477): the animations bit alone. `SendEntityUpdate`
+    /// masks a word with no full-update bit to None (`LLClientView.cs`
+    /// 5239-5244), so no entity update rides it — only the dequeue
+    /// reservation and the `ObjectAnimation` packet, whose send the root's
+    /// mesh-flags entry and the viewer's support gate (5196-5203,
+    /// 5698-5700).
+    pub fn offer_animation(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, ANIMATIONS);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.Textures)` for a prim (Q604): the
+    /// `Textures` bit alone. `SendEntityUpdate` keeps a word this small in
+    /// the improved-terse path (`LLClientView.cs` 5246-5257, `Textures`
+    /// inside `canNotUseImprovedMask`), and the block carries the part's
+    /// stored texture entry when the bit is set (5635, 7262-7279).
+    pub fn offer_textures(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, TEXTURES);
         if queued {
             self.wake.notify_one();
         }
@@ -1265,11 +1388,10 @@ impl ViewerFeed {
                     // `RelativePosition`'s selector, read for the group the part
                     // belongs to: a worn root writes `AttachedPos` (Q571a).
                     let is_attachment = self.objects.is_attachment(queued.local_id);
-                    return Some(ViewerUpdate::PrimTerse(prim_block(
-                        &view.part,
-                        point,
-                        is_attachment,
-                    )));
+                    return Some(ViewerUpdate::PrimTerse {
+                        block: prim_block(&view.part, point, is_attachment),
+                        texture_entry: texture_section(&view.part, queued.flags),
+                    });
                 }
                 // The charge is the dequeue (`LLClientView.cs` 5196–5203). The
                 // root check only decides whether the packet is emitted.
@@ -1537,7 +1659,7 @@ mod tests {
         // above does the same with state 3 and `0x30`. (Q571a)
         let point = 0x21u8;
         feed.offer_terse(1, child_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("child terse missing");
         };
         assert_eq!(block[4], point);
@@ -1550,7 +1672,7 @@ mod tests {
             [4.0, 5.0, 6.0]
         );
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         assert_eq!(block[4], point);
@@ -1604,7 +1726,7 @@ mod tests {
         scene.set_attachment(root_id, 0x12);
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         // `0x21`, the byte `LLClientView.cs` 7182's nibble swap produces from
@@ -1668,7 +1790,7 @@ mod tests {
         scene.set_attachment(root_id, 4);
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         assert_eq!(
@@ -1684,6 +1806,70 @@ mod tests {
             [1.0, 2.0, 3.0],
             "a worn root writes AttachedPos, not the group position"
         );
+    }
+
+    /// The empty arm of `texture_section` (Q604): a queued word without the
+    /// `Textures` bit drains no section, so the pair's texture half is empty
+    /// and the batch charges the prim block its flat 47
+    /// (`task_batch.rs`'s `a_textured_prim_block_is_charged_the_block_plus_its_section`
+    /// pins the other side of that arithmetic). Nothing else in the workspace
+    /// can see the arm: every `PrimTerse` match site binds `block` and drops
+    /// `texture_entry`, and the recorded case in `ferroan-client` proves only
+    /// the set bit, so deleting the guard would put a section - and its bytes
+    /// and its charge - on every prim terse block, movement updates included,
+    /// with the suite green. The part carries a stored entry that is not empty,
+    /// so the arm is not empty by accident, and the same part is then offered
+    /// with the bit set to show what the guard withholds.
+    #[test]
+    fn a_word_without_the_textures_bit_drains_no_section() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        let stored = vec![0x5au8; 24];
+        root.shape.texture = stored.clone();
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert!(
+            texture_entry.is_empty(),
+            "a word without the Textures bit drained {} bytes of section",
+            texture_entry.len()
+        );
+
+        // The same part with the bit set carries the stored entry behind its
+        // `u32` length, masked to 15 bits as the pin's is (7262-7279).
+        feed.offer_textures(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("the textured word drained nothing");
+        };
+        assert_eq!(
+            u32::from_le_bytes(texture_entry[..4].try_into().unwrap()) as usize,
+            stored.len() & 0x7fff,
+            "the section's length is the stored entry's"
+        );
+        assert_eq!(texture_entry[4..].to_vec(), stored, "the stored entry");
     }
 
     /// `CheckGroupsInView`'s skip, `LLClientView.cs` 5887
@@ -2185,6 +2371,42 @@ mod tests {
         assert_eq!(look_at([0.0005, 0.0, 1.0]), [0.0; 3]);
     }
 
+    /// The five packings `tools/lookat-oracle`'s packing section runs through
+    /// the pinned library's own `Vector3.ClampedToShortsBytes` (50 cases, 0
+    /// FAIL), read back as the six bytes this port writes. The constants are
+    /// the probe's printed output and not a computation over this file, so a
+    /// port that scaled, clamped or rounded differently fails here instead of
+    /// agreeing with itself. Each case moves one thing the port decides: the
+    /// factor and the zero point, the unwritten vector, the scale, the
+    /// below-zero step and the floor. The scaled case reads through the scale,
+    /// which runs before the packing: (30, 0, 128) at 64 packs as (15, 0, 64),
+    /// so its x answers 40447 — the truncation of (15 + 64) / 64 times 32767.5
+    /// — and not 48127, which is 30 packed unscaled. The first case is the
+    /// field a stored spin offers, which
+    /// `frame::tests::lookat_replay::the_offered_update_blocks_carry_the_stored_spin`
+    /// reads off the block itself.
+    #[test]
+    fn clamped_shorts_takes_the_pins_packing_at_its_branches() {
+        let cases: &[([f32; 3], f32, [u16; 3])] = &[
+            ([0.0, 0.0, 2.0], 64.0, [32767, 32767, 33791]),
+            ([0.0, 0.0, 0.0], 64.0, [32767, 32767, 32767]),
+            ([30.0, 0.0, 128.0], 64.0, [40447, 32767, 65535]),
+            ([0.0, 0.0, -2.0], 64.0, [32767, 32767, 31743]),
+            ([0.0, 0.0, -70.0], 64.0, [32767, 32767, 0]),
+        ];
+        for (value, range, expected) in cases {
+            let mut out = [0u8; 6];
+            clamped_shorts(*value, *range, &mut out);
+            for (index, chunk) in out.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(
+                    u16::from_le_bytes(*chunk),
+                    expected[index],
+                    "the packing of {value:?} at the {range} range is not the pin's"
+                );
+            }
+        }
+    }
+
     /// A feed the circuit does not drain refuses the packet past its bound
     /// and reports `region.avatar-packets`. A kill still drops its id's
     /// waiting terse update.
@@ -2206,6 +2428,38 @@ mod tests {
         let taken = feed.take_avatar_packets(usize::MAX);
         assert_eq!(taken.len(), crate::avatars::MAX_AVATAR_PACKETS);
         assert_eq!(taken.last(), Some(&AvatarPacket::Kill(vec![4195])));
+    }
+
+    /// A feed the circuit does not drain refuses the newest terrain patch
+    /// past its bound and reports `region.terrain-patches`, the bound the
+    /// `docs/limits/region.terrain-patches.md` row documents. The literals again, as the avatar
+    /// queue's test uses them: the fill and the readout must carry the
+    /// documented bound, not whatever `MAX_TERRAIN_PATCHES` has drifted to.
+    /// The waiting patches stay, oldest first.
+    #[test]
+    fn an_undrained_feed_refuses_terrain_patches_past_its_bound_and_reports_it() {
+        let feed = ViewerFeed::new(AvatarBoard::default());
+        let layer = TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        };
+        for _ in 0..4096 {
+            feed.push_terrain_patch(layer.clone());
+        }
+        feed.push_terrain_patch(layer);
+        assert!(ferroan_diag::metrics().contains("region.terrain-patches"));
+        let taken = feed.take_terrain_patches(usize::MAX);
+        assert_eq!(taken.len(), 4096, "the waiting patches stay");
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "the queue drains"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout
+                .contains("limit region.terrain-patches hard refuse configured=4096 observed=4097"),
+            "the readout carries the documented limit\n{readout}"
+        );
     }
 
     #[test]

@@ -1,0 +1,338 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+nini 0.9.2.16
+openmetaverse 1.2.9
+sqlite System.Data.SQLite 2.0.4 + SQLite 3.54.1
+source Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs
+source Source/OpenSim.Framework/EntityTransferContext.cs
+doubles VersionInfo LoggerProvider CapturingLogger RegionInfo EstateSettings AvatarAppearance LandData ILandObject IClientAPI ILandChannel INPCModule Scene ScenePresence SceneObjectPart StubClient StubParcel StubLandObject StubLandChannel BotManager
+sender BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits BotPersistenceManager.RemovePersistent BotPersistenceManager.CheckRezRights BotPersistError BotPersistenceManager.RunCleanup BotPersistenceManager.SaveAllPositions BotPersistenceManager.ListActiveBots BotPersistenceManager.ClearAllPersistentBots BotPersistenceManager.ClearOwnerPersistentBots BotPersistenceManager.DeactivateRecord BotPersistenceManager.MarkAppearanceDirty BotPersistenceManager.LoadPersistentBots BotPersistenceManager.ValidateForRespawn BotPersistenceManager.UpdateBotIDInDb
+module-section [BotPersistence]
+scenario error-codes
+ok 0
+not_found -1
+no_permission -2
+parcel_cap -3
+owner_cap -4
+region_cap -5
+disabled -6
+already -7
+scenario section-missing
+section_text [Terrain]\n    InitialTerrain = "pinhead-island"\n
+enabled false
+file_created false
+log_messages 1
+log_is_missing_section true
+log_is_disabled_in_config false
+scenario enabled-false
+section_text [BotPersistence]\n    Enabled = false\n
+enabled false
+file_created false
+log_messages 1
+log_is_disabled_in_config true
+log_is_missing_section false
+scenario enabled-key-missing
+section_text [BotPersistence]\n\n[Terrain]\n    InitialTerrain = "pinhead-island"\n
+enabled false
+file_created false
+log_messages 1
+log_is_disabled_in_config true
+log_is_missing_section false
+scenario section-lower-miss
+section_text [botpersistence]\n    Enabled = true\n
+enabled false
+file_created false
+log_messages 1
+log_is_missing_section true
+log_is_disabled_in_config false
+scenario defaults
+section_text [BotPersistence]\n    Enabled = true\n
+database_file botpersistence.db
+max_per_parcel 10
+max_per_owner 15
+max_per_region 50
+separate_agent_pool false
+default_ttl 604800
+position_save_interval 60
+cleanup_interval 21600
+respawn_rate 2
+enabled true
+initialized true
+file_created true
+journal_mode wal
+db_basename botpersistence_00000632-0000-4000-8000-000000a00001.db
+db_dir_matches_resolved true
+scenario explicit-values
+section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = custom.db\n    MaxPerParcel = 3\n    MaxPerOwner = 4\n    MaxPerRegion = 5\n    SeparateAgentPool = true\n    DefaultTTL = 600\n    PositionSaveInterval = 7\n    CleanupInterval = 8\n    RespawnRate = 9\n
+database_file custom.db
+max_per_parcel 3
+max_per_owner 4
+max_per_region 5
+separate_agent_pool true
+default_ttl 600
+position_save_interval 7
+cleanup_interval 8
+respawn_rate 9
+enabled true
+initialized true
+file_created true
+db_basename custom_00000632-0000-4000-8000-000000a00001.db
+db_dir_matches_resolved true
+scenario dotfile-database
+database_file .hidden
+enabled true
+initialized true
+file_created true
+db_basename _00000632-0000-4000-8000-000000a00001.hidden
+db_dir_matches_resolved true
+scenario remove-persistent
+rows_after_three_sets 3
+remove_code 0
+removed_bot_rows 0
+other_bot_rows 1
+removed_region_rows 2
+repeat_remove_code -1
+repeat_removed_bot_rows 0
+wrong_owner_code -1
+wrong_owner_bot_rows 1
+disabled_code -6
+scenario row-columns
+columns_dumped bot_id owner_id creator_script creator_object region_id parcel_id bot_first_name bot_last_name position_x position_y position_z rotation_x rotation_y rotation_z rotation_w tags custom_data active deactivation_reason
+column_count_dumped 19
+column_bot_id 00000632-0000-4000-8000-000000b00001
+column_owner_id 00000632-0000-4000-8000-000000c00001
+column_creator_script 00000632-0000-4000-8000-000000e00001
+column_creator_object 00000632-0000-4000-8000-000000f00001
+column_region_id 00000632-0000-4000-8000-000000a00001
+column_parcel_id 00000632-0000-4000-8000-000000d00001
+column_bot_first_name Q632-First
+column_bot_last_name Q632-Last
+column_position_x 12.5
+column_position_y 25.25
+column_position_z 300.75
+column_rotation_x 0.5
+column_rotation_y 0.25
+column_rotation_z 0.125
+column_rotation_w 0.0625
+column_tags <null>
+column_custom_data <null>
+column_active 1
+column_deactivation_reason <null>
+scenario file-name-split
+trailing_file trailing.
+trailing_created true
+trailing_basename trailing_00000632-0000-4000-8000-000000a00001
+trailing_dirname .
+dots_file a..b
+dots_created true
+dots_basename a._00000632-0000-4000-8000-000000a00001.b
+dots_dirname .
+parent_file ..
+parent_created true
+parent_basename ._00000632-0000-4000-8000-000000a00001
+parent_dirname .
+parent_filename ._00000632-0000-4000-8000-000000a00001
+empty_dirname .
+empty_filename _00000632-0000-4000-8000-000000a00001
+trailingsep_file data/
+trailingsep_dirname data
+trailingsep_filename _00000632-0000-4000-8000-000000a00001
+scenario connect-string
+question_ini_text bots?v2.db
+question_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots?v2.db\n
+question_configured bots?v2.db
+question_enabled true
+question_initialized true
+question_file_created true
+question_basename bots?v2_00000632-0000-4000-8000-000000a00001.db
+question_stray 0
+question_log_messages 1
+question_log_is_initialized true
+question_log_is_initialize_failure false
+percent_ini_text 50%2Ff.db
+percent_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = 50%2Ff.db\n
+percent_configured 50%2Ff.db
+percent_enabled true
+percent_initialized true
+percent_file_created true
+percent_basename 50%2Ff_00000632-0000-4000-8000-000000a00001.db
+percent_stray 0
+percent_log_messages 1
+percent_log_is_initialized true
+percent_log_is_initialize_failure false
+hash_ini_text bots#v2.db
+hash_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots#v2.db\n
+hash_configured bots#v2.db
+hash_enabled true
+hash_initialized true
+hash_file_created true
+hash_basename bots#v2_00000632-0000-4000-8000-000000a00001.db
+hash_stray 0
+hash_log_messages 1
+hash_log_is_initialized true
+hash_log_is_initialize_failure false
+badescape_ini_text 50%off.db
+badescape_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = 50%off.db\n
+badescape_configured 50%off.db
+badescape_enabled true
+badescape_initialized true
+badescape_file_created true
+badescape_basename 50%off_00000632-0000-4000-8000-000000a00001.db
+badescape_stray 0
+badescape_log_messages 1
+badescape_log_is_initialized true
+badescape_log_is_initialize_failure false
+semicolon_ini_text bots;x.db
+semicolon_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots;x.db\n
+semicolon_configured bots
+semicolon_enabled true
+semicolon_initialized true
+semicolon_file_created true
+semicolon_basename bots_00000632-0000-4000-8000-000000a00001
+semicolon_stray 0
+semicolon_log_messages 1
+semicolon_log_is_initialized true
+semicolon_log_is_initialize_failure false
+quotedsemicolon_ini_text "bots;x.db"
+quotedsemicolon_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = "bots;x.db"\n
+quotedsemicolon_configured bots;x.db
+quotedsemicolon_enabled false
+quotedsemicolon_initialized false
+quotedsemicolon_file_created false
+quotedsemicolon_basename bots;x_00000632-0000-4000-8000-000000a00001.db
+quotedsemicolon_stray 0
+quotedsemicolon_log_messages 1
+quotedsemicolon_log_is_initialized false
+quotedsemicolon_log_is_initialize_failure true
+scenario schema-columns
+column_bot_id TEXT 0 none 1
+column_owner_id TEXT 1 none 0
+column_creator_script TEXT 1 none 0
+column_creator_object TEXT 1 none 0
+column_region_id TEXT 1 none 0
+column_parcel_id TEXT 1 none 0
+column_bot_first_name TEXT 1 none 0
+column_bot_last_name TEXT 1 none 0
+column_position_x REAL 1 none 0
+column_position_y REAL 1 none 0
+column_position_z REAL 1 none 0
+column_rotation_x REAL 1 0 0
+column_rotation_y REAL 1 0 0
+column_rotation_z REAL 1 0 0
+column_rotation_w REAL 1 1 0
+column_appearance_data BLOB 0 none 0
+column_tags TEXT 0 none 0
+column_custom_data TEXT 0 none 0
+column_active INTEGER 1 1 0
+column_deactivation_reason TEXT 0 none 0
+column_created_at TEXT 1 none 0
+column_updated_at TEXT 1 none 0
+column_expires_at TEXT 0 none 0
+table_name persistent_bots
+column_count 23
+index_count 4
+index_idx_pb_owner CREATE INDEX idx_pb_owner ON persistent_bots(owner_id)
+index_idx_pb_parcel CREATE INDEX idx_pb_parcel ON persistent_bots(parcel_id, active)
+index_idx_pb_region CREATE INDEX idx_pb_region ON persistent_bots(region_id, active)
+index_sqlite_autoindex_persistent_bots_1 none
+explicit_index_count 3
+implicit_autoindex_count 1
+journal_mode wal
+table_sql CREATE TABLE persistent_bots (\n    bot_id          TEXT PRIMARY KEY,\n    owner_id        TEXT NOT NULL,\n    creator_script  TEXT NOT NULL,\n    creator_object  TEXT NOT NULL,\n    region_id       TEXT NOT NULL,\n    parcel_id       TEXT NOT NULL,\n\n    bot_first_name  TEXT NOT NULL,\n    bot_last_name   TEXT NOT NULL,\n\n    position_x      REAL NOT NULL,\n    position_y      REAL NOT NULL,\n    position_z      REAL NOT NULL,\n    rotation_x      REAL NOT NULL DEFAULT 0,\n    rotation_y      REAL NOT NULL DEFAULT 0,\n    rotation_z      REAL NOT NULL DEFAULT 0,\n    rotation_w      REAL NOT NULL DEFAULT 1,\n\n    appearance_data BLOB,\n\n    tags            TEXT,\n    custom_data     TEXT,\n\n    active          INTEGER NOT NULL DEFAULT 1,\n    deactivation_reason TEXT,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL,\n    expires_at      TEXT\n)
+scenario caps-defaults
+region_limit 50
+owner_limit 15
+parcel_limit 10
+parcel_admitted_at_9_existing true
+parcel_refused_at_10_existing true
+parcel_refusal_code -3
+owner_admitted_at_14_existing true
+owner_refused_at_15_existing true
+owner_refusal_code -4
+region_admitted_at_49_existing true
+region_refused_at_50_existing true
+region_refusal_code -5
+order_region_rows 50
+order_owner_rows 15
+order_code -5
+order_is_region_cap true
+order_is_owner_cap false
+scenario caps-configured
+configured_region_limit 2
+configured_region_admitted_at_1_existing true
+configured_region_refused_at_2_existing true
+configured_region_refusal_code -5
+configured_owner_limit 2
+configured_owner_admitted_at_1_existing true
+configured_owner_refused_at_2_existing true
+configured_owner_refusal_code -4
+configured_parcel_limit 2
+configured_parcel_admitted_at_1_existing true
+configured_parcel_refused_at_2_existing true
+configured_parcel_refusal_code -3
+configured_values_read_back true
+scenario ttl
+ttl_zero_falls_back_to_default true
+ttl_negative_falls_back_to_default true
+ttl_positive_used_as_given true
+heartbeat_rewrites_expiry true
+heartbeat_expiry_is_touch_plus_default_ttl true
+heartbeat_ignores_the_call_ttl true
+heartbeat_advances_updated_at true
+default_ttl_zero_with_zero_seconds_stores_null true
+same_row_keeps_created_and_updated true
+heartbeat_with_default_ttl_zero_keeps_null true
+timestamp_format_round_trips true
+scenario appearance-data
+appearance_column_non_null true
+appearance_is_valid_utf8 true
+appearance_parses_as_llsd_xml true
+appearance_parses_to_an_osd_map true
+appearance_carries_its_own_marker true
+appearance_carries_not_the_other_bot_marker true
+appearance_carries_not_the_owner_marker true
+other_bot_stores_its_own_marker true
+null_appearance_stores_sql_null true
+throwing_pack_stores_sql_null true
+throwing_pack_returns_ok true
+throwing_pack_logs_warning true
+throwing_pack_warning_count 1
+scenario cleanup-pass
+expired_rows 1
+orphaned_rows 1
+bot1_active 0
+bot1_reason expired
+bot2_active 1
+bot2_reason <null>
+bot3_active 0
+bot3_reason orphaned
+bot4_active 1
+bot4_reason <null>
+scenario save-positions
+bot1_position 111.5,222.25,33.75
+bot2_position 44.5,55.25,66.5
+bot1_carries_new_look true
+bot1_dropped_old_look true
+bot2_keeps_old_look true
+bot2_did_not_write_new_look true
+bot1_rotation_written true
+scenario list-clear
+listed 2
+first_listed 00000632-0000-4000-8000-000000b00002
+second_listed 00000632-0000-4000-8000-000000b00001
+first_listed_owner 00000632-0000-4000-8000-000000c00002
+owner_cleared 1
+bot1_active_after_owner_clear 0
+bot1_reason_after_owner_clear admin_clear_owner
+bot2_active_after_owner_clear 1
+all_cleared 1
+bot2_active_after_all_clear 0
+bot2_reason_after_all_clear admin_clear
+scenario respawn-pass
+queued 3
+queue_order 00000632-0000-4000-8000-000000b00001,00000632-0000-4000-8000-000000b00002,00000632-0000-4000-8000-000000b00003
+interval_ms 500
+bot1_active_after_load 1
+bad_queue_order 
+bad_interval_ms <none>
+bad_bot4_active 0
+bad_bot4_reason parcel_not_found

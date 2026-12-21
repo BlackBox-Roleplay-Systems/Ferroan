@@ -59,15 +59,20 @@ use ferroan_types::{PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_MOV
 
 use crate::objects::ObjectPart;
 
-const PHYSICS: u32 = 1;
-const PHANTOM: u32 = 0x400;
-const VOLUME_DETECT: u32 = 0x4000;
+pub(crate) const PHYSICS: u32 = 1;
+pub(crate) const PHANTOM: u32 = 0x400;
+/// `PrimFlags.JointLP2P`, the bit `VolumeDetectActive` reads and writes
+/// (`SceneObjectPart.cs` 310-312), as stored_scene's own copy.
+pub(crate) const VOLUME_DETECT: u32 = 0x4000;
 /// `PrimFlags.TemporaryOnRez`. `oar::save_bodies` reads the root part's bit
 /// the same way `SceneObjectGroup.IsTemporary` does.
 pub(crate) const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 /// `PhysShapeType.prim`, `.none` and `.convex`.
 const PHYS_PRIM: u8 = 0;
-const PHYS_NONE: u8 = 1;
+/// `PhysShapeType.none`, which `OpenMetaverse.PhysicsShapeType` mirrors as
+/// `None = 1` (`ExtraPhysicsData.cs` 30–36) and which `PhysicsSit`'s no-actor
+/// branch compares a part's shape against (`ScenePresence.cs` 3683–3685, Q629).
+pub(crate) const PHYS_NONE: u8 = 1;
 const PHYS_CONVEX: u8 = 2;
 /// `PhysShapeType.invalid`. An empty extra-physics block uses this and takes the flag branch.
 pub(crate) const PHYS_INVALID: u8 = 255;
@@ -114,6 +119,25 @@ pub enum PrimFlagEdit {
     /// and advances its wire CRC once; a child schedules when one of the four
     /// broadcast masks changes (`ClonePermissions`). Not a viewer packet.
     Adjust { local_id: u32 },
+    /// `SceneObjectPart.ScriptSetVolumeDetect` (`SceneObjectPart.cs`
+    /// 5957-5978 at the pin), the write `osVolumeDetect` runs (Q531,
+    /// P4.G18.2): the root's call goes to the group's `UpdateFlags`
+    /// (`SceneObjectGroup.cs` 3621, 5376) and every part takes the group's
+    /// current physics, temporary and phantom flags plus the new
+    /// volume-detect state; a child's runs its own `UpdatePrimFlags` under
+    /// those flags (5972-5978), which the group's volume-detect state refuses
+    /// when it is already on (5969-5970). Not a viewer packet: the viewer's
+    /// flag packet carries no volume-detect bit
+    /// (`LLClientView.cs` `HandleObjectFlagUpdate`, 9817), which is why
+    /// `Flags` derives it from phantom and this variant states it. The
+    /// capacity and size re-check `UpdatePartFlags` runs on a physics group
+    /// and the actor work `UpdatePrimFlags` hangs off the flag writes stay on
+    /// the physics row (D147), as every flag path here does.
+    ScriptVolumeDetect {
+        local_id: u32,
+        /// `detect != 0` (`LSLSystemAPI.cs` 12696-12701).
+        set_volume: bool,
+    },
 }
 
 impl PrimFlagEdit {
@@ -122,7 +146,8 @@ impl PrimFlagEdit {
             Self::Flags { local_id, .. }
             | Self::Permissions { local_id, .. }
             | Self::Transfer { local_id }
-            | Self::Adjust { local_id } => local_id,
+            | Self::Adjust { local_id }
+            | Self::ScriptVolumeDetect { local_id, .. } => local_id,
         }
     }
 }
@@ -192,6 +217,36 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
                     && parts.iter().any(|part| part.local_id == local_id)
             });
             (false, physics, false)
+        }
+        PrimFlagEdit::ScriptVolumeDetect {
+            local_id,
+            set_volume,
+        } => {
+            // `ScriptSetVolumeDetect` (`SceneObjectPart.cs` 5957-5978): the
+            // group's flags the pin reads are the root part's — `UsesPhysics`,
+            // `IsTemporary` and `IsPhantom` read `RootPart.Flags`
+            // (`SceneObjectGroup.cs` 498-527) — and the addressed part is the
+            // root's when its local id is (`_parentID == 0`, 5962), which runs
+            // the group's `UpdateFlags` over every part (`UpdateFlags` 5376
+            // into `UpdatePartFlags` 5389: the root and every child take the
+            // same four flags). A child's call runs its own `UpdatePrimFlags`
+            // under those flags and only when the group's volume-detect state
+            // is off (`IsVolumeDetect`, the root's bit, 529 and 5969-5970).
+            let (use_physics, temporary, phantom) = (
+                parts[0].flags & PHYSICS != 0,
+                parts[0].flags & TEMPORARY_ON_REZ != 0,
+                parts[0].flags & PHANTOM != 0,
+            );
+            if local_id == parts[0].local_id {
+                for part in parts.iter_mut() {
+                    update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+                }
+            } else if !volume_on(&parts[0])
+                && let Some(part) = parts.iter_mut().find(|part| part.local_id == local_id)
+            {
+                update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+            }
+            (false, false, false)
         }
         PrimFlagEdit::Permissions {
             field,
@@ -274,6 +329,16 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
                 .collect()
         }
         PrimFlagEdit::Transfer { .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
+            .collect(),
+        // `UpdatePrimFlags` ends with the group's `HasGroupChanged` and the
+        // part's `ScheduleFullUpdate` (`SceneObjectPart.cs` 5022-5026), and a
+        // part whose four flags all stand early-returns before either
+        // (4937-4941): every part whose flags changed schedules one and
+        // advances the wire CRC once, as the flag packet's do.
+        PrimFlagEdit::ScriptVolumeDetect { .. } => parts
             .iter()
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
@@ -649,9 +714,68 @@ mod tests {
         update_prim_flags(&mut part, false, false, false, true);
         assert_ne!(part.flags & PHANTOM, 0);
         assert!(part.volume_detect);
+        // The pin's getter reads only the JointLP2P bit (SceneObjectPart.cs
+        // 310-317), so the set side answers the bit beside the field.
+        assert_ne!(part.flags & VOLUME_DETECT, 0);
         update_prim_flags(&mut part, false, false, true, false);
         assert_eq!(part.flags & (PHANTOM | VOLUME_DETECT), 0);
         assert!(!part.volume_detect);
+    }
+
+    #[test]
+    fn the_volume_detect_write_steps_the_crc_only_for_the_parts_that_change() {
+        // Q531's self-review finding: the `ScriptVolumeDetect` arm of
+        // `crc_steps` had no test of its own — the frame replay compares
+        // the recording's say lines and stored flag bits, and the fixture
+        // runner cannot express this edit. The pin's `UpdatePrimFlags`
+        // early-returns a part whose four flags all stand
+        // (SceneObjectPart.cs 4937-4941), and the group's write ends with
+        // the changed parts' `ScheduleFullUpdate` and CRC step (5022-5026):
+        // a root's call steps the root and leaves an already-standing child
+        // at zero, and a second, no-op write steps nothing. A mutant that
+        // steps every part, or only the addressed one, reads differently
+        // here.
+        let mut root = crate::xml::blank_part();
+        root.local_id = 1;
+        root.flags = PHYSICS | PHANTOM;
+        let mut child = crate::xml::blank_part();
+        child.local_id = 2;
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.flags = PHYSICS | PHANTOM | VOLUME_DETECT;
+        child.volume_detect = true;
+        let mut parts = vec![root, child];
+        let edit = || PrimFlagEdit::ScriptVolumeDetect {
+            local_id: 1,
+            set_volume: true,
+        };
+        // The root's call: the group's write reaches every part under the
+        // root's three flags. The root turns volume detect on — its phantom
+        // already stands — and the child's four all match, so it
+        // early-returns and steps nothing.
+        let effect = apply_group(&mut parts, &edit());
+        let steps: Vec<u32> = effect.crc_delta.iter().map(|(_, steps)| *steps).collect();
+        assert_eq!(steps, vec![1, 0]);
+        assert_eq!(effect.updated, vec![1]);
+        assert_eq!(effect.root, 1);
+        assert!(effect.full && effect.stored);
+        // The pin reads the JointLP2P bit and nothing else
+        // (SceneObjectPart.cs 310-317), so the write's observable is the bit
+        // beside the field: a write that set one and not the other would
+        // leave the viewer's and the OAR's read wrong while the loose
+        // `volume_on` predicate still agreed — the self-review's finding,
+        // fixed here and in the frame's test readback.
+        assert!(parts[0].volume_detect && parts[0].flags & PHANTOM != 0);
+        assert_ne!(parts[0].flags & VOLUME_DETECT, 0);
+
+        // The all-four-flags-standing write: nothing changes, nothing is
+        // scheduled, the CRC does not advance.
+        let effect = apply_group(&mut parts, &edit());
+        let steps: Vec<u32> = effect.crc_delta.iter().map(|(_, steps)| *steps).collect();
+        assert_eq!(steps, vec![0, 0]);
+        assert!(effect.updated.is_empty());
+        assert!(!effect.full && !effect.stored);
+        // The no-op re-assert leaves the bit standing, and the field with it.
+        assert!(parts[0].volume_detect && parts[0].flags & VOLUME_DETECT != 0);
     }
 
     #[test]
@@ -971,6 +1095,8 @@ mod tests {
             flags: 0,
             experience_id: uuid::Uuid::nil(),
             running: true,
+            perms_granter: uuid::Uuid::nil(),
+            perms_mask: 0,
         }
     }
 

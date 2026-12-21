@@ -1,0 +1,5 @@
+# `region.give-walk-folders`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.give-walk-folders` | 65,536 folders | `crates/ferroan-region/src/give_drive.rs` | hard | no | The pin's walk (`SendBulkUpdateInventoryFolderRecursive`, `LLClientView.cs` 2726–2780) reads `GetFolderContent` from its own inventory service in-process and caps the folder count nowhere; Ferroan's folder give prefetches the same collections over the xinventory HTTP boundary before the synchronous walk, so the service is outside input: the walk collects at most this many folders per job, and its pending queue may hold at most the same — one visited folder can queue up to `inventory.content-rows` children — the same value as `iar.walk-folders` and `iar.load-folders`, and past either the walk stops and posts no packet and no message, the way the pin's null-collection refusal does, with `region.give-walk-folders` reported once; the refusal alerts the give raised before the walk still reach the sender. The give's stored copies stay with the recipient. |

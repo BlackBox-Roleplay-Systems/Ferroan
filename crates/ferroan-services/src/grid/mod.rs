@@ -31,29 +31,50 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The grid service: registration, deregistration, the id lookups and
-//! `POST /grid`, over the regions store.
+//! The grid service: registration, deregistration, the id lookups, the name
+//! lookups, the region lists, the flags, the extra features and `POST /grid`,
+//! over the regions store.
 //!
-//! `GridService` follows `GridService.cs` for the six operations the row
-//! names; the store underneath is Q29a's [`crate::regions`]. `GridRegion`
+//! `GridService` follows `GridService.cs` for the operations the ported rows
+//! name; the store underneath is Q29a's [`crate::regions`]. `GridRegion`
 //! keeps the dictionary constructor's failure shapes and the `sizeY`
 //! else-branch bug (TB303) as the pin's wire answers them. The handler
 //! answers the two reply documents and every method as 200
-//! `application/xml`. The name lookups, the region lists, the flags, the
-//! extra features and the console commands are later parts of P1.6.
+//! `application/xml`.
+//!
+//! The name lookups parse their `NAME` with [`RegionUri`], which is the pin's
+//! `RegionURI.cs` over `Uri.CheckHostName` and the three address helpers
+//! ([`host_name`]). Hypergrid stays off before P1.14: a host-bearing URI
+//! answers as C# answers a non-local host, and `AllowHypergridMapSearch = true`
+//! is read at open and warned about rather than acted on (docs/DECISIONS.md).
+//! The region lists, the flags and the extra features (Q29e) follow
+//! `GridService.cs` 726–900, `SetExtraServiceURLs` 144–233 and
+//! `GetExtraFeatures` 1149; the console commands (902–1148) live in
+//! [`console`], which `ferroan-robust` registers on its remote console.
 
+mod console;
+mod host_name;
 mod http;
 mod open;
+mod region_uri;
 mod service;
 mod wire;
 
+pub use console::{COMMANDS, Command, ConsoleCommand, run as run_console_command};
+pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};
-pub use open::{DEFAULT_REALM, GridError};
+pub use open::{DEFAULT_REALM, GridError, extra_features};
+pub use region_uri::{
+    FLAG_HAS_COORDS, FLAG_HAS_HOST, FLAG_HAS_REGION_NAME, FLAG_HAS_RESOLVED_HOST,
+    FLAG_HAS_USER_NAME, FLAG_HAS_USER_PASS, FLAG_IS_LOCAL_GRID, RegionUri, RegionUriFault,
+};
 pub use service::{
-    GridClock, GridService, GridSettings, MAXIMUM_REGION_SIZE, RegisterOutcome, SystemClock,
+    GridClock, GridService, GridSettings, MAXIMUM_NAME_BYTES, MAXIMUM_RANGE_AREA,
+    MAXIMUM_REGION_SIZE, MAXIMUM_SEARCH_RESULTS, RegisterOutcome, SystemClock,
 };
 pub use wire::{
-    GridRegion, GridRegionError, escape_for_like, failure_xml, neighbours_document, region_document,
+    FAILURE_XML, GridRegion, GridRegionError, escape_for_like, failure_xml, region_document,
+    region_flags_to_string, regions_document,
 };
 
 #[cfg(test)]

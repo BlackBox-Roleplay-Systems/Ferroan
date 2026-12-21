@@ -1,0 +1,15 @@
+# The pin's AvatarAppearance.SetSize chain: box.Z = clamp(h, 0.1, 32) + 0.2, floored at 1.2;
+# seat = box.Z * 0.5 (ScenePresence.cs 3500-3501 over the 3516 fallback; the actor carries the box, 5552).
+# Regenerate with `cargo xtask sit-height generate`; verify with `cargo xtask sit-height verify`.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# columns: avatar_height box_z seat_z
+0.05 1.2 0.6
+0.1 1.2 0.6
+0.5 1.2 0.6
+0.99 1.2 0.6
+1 1.2 0.6
+1.7 1.9000001 0.95000005
+1.9 2.1 1.05
+2.5 2.7 1.35
+32 32.2 16.1
+40 32.2 16.1

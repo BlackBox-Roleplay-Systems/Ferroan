@@ -37,7 +37,7 @@
 use ferroan_http::{Field, FieldMap};
 use uuid::Uuid;
 
-use crate::agentprefs::model::parse_uuid;
+use crate::dotnet::parse_uuid_ctor;
 use crate::estate::model::parse_dotnet_i32;
 
 /// `object.ToString()` on a `[]` form value.
@@ -87,13 +87,21 @@ impl ExperienceInfo {
         map
     }
 
-    /// `ExperienceInfo(Dictionary<string, object>)`: a missing key keeps the
-    /// default; a present one is `ToString()` and `UUID.Parse` or `int.Parse`.
+    /// `ExperienceInfo(Dictionary<string, object>)` (`IExperienceService.cs`
+    /// 68–90): a missing key keeps the default; a present one is `ToString()`
+    /// and `UUID.Parse` or `int.Parse`. The four ids go through
+    /// [`crate::dotnet::parse_uuid_ctor`], the static `UUID.Parse`'s
+    /// acceptance, because that is what the constructor calls at 71, 73, 75
+    /// and 81 — and the pin's served handler builds its info from the request
+    /// dictionary the same way (`ExperienceServerPostHandler.cs` 281), so the
+    /// rule is the constructor's on both sides, not `UUID.TryParse`'s. A tail
+    /// is therefore read through here, and `fixtures/experience/replies.json`
+    /// records it through the region connector.
     pub fn from_form(form: &FieldMap) -> Result<Self, FormError> {
         let mut info = Self::default();
         let id = |key: &'static str| -> Result<Option<Uuid>, FormError> {
             form.get(key)
-                .map(|value| parse_uuid(&form_text(value)).ok_or(FormError(key)))
+                .map(|value| parse_uuid_ctor(&form_text(value)).ok_or(FormError(key)))
                 .transpose()
         };
         let number = |key: &'static str| -> Result<Option<i32>, FormError> {

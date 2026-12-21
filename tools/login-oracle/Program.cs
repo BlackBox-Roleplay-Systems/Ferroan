@@ -38,6 +38,12 @@ using OpenSim.Services.LLLoginService;
 /// cases, the credential-rule cases, the param count's effect on the three
 /// values <c>BaseHttpServer</c> appends, and the LLSD login form (input bytes,
 /// arguments, reply bytes, and the missing-key exception).
+///
+/// Q36e extends it with the reply's sections, and Q36f with the reply's two
+/// key sets: <c>ToHashtable</c> (492-610) and <c>ToOSDMap</c> (612-732) over
+/// one fixed input set per case, the buddy list's three outcomes, the welcome
+/// message's one pass, and the no-library case whose LLSD form is the catch's
+/// <c>InternalError</c> rather than the reply.
 /// </summary>
 static class Program
 {
@@ -46,6 +52,13 @@ static class Program
 
     static int Main(string[] args)
     {
+        // Q36b's flow mode records what LLLoginService itself decides — its
+        // constructor's reads, its admission's reply and call order and its
+        // exception path — and writes to fixtures/login/flow instead of to the
+        // wire layer's fixtures beside it.
+        if (args.Length > 0 && (args[0] == "flow-generate" || args[0] == "flow-verify"))
+            return FlowOracle.Run(args);
+
         var writing = false;
         var revision = "";
         var fixtures = "";
@@ -370,7 +383,1064 @@ static class Program
         outputs["request-llsd.xml"] = llsd.Request;
         outputs["request-llsd.json"] = Encoding.UTF8.GetBytes(llsd.Json + "\n");
         outputs["reply-llsd.xml"] = llsd.Reply;
+
+        // The reply's sections (P1.13e, Q36e): each case builds the pin's
+        // real LLLoginResponse through its twenty-nine-argument constructor
+        // (238-316) over fixed inputs and records the reply it answers.
+        Sections(outputs, revision);
+
+        // The reply's two key sets and both serializers (P1.13f, Q36f): the
+        // same constructor over one fixed input set per case, recorded through
+        // ToHashtable (492-610) and ToOSDMap (612-732).
+        Keys(outputs, revision);
+
+        // The connector's number reads (Q36d): the shipped OSD package's
+        // AsString spellings and AsReal parse beside the version branch's
+        // float.Parse under Culture.FormatProvider, over the two table
+        // tests' own inputs, so their expected spellings and grammars
+        // regenerate with the fixture instead of resting on a probe left in
+        // a scratch clone.
+        outputs["osd-numbers.json"] = Encoding.UTF8.GetBytes(OsdNumbers(revision) + "\n");
     }
+
+    #region Q36e reply sections
+
+    /// <summary>
+    /// The library root folder id <c>FillOutInventoryData</c> hardcodes
+    /// (LLLoginResponse.cs 350), which the pin repeats as the library
+    /// service's own root constant (LibraryService.cs 51-52).
+    /// </summary>
+    const string LibraryRootFolderId = "00000112-000f-0000-0000-000100bba000";
+
+    /// <summary>`Constants.m_MrOpenSimID` (Constants.cs 84-85): the library owner.</summary>
+    const string LibraryOwnerId = "11111111-1111-0000-0000-000100bba000";
+
+    /// <summary>The pin's default `[LoginService] DSTZone` (LLLoginService.cs 195).</summary>
+    const string DefaultDstZone = "America/Los_Angeles;Pacific Standard Time";
+
+    /// <summary>The skeleton's root folder, the way `XInventoryService` makes one.</summary>
+    static readonly UUID RootFolderId = new UUID("00000000-0000-4000-8000-000000000010");
+
+    /// <summary>The fixed identities every case carries.</summary>
+    static readonly UUID AgentId = new UUID("00000000-0000-4000-8000-000000000001");
+    static readonly UUID SessionId = new UUID("00000000-0000-4000-8000-000000000002");
+    static readonly UUID SecureSessionId = new UUID("00000000-0000-4000-8000-000000000003");
+    static readonly UUID RealId = new UUID("00000000-0000-4000-8000-000000000004");
+
+    /// <summary>The circuit's CAPS object path, which `FillOutSeedCap` (417) appends.</summary>
+    const string CapsPath = "00000000000040008000000000000006";
+
+    /// <summary>The circuit code the reply carries.</summary>
+    const uint CircuitCode = 1966080123;
+
+    /// <summary>
+    /// The two members the recordings fix, both of which read the wall clock:
+    /// `seconds_since_epoch` (525), as `reply-success.xml` already fixes it,
+    /// and `daylight_savings`, which the DST switch (279-315) answers from
+    /// `DateTime.Now`. The switch's own rule is recorded at the fixed
+    /// instants below instead, because a Y or N depends on the day the
+    /// recording ran. `daylight_savings` is fixed in every case but two: the
+    /// `"none"` arm consults neither a zone nor the clock, and
+    /// `"Nowhere/Nothing;Asia/Tokyo"` selects a zone that has not observed
+    /// daylight time since 1951, so `dst-none` and `dst-list` leave the member
+    /// for the pin's real switch to write.
+    /// </summary>
+    const int FixedSecondsSinceEpoch = 1796000000;
+
+    const string FixedDaylightSavings = "fixed";
+
+    /// <summary>
+    /// The instants the DST rule is recorded at: the middle of January and of
+    /// July, and the 2026 United States transitions either side of the hour,
+    /// so a rule that answers one season and not the other, or that is an
+    /// hour off at a transition, cannot match.
+    /// </summary>
+    static readonly (string Text, DateTime Instant)[] DstInstants =
+    [
+        ("2026-01-15T12:00:00Z", new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc)),
+        ("2026-03-08T09:59:59Z", new DateTime(2026, 3, 8, 9, 59, 59, DateTimeKind.Utc)),
+        ("2026-03-08T10:00:00Z", new DateTime(2026, 3, 8, 10, 0, 0, DateTimeKind.Utc)),
+        ("2026-07-15T12:00:00Z", new DateTime(2026, 7, 15, 12, 0, 0, DateTimeKind.Utc)),
+        ("2026-11-01T08:59:59Z", new DateTime(2026, 11, 1, 8, 59, 59, DateTimeKind.Utc)),
+        ("2026-11-01T09:00:00Z", new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc)),
+    ];
+
+    /// <summary>The DSTZone values the rule is recorded over.</summary>
+    static readonly string[] DstZones =
+    [
+        "none",
+        "local",
+        DefaultDstZone,
+        "America/New_York;America/Los_Angeles",
+        "Nowhere/Nothing;Also/Not",
+        "Nowhere/Nothing;America/Los_Angeles",
+        "",
+    ];
+
+    /// <summary>One case's inputs. Every field the constructor reads is fixed.</summary>
+    sealed class SectionInput
+    {
+        public string DstZone = DefaultDstZone;
+        public bool Library;
+        public bool LibraryRootFolderNull;
+        public bool Gestures;
+        public bool Home;
+        public bool NullSkeleton;
+        public bool DuplicateRoot;
+        public bool NoEndpoint;
+
+        /// <summary>
+        /// Whether the recording overwrites the reply's `daylight_savings`
+        /// member with <see cref="FixedDaylightSavings"/>. Every case whose
+        /// `DSTZone` reads the clock has to, because the switch answers Y or N
+        /// from `DateTime.Now` (285, 308, 312) and `verify` re-derives the
+        /// bytes on another day. A case whose arm answers the same text
+        /// whatever the clock reads leaves the member alone, so the pin's real
+        /// switch produces the recorded text and the recording is evidence for
+        /// that arm and not a transcription of it: `dst-none` and `dst-list`
+        /// are those two cases.
+        /// </summary>
+        public bool FixDaylightSavings = true;
+        public Vector3 LookAt = new Vector3(0.75f, -0.25f, 12.5f);
+        public Vector3 HomePosition = new Vector3(100, 200, 300);
+        public Vector3 HomeLookAt = new Vector3(0.5f, -0.125f, 0);
+    }
+
+    /// <summary>
+    /// The recorded cases. The first nine differ in one section each, so a
+    /// wrong implementation that always fills a section, or never fills one,
+    /// cannot match; the DST rows carry the switch's rule and share the
+    /// `bare` reply, whose `daylight_savings` member the recording fixes. The
+    /// last two are the cases whose `daylight_savings` member the recording
+    /// does not fix, because their arms answer the same text whatever the
+    /// clock reads: `dst-none` configures `"none"`, whose arm (281–283)
+    /// consults neither a zone nor the clock, and `dst-list` configures
+    /// `"Nowhere/Nothing;Asia/Tokyo"`, whose first entry resolves nowhere and
+    /// whose second is a zone that has not observed daylight time since 1951.
+    /// Those two files carry the pin's real switch through the split at 289,
+    /// the `continue` at 299, the `break` at 301 and the read at 312, so the
+    /// selection rule is captured and not only transcribed. The other six
+    /// values' arms answer Y or N from `DateTime.Now` and cannot be captured
+    /// in a file `verify` re-derives on another day.
+    /// </summary>
+    static List<(string Name, SectionInput Input)> CaseInputs() =>
+    [
+        ("bare", new SectionInput()),
+        ("library", new SectionInput { Library = true }),
+        ("library-null-root", new SectionInput { Library = true, LibraryRootFolderNull = true }),
+        ("gestures", new SectionInput { Gestures = true }),
+        ("home", new SectionInput { Home = true }),
+        ("skeleton-null", new SectionInput { NullSkeleton = true }),
+        ("no-endpoint", new SectionInput { NoEndpoint = true }),
+        ("two-roots", new SectionInput { DuplicateRoot = true }),
+        ("float-texts", new SectionInput
+        {
+            // The en-US general spelling's edges: the exponent at and either
+            // side of the switch to scientific notation, the lower edge, a
+            // value whose shortest round trip is shorter than its bits,
+            // negative zero, two powers of two, the largest finite single and
+            // the exponent boundary from the other side.
+            LookAt = new Vector3(1e10f, -1e-5f, 0.3f),
+            HomePosition = new Vector3(-0f, 1234567.875f, 1e-8f),
+            HomeLookAt = new Vector3(16777216f, float.MaxValue, 1e9f),
+        }),
+        ("dst-none", new SectionInput { DstZone = "none", FixDaylightSavings = false }),
+        ("dst-list", new SectionInput
+        {
+            DstZone = "Nowhere/Nothing;Asia/Tokyo",
+            FixDaylightSavings = false,
+        }),
+    ];
+
+    /// <summary>
+    /// The pin's real `LLLoginResponse` built through its main constructor
+    /// (238-316) over one case's inputs, serialized as `BaseHttpServer`
+    /// serializes it with the two wall-clock members fixed.
+    /// </summary>
+    static XmlRpcResponse Reply(SectionInput input)
+    {
+        var reply = new LLLoginResponse(
+            Account(), Circuit(), Info(input.HomePosition, input.HomeLookAt),
+            Destination(input.NoEndpoint), Skeleton(input),
+            Array.Empty<OpenSim.Services.Interfaces.FriendInfo>(), Library(input),
+            "last", "start", Vector3.Zero, input.LookAt, Gestures(input.Gestures),
+            "Welcome Fixture", Home(input.Home), ClientIp(),
+            "", "", "", "", "",
+            input.DstZone, "", "", RealId, "0", 60,
+            null, null, true);
+        var table = reply.ToHashtable();
+        table["seconds_since_epoch"] = FixedSecondsSinceEpoch;
+        if (input.FixDaylightSavings)
+            ((Hashtable)((ArrayList)table["login-flags"])[0])["daylight_savings"] = FixedDaylightSavings;
+        return new XmlRpcResponse { Value = Ordered(table) };
+    }
+
+    static void Sections(SortedDictionary<string, byte[]> outputs, string revision)
+    {
+        var cases = CaseInputs();
+        foreach (var (name, input) in cases)
+            outputs[$"reply-sections-{name}.xml"] = Serialize(Reply(input));
+        outputs["request-sections.json"] =
+            Encoding.UTF8.GetBytes(SectionsJson(revision, cases) + "\n");
+    }
+
+    static UserAccount Account() => new()
+    {
+        FirstName = "Fixture",
+        LastName = "Resident",
+        PrincipalID = AgentId,
+    };
+
+    static AgentCircuitData Circuit() => new()
+    {
+        circuitcode = CircuitCode,
+        SessionID = SessionId,
+        SecureSessionID = SecureSessionId,
+        CapsPath = CapsPath,
+    };
+
+    static GridUserInfo Info(Vector3 position, Vector3 look) => new()
+    {
+        HomePosition = position,
+        HomeLookAt = look,
+    };
+
+    static IPEndPoint ClientIp() => new(IPAddress.Parse("192.0.2.10"), 50000);
+
+    /// <summary>
+    /// The destination: a 512-by-256 region at (1000, 2000) metres, whose
+    /// external endpoint is the literal address `Util.getEndPoint`
+    /// (Util.cs 1835-1883) parses without a lookup. The `no-endpoint` case
+    /// registers no host name, so `ExternalEndPoint` answers null and
+    /// `FillOutRegionData` (400) returns before it writes any field.
+    /// </summary>
+    static OpenSim.Services.Interfaces.GridRegion Destination(bool noEndpoint)
+    {
+        var region = new OpenSim.Services.Interfaces.GridRegion
+        {
+            RegionLocX = 1000,
+            RegionLocY = 2000,
+            RegionSizeX = 512,
+            RegionSizeY = 256,
+            ExternalHostName = noEndpoint ? null : "192.0.2.20",
+            InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 9001),
+            HttpPort = 9000,
+        };
+        region.ServerURI = "http://192.0.2.20:9000/";
+        return region;
+    }
+
+    static OpenSim.Services.Interfaces.GridRegion Home(bool withHome) => withHome
+        ? new OpenSim.Services.Interfaces.GridRegion { RegionLocX = 1000, RegionLocY = 1000 }
+        : null;
+
+    /// <summary>
+    /// The skeleton. Four folders: the root, a child of it, a zero-parent
+    /// folder whose name is not `ROOT_FOLDER_NAME` ("My Suitcase"), and a
+    /// folder named "My Inventory" under a parent. Only the first satisfies
+    /// both halves of the test at 803, so `inventory-root` is that folder.
+    /// The `two-roots` case adds a second zero-parent "My Inventory", which
+    /// the loop at 803-806 takes because it does not break: the last wins.
+    /// The `skeleton-null` case passes no list at all, so the `foreach` at
+    /// 801 throws the `NullReferenceException` the catch at 326-333 logs and
+    /// ignores, and both arrays stay at the empty lists the parameterless
+    /// constructor made (228-230).
+    /// </summary>
+    static List<InventoryFolderBase> Skeleton(SectionInput input)
+    {
+        if (input.NullSkeleton)
+            return null;
+        var folders = new List<InventoryFolderBase>
+        {
+            Folder("00000000-0000-4000-8000-000000000010", UUID.Zero, "My Inventory", 8, 3),
+            Folder("00000000-0000-4000-8000-000000000011", RootFolderId, "Scripts", 6, 1),
+            Folder("00000000-0000-4000-8000-000000000012", UUID.Zero, "My Suitcase", 9, 1),
+            Folder("00000000-0000-4000-8000-000000000013", RootFolderId, "My Inventory", 8, 1),
+        };
+        if (input.DuplicateRoot)
+            folders.Add(Folder("00000000-0000-4000-8000-000000000014", UUID.Zero, "My Inventory", 8, 7));
+        return folders;
+    }
+
+    static InventoryFolderBase Folder(string id, UUID parent, string name, short type, ushort version) => new()
+    {
+        ID = new UUID(id),
+        ParentID = parent,
+        Name = name,
+        Type = type,
+        Version = version,
+    };
+
+    static List<InventoryItemBase> Gestures(bool withGestures) => withGestures
+        ?
+        [
+            Gesture("00000000-0000-4000-8000-000000000020", "00000000-0000-4000-8000-000000000021"),
+            Gesture("00000000-0000-4000-8000-000000000022", "00000000-0000-4000-8000-000000000023"),
+        ]
+        : null;
+
+    static InventoryItemBase Gesture(string id, string asset) => new()
+    {
+        ID = new UUID(id),
+        AssetID = new UUID(asset),
+    };
+
+    static ILibraryService Library(SectionInput input) =>
+        input.Library ? new StubLibrary(input.LibraryRootFolderNull) : null;
+
+    /// <summary>
+    /// `ILibraryService`'s four members (ILibraryService.cs 33-40). The tree
+    /// itself is Q28f's evidence, which `cargo xtask library compare` checks
+    /// against the pin's `GetAllFolders`; this stub fixes the folder list and
+    /// its insertion order, which is the order `GetAllFolders` answers and
+    /// `GetInventoryLibrary` (824-843) walks. The order is the pin's own
+    /// traversal shape - every direct child first, then each child's subtree
+    /// (LibraryService.cs 273-296) - and not a plain pre-order, so the
+    /// recording tells the two apart.
+    ///
+    /// What the capture does not do is run *this* tree through the pin.
+    /// `LibraryService` needs the asset and folder layers the stub replaces,
+    /// which is why the stub exists, so these four folders are the stub's own
+    /// and their order is the captured rule applied to them rather than a
+    /// recording of the pin answering for them. The capture is
+    /// `tools/library-oracle/Program.cs` 18-19 and 184-188: line 188 calls
+    /// `service.GetAllFolders()` and the recording carries the whole tree in
+    /// the pin's order behind an order-sensitive digest.
+    /// </summary>
+    sealed class StubLibrary : ILibraryService
+    {
+        private readonly InventoryFolderImpl root;
+        private readonly Dictionary<UUID, InventoryFolderImpl> folders = new();
+
+        public StubLibrary(bool rootFolderNull)
+        {
+            if (rootFolderNull)
+                return;
+            root = LibraryFolder(LibraryRootFolderId, UUID.Zero, "TestLibrary", 8, 1);
+            folders.Add(root.ID, root);
+            var animations = LibraryFolder("00000112-000f-0000-0000-000100bba001", root.ID, "Animations", 8, 2);
+            folders.Add(animations.ID, animations);
+            var poses = LibraryFolder("00000112-000f-0000-0000-000100bba002", root.ID, "Poses", 8, 3);
+            folders.Add(poses.ID, poses);
+            var sit = LibraryFolder("00000112-000f-0000-0000-000100bba003", animations.ID, "Sit", 8, 1);
+            folders.Add(sit.ID, sit);
+        }
+
+        public InventoryFolderImpl LibraryRootFolder => root;
+
+        public Dictionary<UUID, InventoryFolderImpl> GetAllFolders() => folders;
+
+        public InventoryItemBase GetItem(UUID itemID) => null;
+
+        public InventoryItemBase[] GetMultipleItems(UUID[] itemIDs) => Array.Empty<InventoryItemBase>();
+
+        static InventoryFolderImpl LibraryFolder(string id, UUID parent, string name, short type, ushort version) => new()
+        {
+            ID = new UUID(id),
+            ParentID = parent,
+            Name = name,
+            Type = type,
+            Version = version,
+            Owner = new UUID(LibraryOwnerId),
+        };
+    }
+
+    /// <summary>What the DST switch decides for one configured value.</summary>
+    sealed class DstDecision
+    {
+        public string Arm = "";
+        public List<(string Name, bool Resolved)> Entries = [];
+        public string Winner;
+        public bool FellBack;
+        public Dictionary<string, string> DstAt = [];
+    }
+
+    /// <summary>
+    /// What the DST switch (279-315) decides for one configured value, from
+    /// the pinned `TimeZoneInfo`: which arm runs, which entries the split on
+    /// ';' produces and which the host resolves, which one won, and whether
+    /// the none-resolved path warns and falls back. The Y or N itself is
+    /// `DateTime.Now` read through the winning zone, so it is recorded at the
+    /// fixed instants above; for the "local" arm and for the fallback the
+    /// answer is the host's own zone, and that is host-local metadata in a
+    /// byte-compared gate, so it is not recorded. The pin's loop stops at the
+    /// first entry that resolves; this resolves every entry to record all of
+    /// them, which cannot change the winner.
+    /// This is a transcription of the switch's control flow and not a capture
+    /// of it: the arm order, the split, the first-resolved break and the
+    /// fallback are re-implemented here, and the two zone reads go to the
+    /// pinned `TimeZoneInfo`. Two arms are captured through the real class
+    /// instead — `"none"` in `reply-sections-dst-none.xml`, and the list arm's
+    /// selection in `reply-sections-dst-list.xml`, whose first entry resolves
+    /// nowhere and whose second is a zone with no daylight time — and
+    /// `request-sections.json`'s `dst` note names the split.
+    /// </summary>
+    static DstDecision Decide(string dstZone)
+    {
+        var decision = new DstDecision();
+        if (dstZone == "none")
+        {
+            decision.Arm = "none";
+            return decision;
+        }
+        if (dstZone == "local")
+        {
+            decision.Arm = "local";
+            return decision;
+        }
+        decision.Arm = "list";
+        TimeZoneInfo winner = null;
+        foreach (string tzName in dstZone.Split(';'))
+        {
+            bool resolved;
+            try
+            {
+                TimeZoneInfo found = TimeZoneInfo.FindSystemTimeZoneById(tzName);
+                resolved = true;
+                if (winner is null)
+                    winner = found;
+            }
+            catch (Exception)
+            {
+                resolved = false;
+            }
+            decision.Entries.Add((tzName, resolved));
+        }
+        decision.FellBack = winner is null;
+        decision.Winner = winner?.Id;
+        if (winner is not null)
+        {
+            foreach (var (text, instant) in DstInstants)
+                decision.DstAt[text] = winner.IsDaylightSavingTime(instant) ? "Y" : "N";
+        }
+        return decision;
+    }
+
+    static string SectionsJson(string revision, List<(string Name, SectionInput Input)> cases)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply's sections (P1.13e, Q36e), built from the pin's real LLLoginResponse " +
+                "through its twenty-nine-argument constructor (LLLoginResponse.cs 238-316) over the " +
+                "fixed inputs each case records. Each case's reply is reply-sections-<case>.xml, " +
+                "serialized as BaseHttpServer serializes it. Two members read the wall clock: " +
+                "seconds_since_epoch (525), which every file fixes as reply-success.xml already fixes " +
+                "it, and daylight_savings, which the DST switch (279-315) answers from DateTime.Now. " +
+                "Every case fixes the second one except dst-none and dst-list: the first's DSTZone is " +
+                "\"none\" and its arm (281-283) consults neither a zone nor the clock, and the second's " +
+                "is \"Nowhere/Nothing;Asia/Tokyo\", whose first entry resolves nowhere and whose second " +
+                "has not observed daylight time since 1951, so those two files carry the pin's own " +
+                "answer and the split at 289, the skip at 299 and the first-resolved selection at 301 " +
+                "are captured through the real class rather than transcribed beside it. The rule the " +
+                "other values take is recorded under \"dst\" at the fixed instants instead, and what " +
+                "\"dst\" transcribes rather than captures is named in its own note. The " +
+                "friend list is empty, so buddy-list is the empty array ConvertFriendListItem (777-794) " +
+                "answers for none; the key sets and both serializers are P1.13f (Q36f). The viewer-address " +
+                "selector is not passed, following D65: the reply carries the address the region registered.");
+            json.WriteStartObject("fixed_members");
+            json.WriteNumber("seconds_since_epoch", FixedSecondsSinceEpoch);
+            json.WriteString("daylight_savings", FixedDaylightSavings);
+            json.WriteStartArray("daylight_savings_captured");
+            foreach (var (name, input) in cases)
+                if (!input.FixDaylightSavings)
+                    json.WriteStringValue(name);
+            json.WriteEndArray();
+            json.WriteEndObject();
+            json.WriteStartArray("cases");
+            foreach (var (name, input) in cases)
+            {
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                json.WriteString("reply", $"reply-sections-{name}.xml");
+                json.WriteString("dst_zone", input.DstZone);
+                json.WriteBoolean("daylight_savings_fixed", input.FixDaylightSavings);
+                json.WriteBoolean("library", input.Library);
+                json.WriteBoolean("library_root_folder_null", input.LibraryRootFolderNull);
+                json.WriteBoolean("gestures", input.Gestures);
+                json.WriteBoolean("home", input.Home);
+                json.WriteBoolean("null_skeleton", input.NullSkeleton);
+                json.WriteBoolean("duplicate_root", input.DuplicateRoot);
+                json.WriteBoolean("no_endpoint", input.NoEndpoint);
+                Vector(json, "look_at", input.LookAt);
+                Vector(json, "home_position", input.HomePosition);
+                Vector(json, "home_look_at", input.HomeLookAt);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartObject("dst");
+            json.WriteString("note",
+                "The DST switch (LLLoginResponse.cs 279-315) over the configured values below. " +
+                "\"none\" answers N without consulting any zone; \"local\" reads TimeZoneInfo.Local; " +
+                "every other value is split on ';' and the first entry TimeZoneInfo resolves wins, " +
+                "with a warning and the system zone when none does. \"winner\" is the resolved zone's " +
+                "Id, \"null\" when none resolved. dst_at answers IsDaylightSavingTime for the winning " +
+                "zone at each fixed instant; the local arm and the fallback are the host's own zone " +
+                "and carry no recording. " +
+                "WHAT THIS BLOCK IS: a transcription of the switch's control flow, with two captures. " +
+                "Decide re-implements the arm order (279-287), the split on ';' (289), the break at " +
+                "the first entry that resolves (295 and 301) and the none-resolved warning and " +
+                "fallback (304-309); it calls the pinned TimeZoneInfo for FindSystemTimeZoneById " +
+                "(295) and IsDaylightSavingTime (285, 308, 312), so those two are the pin's own and " +
+                "not a re-implementation. Two arms are captured through the real class instead, both " +
+                "unfixed: reply-sections-dst-none.xml carries the N the constructor wrote for \"none\", " +
+                "and reply-sections-dst-list.xml carries the N it wrote for \"Nowhere/Nothing;Asia/Tokyo\", " +
+                "which runs the split, the continue past the entry that throws and the break on the one " +
+                "that resolves before the read at 312. A misreading of the arm order, of the split or " +
+                "of the break therefore lands the same on both sides for the six values whose arms read " +
+                "the clock, and the two captured files are what tell the none arm and the list arm's " +
+                "selection apart; docs/found/Q36e.md records the same split.");
+            json.WriteStartArray("instants");
+            foreach (var (text, _) in DstInstants)
+                json.WriteStringValue(text);
+            json.WriteEndArray();
+            json.WriteStartArray("zones");
+            foreach (var zone in DstZones)
+            {
+                var decision = Decide(zone);
+                json.WriteStartObject();
+                json.WriteString("dst_zone", zone);
+                json.WriteString("arm", decision.Arm);
+                if (decision.Entries.Count > 0)
+                {
+                    json.WriteStartArray("entries");
+                    foreach (var (entryName, resolved) in decision.Entries)
+                    {
+                        json.WriteStartObject();
+                        json.WriteString("name", entryName);
+                        json.WriteBoolean("resolved", resolved);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
+                json.WriteString("winner", decision.Winner ?? "null");
+                json.WriteBoolean("fell_back", decision.FellBack);
+                if (decision.DstAt.Count > 0)
+                {
+                    json.WriteStartObject("dst_at");
+                    foreach (var (text, answer) in decision.DstAt)
+                        json.WriteString(text, answer);
+                    json.WriteEndObject();
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>One vector as its three shortest round-trip spellings.</summary>
+    static void Vector(Utf8JsonWriter json, string name, Vector3 value)
+    {
+        json.WriteStartObject(name);
+        json.WriteString("x", value.X.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteString("y", value.Y.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteString("z", value.Z.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteEndObject();
+    }
+
+    #endregion
+
+    #region Q36f reply key sets
+
+    /// <summary>
+    /// One case's inputs for the two key-set recordings. The section-shaped
+    /// knobs live in a <see cref="SectionInput"/> so the Q36e helpers below can
+    /// read them; every case fixes <c>DstZone</c> to <c>"none"</c>, whose arm
+    /// (281-283) consults neither a zone nor the clock, so
+    /// <c>login-flags[0].daylight_savings</c> is the <c>N</c> the constructor
+    /// wrote and no member of these files reads the wall clock but
+    /// <c>seconds_since_epoch</c>.
+    /// </summary>
+    sealed class KeyInput
+    {
+        /// <summary>
+        /// The section-shaped knobs. <c>Library</c> is true by default here and
+        /// false in <see cref="SectionInput"/>, because a reply with no library
+        /// service answers the LLSD form's catch and would hide the key set
+        /// every other case records; <c>no-library</c> is the case that turns it
+        /// off. <c>DstZone</c> is <c>"none"</c> and
+        /// <c>FixDaylightSavings</c> false, so the arm (281-283) that consults
+        /// neither a zone nor the clock writes the member.
+        /// </summary>
+        public SectionInput Sections =
+            new() { DstZone = "none", FixDaylightSavings = false, Library = true };
+
+        // The inputs behind the ten conditionals. Nine are texts the pin
+        // writes only when they are not String.Empty (557-597): the seven
+        // URLs and the classified fee. OpenIdUrl is the one that writes two
+        // keys, openid_url and openid_token (580-584), and
+        // AgentAppearanceUrl is the one the service assigns after the
+        // constructor returns (LLLoginService.cs 684-685). The tenth
+        // conditional is buddy-list, which is the friends list and not a text.
+        public string SearchUrl = "";
+        public string MapTileUrl = "";
+        public string ProfileUrl = "";
+        public string OpenIdUrl = "";
+        public string DestinationsUrl = "";
+        public string AvatarsUrl = "";
+        public string Currency = "";
+        public string ClassifiedFee = "0";
+        public string AgentAppearanceUrl = "";
+
+        /// <summary>
+        /// The friends fetch (LLLoginService.cs 656-662). <see cref="NoFriendsService"/>
+        /// is the <c>m_FriendsService is not null</c> test's false arm, which
+        /// leaves <c>friendsList</c> at <c>Array.Empty&lt;OpenSim.Services.Interfaces.FriendInfo&gt;()</c>
+        /// whatever <see cref="Friends"/> holds, so a case can show the rule
+        /// and not only the list.
+        /// </summary>
+        public bool NoFriendsService;
+        public OpenSim.Services.Interfaces.FriendInfo[] Friends = Array.Empty<OpenSim.Services.Interfaces.FriendInfo>();
+
+        /// <summary>
+        /// The <c>BuddList</c> setter (1117-1120) to null. The constructor
+        /// always answers a list (259), so this is the only way to reach the
+        /// null the tests at 586 and 717 read.
+        /// </summary>
+        public bool NullBuddyList;
+
+        /// <summary>The welcome message's template (LLLoginService.cs 664-667).</summary>
+        public string WelcomeTemplate = "Welcome <USERNAME>!";
+        public string First = "Fixture";
+        public string Last = "Resident";
+
+        /// <summary>
+        /// A destination whose external endpoint is null, so
+        /// <c>FillOutRegionData</c> returns at 400 and <c>SimAddress</c> stays
+        /// null: a nil member at 517 and an empty String at 624.
+        /// </summary>
+        public bool NoEndpoint;
+
+        /// <summary>
+        /// The region coordinates. The negative case is what the
+        /// <c>(uint)</c> cast at 409-410 and the <c>(Int32)</c> at 551-552 and
+        /// <c>FromInteger</c> at 690-691 carry as bits.
+        /// </summary>
+        public int RegionLocX = 1000;
+        public int RegionLocY = 2000;
+    }
+
+    /// <summary>
+    /// The recorded cases. <c>bare</c> is the minimal key set with a library
+    /// and the full buddy list, so every conditional key is absent and the LLSD
+    /// form is the reply rather than the catch's answer; the nine single-key
+    /// cases each turn one conditional on beside it, so an implementation that
+    /// writes a key for the wrong field, or writes every conditional
+    /// unconditionally, differs from at least one file. <c>all-urls</c> is the
+    /// other end: every conditional at once, which is what tells "the first
+    /// conditional only" from "each one on its own test".
+    /// </summary>
+    static List<(string Name, KeyInput Input)> KeyCases() =>
+    [
+        ("bare", new KeyInput { Friends = BuddyFriends() }),
+        ("all-urls", new KeyInput
+        {
+            Friends = BuddyFriends(),
+            SearchUrl = "http://search.example/grid/",
+            MapTileUrl = "http://map.example/tiles/",
+            ProfileUrl = "http://profiles.example/",
+            OpenIdUrl = "http://openid.example/server",
+            DestinationsUrl = "http://guide.example/",
+            AvatarsUrl = "http://avatars.example/",
+            Currency = "USD",
+            AgentAppearanceUrl = "http://appearance.example/caps/",
+        }),
+        ("search", new KeyInput { Friends = BuddyFriends(), SearchUrl = "http://search.example/grid/" }),
+        ("agent-appearance", new KeyInput { Friends = BuddyFriends(), AgentAppearanceUrl = "http://appearance.example/caps/" }),
+        ("map-server", new KeyInput { Friends = BuddyFriends(), MapTileUrl = "http://map.example/tiles/" }),
+        ("profile-server", new KeyInput { Friends = BuddyFriends(), ProfileUrl = "http://profiles.example/" }),
+        ("destination-guide", new KeyInput { Friends = BuddyFriends(), DestinationsUrl = "http://guide.example/" }),
+        ("avatar-picker", new KeyInput { Friends = BuddyFriends(), AvatarsUrl = "http://avatars.example/" }),
+        ("openid", new KeyInput { Friends = BuddyFriends(), OpenIdUrl = "http://openid.example/server" }),
+        ("currency", new KeyInput { Friends = BuddyFriends(), Currency = "EUR" }),
+        // ClassifiedFee's default is "0" (487), so the absent half of this key
+        // is the empty text the service's config answer can be (136).
+        ("classified-fee-empty", new KeyInput { Friends = BuddyFriends(), ClassifiedFee = "" }),
+        // The case's own two rows, not the shared seven: stored identifiers in
+        // upper and mixed-case hex, so BuddyID is the canonical lower-case text
+        // 788's ToString answers and not the stored spelling. Every other case's
+        // identifiers are lower-case already, so this is the only recording that
+        // tells a case-keeping BuddyID apart.
+        ("buddies", new KeyInput { Friends = BuddyCaseFriends() }),
+        // The fetch's false arm (656-662): a configured list the service never
+        // read, so the reply carries the empty one ConvertFriendListItem
+        // answers for none.
+        ("no-friends-service", new KeyInput { Friends = BuddyFriends(), NoFriendsService = true }),
+        ("no-buddy-list", new KeyInput { Friends = BuddyFriends(), NullBuddyList = true }),
+        // No library service: inventoryLibRoot stays null (141), so 675's walk
+        // throws and the LLSD form is InternalError while the XML-RPC form
+        // carries the reply with a nil inventory-lib-root (541).
+        ("no-library", new KeyInput { Friends = BuddyFriends(), Sections = new SectionInput { DstZone = "none", FixDaylightSavings = false, Library = false } }),
+        ("no-endpoint", new KeyInput { Friends = BuddyFriends(), NoEndpoint = true }),
+        ("negative-region", new KeyInput { Friends = BuddyFriends(), RegionLocX = -1, RegionLocY = int.MinValue }),
+        ("welcome-twice", new KeyInput { Friends = BuddyFriends(), WelcomeTemplate = "Hello <USERNAME> and <USERNAME>!" }),
+        // String.Replace is one pass and does not revisit what it wrote, so the
+        // name's own token survives.
+        ("welcome-token-in-name", new KeyInput { Friends = BuddyFriends(), First = "<USERNAME>" }),
+        ("welcome-none", new KeyInput { Friends = BuddyFriends(), WelcomeTemplate = "Welcome!" }),
+    ];
+
+    /// <summary>
+    /// The seven friends rows the shared buddy list carries: every case but
+    /// <c>buddies</c>, which has its own two (<see cref="BuddyCaseFriends"/>).
+    /// Three of the seven reach the reply: <c>TheirFlags == -1</c> is skipped
+    /// at 782-783, the three junk identifiers at 785-786 (the short one, the
+    /// long one whose head is not a uuid, and the thirty-two-character flat
+    /// spelling the length test refuses), and the two rows with the same
+    /// identifier and the same flags are both kept, because
+    /// <c>AddNewBuddy</c>'s <c>Contains</c> test (1168) compares references on
+    /// a class that overrides neither <c>Equals</c> nor <c>GetHashCode</c>
+    /// (TB384).
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo[] BuddyFriends() =>
+    [
+        // TheirFlags -1, so 782-783 skips it before the identifier test.
+        Friend("00000000-0000-4000-8000-000000000030", myFlags: 7, theirFlags: -1),
+        // A valid entry whose stored text carries the universal identifier's
+        // other halves: BuddyID is the parsed uuid's text (788), not this, and
+        // the two rights come from TheirFlags (789) and MyFlags (790).
+        Friend(
+            "00000000-0000-4000-8000-000000000031;http://grid.example/;Fixture;Resident;secret",
+            myFlags: 5,
+            theirFlags: 3),
+        // A junk identifier: fewer than 36 characters, refused at 785-786.
+        Friend("not-a-uuid", myFlags: 1, theirFlags: 1),
+        // A junk identifier that is long enough but whose head is not a uuid.
+        Friend("zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz", myFlags: 1, theirFlags: 1),
+        // The duplicate: the same identifier and the same two flags again. The
+        // Contains test at 1168 compares references on a class that overrides
+        // neither Equals nor GetHashCode, so both reach the reply (TB384).
+        Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
+        Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
+        // Thirty-two characters, so the length test at 4335-4338 refuses it
+        // before any parse: a flat spelling is junk to this method.
+        Friend("00000000000040008000000000000033", myFlags: 1, theirFlags: 6),
+    ];
+
+    /// <summary>
+    /// The two friends rows the <c>buddies</c> case carries, apart from the
+    /// seven <see cref="BuddyFriends"/> rows every other case shares. Both
+    /// stored identifiers are uuids the length test accepts and the parse
+    /// accepts, written in upper and mixed-case hex: the first is thirty-six
+    /// characters, so <c>ParseUniversalUserIdentifier</c> (4333-4340) parses
+    /// the whole string, and the second carries the universal identifier's
+    /// other halves, so it parses the head. The pin's <c>BuddyID</c> is
+    /// <c>friendID.ToString()</c> (788), which answers the canonical lower-case
+    /// text whatever case the stored identifier was written in, and the
+    /// recording is the measurement: <c>request-keys.json</c> carries the upper
+    /// and mixed-case spellings and <c>reply-keys-buddies.xml</c> and
+    /// <c>.llsd</c> carry the lower-case <c>BuddyID</c>s the pin answered,
+    /// re-derivable by <c>cargo xtask login verify</c>. Every other case's
+    /// identifiers are lower-case already, so an implementation that echoed the
+    /// stored text or kept its case matches all nineteen of them and differs
+    /// from this recording alone.
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo[] BuddyCaseFriends() =>
+    [
+        // Upper-case hex, thirty-six characters: the whole-string parse path.
+        Friend("00000000-0000-4000-8000-00000000003A", myFlags: 7, theirFlags: 2),
+        // A mixed-case head beside the universal identifier's name, URL and
+        // secret halves: the head-slice parse path.
+        Friend(
+            "0000000A-000b-4000-8000-00000000003C;http://grid.example/;Fixture;Resident;secret",
+            myFlags: 6,
+            theirFlags: 5),
+    ];
+
+    /// <summary>
+    /// One friends row. The two flags are named at every call site because the
+    /// method under test reads <c>TheirFlags</c> first (782) and stores it as
+    /// <c>BuddyRightsHave</c> (789) while <c>MyFlags</c> becomes
+    /// <c>BuddyRightsGiven</c> (790) — the two are easy to transpose and the
+    /// recording is what tells them apart.
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo Friend(
+        string friend,
+        int myFlags,
+        int theirFlags) => new()
+    {
+        PrincipalID = AgentId,
+        Friend = friend,
+        MyFlags = myFlags,
+        TheirFlags = theirFlags,
+    };
+
+    static UserAccount KeyAccount(KeyInput input) => new()
+    {
+        FirstName = input.First,
+        LastName = input.Last,
+        PrincipalID = AgentId,
+    };
+
+    /// <summary>
+    /// The destination, as <see cref="Destination"/> builds it but with the
+    /// case's own coordinates and endpoint switch.
+    /// </summary>
+    static OpenSim.Services.Interfaces.GridRegion KeyDestination(KeyInput input)
+    {
+        var region = new OpenSim.Services.Interfaces.GridRegion
+        {
+            RegionLocX = input.RegionLocX,
+            RegionLocY = input.RegionLocY,
+            RegionSizeX = 512,
+            RegionSizeY = 256,
+            ExternalHostName = input.NoEndpoint ? null : "192.0.2.20",
+            InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 9001),
+            HttpPort = 9000,
+        };
+        region.ServerURI = "http://192.0.2.20:9000/";
+        return region;
+    }
+
+    /// <summary>
+    /// LLLoginService.cs 664-667: <c>m_WelcomeMessage.Replace("&lt;USERNAME&gt;",
+    /// firstName + " " + lastName)</c>. The replacement is .NET's own
+    /// <c>String.Replace</c> and its argument is that line's expression, so what
+    /// the recording captures is the pin's behaviour and not a transcription
+    /// of it; only the two arguments are the row's.
+    /// </summary>
+    static string KeyWelcome(KeyInput input) =>
+        input.WelcomeTemplate.Replace("<USERNAME>", input.First + " " + input.Last);
+
+    /// <summary>
+    /// The pin's real <c>LLLoginResponse</c> built through its main constructor
+    /// (238-316) over one case's inputs, with the two things
+    /// <c>LLLoginService</c> does around it: the welcome replacement before the
+    /// call (664-667) and <c>AgentAppearanceServiceURL</c> after it (684-685).
+    /// </summary>
+    static LLLoginResponse KeyedReply(KeyInput input)
+    {
+        var sections = input.Sections;
+        var reply = new LLLoginResponse(
+            KeyAccount(input), Circuit(), Info(new Vector3(100, 200, 300), new Vector3(0.5f, -0.125f, 0)),
+            KeyDestination(input), Skeleton(sections),
+            input.NoFriendsService ? Array.Empty<OpenSim.Services.Interfaces.FriendInfo>() : input.Friends,
+            Library(sections),
+            "last", "start", Vector3.Zero, new Vector3(0.75f, -0.25f, 12.5f),
+            Gestures(sections.Gestures), KeyWelcome(input), Home(sections.Home), ClientIp(),
+            input.MapTileUrl, input.ProfileUrl, input.OpenIdUrl, input.SearchUrl,
+            input.Currency, sections.DstZone, input.DestinationsUrl, input.AvatarsUrl,
+            RealId, input.ClassifiedFee, 60,
+            null, null, true);
+        if (input.NullBuddyList)
+            reply.BuddList = null;
+        // 685: set after construction rather than threaded through the
+        // twenty-nine arguments, as the comment at 684 says.
+        reply.AgentAppearanceServiceURL = input.AgentAppearanceUrl;
+        return reply;
+    }
+
+    /// <summary>
+    /// The same OSD with every map's members in ordinal key order and every
+    /// array in its own order. The reply's inner hashes come from
+    /// <c>ArrayListToOSDArray</c> (734-747), which walks a real
+    /// <c>Hashtable</c> (740) and so enumerates in a per-process order; without
+    /// this fold the two forms would differ between runs and <c>verify</c>
+    /// would be a coin toss. The top level is folded too, so
+    /// <c>request-keys.json</c> carries the pin's own top-level order beside
+    /// every case: an <c>OSDMap</c> keeps insertion order, so that order is
+    /// deterministic and is the one Ferroan's port reproduces.
+    /// </summary>
+    static OSD OrderedOsd(OSD osd)
+    {
+        if (osd is OSDMap map)
+        {
+            var sorted = new OSDMap();
+            var keys = new List<string>(map.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            foreach (var key in keys)
+                sorted[key] = OrderedOsd(map[key]);
+            return sorted;
+        }
+        if (osd is OSDArray array)
+        {
+            var copy = new OSDArray();
+            foreach (OSD item in array)
+                copy.Add(OrderedOsd(item));
+            return copy;
+        }
+        return osd;
+    }
+
+    /// <summary>
+    /// Both serializers for every case (P1.13f, Q36f): the reply's key sets
+    /// through <c>ToHashtable</c> (492-610) and <c>ToOSDMap</c> (612-732) over
+    /// one fixed input set each.
+    /// </summary>
+    static void Keys(SortedDictionary<string, byte[]> outputs, string revision)
+    {
+        var cases = KeyCases();
+        var recorded = new List<(string Name, KeyInput Input, List<string> TopKeys)>();
+        foreach (var (name, input) in cases)
+        {
+            var reply = KeyedReply(input);
+
+            var table = reply.ToHashtable();
+            table["seconds_since_epoch"] = FixedSecondsSinceEpoch;
+            outputs[$"reply-keys-{name}.xml"] =
+                Serialize(new XmlRpcResponse { Value = Ordered(table) });
+
+            var osd = reply.ToOSDMap();
+            // The pin's own top-level member order, read before the fold. An
+            // OSDMap keeps insertion order, so this is deterministic and is the
+            // order Ferroan's to_osd_map reproduces.
+            var topKeys = osd is OSDMap top ? new List<string>(top.Keys) : [];
+
+            // The wall clock again, at 631, and only when the reply survived
+            // the catch at 726-731: the InternalError map has no such member
+            // and writing one would invent it.
+            if (osd is OSDMap live && live.Keys.Contains("seconds_since_epoch"))
+                live["seconds_since_epoch"] = OSD.FromInteger(FixedSecondsSinceEpoch);
+            outputs[$"reply-keys-{name}.llsd"] =
+                OSDParser.SerializeLLSDXmlBytes(OrderedOsd(osd));
+
+            recorded.Add((name, input, topKeys));
+        }
+        outputs["request-keys.json"] =
+            Encoding.UTF8.GetBytes(KeysJson(revision, recorded) + "\n");
+    }
+
+    /// <summary>
+    /// Every case's inputs, the two members the recordings fix, and the pin's
+    /// own top-level LLSD member order.
+    /// </summary>
+    static string KeysJson(
+        string revision,
+        List<(string Name, KeyInput Input, List<string> TopKeys)> cases)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply's two key sets and both serializers (P1.13f, Q36f). Each case builds " +
+                "the pin's real LLLoginResponse through its twenty-nine-argument constructor " +
+                "(LLLoginResponse.cs 238-316) over the fixed inputs recorded below, with the two " +
+                "things LLLoginService.cs does around it: the welcome message's " +
+                "\"<USERNAME>\" replacement (664-667), whose replacement text is .NET's own " +
+                "String.Replace, and AgentAppearanceServiceURL assigned after the constructor " +
+                "returns (684-685). Each case is recorded twice: reply-keys-<case>.xml is " +
+                "ToHashtable (492-610) as BaseHttpServer serializes it, and reply-keys-<case>.llsd " +
+                "is ToOSDMap (612-732) through OSDParser.SerializeLLSDXmlBytes. Every case fixes " +
+                "DSTZone to \"none\", whose arm (281-283) consults neither a zone nor the clock, " +
+                "so daylight_savings is the N the constructor wrote and the only member that " +
+                "reads the wall clock is seconds_since_epoch (525, 631), which both files fix as " +
+                "reply-success.xml and reply-sections-*.xml already fix it; the LLSD form's copy " +
+                "is written only when the member is there, because the no-library case answers " +
+                "the catch's InternalError map (726-731) and has none. " +
+                "WHAT THE MEMBER ORDER IS: both files fold every map's members into ordinal key " +
+                "order. The XML-RPC half would be folded anyway, because a Hashtable of strings " +
+                "enumerates in a per-process order and XmlRpcResponseSerializer writes members in " +
+                "ordinal key order. The LLSD half needs the fold for a second reason: the hashes " +
+                "inside its arrays come from ArrayListToOSDArray (734-747), which walks a real " +
+                "Hashtable at 740, so their member order is not fixed by the pin either. The top " +
+                "level of an OSDMap does keep insertion order, so osd_top_level_keys records the " +
+                "pin's own order for every case and that is the order Ferroan's to_osd_map " +
+                "reproduces; the folded files are what verify re-derives. " +
+                "WHAT EACH CASE PROVES: bare is the minimal key set with a library and the full " +
+                "buddy list and every conditional URL text empty, so the only conditional keys " +
+                "it carries are buddy-list and classified_fee, whose input is the default 0; " +
+                "the nine single-key cases turn one on or off beside it - seven a URL the pin " +
+                "writes only when the text is not empty, currency, and the empty classified_fee " +
+                "- so a key written for the wrong field differs; " +
+                "all-urls turns all ten on at once, which is what tells a first-conditional-only " +
+                "implementation from one that tests each. buddies carries two rows of its own, " +
+                "not the shared seven: stored identifiers in upper and mixed-case hex, so its " +
+                "recorded BuddyIDs are the canonical lower-case texts 788's friendID.ToString() " +
+                "answers; every other case's identifiers are lower-case already, so an " +
+                "implementation that echoed the stored text or kept its case matches all " +
+                "nineteen of them and differs from this recording alone. no-friends-service " +
+                "models 656-662's " +
+                "false arm by configuring a list the service never read, so the reply carries the " +
+                "empty one ConvertFriendListItem (777-794) answers for none and buddy-list is " +
+                "present and empty rather than absent; no-buddy-list nulls the BuddList setter " +
+                "(1117-1120), which no path the service runs reaches, and the key is then absent " +
+                "from both forms; no-library leaves inventoryLibRoot null (141), so 675's walk " +
+                "throws into the catch at 726-731 and the LLSD file is " +
+                "failed-internal-error.llsd's three members while the XML-RPC file carries the " +
+                "reply with a nil inventory-lib-root (541) - TB350. no-endpoint leaves SimAddress " +
+                "null (400), which is a nil member at 517 and an empty String at 624. " +
+                "negative-region drives the (uint) cast at 409-410 through both the (Int32) at " +
+                "551-552 and OSD.FromInteger at 690-691. The three welcome cases are the " +
+                "replacement's one pass: twice, absent, and a first name that is itself the token, " +
+                "which String.Replace leaves as written.");
+            json.WriteStartObject("fixed_members");
+            json.WriteNumber("seconds_since_epoch", FixedSecondsSinceEpoch);
+            json.WriteString("dst_zone", "none");
+            json.WriteString("daylight_savings", "not fixed: the \"none\" arm (281-283) reads no clock");
+            json.WriteEndObject();
+            json.WriteStartArray("cases");
+            foreach (var (name, input, topKeys) in cases)
+            {
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                json.WriteString("xml", $"reply-keys-{name}.xml");
+                json.WriteString("llsd", $"reply-keys-{name}.llsd");
+                json.WriteString("search_url", input.SearchUrl);
+                json.WriteString("map_tile_url", input.MapTileUrl);
+                json.WriteString("profile_url", input.ProfileUrl);
+                json.WriteString("open_id_url", input.OpenIdUrl);
+                json.WriteString("destinations_url", input.DestinationsUrl);
+                json.WriteString("avatars_url", input.AvatarsUrl);
+                json.WriteString("currency", input.Currency);
+                json.WriteString("classified_fee", input.ClassifiedFee);
+                json.WriteString("agent_appearance_service_url", input.AgentAppearanceUrl);
+                json.WriteString("welcome_template", input.WelcomeTemplate);
+                json.WriteString("first", input.First);
+                json.WriteString("last", input.Last);
+                json.WriteString("message", KeyWelcome(input));
+                json.WriteBoolean("no_friends_service", input.NoFriendsService);
+                json.WriteBoolean("null_buddy_list", input.NullBuddyList);
+                json.WriteBoolean("library", input.Sections.Library);
+                json.WriteBoolean("gestures", input.Sections.Gestures);
+                json.WriteBoolean("no_endpoint", input.NoEndpoint);
+                json.WriteNumber("region_loc_x", input.RegionLocX);
+                json.WriteNumber("region_loc_y", input.RegionLocY);
+                // The list the fetch produced, before 656-662's rule, and the
+                // rule's own switch: friends_configured is what GetFriends would
+                // have answered and no_friends_service says whether it ran.
+                var friends = input.NoFriendsService ? Array.Empty<OpenSim.Services.Interfaces.FriendInfo>() : input.Friends;
+                json.WriteStartArray("friends_configured");
+                foreach (var friend in input.Friends)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("friend", friend.Friend);
+                    json.WriteNumber("my_flags", friend.MyFlags);
+                    json.WriteNumber("their_flags", friend.TheirFlags);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("friends_fetched");
+                foreach (var friend in friends)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("friend", friend.Friend);
+                    json.WriteNumber("my_flags", friend.MyFlags);
+                    json.WriteNumber("their_flags", friend.TheirFlags);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                // The pin's own top-level member order, read before the fold.
+                json.WriteStartArray("osd_top_level_keys");
+                foreach (var key in topKeys)
+                    json.WriteStringValue(key);
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    #endregion
 
     /// <summary>Build a methodCall around one param's inner XML.</summary>
     static string Call(string method, string paramXml) =>
@@ -1388,6 +2458,250 @@ static class Program
     }
 
     sealed record LlsdFormResult(byte[] Request, string Json, byte[] Reply);
+
+    #endregion
+
+    #region Q36d OSD numbers
+
+    /// <summary>
+    /// The connector's answer reads (Q36d): the shipped OSD package's
+    /// <c>AsString</c> over the exponent-range table's reals and over the
+    /// JSON reader's number members, the package's <c>AsReal</c> beside the
+    /// version branch's own <c>float.Parse</c> under
+    /// <c>Culture.FormatProvider</c> (SimulationServiceConnector.cs
+    /// 364-381, the parse at 377-378) over every parse-table text, and the
+    /// package's three member reads over the JSON member forms the
+    /// launch's answers carry. The table tests in
+    /// <c>crates/ferroan-services/src/login/launch.rs</c> read their
+    /// expected values from this recording and nowhere else, so
+    /// the spellings and grammars regenerate at the pin with
+    /// <c>cargo xtask login generate</c> and <c>verify</c> re-derives them
+    /// byte for byte.
+    /// </summary>
+    static string OsdNumbers(string revision)
+    {
+        // The spelling table: the thirty-two doubles the exponent-range
+        // test carries, each through the package's own AsString. The value
+        // is recorded in its round-trip form so the test feeds the port the
+        // same double the package saw.
+        double[] reals =
+        {
+            0.0, -0.0, 1.0, -1.0, 0.5, 1.5, -2.5, 0.1, 0.3,
+            0.0001, 1e-5, 1e-6, 1e-7, 1e-300, 5e-324,
+            1e14, 1e15, 1e16, 1e17, 1e20, double.MaxValue,
+            123456789012345.0, 1234567890123456.0, 12345678901234567.0,
+            0.1 + 0.2, 9.999999999999999e-5, -1e20,
+            1e100, 1e-100, 1.5e-300, -5e-324, 12345.6789,
+        };
+
+        // The reader table: the four JSON number texts the same test feeds
+        // the port's reader, each through the package's own JSON parser,
+        // which answers the member's type beside its spelling.
+        string[] readers = { "1e20", "-0.0", "0.00001", "3" };
+
+        // The parse table: every text the two grammar tests carry, through
+        // both of the pin's parses — the package's AsReal, which answers
+        // the NaN word and zeroes every refusal under the culture the pin
+        // installs, the well-spelled Infinity words included (the recording's
+        // own note names why), and the version branch's float.Parse under
+        // the connector's fixed en-US provider, which answers the NaN word,
+        // throws on the Infinity words and overflows to infinity. The float
+        // is recorded widened to the double it fills, losslessly.
+        string[] texts =
+        {
+            // The grammar both parses share, the test's accepted table.
+            " 1.5", "1.5 ", "\t1.5\n", "+1.5", "1e20", "1E+20", "1E-05",
+            "1,000", "1,00", "10,00", "1,000,000", "1,000.5", " .5", "5.",
+            "-.5", "1.5e+3", "1.5E3", "  +1.5  ", "1e40", "0.3", "5",
+            // The refusals both make, the test's refused table.
+            "", "   ", "1.5.0", "0x10", "1.5e", ".e5", "1_000", "1 000",
+            "1.2.3", "--1", "++1", "\u00A01.5", "\u30001.5", "iNf", "inf",
+            "Infinity",
+            // The words and the signed zero the AsReal rows carry.
+            "NaN", "nan", "+Infinity", "-Infinity", "-0",
+        };
+
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The `float_to_string` section measures the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain — the uri branch's decimal texts, the stored rows' bits, the band boundaries and the specials. The `member_reads` section measures the package's AsBoolean, AsString and AsReal over the JSON member forms the launch's answers carry — the two success reads, the carried_riders capability and the version members — so the coercion grammar the launch's read helpers rest on is the recording's on the wire's own forms, the one-member containers' content arm included.");
+            json.WriteStartArray("real_string");
+            foreach (var value in reals)
+            {
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("spelling", OSD.FromReal(value).AsString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartArray("json_reader");
+            foreach (var text in readers)
+            {
+                var member = ((OSDMap)OSDParser.Deserialize("{\"r\": " + text + "}"))["r"];
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("type", member.Type.ToString());
+                json.WriteString("spelling", member.AsString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartArray("number_parse");
+            foreach (var text in texts)
+            {
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("as_real",
+                    OSD.FromString(text).AsReal().ToString("R", CultureInfo.InvariantCulture));
+                try
+                {
+                    var parsed = (double)float.Parse(text, Culture.FormatProvider);
+                    json.WriteString("float_parse",
+                        parsed.ToString("R", CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("float_parse_exception", e.GetType().Name);
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The writer table: the launch's bodies go through the package's
+            // own JSON serializer (WebUtil.cs 609/614), and its Real spelling
+            // is not AsString's — the fixed form carries a ".0" the bare text
+            // lacks, the exponent form is .NET's upper-case E, and the two
+            // special words answer "Infinity.0" and "NaN.0", which is not
+            // valid JSON on either side of the wire. Each row records the
+            // member text the serializer answers for the value, so the
+            // writer's port rests on this and not on a reading of .NET's
+            // formatter. The values are the reachable domain: the floats the
+            // launch widens at the OSD.FromReal call site, the boundaries the
+            // shortest-round-trip digits cross, and the three specials.
+            double[] written =
+            {
+                (double)0.3f, (double)0.8f, (double)0.55f, (double)1.85f,
+                5, -2.5, 1e16, 1e-4, (double)1e-4f, 9.999999999999999e-5,
+                1e17, (double)1e20f, -1e20, (double)float.MaxValue, (double)1e-5f,
+                1e39, double.PositiveInfinity, double.NegativeInfinity, double.NaN,
+            };
+            const string memberPrefix = "{\"InboundVersion\":";
+            json.WriteStartArray("json_writer");
+            foreach (var value in written)
+            {
+                var map = new OSDMap { ["InboundVersion"] = OSD.FromReal(value) };
+                var serialized = OSDParser.SerializeJsonString(map);
+                if (!serialized.StartsWith(memberPrefix, StringComparison.Ordinal)
+                    || !serialized.EndsWith("}", StringComparison.Ordinal))
+                    throw new InvalidOperationException("writer row shape: " + serialized);
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("text", serialized[memberPrefix.Length..^1]);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The float-spelling table: the launch's two vector members ride
+            // the raw float.ToString() inside Vector3.ToString() — 316's
+            // position.ToString() for the access question and
+            // AgentCircuitData.cs 214's startpos.ToString() for the create —
+            // under the culture the pin installs, so the section measures the
+            // runtime's own spelling rather than resting on either neighbour
+            // (AsString's lower-case exponent form, the writer's ".0"). The
+            // values are the reachable domain: the uri branch's non-negative
+            // decimal texts (the regex at 699 admits digits and at most one
+            // dot, and 811-813 parses them under Culture.NumberFormatInfo),
+            // the stored rows' bits the home and last branches carry, the
+            // boundaries the shortest-round-trip digits cross, and the three
+            // specials. Each row records the value's round-trip text, the raw
+            // spelling and the compound the member carries.
+            float[] floats =
+            {
+                0f, -0.0f, 1f, -1f, 0.5f, 128f, 127.5f, 129.25f, 511.5f,
+                0.3f, 0.8f, 1.85f, 16777216f, 16777218f, 1234567f, 0.0001f,
+                0.00005f, 1e-5f, 1e-6f, 1e-45f, 1e14f, 1e15f, 1e16f, 1e17f,
+                1e20f, float.MaxValue, -1e-5f, -1e20f, float.NaN,
+                float.PositiveInfinity, float.NegativeInfinity,
+                // The fixed-notation side's boundary rows: the exponent the
+                // digit count reaches (1200's e=3 over n=2, 12340's e=4 over
+                // n=4), the single-digit mantissas past the measured 16777218
+                // (1e7 through 1e13), the eight-digit integer below it
+                // (12345678) and the two decimal edges (e=-4 fixed, e=-5
+                // scientific with digits behind the point). The second
+                // boundary row set narrows the exponent the single-digit
+                // mantissas switch at (1e9 through 1e12) and asks whether the
+                // digit count moves it (120000000 at e=8 over n=2,
+                // 1200000000 at e=9, 123450000 at e=8 over n=5).
+                1200f, 12340f, 1e7f, 1e8f, 1e13f, 12345678f,
+                0.00012345f, 0.000012345f,
+                1e9f, 1e10f, 1e11f, 1e12f,
+                120000000f, 1200000000f, 123450000f,
+            };
+            json.WriteStartArray("float_to_string");
+            foreach (var value in floats)
+            {
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("spelling", value.ToString());
+                json.WriteString("vector", new Vector3(value, 0f, 0f).ToString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The member-reads table: the JSON member forms the launch's
+            // answers carry — the two success reads (133/138/146/153 and
+            // 342/360), the carried_riders capability (EntityTransferContext
+            // .cs 64-70's ReadAnswer, called at 349 and 355) and the version
+            // members (364-381) — through the package's own three reads. Each
+            // row records the form, the type the package's parser answers for
+            // it, and AsBoolean, AsString and AsReal on that member, so the
+            // launch's read helpers rest on a measured grammar over the
+            // wire's own forms rather than a reading of the package. The
+            // forms cover every JSON value: the booleans; the integers and
+            // reals with the zeros and the negative zero the coerce rows
+            // discriminate; the strings — the three rejects the override
+            // names (the empty, "0" and "false" under ignore-case), the
+            // casing row and the untrimmed trailing-space accept; the null
+            // the lenient indexer answers Unknown on; and the empty and
+            // one-member containers, whose content the package answers true
+            // on.
+            string[] members =
+            {
+                "true", "false",
+                "0", "1", "-3", "2.5", "0.0", "-0.0",
+                "\"\"", "\"0\"", "\"false\"", "\"FALSE\"",
+                "\"yes\"", "\"true\"", "\"False \"",
+                "null",
+                "{}", "{\"a\":1}", "[]", "[\"x\"]",
+            };
+            json.WriteStartArray("member_reads");
+            foreach (var text in members)
+            {
+                var member = ((OSDMap)OSDParser.Deserialize("{\"m\": " + text + "}"))["m"];
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("type", member.Type.ToString());
+                json.WriteBoolean("bool", member.AsBoolean());
+                json.WriteString("string", member.AsString());
+                try
+                {
+                    json.WriteString(
+                        "real",
+                        member.AsReal().ToString("R", CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("real_exception", e.GetType().Name);
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
 
     #endregion
 

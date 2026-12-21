@@ -227,6 +227,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "body-flags"));
     assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "grab"));
     assert!(manifest.lines().any(|line| line == "hover-ground"));
     assert!(manifest.lines().any(|line| line == "hover-ground-east"));
     assert!(manifest.lines().any(|line| line == "hull-cells"));
@@ -656,6 +657,36 @@ fn drop_recording_keeps_the_pinned_structure() {
         cylroot_sibling.iter().all(|id| id == "7610"),
         "the sibling ray did not name the untouched child: {cylroot_sibling:?}"
     );
+    assert!(manifest.lines().any(|line| line == "complexity"));
+    let complexity = std::fs::read_to_string(root.join("complexity.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!complexity.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&complexity, "format "), "1");
+    assert_eq!(value(&complexity, "scenario "), "complexity");
+    assert_eq!(value(&complexity, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&complexity, "terrain "), "41C80000");
+    // The clamp the setting read carries: a negative limit arrives as the
+    // default 0 with the warning, and the default arrives with none.
+    assert!(complexity.contains("config default raw - value 0 warns 0\n"));
+    assert!(complexity.contains("config set raw 256 value 256 warns 0\n"));
+    assert!(complexity.contains("config negative raw -3 value 0 warns 1\n"));
+    let cx_lines = |prefix: &str| {
+        complexity
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Twelve module cases, eleven framework cases, the eight heard details
+    // and the nine alert lines the cumulative re-reads hold; seven counts
+    // at no limit, and one object total seen from the root and its child.
+    assert_eq!(cx_lines("case "), 12);
+    assert_eq!(cx_lines("fcase "), 11);
+    assert_eq!(cx_lines("heard "), 8);
+    assert_eq!(cx_lines("alert "), 9);
+    assert_eq!(cx_lines("count "), 7);
+    assert_eq!(cx_lines("object "), 1);
+    assert_eq!(cx_lines("object-child "), 1);
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
@@ -1252,6 +1283,56 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&targets, "phases "), "20");
     assert!(targets.contains("phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2\n"));
     assert_eq!(value(&targets, "samples "), "121");
+    // The grab recording: two airborne drags through core's own grab handler.
+    let grab = std::fs::read_to_string(root.join("grab.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!grab.contains(banned), "{banned}");
+    }
+    assert!(grab.len() < 131_072);
+    assert_eq!(value(&grab, "format "), "1");
+    assert_eq!(value(&grab, "channel "), "harness");
+    assert_eq!(value(&grab, "scenario "), "grab");
+    assert_eq!(value(&grab, "baseline "), "det-886e0886-linux-x64");
+    // The row's own citations: the Grabbed setter and core's grab handlers.
+    assert!(grab.contains("source JoltPrim.cs 1827-1858\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 4816-4874\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 5010-5041\n"));
+    assert!(grab.contains("source Scene.PacketHandlers.cs 400-430\n"));
+    assert_eq!(value(&grab, "heartbeat "), "3DBA2E8C");
+    assert_eq!(value(&grab, "collision_steps "), "6");
+    assert_eq!(value(&grab, "script_gravity "), "3F800000");
+    assert!(grab.contains("terrain not_off_grid\n"));
+    assert!(grab.contains("vehicle not_used\n"));
+    assert!(grab.contains("native stepped\n"));
+    assert_eq!(value(&grab, "runs "), "2");
+    let grab_count = |exact: &str| grab.lines().filter(|line| *line == exact).count();
+    let grab_prefix = |prefix: &str| grab.lines().filter(|line| line.starts_with(prefix)).count();
+    assert_eq!(grab_prefix("run "), 2);
+    // Both runs: six falling steps, twenty-two dragged, the release, ten coast.
+    assert_eq!(grab_count("phase fall steps 6"), 2);
+    assert_eq!(grab_count("phase drag steps 22"), 2);
+    assert_eq!(grab_count("phase release steps 1"), 2);
+    assert_eq!(grab_count("phase coast steps 10"), 2);
+    assert_eq!(grab_prefix("beat "), 78);
+    assert_eq!(grab_prefix("sample "), 78);
+    assert_eq!(grab_prefix("anchor "), 2);
+    assert_eq!(grab_count("updates 61"), 2);
+    // The eleven beats from the release on carry the run's full update count.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("updates 61"))
+            .count(),
+        22
+    );
+    // StartGrab's one Grabbed set per run, on the first dragged beat; the
+    // twenty-two dragged samples of each run carry the live plan's grab flag.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("grab 1"))
+            .count(),
+        2
+    );
+    assert_eq!(grab_count("grab 1"), 44);
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");
@@ -1625,6 +1706,156 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(!shape.contains("state 4 "));
     assert!(!shape.contains("state 8 "));
     assert!(!shape.contains("state 10 "));
+
+    // P3.46 (Q127): the script-force recording. The six cases tell the two
+    // application paths apart — a region-axes force or torque rides the
+    // engine's accumulated force and attaches no provider, a local one rides
+    // the body's step provider — plus the clear's detach and the recreate's
+    // freeze and re-attach, and the two cap paths equilibrate at different
+    // velocities. The replay test in `native.rs` reads the beats; this pins the
+    // file the oracle dropped.
+    assert!(manifest.lines().any(|line| line == "script-force"));
+    let script = std::fs::read_to_string(root.join("script-force.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!script.contains(banned), "{banned}");
+    }
+    assert!(script.len() < 65_536);
+    assert_eq!(value(&script, "format "), "1");
+    assert_eq!(value(&script, "channel "), "harness");
+    assert_eq!(value(&script, "scenario "), "script-force");
+    assert_eq!(value(&script, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&script, "reads "), "2");
+    assert_eq!(value(&script, "rate_hz "), "11");
+    assert_eq!(value(&script, "physics_rate_hz "), "0");
+    assert_eq!(value(&script, "warmup "), "1");
+    assert_eq!(value(&script, "collision_steps "), "6");
+    assert_eq!(
+        value(&script, "heartbeat ").trim(),
+        format!("{:08X}", ((1.0 / 11.0) as f32).to_bits()),
+        "the pin's heartbeat, 1/11 s"
+    );
+    assert_eq!(value(&script, "gravity_z "), "C11CE80A");
+    assert_eq!(value(&script, "ground_z "), "41C80000");
+    assert_eq!(value(&script, "water "), "41A00000");
+    // The engine's speed caps, as the pin's `BodyMaxLinearSpeed` and
+    // `BodyMaxAngularSpeed`: the world cap path saturates at the first and the
+    // provider cap path at the second's share of the impulse.
+    assert_eq!(value(&script, "cap_linear "), "43FA0000");
+    assert_eq!(value(&script, "cap_angular "), "423C7EDD");
+    // The box: the 0.5 m extent the harness places, its mass and inertia
+    // diagonal, and the material the dynamic body is created with.
+    assert_eq!(value(&script, "size "), "3F000000 3F000000 3F000000");
+    assert_eq!(value(&script, "mass "), "3FA00000");
+    assert_eq!(value(&script, "box_inertia "), "3D555555 3D555555 3D555555");
+    assert_eq!(value(&script, "density "), "447A0000");
+    // The C# lines each step of the path follows, at the pin.
+    assert!(script.contains("source_provider ScriptForceStepProvider.cs 51-149\n"));
+    assert!(script.contains("source_setters JoltPrim.cs 1611-1674\n"));
+    assert!(script.contains("source_step JoltPrim.cs 1698-1745\n"));
+    assert!(script.contains("source_limits JoltPrim.cs 1752-1775\n"));
+    assert!(script.contains("source_scene JoltScene.cs 2574-2601\n"));
+    assert!(script.contains("source_simulate JoltScene.cs 2818-2822\n"));
+    assert!(script.contains("source_orientation JoltPrim.cs 210-216\n"));
+    assert!(script.contains("source_recreate JoltPrim.cs 1168-1218\n"));
+    assert!(script.contains("source_drain JoltPrim.cs 678-730\n"));
+    assert!(script.contains("source_inertia JoltPhysicsBackend.cs 2546-2571\n"));
+    assert!(script.contains(
+        "source_provider_mech JoltPhysicsBackend.StepProviders.cs 85-105 151-155 194-223\n"
+    ));
+    assert!(script.contains("source_actor PhysicsActor.cs 581-588\n"));
+    // The six cases, each its own block.
+    for case in [
+        "world",
+        "local",
+        "clear",
+        "recreate",
+        "cap-world",
+        "cap-local",
+    ] {
+        assert!(script.contains(&format!("case {case}\n")), "{case}");
+    }
+    // The plans: the region-axes pair at beat 4, the same vectors local at beat
+    // 4, the local pair at beat 2 with the clear at beat 10 and with the two
+    // toggles, and the absurd 1e6 pair at beat 2 in both frames.
+    assert!(script.contains("cmd 4 force 41C80000 00000000 00000000 local 0\n"));
+    assert!(script.contains("cmd 4 torque 00000000 00000000 3E800000 local 0\n"));
+    assert!(script.contains("cmd 4 force 41C80000 00000000 00000000 local 1\n"));
+    assert!(script.contains("cmd 4 torque 00000000 00000000 3E800000 local 1\n"));
+    assert!(script.contains("cmd 2 force 41C80000 00000000 00000000 local 1\n"));
+    assert!(script.contains("cmd 10 clear\n"));
+    assert!(script.contains("cmd 8 physical 0\n"));
+    assert!(script.contains("cmd 10 physical 1\n"));
+    assert!(script.contains("cmd 2 force 00000000 00000000 49742400 local 0\n"));
+    assert!(script.contains("cmd 2 torque 00000000 00000000 49742400 local 0\n"));
+    assert!(script.contains("cmd 2 force 00000000 00000000 49742400 local 1\n"));
+    assert!(script.contains("cmd 2 torque 00000000 00000000 49742400 local 1\n"));
+    // The beats each case ran: fourteen for the four flight cases, twelve for
+    // the two cap cases whose climb leaves the region sooner, eighty lines in
+    // all.
+    let beats: Vec<&str> = script
+        .lines()
+        .filter(|line| line.starts_with("beats "))
+        .collect();
+    assert_eq!(
+        beats,
+        vec![
+            "beats 14", "beats 14", "beats 14", "beats 14", "beats 12", "beats 12"
+        ]
+    );
+    let beat_lines: Vec<&str> = script
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(beat_lines.len(), 80, "14×4 + 12×2 beat lines");
+    // The recreate's two toggles take two new bodies: the handle steps
+    // 16777217 → 33554433 → 50331649, generations the handle table never
+    // reuses, while the other cases keep the body they were placed with.
+    assert!(script.contains("handle=16777217"));
+    assert!(script.contains("handle=33554433"));
+    assert!(script.contains("handle=50331649"));
+
+    // Q471's cast-ray terrain capture (CastRayTerrainOracle.cs): the pin's own
+    // JoltScene answers the recording's default ray over the flat 20 m map, and
+    // the three terrain-hit bit groups the script-oracle stand-in scripts come
+    // from this file. The structure the replay
+    // (tests/cast_terrain_bits.rs) reads: the pin-side source line, the layer
+    // mask the pin's ToQueryFilter answers for the default flags, the asked
+    // count, and the case, cast and hit lines.
+    assert!(manifest.lines().any(|line| line == "cast-ray-terrain"));
+    let cast_terrain = std::fs::read_to_string(root.join("cast-ray-terrain.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!cast_terrain.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&cast_terrain, "format "), "1");
+    assert_eq!(value(&cast_terrain, "scenario "), "cast-ray-terrain");
+    assert_eq!(value(&cast_terrain, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(
+        value(&cast_terrain, "source "),
+        "LSLSystemAPI.cs 17584-17585 17598-17623 17631-17651 JoltScene.cs \
+         2283-2284 2359 2415-2453 2461-2481 2485-2494"
+    );
+    assert_eq!(
+        value(&cast_terrain, "backend "),
+        "JoltPhysicsBackend.RayCasts.cs 222-341"
+    );
+    // Terrain | Static | Dynamic | Avatar (1 | 2 | 4 | 8): the default-options
+    // walk's layers. BackFaceCull maps to no layer, and the water has no body.
+    assert_eq!(value(&cast_terrain, "filter_bits "), "15");
+    assert_eq!(value(&cast_terrain, "hit_count "), "2");
+    assert_eq!(value(&cast_terrain, "terrain "), "41A00000");
+    // The harness's sampled actor: the scene's one body, static, 96 m off the
+    // ray's column and never cast at (Harness.Read reads r.Actor).
+    assert!(cast_terrain.contains(
+        "shape 7490 size 3F800000 3F800000 3F800000 pos 42000000 42000000 41A80000 physical 0\n"
+    ));
+    // The recording's main ray: (128, 128, 52) down to (128, 128, 20).
+    assert!(
+        cast_terrain.contains(
+            "case main start 43000000 43000000 42500000 end 43000000 43000000 41A00000\n"
+        )
+    );
+    assert!(cast_terrain.contains("cast main origin 43000000 43000000 42500000 dir 00000000 00000000 BF800000 len 42000000 count 2\n"));
+    assert!(cast_terrain.contains("hit main id 0 pos "));
 }
 
 fn read(dir: &Path, name: &str) -> String {

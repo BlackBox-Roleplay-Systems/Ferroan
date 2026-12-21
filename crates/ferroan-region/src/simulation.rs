@@ -249,6 +249,14 @@ pub struct SimulationState {
     region_location: [u32; 2],
     presence: PresenceClient,
     control_plane: ControlPlaneAccess,
+    /// The experience connector the accepted-agent path fills the permission
+    /// cache through (Q644), `Some` only when the module's gate holds: the
+    /// `[Experience]` section's `Enabled` reads `true` and the connector is
+    /// registered — `ExperienceModule.RegionLoaded` 93–111 subscribes
+    /// `OnNewClient` only when both hold. The handle carries the shared
+    /// permission cache (`experience.rs`), so a fill lands where the caps
+    /// chain reads.
+    experience: Option<crate::experience::ExperienceClient>,
     dispatch_slots: Arc<Mutex<DispatchSlots>>,
     child_places: Arc<Semaphore>,
     admission_open: Arc<AtomicBool>,
@@ -270,9 +278,13 @@ pub struct SimulationState {
     objects: Arc<Vec<ferroan_scene::ObjectGroup>>,
     /// The frame, when this process has one. Child hops skip its physics tick.
     scene: Option<Arc<ferroan_scene::TerrainFrame>>,
-    /// `RegionLoaded` for the stored environment. Shared by every clone.
-    /// Startup does not rewrite a WindLight array.
-    region_environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
+    /// The environment module `Initialise` and `RegionLoaded` produced: the
+    /// cap gate, the default day asset, the stored row with its WindLight
+    /// migration, the clock reset, and the lookups and getters the 2.5 s
+    /// delivery (Q5.80e), the cap handlers (Q5.80f) and the stage-2 sun rows
+    /// (Q461) read. Shared by every clone; the mutex guards the state, and
+    /// the stores that will write it at runtime are Q5.80f's.
+    environment: Arc<Mutex<ferroan_scene::EnvironmentModule>>,
     /// The UDP listener, once `serve` has bound it. Accept reserves the
     /// circuit code there, before the group and avatar lookups.
     circuit: Arc<OnceLock<CircuitServer>>,
@@ -295,6 +307,13 @@ pub struct SimulationState {
     /// does not stop these. Serve end and process shutdown abort them, then
     /// take whatever close the guard staged.
     admissions: Arc<Mutex<HashMap<Uuid, Vec<tokio::task::JoinHandle<()>>>>>,
+    /// The region's simulator features: the `OpenSimExtras` map a region module
+    /// publishes through (`SimulatorFeaturesModule.cs` 254–300). Shared by
+    /// every clone. `SampleMoneyModule.RegionLoaded` writes `currency-base-uri`
+    /// here at startup (Q709). The `SimulatorFeatures` capability that hands the
+    /// map to a viewer is P6.47 and does not exist yet, so nothing reads the map
+    /// outside the tests that drive the write.
+    features: Arc<Mutex<ferroan_scene::features::SimulatorFeatures>>,
 }
 
 struct ActiveSession {
@@ -636,6 +655,13 @@ impl SimulationState {
             region_location: config.location,
             presence: PresenceClient::new(&config.presence_server_uri),
             control_plane: config.control_plane.clone(),
+            experience: if crate::experience_caps::enabled(&config.server)
+                && config.experience.enabled()
+            {
+                Some(config.experience.clone())
+            } else {
+                None
+            },
             dispatch_slots: Default::default(),
             child_places: Arc::new(Semaphore::new(CHILD_DISPATCH_CAPACITY)),
             admission_open: Arc::new(AtomicBool::new(true)),
@@ -650,8 +676,12 @@ impl SimulationState {
             roots: Arc::new(Mutex::new(HashMap::new())),
             prepared: Arc::new(Mutex::new(HashMap::new())),
             admissions: Arc::new(Mutex::new(HashMap::new())),
+            features: Default::default(),
             scene: None,
-            region_environment: Arc::new(ferroan_scene::AppliedRegionEnvironment::absent()),
+            environment: Arc::new(Mutex::new(ferroan_scene::EnvironmentModule::new(
+                config.id,
+                config.name.clone(),
+            ))),
             circuit: Arc::new(OnceLock::new()),
             login_connect_wait: config.login_connect_wait,
         }
@@ -676,6 +706,14 @@ impl SimulationState {
     /// The child book admission and the frame driver share.
     pub(crate) fn child_book(&self) -> Arc<crate::children::ChildBook> {
         Arc::clone(&self.children)
+    }
+
+    /// The region's simulator features, shared by every clone. Startup's
+    /// `RegionLoaded` write and the `SimulatorFeatures` capability P6.47 adds
+    /// both go through this.
+    #[must_use]
+    pub fn features(&self) -> Arc<Mutex<ferroan_scene::features::SimulatorFeatures>> {
+        Arc::clone(&self.features)
     }
 
     /// The root identity stored at acceptance, if this generation is still it.
@@ -872,18 +910,16 @@ impl SimulationState {
         (self.objects.len(), prims)
     }
 
-    /// Install the environment `RegionLoaded` produced. Call this before the
-    /// state is cloned onto another task.
-    pub fn set_region_environment(
-        &mut self,
-        environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
-    ) {
-        self.region_environment = environment;
+    /// Install the environment module `Initialise` and `RegionLoaded`
+    /// produced. Call this before the state is cloned onto another task.
+    pub fn set_environment(&mut self, environment: ferroan_scene::EnvironmentModule) {
+        self.environment = Arc::new(Mutex::new(environment));
     }
 
-    /// The environment applied at startup.
-    pub fn region_environment(&self) -> Arc<ferroan_scene::AppliedRegionEnvironment> {
-        Arc::clone(&self.region_environment)
+    /// The environment module shared by every clone. The lock guards the
+    /// state; nothing writes it at runtime until Q5.80f's cap handlers.
+    pub fn environment(&self) -> Arc<Mutex<ferroan_scene::EnvironmentModule>> {
+        Arc::clone(&self.environment)
     }
 
     pub fn apply_estate(&mut self, access: ferroan_scene::EstateAccess) {
@@ -1122,8 +1158,11 @@ impl SimulationState {
             roots: Arc::clone(&self.roots),
             prepared: Arc::clone(&self.prepared),
         };
-        let (seeds_sent, object_animations, supports_pbr) =
-            self.caps.seed_flags(fields.agent_id).unwrap_or_default();
+        // The terrain PBR bit rides the same set; the (260) terrain writes
+        // read it from the registry per packet (main.rs
+        // `supports_terrain_pbr`). The material path below carries only the
+        // PBR bit, as the pin's `m_SupportPBR` does.
+        let seed_flags = self.caps.seed_flags(fields.agent_id).unwrap_or_default();
         let accepted_at = tokio::time::Instant::now();
         let expect = CircuitExpect {
             agent_id: fields.agent_id,
@@ -1164,9 +1203,9 @@ impl SimulationState {
             service_urls: fields.service_urls,
             appearance: fields.appearance,
             return_slot: slot,
-            seeds_sent,
-            object_animations,
-            supports_pbr,
+            seeds_sent: seed_flags.seeds_sent,
+            object_animations: seed_flags.object_animations,
+            supports_pbr: seed_flags.supports_pbr,
             cancelled,
             _lease: lease,
             _circuit_hold: circuit_hold,
@@ -1856,6 +1895,22 @@ async fn handle(
             if view_child {
                 // The presence is observable before this JSON success.
                 state.seat_view_child(agent, posted, start_far).await;
+            }
+            // `ExperienceModule.OnNewClient` (113-116), which the pin fires
+            // inside `CreateAgent`'s own handling — `LocalSimulationConnector
+            // .CreateAgent` 195 → `Scene.NewUserConnection` →
+            // `AddClientAndCircuit`'s `TriggerOnNewClient` 3466 — and before
+            // its answer: fill the accepted agent's permission cache from the
+            // service. A failed fill logs and leaves the cache as it was, as
+            // the pin's `EventManager.TriggerOnNewClient` catches the
+            // delegate's throw and continues (EventManager.cs 1322-1331).
+            // The same-session reuse branch above returns before here, which
+            // is the pin's `reallyNew` outcome for a client the scene already
+            // holds; the pin skips the trigger on a replaced presence too
+            // (3455-3466), and a fill there is the recorded difference in
+            // `docs/found/Q644.md`.
+            if let Some(client) = &state.experience {
+                client.fill_permissions(agent).await;
             }
             json!({"reason":"Authorized", "success":true, "your_ip":peer.ip().to_string()})
         }
@@ -7154,5 +7209,212 @@ mod tests {
                 (nibble(bytes[index * 2]) << 4) | nibble(bytes[index * 2 + 1])
             })
             .collect()
+    }
+
+    // ---- the login fill (Q644) ----
+
+    /// [`test_config`] with the `[Experience]` gate on and the remote
+    /// connector pointed at `base`, as the shipped includes select it.
+    fn experience_test_config(base: &str, region: Uuid) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n\
+             [Experience]\nEnabled = true\n\
+             [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI={base}\n"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID={region}\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n"
+        ))
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A base that serves one presence reply and the experience service,
+    /// recording every form the fill posts to it.
+    async fn fill_base(
+        presence: String,
+        forms: Arc<Mutex<Vec<String>>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let recorded = Arc::clone(&forms);
+        let app = axum::Router::new()
+            .route(
+                "/presence",
+                axum::routing::post(move || {
+                    let reply = presence.clone();
+                    async move { reply }
+                }),
+            )
+            .route(
+                "/experience",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded.lock().unwrap().push(body);
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/xml")],
+                            b"<?xml version=\"1.0\"?>\n<ServerResponse>\n\
+                              <uuid_0>66666666-6666-4666-8666-666666666666</uuid_0>\n\
+                              <perm_0>True</perm_0>\n\
+                              <uuid_1>77777777-7777-4777-8777-777777777777</uuid_1>\n\
+                              <perm_1>False</perm_1>\n\
+                              </ServerResponse>"
+                                .to_vec(),
+                        )
+                    }
+                }),
+            );
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        (base, task)
+    }
+
+    /// The login's fill through the real path: a POST the region accepts posts
+    /// the connector's `getpermissions` form for the accepted agent before its
+    /// answer — the pin's `OnNewClient` (113-116) fires inside `CreateAgent`'s
+    /// own handling — and the cache the fill wrote is the cache the caps read:
+    /// an `ExperiencePreferences` GET and the `GetExperiences` cap over the
+    /// same client answer the filled ids with no second service call. A login
+    /// the presence verify refuses posts nothing: the pin's `OnNewClient`
+    /// never fires for a connection `CreateAgent` refused.
+    #[tokio::test]
+    async fn the_accepted_login_fills_the_permission_cache_the_caps_read() {
+        let args = decode_body(CREATE_REQUEST.as_bytes(), false).unwrap();
+        let agent = Uuid::parse_str(args["agent_id"].as_str().unwrap()).unwrap();
+        let region = Uuid::parse_str(args["destination_uuid"].as_str().unwrap()).unwrap();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!("/agent/{agent}/"))
+                .body(axum::body::Body::from(CREATE_REQUEST))
+                .unwrap()
+        };
+
+        // The refused login first, against a base whose presence the verify
+        // refuses: the fill never runs, so nothing is posted.
+        let refused_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let (refused_base, refused_task) = fill_base(
+            "<ServerResponse><result>null</result></ServerResponse>".to_owned(),
+            Arc::clone(&refused_forms),
+        )
+        .await;
+        let mut refused_config = experience_test_config(&refused_base, region);
+        refused_config.resolve_experience().await.unwrap();
+        let refused_caps = CapsRegistry::new(&refused_base).unwrap();
+        let (refused_sender, _refused_receiver) = mpsc::channel(2);
+        let refused_state = SimulationState::new(&refused_config, refused_caps, refused_sender);
+        let response = handle(State(refused_state), ConnectInfo(peer), request()).await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(
+            value.get("success"),
+            Some(&Value::Bool(true)),
+            "the refused login was accepted: {value}"
+        );
+        assert!(
+            refused_forms.lock().unwrap().is_empty(),
+            "the refused login posted a fill: {:?}",
+            refused_forms.lock().unwrap()
+        );
+        refused_task.abort();
+
+        // The accepted login: the presence reply matches the agent, the fill
+        // posts once before the answer, and the answer is the success.
+        let forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let (base, task) = fill_base(presence_reply(agent), Arc::clone(&forms)).await;
+        let mut config = experience_test_config(&base, region);
+        config.resolve_experience().await.unwrap();
+        assert!(config.experience.enabled());
+        let experience = config.experience.clone();
+        let caps = CapsRegistry::new(&base).unwrap();
+        let (sender, _receiver) = mpsc::channel(2);
+        let state = SimulationState::new(&config, caps, sender);
+        assert!(
+            state.experience.is_some(),
+            "the gate opened the cache on the state"
+        );
+        let response = handle(State(state.clone()), ConnectInfo(peer), request()).await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["success"], true,
+            "the login was not accepted: {value}"
+        );
+        let posted = forms.lock().unwrap().clone();
+        assert_eq!(
+            posted.len(),
+            1,
+            "the login posted {} experience forms",
+            posted.len()
+        );
+        assert!(
+            posted[0].contains("METHOD=getpermissions")
+                && posted[0].contains(&format!("agent_id={agent}")),
+            "the fill posted the connector's getpermissions form, got {}",
+            posted[0]
+        );
+
+        // The cache the fill wrote is the cache the caps read: the
+        // preferences GET answers the allowed experience from it, and the
+        // `GetExperiences` cap answers both lists — with no second form.
+        let groups = crate::groups::GroupsClient::from_config(&config.server).unwrap();
+        let caps_module = Arc::new(crate::experience_caps::ExperienceCaps::new(
+            experience, groups,
+        ));
+        let answer = (caps_module.service())(ferroan_client::CapExchange {
+            name: crate::experience_caps::EXPERIENCE_PREFERENCES.to_owned(),
+            path: "/caps/00000000-0000-4000-8000-000000000643".to_owned(),
+            method: "GET".to_owned(),
+            query: "66666666-6666-4666-8666-666666666666".to_owned(),
+            range: None,
+            body: Vec::new(),
+            agent_id: agent,
+            peer: None,
+        })
+        .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        let text = String::from_utf8(answer.body).unwrap();
+        assert!(
+            text.contains("<uuid>66666666-6666-4666-8666-666666666666</uuid>"),
+            "the allowed experience is not in the answer: {text}"
+        );
+        let answer = (caps_module.service())(ferroan_client::CapExchange {
+            name: "GetExperiences".to_owned(),
+            path: "/caps/00000000-0000-4000-8000-000000000642".to_owned(),
+            method: "GET".to_owned(),
+            query: String::new(),
+            range: None,
+            body: Vec::new(),
+            agent_id: agent,
+            peer: None,
+        })
+        .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        let text = String::from_utf8(answer.body).unwrap();
+        assert_eq!(
+            text,
+            "<llsd><map><key>blocked</key><array><uuid>77777777-7777-4777-8777-777777777777</uuid></array><key>experiences</key><array><uuid>66666666-6666-4666-8666-666666666666</uuid></array></map></llsd>",
+            "the GetExperiences answer differs from the filled cache"
+        );
+        assert_eq!(
+            forms.lock().unwrap().len(),
+            1,
+            "a cache read posted a service call"
+        );
+        task.abort();
     }
 }

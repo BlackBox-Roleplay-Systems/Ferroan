@@ -1,0 +1,24 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+unicode Convert.ToDecimal fullwidth-12 -> EX:FormatException
+unicode Convert.ToDecimal arabic-indic-20 -> EX:FormatException
+unicode Convert.ToInt16 nested fullwidth-12 -> EX:FormatException
+unicode Convert.ToInt16 single arabic-indic-20 -> EX:FormatException
+unicode Convert.ToInt16 single arabic-indic-123 -> EX:FormatException
+unicode Convert.ToInt16 mixed ascii-fullwidth -> EX:FormatException
+unicode OSD AsInteger fullwidth-12 -> 0
+unicode OSD AsReal arabic-indic-20 -> 0
+unicode OSD AsInteger arabic-indic-20 -> 0
+unicode Convert.ToDecimal nbsp-5 -> EX:FormatException
+unicode Convert.ToDecimal 5-nbsp -> EX:FormatException
+unicode Convert.ToDecimal ideo-5 -> EX:FormatException
+unicode Convert.ToDecimal nel-5 -> EX:FormatException
+unicode Convert.ToDecimal emsp-5 -> EX:FormatException
+unicode Convert.ToInt16 single ideo-20 -> EX:FormatException
+unicode Convert.ToInt16 single nbsp-20 -> EX:FormatException
+unicode Convert.ToInt16 single vtab-5 -> 5
+unicode Convert.ToInt16 single ff-5 -> 5
+unicode OSD AsInteger nbsp-5 -> 0
+unicode OSD AsReal nbsp-5 -> 0
+unicode OSD AsReal ideo-5 -> 0

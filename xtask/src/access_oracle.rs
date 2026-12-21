@@ -24,6 +24,26 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
     }
 }
 
+/// [`run_into`] with the tool's `--doc <doc>` argument appended to the action.
+/// The experience tool writes two documents from one build — Q643's
+/// `caps.json` and Q644's `preferences.json` — and both take the same fixture
+/// directory and the same revision.
+pub fn run_into_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: &str,
+    writing: bool,
+) -> ExitCode {
+    match run_inner_doc(name, project, fixtures, Some(doc), writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `oar-save verify` plus the D180 load proof. Once the pinned writer has
 /// reproduced `fixtures/oar-save`, the gated scene test writes the tall
 /// (4095 m cell) archive through `save_oar` and the oracle reads its
@@ -106,6 +126,16 @@ pub fn run_oar_save_verify() -> ExitCode {
 }
 
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
+    run_inner_doc(name, project, fixtures, None, writing)
+}
+
+fn run_inner_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: Option<&str>,
+    writing: bool,
+) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
     let reference =
@@ -119,13 +149,63 @@ fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result
     }
     restore_clone(&reference)?;
     let action = if writing { "generate" } else { "verify" };
-    let args = vec![
+    let mut args = vec![
         action.to_owned(),
         root.join("fixtures").join(fixtures).display().to_string(),
         "--revision".into(),
         revision,
     ];
+    if let Some(doc) = doc {
+        args.push("--doc".into());
+        args.push(doc.to_owned());
+    }
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
+        return Err(after_failure(&reference, "C# observations failed"));
+    }
+    restore_clone(&reference)?;
+    Ok(())
+}
+
+/// Build one oracle and run an action that is neither `generate` nor `verify`.
+///
+/// [`run`] always ends in the fixture directory and the revision. The IAR save's
+/// cross-direction check hands the oracle a directory of archives Ferroan wrote
+/// and a file to record the trees the pin places from them, which is neither, and
+/// the build it needs is the same one `run` would do.
+pub fn run_action(name: &str, project: &str, program_args: &[String]) -> ExitCode {
+    match run_action_inner(name, project, program_args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_action_inner(name: &str, project: &str, program_args: &[String]) -> Result<(), String> {
+    let root = crate::repo_root();
+    scrub_scratch_clone(&root);
+    let reference =
+        crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare)?;
+    // The pin is checked even though the action takes no revision: an oracle
+    // built against another checkout would record trees nothing can compare.
+    crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let artifacts = root.join(format!(".scratch/{name}-oracle/artifacts"));
+    fs::create_dir_all(&artifacts).map_err(|error| error.to_string())?;
+    let project = root.join(format!("tools/{name}-oracle/{project}.csproj"));
+    if !dotnet(&root, &reference, &artifacts, &project, "build", false, &[]) {
+        return Err(after_failure(&reference, "C# build failed"));
+    }
+    restore_clone(&reference)?;
+    if !dotnet(
+        &root,
+        &reference,
+        &artifacts,
+        &project,
+        "run",
+        true,
+        program_args,
+    ) {
         return Err(after_failure(&reference, "C# observations failed"));
     }
     restore_clone(&reference)?;
@@ -265,6 +345,80 @@ fn dotnet(
     }
 }
 
+/// `sit-oracle verify` plus the package-version gate. The oracle's csproj
+/// records the `UtopiaSkye.OpenMetaverse` version the pin's
+/// `Directory.Build.props` referenced when the layout facts were read, and a
+/// pin move that takes the package elsewhere must fail here — the recorded
+/// bytes are the old package's — until the csproj and the record move with
+/// it. The sit-height oracle needs no such gate: it compiles the pin's own
+/// `AvatarAppearance` through its `ProjectReference`, so a pin move flows
+/// into the build and the fixture's revision header stops `verify`.
+pub fn run_sit_oracle_verify() -> ExitCode {
+    let root = crate::repo_root();
+    match sit_oracle_versions(&root) {
+        Ok(()) => {}
+        Err(error) => {
+            eprintln!("sit-oracle: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    // The tool's directory is `tools/sit-oracle`, and `run` appends
+    // `-oracle` to the name it is given — so the name is `sit`. The
+    // fixture directory that rides along (`fixtures/sit`) is one the
+    // oracle never reads: its recorded facts are the assertions in
+    // Program.cs, and the revision travels in the argument it echoes.
+    run("sit", "SitOracle", false)
+}
+
+/// The pin's and the oracle's recorded `UtopiaSkye.OpenMetaverse` versions,
+/// read from the reference checkout and the csproj, compared.
+fn sit_oracle_versions(root: &Path) -> Result<(), String> {
+    let reference = crate::http_oracle::reference_root()?;
+    let props = reference.join("OpenSim-Tranquillity/Directory.Build.props");
+    let pin_text =
+        fs::read_to_string(&props).map_err(|error| format!("{}: {error}", props.display()))?;
+    let csproj = root.join("tools/sit-oracle/SitOracle.csproj");
+    let oracle_text =
+        fs::read_to_string(&csproj).map_err(|error| format!("{}: {error}", csproj.display()))?;
+    sit_version_agreement(&pin_text, &oracle_text)
+}
+
+/// [`sit_version_agreement`] on the two files' text: `Ok(())` when the pin
+/// and the oracle record the same version, the mismatch naming both.
+fn sit_version_agreement(pin_props: &str, oracle_csproj: &str) -> Result<(), String> {
+    let pin_version = package_version(pin_props, "UtopiaSkye.OpenMetaverse").ok_or(
+        "the pin's Directory.Build.props carries no UtopiaSkye.OpenMetaverse PackageReference",
+    )?;
+    let recorded = package_version(oracle_csproj, "UtopiaSkye.OpenMetaverse")
+        .ok_or("tools/sit-oracle/SitOracle.csproj records no UtopiaSkye.OpenMetaverse version")?;
+    if pin_version != recorded {
+        return Err(format!(
+            "the pin references UtopiaSkye.OpenMetaverse {pin_version} and the oracle records \
+             {recorded}: update the csproj and re-run the oracle to re-record the layout facts \
+             before it gates again"
+        ));
+    }
+    Ok(())
+}
+
+/// One `PackageReference`'s `Version` for `include`, or `None`. The quoted
+/// `Include` keeps a `.Types` sibling out of the match, and both files write
+/// the element on one line.
+fn package_version(text: &str, include: &str) -> Option<String> {
+    let needle = format!("Include=\"{include}\"");
+    for line in text.lines() {
+        let Some(start) = line.find(&needle) else {
+            continue;
+        };
+        let after = &line[start + needle.len()..];
+        let version_at = after.find("Version=\"")?;
+        let value = &after[version_at + "Version=\"".len()..];
+        let end = value.find('"')?;
+        return Some(value[..end].to_owned());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +434,40 @@ mod tests {
                 .get_envs()
                 .any(|(key, value)| key == "GITHUB_ENV" && value.is_none())
         );
+    }
+
+    #[test]
+    fn the_package_scan_reads_the_include_it_names() {
+        let text = "<ItemGroup>\n\
+            \x20 <PackageReference Include=\"UtopiaSkye.OpenMetaverse.Types\" Version=\"9.9.9\" />\n\
+            \x20 <PackageReference Include=\"UtopiaSkye.OpenMetaverse\" Version=\"1.2.9\" />\n\
+            </ItemGroup>";
+        assert_eq!(
+            package_version(text, "UtopiaSkye.OpenMetaverse").as_deref(),
+            Some("1.2.9")
+        );
+        assert_eq!(
+            package_version(text, "UtopiaSkye.OpenMetaverse.Types").as_deref(),
+            Some("9.9.9")
+        );
+        assert_eq!(package_version(text, "Nini.Core"), None);
+    }
+
+    #[test]
+    fn a_pin_that_moves_the_package_fails_the_sit_oracle_gate() {
+        let pin = "<Project><ItemGroup>\n  <PackageReference Include=\"UtopiaSkye.OpenMetaverse\" Version=\"1.3.0\" />\n</ItemGroup></Project>";
+        let oracle = "<Project><ItemGroup>\n  <PackageReference Include=\"UtopiaSkye.OpenMetaverse\" Version=\"1.2.9\" />\n  <PackageReference Include=\"UtopiaSkye.OpenMetaverse.Types\" Version=\"1.2.9\" />\n</ItemGroup></Project>";
+        let error = sit_version_agreement(pin, oracle).expect_err("a moved package must fail");
+        assert!(
+            error.contains("1.3.0"),
+            "the message names the pin's version: {error}"
+        );
+        assert!(
+            error.contains("1.2.9"),
+            "the message names the recorded version: {error}"
+        );
+        assert!(sit_version_agreement(pin, pin).is_ok());
+        assert!(sit_version_agreement("<Project/>", oracle).is_err());
+        assert!(sit_version_agreement(pin, "<Project/>").is_err());
     }
 }

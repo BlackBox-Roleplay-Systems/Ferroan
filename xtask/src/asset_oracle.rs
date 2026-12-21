@@ -89,7 +89,7 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
-const PROFILES_CROSS: PluginCross = PluginCross {
+pub(crate) const PROFILES_CROSS: PluginCross = PluginCross {
     label: "profiles",
     artifacts: ".scratch/profiles-oracle/artifacts",
     project: "tools/profiles-oracle/ProfilesOracle.csproj",
@@ -168,8 +168,9 @@ pub fn grid_mysql_cross() -> ExitCode {
 }
 
 /// Record or verify the `POST /grid` replies of the pinned `GridService` and
-/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
-/// recorded replies through the Rust handler.
+/// `GridServerPostHandler` on the Null and MySQL providers, the grid info
+/// surface of the pinned `GridInfoHandlers`, then replay the recorded replies
+/// through the Rust handler and the Rust status router.
 ///
 /// The MySQL connection string defaults to the containers
 /// `cargo xtask schema servers` uses; a value already in the environment wins.
@@ -212,32 +213,41 @@ pub fn grid_service(writing: bool) -> ExitCode {
         }
     }
 
-    let mut command = Command::new("cargo");
-    command
-        .current_dir(&root)
-        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
-        .args([
-            "test",
-            "--no-fail-fast",
-            "-p",
-            "ferroan-services",
-            "--test",
-            "grid_service",
-            "--",
-            "--nocapture",
-        ]);
-    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("grid: service replay exited with {status}");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("grid: could not run cargo: {error}");
-            ExitCode::FAILURE
+    // The `/grid` replay drives the recorded handler and console steps; the
+    // `gridinfo.json` replay (written by both oracle runs above, backend
+    // independent) drives the status router.
+    for (package, target) in [
+        ("ferroan-services", "grid_service"),
+        ("ferroan-robust", "grid_info"),
+    ] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([
+                "test",
+                "--no-fail-fast",
+                "-p",
+                package,
+                "--test",
+                target,
+                "--",
+                "--nocapture",
+            ]);
+        println!("$ cargo test --no-fail-fast -p {package} --test {target}");
+        match command.status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("grid: {package} {target} replay exited with {status}");
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("grid: could not run cargo: {error}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
 /// The same cross-read against the pinned PostgreSQL plugin: Rust writes
@@ -579,6 +589,86 @@ pub fn experience_service(writing: bool) -> ExitCode {
     )
 }
 
+/// Record or check the pinned region connector's forms, replies and parsed
+/// answers (Q641, P5.51a): the `ExperienceServicesConnector` the region
+/// loads, run through a recording handler in front of the pinned experience
+/// service over MySQL, so the Rust client in `ferroan-region` compares
+/// against the pinned connector's own output. Skips when
+/// `FERROAN_EXPERIENCE_ADO_MYSQL` is unset, as the service capture does.
+pub fn experience_connector(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector",
+            "connector.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Record or check the pinned connector's parse acceptance over hand-made
+/// replies (Q641, P5.51a): the same `ExperienceServicesConnector` answering a
+/// loopback server that replies with a fixed document per case, so the padded
+/// ids, the padded permission texts and the ids that carry a tail reach the
+/// pin's `UUID.TryParse`, `UUID.Parse` and `bool.Parse` and their answers are
+/// recorded. No store and no `FERROAN_EXPERIENCE_ADO_MYSQL`: the documents are
+/// hand-made, so this leg always runs.
+///
+/// The second mode records, beside those replies, the character sets
+/// `bool.Parse`'s trim rests on (`whitespace.json`): the runtime's own
+/// `char.IsWhiteSpace` enumeration over both planes and its `bool.Parse`
+/// answer for every character of that set and for the disputed outsiders. It
+/// starts no server, so it shares this command's port argument and runs on the
+/// same generate and verify; the region test reads the record instead of
+/// carrying a hand transcription of a probe that lives under the ignored
+/// `.scratch`.
+pub fn experience_reply(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[
+            ("experience-reply", "replies.json", None),
+            ("experience-whitespace", "whitespace.json", None),
+        ],
+    )
+}
+
+/// Record or check the region client's seven key-value calls (Q642, P5.53):
+/// the pinned `ExperienceServicesConnector`'s 317–519 methods run against the
+/// pinned experience service over MySQL through the recording handler, so the
+/// fixture keeps each posted `METHOD=accesskvdatabase` form, the service's
+/// reply bytes and the connector's own return value. A second capture and not
+/// more cases in `connector.json`, because Q641's case count and byte size are
+/// quoted in five documents. Skips when `FERROAN_EXPERIENCE_ADO_MYSQL` is
+/// unset, as the other two experience legs do.
+pub fn experience_connector_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector-kv",
+            "connector-kv.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Record or check the same seven calls' parse acceptance over hand-made
+/// replies (Q642, P5.53): the ordinal `== "success"` compare at 335, 448 and
+/// 506, the `ContainsKey("value")` guard at 337, `int.Parse` of the count at
+/// 452 and 510, `GetKeys` taking every value of the reply at 480–482, the
+/// writes' `error` fallback at 373, 402 and 428, and the empty reply each
+/// method's own test answers. No store and no service starts, so this leg
+/// always runs and needs no `FERROAN_EXPERIENCE_ADO_MYSQL`.
+pub fn experience_reply_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[("experience-reply-kv", "replies-kv.json", None)],
+    )
+}
+
 /// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
 /// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
 /// No MySQL, no PostgreSQL, no HTTP and no live harness.
@@ -598,13 +688,19 @@ pub fn groups_cross_sqlite() -> ExitCode {
 
 /// Rust writes `os_groups_*` rows and the pinned `MySQLGroupsData` plugin
 /// reads them, then the reverse, over the eight tables of `os_groups_Store`
-/// version 5 on MySQL.
+/// version 5 on MySQL — and, after the cross-read has passed, the 221 recorded
+/// exchanges of `fixtures/groups/service.json` replay through the connector
+/// `GroupsHttp::open` builds for the engine (Q33f).
 ///
 /// The container is this task's own, on a port nothing else holds, so a run
 /// never shares a database with another lane and never touches the
-/// `ferroan-q20-mysql` schema server. The pinned plugin's constructor runs the
-/// migration that puts the database at version 5. No PostgreSQL, no HTTP and
-/// no live harness.
+/// `ferroan-q20-mysql` schema server. It is loaded from
+/// `fixtures/db/mysql/schema.sql`, the file the Linux CI job loads, through
+/// the container's own client; the pinned plugin's constructor then runs its
+/// migration as the no-op it is on an already migrated database, and the task
+/// still runs it to prove the constructor accepts the loaded schema. The
+/// replay empties the eight `os_groups_*` tables and reseeds, so what the
+/// cross-read left cannot change it. No PostgreSQL, no live harness.
 pub fn groups_cross_mysql() -> ExitCode {
     let (dll, _) = match build_plugin_oracle(&GROUPS_CROSS) {
         Ok(result) => result,
@@ -623,11 +719,25 @@ pub fn groups_cross_mysql() -> ExitCode {
         container.port(),
         container.name()
     );
+    let schema = crate::repo_root()
+        .join("fixtures")
+        .join("db")
+        .join("mysql")
+        .join("schema.sql");
+    if let Err(error) = container.load_schema(&schema) {
+        eprintln!("{}: {error}", GROUPS_CROSS.label);
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = groups_migrate(&dll, &container.ado()) {
         eprintln!("{}: {error}", GROUPS_CROSS.label);
         return ExitCode::FAILURE;
     }
     let code = run_groups_mysql(&dll, &container);
+    let code = if code == ExitCode::SUCCESS {
+        run_groups_mysql_replay(&container)
+    } else {
+        code
+    };
     drop(container);
     code
 }
@@ -720,12 +830,74 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
     // the test itself fails when `FERROAN_GROUPS_CROSS` is set and a
     // precondition is missing.
     match command.output() {
-        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, &output),
+        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, 1, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
             ExitCode::FAILURE
         }
     }
+}
+
+/// The Q33f replay on the same container and the same database the cross-read
+/// has just proven: the 221 recorded exchanges of `fixtures/groups/service.json`
+/// through the connector `GroupsHttp::open` builds for `OpenSim.Data.MySQL.dll`.
+/// The replay empties the eight `os_groups_*` tables and reseeds, so what the
+/// cross-read left cannot change it, and the `griduser` rows it upserts by id
+/// cannot either, as the replay's own wipe documents.
+fn run_groups_mysql_replay(container: &crate::groups_mysql::Container) -> ExitCode {
+    let root = crate::repo_root();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_MYSQL_URL", container.url());
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--test",
+        "groups_service",
+        // The whole path, not the tail, so the filter cannot match a second
+        // test of the binary.
+        "mysql_groups_service_replays_pin10",
+        "--",
+        "--nocapture",
+    ]);
+    println!(
+        "$ cargo test -p ferroan-services --test groups_service \
+         mysql_groups_service_replays_pin10"
+    );
+    match command.output() {
+        Ok(output) => replay_verdict(GROUPS_CROSS.label, &output),
+        Err(error) => {
+            eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The verdict of a replay child: the child succeeded and the harness reported
+/// exactly one passed test. The counts are read out of the harness's own
+/// `test result:` line as [`cross_read_verdict_reason`] reads them, for the
+/// same reason it does: `cargo test <filter>` exits 0 when the filter matches
+/// nothing, and the replay skips with a printed reason when its URL variable is
+/// unset — a skip this task sets the variable for is a replay that never ran.
+fn replay_verdict(label: &str, output: &std::process::Output) -> ExitCode {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    eprint!("{errors}");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{text}");
+    if !output.status.success() {
+        eprintln!(
+            "{label}: the replay child failed (status {})",
+            output.status
+        );
+        return ExitCode::FAILURE;
+    }
+    if reported_counts(&text) != Some((1, 0)) {
+        eprintln!("{label}: the replay did not run; the harness did not report one passed test");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 /// Records or checks the pinned C#'s active-membership answers for the three
 /// seed agents (Q745): the `GroupsService` answers each one Local and over the
@@ -778,44 +950,201 @@ pub fn groups_membership(writing: bool) -> ExitCode {
 
 /// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
 /// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
-/// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
-/// empty PostgreSQL 16 database is enough; the operator sets
-/// `FERROAN_GROUPS_ADO_POSTGRES`, which carries no `Pooling` key because
-/// Ferroan runs its own pool and `Pool::connect` refuses one. The entry fails
-/// loudly when that variable is unset rather than reporting a skip as a pass.
+/// PostgreSQL — and, after the cross-read has passed, the 221 recorded
+/// exchanges of `fixtures/groups/service.json` replay through the connector
+/// `GroupsHttp::open` builds for the engine (Q33f).
+///
+/// The operator sets `FERROAN_GROUPS_ADO_POSTGRES`, which carries no `Pooling`
+/// key because Ferroan runs its own pool and `Pool::connect` refuses one. The
+/// database must be the whole version 6 schema — the replay needs `GridUserStore`
+/// at version 2 among its tables, and the pinned plugin migrates only
+/// `os_groups_Store` — so `fixtures/db/postgres/schema.sql` is loaded into it,
+/// as the Linux CI job loads it, and the plugin's migration is then the no-op
+/// the cross-read accepts as well. The replay empties the eight `os_groups_*`
+/// tables and reseeds, so what the cross-read left cannot change it. The entry
+/// fails loudly when the variable is unset or its string carries a key this
+/// task cannot convert, rather than reporting a skip as a pass.
 pub fn groups_cross_postgres() -> ExitCode {
-    match std::env::var_os("FERROAN_GROUPS_ADO_POSTGRES") {
-        Some(value) if !value.is_empty() => {}
+    let ado = match std::env::var_os("FERROAN_GROUPS_ADO_POSTGRES") {
+        Some(value) if !value.is_empty() => value,
         _ => {
             eprintln!(
-                "groups: FERROAN_GROUPS_ADO_POSTGRES is unset. The cross-read migrates \
-                 os_groups_Store on its first call, so an empty PostgreSQL 16 is enough; start \
-                 one and point the entry at it, for example:\n  \
+                "groups: FERROAN_GROUPS_ADO_POSTGRES is unset. The Q33f replay the task runs \
+                 after the cross-read needs the whole version 6 schema — GridUserStore at \
+                 version 2 among it — so load fixtures/db/postgres/schema.sql, as the Linux CI \
+                 job does, and point the entry at the database, for example:\n  \
                  docker run --name ferroan-pg16 -e POSTGRES_USER=ferroan -e POSTGRES_PASSWORD=ferroan \
                  -e POSTGRES_DB=ferroan -p 127.0.0.1:25432:5432 -d postgres:16\n  \
+                 PGPASSWORD=ferroan psql -h 127.0.0.1 -p 25432 -U ferroan -d ferroan \
+                 -v ON_ERROR_STOP=1 -f fixtures/db/postgres/schema.sql\n  \
                  export FERROAN_GROUPS_ADO_POSTGRES='Host=127.0.0.1;Port=25432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable'\n\
-                 (The ADO string carries no Pooling key: Ferroan runs its own pool. Loading \
-                 fixtures/db/postgres/schema.sql into the container, as the Linux CI job does, \
-                 also works.)"
+                 (The ADO string carries no Pooling key: Ferroan runs its own pool. The pinned \
+                 plugin's migration is then a no-op, which the cross-read accepts as well.)"
             );
             return ExitCode::FAILURE;
         }
-    }
-    run_plugin_cross(
+    };
+    let ado = match ado.into_string() {
+        Ok(ado) => ado,
+        Err(_) => {
+            eprintln!("groups: FERROAN_GROUPS_ADO_POSTGRES is not valid UTF-8");
+            return ExitCode::FAILURE;
+        }
+    };
+    let url = match pg_ado_to_url(&ado) {
+        Ok(url) => url,
+        Err(error) => {
+            eprintln!("groups: FERROAN_GROUPS_ADO_POSTGRES: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = run_plugin_cross(
         &GROUPS_CROSS,
         "postgres_groups_plugins_cross_read",
         "FERROAN_GROUPS_PG_CROSS",
         false,
-    )
+    );
+    if code != ExitCode::SUCCESS {
+        return code;
+    }
+    groups_postgres_replay(&url)
+}
+
+/// The sqlx URL the Q33f replay opens from the ADO string the operator sets —
+/// the reverse of the conversion the replay test runs on its own URLs. The
+/// keys are read the way the pin's plugin normalizes them: lower case with
+/// whitespace, `_` and `-` stripped, so `User Id`, `USER_ID` and `userid` are
+/// one key. Only the keys a URL is made of are read and converted; a key that
+/// is none of them is a configuration mistake and fails loudly, as the
+/// variable itself does, rather than being dropped. The credentials are
+/// percent-encoded, so a throwaway password with an `@` or a `:` in it cannot
+/// move the URL's parts; nothing prints the string.
+fn pg_ado_to_url(ado: &str) -> Result<String, String> {
+    let mut host = None;
+    let mut port = None;
+    let mut database = None;
+    let mut user = None;
+    let mut password = None;
+    let mut sslmode = None;
+    for pair in ado.split(';') {
+        let pair = pair.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| "a pair carries no '='".to_string())?;
+        let key: String = key
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect();
+        let value = value.trim();
+        match key.as_str() {
+            "host" | "server" | "datasource" => host = Some(value.to_string()),
+            "port" => {
+                port = Some(
+                    value
+                        .parse::<u16>()
+                        .map_err(|_| "the port is not a number".to_string())?,
+                )
+            }
+            "database" | "initialcatalog" => database = Some(value.to_string()),
+            "userid" | "user" | "uid" | "username" => user = Some(value.to_string()),
+            "password" | "pwd" => password = Some(value.to_string()),
+            "sslmode" => sslmode = Some(pg_sslmode(value)?),
+            other => {
+                return Err(format!("the key {other:?} is not one this task converts"));
+            }
+        }
+    }
+    let host = host.ok_or_else(|| "the string carries no Host".to_string())?;
+    let database = database.ok_or_else(|| "the string carries no Database".to_string())?;
+    let user = user.ok_or_else(|| "the string carries no User Id".to_string())?;
+    let password = password.ok_or_else(|| "the string carries no Password".to_string())?;
+    let port = port.unwrap_or(5432);
+    let mut url = format!(
+        "postgres://{}:{}@{}:{}/{}",
+        encode_url_component(&user),
+        encode_url_component(&password),
+        host,
+        port,
+        encode_url_component(&database)
+    );
+    if let Some(mode) = sslmode {
+        url.push_str("?sslmode=");
+        url.push_str(&mode);
+    }
+    Ok(url)
+}
+
+/// The SQL mode's sqlx spelling. The four Npgsql `SslMode` names map one to
+/// one; anything else has no spelling this task knows and fails loudly rather
+/// than answering a default the operator did not ask for.
+fn pg_sslmode(value: &str) -> Result<String, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "disable" | "allow" | "prefer" | "require" => Ok(value.to_ascii_lowercase()),
+        other => Err(format!("the SSL Mode {other:?} has no sqlx spelling")),
+    }
+}
+
+/// Percent-encode everything but the URL's unreserved characters.
+fn encode_url_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The Q33f replay on the operator's PostgreSQL: the 221 recorded exchanges
+/// of `fixtures/groups/service.json` through the connector `GroupsHttp::open`
+/// builds for `OpenSim.Data.PGSQL.dll`. The replay empties the eight
+/// `os_groups_*` tables and reseeds, so what the cross-read left cannot change
+/// it; the URL stays in the child's environment and is never printed.
+fn groups_postgres_replay(url: &str) -> ExitCode {
+    let root = crate::repo_root();
+    let mut command = Command::new("cargo");
+    command.current_dir(&root).env("FERROAN_POSTGRES_URL", url);
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--test",
+        "groups_service",
+        // The whole path, not the tail, so the filter cannot match a second
+        // test of the binary.
+        "postgres_groups_service_replays_pin10",
+        "--",
+        "--nocapture",
+    ]);
+    println!(
+        "$ cargo test -p ferroan-services --test groups_service \
+         postgres_groups_service_replays_pin10"
+    );
+    match command.output() {
+        Ok(output) => replay_verdict(GROUPS_CROSS.label, &output),
+        Err(error) => {
+            eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Record or check the Pin10 `POST /groups` replies the pinned
-/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), and the three
-/// `GETMEMBERSHIP` bodies `fixtures/group-memberships` holds, which the same
-/// handler answers over that directory's `seed.sql` after the pin's own
-/// `os_groups_Store` migration has run. The oracle makes its own temporary copy
-/// of the two committed database fixtures and seeds the first through
-/// `IGroupsData` and `IGridUserData`, as the estate and Experience oracle does.
+/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), the change
+/// notices the pinned `GroupsChangeNotice` classes exchange over the same
+/// loopback server (Q33f), and the three `GETMEMBERSHIP` bodies
+/// `fixtures/group-memberships` holds, which the same handler answers over
+/// that directory's `seed.sql` after the pin's own `os_groups_Store`
+/// migration has run. The oracle makes its own temporary copy of the two
+/// committed database fixtures and seeds the first through `IGroupsData` and
+/// `IGridUserData`, as the estate and Experience oracle does.
 pub fn groups_service(writing: bool) -> ExitCode {
     let fixtures = crate::repo_root().join("fixtures");
     service_paths(
@@ -825,6 +1154,11 @@ pub fn groups_service(writing: bool) -> ExitCode {
             (
                 "service",
                 fixtures.join("groups").join("service.json"),
+                None,
+            ),
+            (
+                "notices",
+                fixtures.join("groups").join("change-notices.json"),
                 None,
             ),
             ("memberships", fixtures.join("group-memberships"), None),
@@ -978,12 +1312,17 @@ pub fn inventory_cross_mysql() -> ExitCode {
 /// database cross-reads use, through `MySqlConnector`, with the run's rows
 /// scoped to the ids it owns; its filter also runs the list bounds' refusal
 /// test, so the row and running-total refusals have an automated leg on that
-/// backend,
-/// and the profiles module's mutex serialises the pair inside the one cargo
-/// test process. No HTTP and no live harness.
+/// backend, and the verdict holds the harness to the two passed tests; the
+/// profiles module's mutex serialises the pair inside the one cargo test
+/// process. No HTTP and no live harness.
 ///
-/// PostgreSQL is P1.11c. This names it rather than running a cross-read the
-/// store does not have yet.
+/// The PostgreSQL leg runs the same pair in both directions over the local
+/// schema-server container's `ferroan` database, through Npgsql — the driver the
+/// pinned `PGSQLUserProfilesData` opens — with the run's rows scoped to the id
+/// family this module owns. It needs the database's `UserProfiles` version 6
+/// schema, which `cargo xtask schema servers` loads from
+/// `fixtures/db/postgres/schema.sql`; the plugin's own constructor migrates an
+/// empty database to the same version.
 pub fn profiles_cross(backend: &str) -> ExitCode {
     match backend {
         "sqlite" => run_plugin_cross(
@@ -992,23 +1331,600 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_CROSS",
             false,
         ),
-        "mysql" => run_plugin_cross(
+        "mysql" => run_plugin_cross_counted(
             &PROFILES_CROSS,
             "profiles_mysql",
             "FERROAN_PROFILES_MYSQL_CROSS",
             true,
+            2,
         ),
-        "postgres" => {
-            eprintln!(
-                "profiles: postgres is P1.11c; `cargo xtask profiles cross sqlite` and `cross mysql` are the two that exist"
-            );
-            ExitCode::FAILURE
-        }
+        "postgres" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_pgsql_cross_read",
+            "FERROAN_PROFILES_POSTGRES_CROSS",
+            true,
+        ),
         other => {
-            eprintln!("profiles: unknown backend {other}; expected sqlite or mysql");
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
             ExitCode::FAILURE
         }
     }
+}
+
+/// `cargo xtask profiles service-verify [sqlite|mysql|postgres]`: the 61-step
+/// capture re-recorded from the pin as it runs today, replayed through the
+/// Rust service, and compared with the committed fixture with the wall-clock
+/// stamps normalised. The bare form is the SQLite recording
+/// (`fixtures/profiles/service.json`); `mysql` and `postgres` record and verify
+/// over a dedicated database of this run's on the shared server container,
+/// against `fixtures/profiles/service-mysql.json` and
+/// `fixtures/profiles/service-postgres.json` (Q34f).
+///
+/// The pin stamps `DateTime.Now` into the classifieds writes, so the oracle's
+/// own `verify` mode — a whole-file string compare — can never pass against
+/// `fixtures/profiles/service.json` a second later. This task records a fresh
+/// capture under `.scratch/`, replays it through the Rust service
+/// (`FERROAN_PROFILES_SERVICE_CAPTURE`; the replay test fails on a capture
+/// that is named and missing, so a zero exit here is the replay having run),
+/// and then compares the fresh capture with the committed one step by step:
+/// every field exact, the two stamp numbers masked with each side's own
+/// recorded `clock`, and the expiration arithmetic compared.
+pub fn profiles_service_verify(backend: &str) -> ExitCode {
+    match backend {
+        "sqlite" => profiles_service_sqlite_verify(),
+        "mysql" | "postgres" => profiles_service_server_verify(backend),
+        other => {
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn profiles_service_sqlite_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("profiles: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The fresh capture this run owns; the committed fixture is the durable
+    // record and this task only reads it.
+    let fresh = root.join(".scratch/profiles-oracle/service-fresh.json");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["service", "generate", &pin, &port.to_string()])
+        .arg(&fresh)
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("profiles: service capture failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    // The replay: every test in the target, with the capture variable
+    // pointing at this run's fresh recording.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
+        .args([
+            "test",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "profiles_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-services --test profiles_service");
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("profiles: profiles_service replay exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("profiles: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match compare_captures(
+        &pin,
+        &fresh,
+        &root.join("fixtures/profiles/service.json"),
+        "sqlite",
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("profiles: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `cargo xtask profiles service-verify mysql|postgres` (Q34f): the same
+/// re-record, replay and compare flow as the SQLite one, over a dedicated
+/// database of this run's on the shared server container.
+///
+/// The database is this run's own: the recording's step ids are fixed — the
+/// capture's AgentA and AgentB and their families — so the shared `ferroan`
+/// database the cross tasks scope their rows in cannot carry the recording
+/// without colliding with rows another run owns there. The oracle's recording
+/// migrates the empty database through the pinned plugin's own constructor
+/// (`MySQLUserProfilesData.cs` 69-70, `PGSQLUserProfilesData.cs` 72-73), then
+/// the run empties the six tables again — the state the recording started from,
+/// and the state the Rust replay must start from to answer the capture's reads
+/// byte for byte — and the replay opens the same database over the connection
+/// string the task carries in `FERROAN_PROFILES_SERVICE_MYSQL` or
+/// `FERROAN_PROFILES_SERVICE_POSTGRES`. The database is dropped when the run
+/// ends, failure or not.
+fn profiles_service_server_verify(backend: &str) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        match profiles_service_server_verify_linux(backend) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("profiles: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = backend;
+        eprintln!("profiles: service-verify {backend} runs on Linux");
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
+    use crate::form_compare::{
+        Engine, create_database, csharp_connection, docker_mysql_db, docker_psql, drop_database,
+        ferroan_connection,
+    };
+    let engine = if backend == "mysql" {
+        Engine::Mysql
+    } else {
+        Engine::Postgres
+    };
+    let name = format!(
+        "q34f_svc{}{}",
+        if backend == "mysql" { "my" } else { "pg" },
+        std::process::id()
+    );
+    create_database(engine, &name)?;
+    let outcome = (|| {
+        let root = crate::repo_root();
+        let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+            Ok(result) => result,
+            Err(code) => return Err(format!("the profiles oracle build failed: {code:?}")),
+        };
+        let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+            Ok(port) => port,
+            Err(error) => return Err(error.to_string()),
+        };
+        // The fresh capture this run owns; the committed fixture is the durable
+        // record and this task only reads it.
+        let fresh = root
+            .join(".scratch/profiles-oracle")
+            .join(format!("service-{backend}-fresh.json"));
+        let mode = if backend == "mysql" {
+            "service-mysql"
+        } else {
+            "service-postgres"
+        };
+        let ado_key = if backend == "mysql" {
+            "FERROAN_PROFILES_ADO_MYSQL"
+        } else {
+            "FERROAN_PROFILES_ADO_POSTGRES"
+        };
+        let status = crate::dotnet_ci::command("dotnet")
+            .arg(&dll)
+            .args([mode, "generate", &pin, &port.to_string()])
+            .arg(&fresh)
+            .env(ado_key, csharp_connection(engine, &name))
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            return Err(format!("the {backend} service capture failed: {status:?}"));
+        }
+        // Empty the six tables the recording wrote, so the replay starts from
+        // the state the recording started from. The oracle's own Clear ran
+        // before the plugin's migration created the tables; this runs after it.
+        let sql = "DELETE FROM classifieds; DELETE FROM userpicks; DELETE FROM usernotes; \
+                   DELETE FROM userprofile; DELETE FROM userdata; DELETE FROM usersettings;";
+        match engine {
+            Engine::Mysql => docker_mysql_db(&name, sql)?,
+            Engine::Postgres => docker_psql(&name, sql)?,
+        }
+        // The replay: every test in the target, over the capture this run
+        // recorded and the database this run owns. Single-threaded: the
+        // server-backed tests share this one database and each empties the six
+        // tables as it opens its store (`profiles_service.rs` `fresh`), so two
+        // of them must not replay at once.
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
+            .env(
+                if backend == "mysql" {
+                    "FERROAN_PROFILES_SERVICE_MYSQL"
+                } else {
+                    "FERROAN_PROFILES_SERVICE_POSTGRES"
+                },
+                ferroan_connection(engine, &name),
+            )
+            .args([
+                "test",
+                "-p",
+                "ferroan-services",
+                "--test",
+                "profiles_service",
+                "--",
+                "--nocapture",
+                "--test-threads=1",
+            ]);
+        println!(
+            "$ cargo test -p ferroan-services --test profiles_service \
+             -- --nocapture --test-threads=1"
+        );
+        match command.status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                return Err(format!("the profiles_service replay exited with {status}"));
+            }
+            Err(error) => return Err(format!("could not run cargo: {error}")),
+        }
+        let fixture = root
+            .join("fixtures/profiles")
+            .join(format!("service-{backend}.json"));
+        compare_captures(&pin, &fresh, &fixture, backend)
+    })();
+    if let Err(error) = drop_database(engine, &name) {
+        eprintln!("profiles: cleanup {name}: {error}");
+    }
+    outcome
+}
+
+/// `cargo xtask profiles trust-verify`: the seventeen observations
+/// re-recorded from the pin as it runs today, replayed through the Rust service
+/// and compared with `fixtures/profiles/trust.json`.
+///
+/// None of them is a reply the 61-step capture carries: what the pin's `POST /`
+/// answers while its JSON-RPC handler table is empty (before any connector
+/// touches the server, and after the connector a section that is not enabled
+/// builds), what the trust gate sees when the request body carries the two
+/// caller keys the dispatch places itself, the whole `-32604` envelope the
+/// server's catch answers the five strict-constructor sites' refusals, and the
+/// whole envelope it answers each of the six non-map `params` bodies'
+/// `InvalidCastException`. No step of this fixture carries a wall-clock stamp,
+/// so the comparison is a whole-reply byte compare.
+pub fn profiles_trust_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("profiles: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The fresh recording this run owns; the committed fixture is the durable
+    // record and this task only reads it.
+    let fresh = root.join(".scratch/profiles-oracle/trust-fresh.json");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["trust", "generate", &pin, &port.to_string()])
+        .arg(&fresh)
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("profiles: trust capture failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    // The replay: every test in the target, with the recording variable
+    // pointing at this run's fresh capture.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_PROFILES_TRUST_CAPTURE", &fresh)
+        .args([
+            "test",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "profiles_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-services --test profiles_service");
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("profiles: profiles_service replay exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("profiles: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match compare_captures(
+        &pin,
+        &fresh,
+        &root.join("fixtures/profiles/trust.json"),
+        "sqlite",
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("profiles: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The fresh capture against the committed one, step by step, over the store
+/// `backend` names. Both must be recorded at the pin this build checked, must
+/// name that backend, and must carry the same step count; then every field of
+/// every step is exact, the stamped steps have their two epoch numbers masked
+/// with each side's own recorded `clock` and their expiration arithmetic
+/// compared — exactly on every backend but the one whose `creationdate` is
+/// frozen (see [`compare_captures_values`]) — and the unstamped steps have
+/// their reply compared as recorded.
+fn compare_captures(
+    pin: &str,
+    fresh_path: &Path,
+    committed_path: &Path,
+    backend: &str,
+) -> Result<(), String> {
+    let fresh = read_capture(fresh_path)?;
+    let committed = read_capture(committed_path)?;
+    compare_captures_values(pin, &fresh, &committed, backend)
+}
+
+/// The one backend whose stamped spans move between runs. Its classifieds
+/// upsert re-stamps `expirationdate` and leaves `creationdate` at the row's
+/// first write — the `ON DUPLICATE KEY UPDATE` arm names ten columns and omits
+/// it (Pin10 `MySQLUserProfilesData.cs` 163-173, TB396) — so an echo of a
+/// twice-written row answers the base span plus the seconds between the two
+/// writes. The other two plugins re-stamp both columns and their spans are the
+/// duration rule alone: SQLite shapes the write as `INSERT OR REPLACE` naming
+/// `creationdate` (Pin10 `SQLiteUserProfilesData.cs` 126, 129-130) and
+/// PostgreSQL's UPDATE arm names `creationdate = :CreatedDate` and
+/// `expirationdate = :ExpirationDate` (Pin10 `PGSQLUserProfilesData.cs`
+/// 136-138). Only this backend earns the write-interval window below, and the
+/// run's own leg states it, so a capture cannot earn the window by declaring
+/// itself this backend and a compare of another store stays exact.
+const FROZEN_CREATIONDATE_BACKEND: &str = "mysql";
+
+/// `compare_captures` over captures already read, over the store `backend`
+/// names.
+///
+/// The arithmetic a stamped step's two epoch numbers carry is the pin's
+/// behavior on every backend except [`FROZEN_CREATIONDATE_BACKEND`], where the
+/// recording's own timing reaches it: a twice-written row's echo answers the
+/// base span plus the seconds between the two writes, which differ from run to
+/// run. There the compare allows each side's write interval — the spread of
+/// the clocks it recorded — because the re-write's own clock is not in the
+/// record (the echo carries the frozen `creationdate` as its `clock`), and the
+/// spread is the widest interval the recording's stamps show. Every other
+/// backend re-stamps `creationdate`, so its spans are constant and the compare
+/// is exact: a one-second drift reddens it, which is what tells a moving stamp
+/// computation apart from a recording's timing. A difference the two sides'
+/// intervals cannot explain is still a failure on the MySQL leg.
+fn compare_captures_values(
+    pin: &str,
+    fresh: &serde_json::Value,
+    committed: &serde_json::Value,
+    backend: &str,
+) -> Result<(), String> {
+    for (side, capture) in [("fresh", &fresh), ("committed", &committed)] {
+        if capture["pin"].as_str() != Some(pin) {
+            return Err(format!(
+                "{side} capture was recorded at {}, not at {pin}",
+                capture["pin"]
+            ));
+        }
+        // The recording's own backend must be the one the leg recorded and a
+        // known name: the allowance below follows from it, so neither side may
+        // loosen the window by what it says about itself, and a fresh recording
+        // of one store compared against another store's fixture is the mismatch
+        // rather than a compare.
+        let named = capture["backend"].as_str().unwrap_or_default();
+        if !["sqlite", "mysql", "postgres"].contains(&named) {
+            return Err(format!(
+                "the {side} capture names the backend {named:?}, which is not one of \
+                 sqlite, mysql or postgres"
+            ));
+        }
+        if named != backend {
+            return Err(format!(
+                "the {side} capture records the {named} store and the run recorded {backend}"
+            ));
+        }
+    }
+    let fresh_steps = fresh["steps"]
+        .as_array()
+        .ok_or("the fresh capture carries no steps")?;
+    let committed_steps = committed["steps"]
+        .as_array()
+        .ok_or("the committed fixture carries no steps")?;
+    if fresh_steps.len() != committed_steps.len() {
+        return Err(format!(
+            "the fresh capture carries {} steps and the committed fixture {}",
+            fresh_steps.len(),
+            committed_steps.len()
+        ));
+    }
+    // The window a stamped step's span may differ by, read once for the whole
+    // compare: the frozen-`creationdate` backend's is the sum of the two runs'
+    // recorded write intervals, every other backend's is zero.
+    let allowed = if backend == FROZEN_CREATIONDATE_BACKEND {
+        // Both spreads are max − min of the recorded clocks and so
+        // non-negative; the comparison happens in `u64`.
+        let fresh_spread = stamp_clock_spread(fresh_steps);
+        let committed_spread = stamp_clock_spread(committed_steps);
+        (fresh_spread + committed_spread).unsigned_abs()
+    } else {
+        0
+    };
+    for (index, (fresh, committed)) in fresh_steps.iter().zip(committed_steps.iter()).enumerate() {
+        let label = committed["label"].as_str().unwrap_or("?");
+        for field in [
+            "label",
+            "body",
+            "shard",
+            "requestType",
+            "status",
+            "contentType",
+        ] {
+            if fresh[field] != committed[field] {
+                return Err(format!("step {index} ({label}): {field} differs"));
+            }
+        }
+        match (fresh["clock"].as_i64(), committed["clock"].as_i64()) {
+            (Some(fresh_clock), Some(committed_clock)) => {
+                let fresh_expiration = fresh["expiration"].as_i64().ok_or_else(|| {
+                    format!("step {index} ({label}): the fresh stamp has no expiration")
+                })?;
+                let committed_expiration = committed["expiration"].as_i64().ok_or_else(|| {
+                    format!("step {index} ({label}): the committed stamp has no expiration")
+                })?;
+                let fresh_span = fresh_expiration - fresh_clock;
+                let committed_span = committed_expiration - committed_clock;
+                if fresh_span != committed_span
+                    && (fresh_span - committed_span).unsigned_abs() > allowed
+                {
+                    let bound = if allowed == 0 {
+                        format!(
+                            "and the {backend} store re-stamps creationdate on every write, \
+                             so a span is the duration rule alone"
+                        )
+                    } else {
+                        format!(
+                            "more than the {allowed} seconds the two runs' recorded write \
+                             intervals allow"
+                        )
+                    };
+                    return Err(format!(
+                        "step {index} ({label}): the expiration arithmetic differs \
+                         ({fresh_span} seconds fresh, {committed_span} seconds committed, \
+                         {bound})"
+                    ));
+                }
+                let fresh_reply = decode_reply(&fresh["reply"], index, label)?;
+                let committed_reply = decode_reply(&committed["reply"], index, label)?;
+                if mask_stamps(&fresh_reply) != mask_stamps(&committed_reply) {
+                    return Err(format!(
+                        "step {index} ({label}): the reply differs beyond the stamps"
+                    ));
+                }
+            }
+            (None, None) => {
+                if fresh["reply"] != committed["reply"] {
+                    return Err(format!("step {index} ({label}): the reply bytes differ"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "step {index} ({label}): one capture records a stamp and the other does not"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One side's recorded write interval: the spread of its stamped steps'
+/// clocks, the widest gap between two writes the recording's stamps show.
+///
+/// Read only on the frozen-`creationdate` leg, where a re-write's own clock is
+/// not in the record — the echo carries the frozen `creationdate` as its
+/// `clock` — so the spread is the bound available for the seconds between a
+/// row's two writes. In the 61-step sequence the last stamped step is a write
+/// (`classified_update bad uuid`) that follows every re-write, so the spread
+/// covers the drift; a recording whose stamps stopped before a re-write would
+/// make the window too small and redden, which is the direction this compare
+/// should err in.
+fn stamp_clock_spread(steps: &[serde_json::Value]) -> i64 {
+    let clocks: Vec<i64> = steps
+        .iter()
+        .filter_map(|step| step["clock"].as_i64())
+        .collect();
+    match (clocks.iter().max(), clocks.iter().min()) {
+        (Some(max), Some(min)) => max - min,
+        _ => 0,
+    }
+}
+
+fn read_capture(path: &Path) -> Result<serde_json::Value, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("{} unreadable: {error}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|error| format!("{} does not parse: {error}", path.display()))
+}
+
+/// The recorded reply hex, back to its text.
+fn decode_reply(reply: &serde_json::Value, index: usize, label: &str) -> Result<String, String> {
+    let text = reply
+        .as_str()
+        .ok_or_else(|| format!("step {index} ({label}): the reply is not text"))?;
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return Err(format!(
+            "step {index} ({label}): the reply hex has a half pair"
+        ));
+    }
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let hex = std::str::from_utf8(pair)
+            .map_err(|_| format!("step {index} ({label}): the reply hex is not utf-8"))?;
+        decoded.push(
+            u8::from_str_radix(hex, 16)
+                .map_err(|_| format!("step {index} ({label}): the reply hex is not hex"))?,
+        );
+    }
+    String::from_utf8(decoded).map_err(|_| format!("step {index} ({label}): the reply is not text"))
+}
+
+/// The two stamp numbers as `0`, so a comparison sees every byte but the wall
+/// clock the side stamped. The oracle records the numbers it replaced in the
+/// step's `clock` and `expiration`, and the arithmetic between them is
+/// compared beside this mask, so the mask hides only the seconds that separate
+/// the two runs: [`compare_captures_values`] applies it to the service-verify
+/// recording, and the profiles live compare applies it to the pair.
+///
+/// The clamp matters when a stamp number sits near the end of the string: the
+/// mask is shorter than the number it hides, so the old end can sit past the
+/// new end of the string and the next `find` would slice out of range. The
+/// committed captures' stamped echoes carry long tails after the numbers, so
+/// the clamp guards the shapes a reply can take rather than a row these
+/// fixtures hold; `the_stamp_mask_clamps_when_the_number_sits_at_the_end`
+/// pins the guard.
+pub(crate) fn mask_stamps(text: &str) -> String {
+    let mut masked = text.to_string();
+    for key in ["\"CreationDate\":", "\"ExpirationDate\":"] {
+        let mut from = 0;
+        while let Some(relative) = masked[from..].find(key) {
+            let digits = from + relative + key.len();
+            let end = digits
+                + masked[digits..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(masked.len() - digits);
+            masked.replace_range(digits..end, "0");
+            // The mask is shorter than the number it hides, so the old end can
+            // sit past the new end of the string; clamping keeps the next find
+            // on the tail, which holds no further copy of the key.
+            from = end.min(masked.len());
+        }
+    }
+    masked
 }
 
 /// Run each mode against `fixtures/<target.label>/<file>`.
@@ -1135,7 +2051,7 @@ pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, Stri
 }
 
 /// Why a cross-read child's output is not a verdict, or `None` when the harness
-/// reported exactly the one test as passed.
+/// reported exactly the `expected` tests as passed.
 ///
 /// `cargo test <filter>` exits 0 when the filter matches nothing, and a
 /// cross-read test skips when its environment variable is missing, so the exit
@@ -1147,14 +2063,22 @@ pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, Stri
 /// ([`reported_counts`]) rather than matched as a substring of the whole output.
 /// A substring cannot tell the harness's line from one the test echoed under
 /// `--nocapture`, and cannot see a second binary's line, so either shape left
-/// this answering SUCCESS with more than the one test run or with the one test
+/// this answering SUCCESS with more than the expected tests ran or with them
 /// not run at all.
-fn cross_read_verdict_reason(succeeded: bool, text: &str) -> Option<&'static str> {
+///
+/// `expected` is the number of passed tests the target's filter runs: the
+/// profiles MySQL leg's filter also runs the list bounds' refusal test, so it
+/// answers 2, and every other cross-read's filter runs the one test its name
+/// picks out.
+fn cross_read_verdict_reason(succeeded: bool, text: &str, expected: u64) -> Option<String> {
     if !succeeded {
-        return Some("the cross-read child failed");
+        return Some("the cross-read child failed".to_string());
     }
-    if reported_counts(text) != Some((1, 0)) {
-        return Some("the cross-read did not run; the harness did not report one passed test");
+    if reported_counts(text) != Some((expected, 0)) {
+        let unit = if expected == 1 { "test" } else { "tests" };
+        return Some(format!(
+            "the cross-read did not run; the harness did not report {expected} passed {unit}"
+        ));
     }
     None
 }
@@ -1205,12 +2129,12 @@ fn parse_counts(rest: &str) -> Option<(u64, u64)> {
 
 /// The verdict of a cross-read child: it prints the child's output and then
 /// answers from [`cross_read_verdict_reason`].
-fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
+fn cross_read_verdict(label: &str, expected: u64, output: &std::process::Output) -> ExitCode {
     let errors = String::from_utf8_lossy(&output.stderr);
     eprint!("{errors}");
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{text}");
-    match cross_read_verdict_reason(output.status.success(), &text) {
+    match cross_read_verdict_reason(output.status.success(), &text, expected) {
         None => ExitCode::SUCCESS,
         Some(reason) => {
             eprintln!("{label}: {reason} (status {})", output.status);
@@ -1219,11 +2143,26 @@ fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
     }
 }
 
+/// `test_name`'s filter runs the one test its name picks out; the counted
+/// variant below carries the expectation for the target whose filter runs more.
 fn run_plugin_cross(
     target: &PluginCross,
     test_name: &str,
     gate: &str,
     databases: bool,
+) -> ExitCode {
+    run_plugin_cross_counted(target, test_name, gate, databases, 1)
+}
+
+/// The cross-read runner with the number of passed tests the filter runs: the
+/// verdict holds the harness to exactly this count, so a filter that silently
+/// stops matching, or matches more tests than this task means, is refused.
+fn run_plugin_cross_counted(
+    target: &PluginCross,
+    test_name: &str,
+    gate: &str,
+    databases: bool,
+    expected: u64,
 ) -> ExitCode {
     let root = crate::repo_root();
     let (dll, _) = match build_plugin_oracle(target) {
@@ -1267,7 +2206,7 @@ fn run_plugin_cross(
     ]);
     println!("$ cargo test -p ferroan-services --lib {test_name}");
     match command.output() {
-        Ok(output) => cross_read_verdict(target.label, &output),
+        Ok(output) => cross_read_verdict(target.label, expected, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", target.label);
             ExitCode::FAILURE
@@ -1566,8 +2505,11 @@ mod tests {
     }
 
     /// Every cross-read task takes its verdict from `cross_read_verdict`, which
-    /// decides here. A child that exits 0 having run nothing is not a verdict,
-    /// and neither is one that failed, so both branches have a case. Dropping
+    /// decides here. The verdict holds the harness to the number of passed
+    /// tests the target's filter runs — one for every filter but the profiles
+    /// MySQL leg's, which also runs the list bounds' refusal test. A child that
+    /// exits 0 having run nothing is not a verdict, and neither is one that
+    /// failed, so both branches have a case. Dropping
     /// the exit-status branch, the count check, the one-line check, the `ok.`
     /// prefix, or widening the count to "at least one passed", fails this; a
     /// manually renamed filter is no longer the only thing that proves the
@@ -1581,9 +2523,9 @@ mod tests {
     /// a second binary's line, a passing count beside a failing one, and a
     /// count that is not a number.
     #[test]
-    fn the_cross_read_verdict_needs_the_one_test_reported_passed() {
+    fn the_cross_read_verdict_needs_the_expected_count_reported_passed() {
         const DID_NOT_RUN: &str =
-            "the cross-read did not run; the harness did not report one passed test";
+            "the cross-read did not run; the harness did not report 1 passed test";
         const RAN: &str =
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out";
         const RAN_NONE: &str =
@@ -1615,12 +2557,20 @@ mod tests {
         );
         const MALFORMED_COUNT: &str = "test result: ok. x passed; 0 failed; 0 ignored";
 
-        assert_eq!(cross_read_verdict_reason(true, RAN), None);
-        assert_eq!(cross_read_verdict_reason(true, RAN_NONE), Some(DID_NOT_RUN));
+        assert_eq!(cross_read_verdict_reason(true, RAN, 1).as_deref(), None);
         assert_eq!(
-            cross_read_verdict_reason(true, RAN_TWO),
+            cross_read_verdict_reason(true, RAN_NONE, 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO, 1).as_deref(),
             Some(DID_NOT_RUN),
             "two tests matched, so the filter is not the one this task means"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO, 2).as_deref(),
+            None,
+            "the profiles MySQL filter runs the cross-read and the bounds test"
         );
         for (label, text) in [
             ("eleven", RAN_ELEVEN),
@@ -1628,36 +2578,384 @@ mod tests {
             ("one hundred twenty-one", RAN_HUNDRED_TWENTY_ONE),
         ] {
             assert_eq!(
-                cross_read_verdict_reason(true, text),
+                cross_read_verdict_reason(true, text, 1).as_deref(),
                 Some(DID_NOT_RUN),
                 "{label} passed is not the one test this task means"
             );
         }
-        assert_eq!(cross_read_verdict_reason(true, FAILED), Some(DID_NOT_RUN));
-        assert_eq!(cross_read_verdict_reason(true, ""), Some(DID_NOT_RUN));
         assert_eq!(
-            cross_read_verdict_reason(true, ONE_PASSED_ONE_FAILED),
+            cross_read_verdict_reason(true, FAILED, 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, "", 1).as_deref(),
+            Some(DID_NOT_RUN)
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, ONE_PASSED_ONE_FAILED, 1).as_deref(),
             Some(DID_NOT_RUN),
             "a failing test beside the passing one is not a verdict"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, ECHOED_OVER_RAN_NONE),
+            cross_read_verdict_reason(true, ECHOED_OVER_RAN_NONE, 1).as_deref(),
             Some(DID_NOT_RUN),
             "the echoed line is not the harness's, and the run it hides answered none"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, TWO_BINARIES),
+            cross_read_verdict_reason(true, TWO_BINARIES, 1).as_deref(),
             Some(DID_NOT_RUN),
             "two result lines are two binaries, not the one test"
         );
         assert_eq!(
-            cross_read_verdict_reason(true, MALFORMED_COUNT),
+            cross_read_verdict_reason(true, MALFORMED_COUNT, 1).as_deref(),
             Some(DID_NOT_RUN),
             "a count that is not a number is not a verdict"
         );
         assert_eq!(
-            cross_read_verdict_reason(false, RAN),
+            cross_read_verdict_reason(false, RAN, 1).as_deref(),
             Some("the cross-read child failed")
+        );
+    }
+
+    /// The ADO-to-URL conversion the Q33f PostgreSQL replay is fed. The
+    /// example the task's own help text prints is the first case, so the help
+    /// and the conversion cannot drift; the key spellings are the pin's
+    /// normalization (lower case, whitespace, `_` and `-` stripped); the
+    /// credentials are percent-encoded; and every way of not getting a URL —
+    /// an unknown key, a missing field, a port that is not a number, an SSL
+    /// Mode with no sqlx spelling — fails loudly instead of answering a
+    /// default the operator did not ask for.
+    #[test]
+    fn the_pg_ado_becomes_the_sqlx_url() {
+        assert_eq!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Port=25432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable"
+            )
+            .unwrap(),
+            "postgres://ferroan:ferroan@127.0.0.1:25432/ferroan?sslmode=disable"
+        );
+        // The pin's normalization: case, whitespace, `_` and `-` stripped.
+        assert_eq!(
+            pg_ado_to_url(
+                "host=localhost;port=5432;database=ferroan;USER_ID=ferroan;PASSWORD=ferroan"
+            )
+            .unwrap(),
+            "postgres://ferroan:ferroan@localhost:5432/ferroan"
+        );
+        assert_eq!(
+            pg_ado_to_url(
+                "Server=db.example;Initial Catalog=ferroan;Uid=ferroan;Pwd=ferroan;SSLMode=Require"
+            )
+            .unwrap(),
+            "postgres://ferroan:ferroan@db.example:5432/ferroan?sslmode=require"
+        );
+        // A key this task does not know is a configuration mistake and fails
+        // loudly, as `FERROAN_GROUPS_BACKEND` fails on a value it does not
+        // know; nothing is silently dropped.
+        assert!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Database=ferroan;User Id=ferroan;Password=ferroan;Pooling=false"
+            )
+            .is_err(),
+            "Pooling is not a key this task converts"
+        );
+        assert!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Database=ferroan;User Id=ferroan;Password=ferroan;Timeout=15"
+            )
+            .is_err(),
+            "Timeout is not a key this task converts"
+        );
+        // A credential that could move the URL's parts is encoded, not pasted.
+        assert_eq!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Database=ferro an;User Id=fe rroan;Password=p@ss:word/x?y"
+            )
+            .unwrap(),
+            "postgres://fe%20rroan:p%40ss%3Aword%2Fx%3Fy@127.0.0.1:5432/ferro%20an"
+        );
+        // Every way of not getting a URL fails.
+        assert!(pg_ado_to_url("").is_err(), "an empty string");
+        assert!(
+            pg_ado_to_url("Host=127.0.0.1;Database=ferroan;User Id=ferroan").is_err(),
+            "no password"
+        );
+        assert!(
+            pg_ado_to_url("Host=127.0.0.1;User Id=ferroan;Password=ferroan").is_err(),
+            "no database"
+        );
+        assert!(
+            pg_ado_to_url("Database=ferroan;User Id=ferroan;Password=ferroan").is_err(),
+            "no host"
+        );
+        assert!(pg_ado_to_url("Host x").is_err(), "a pair with no '='");
+        assert!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Port=db;Database=ferroan;User Id=ferroan;Password=ferroan"
+            )
+            .is_err(),
+            "a port that is not a number"
+        );
+        assert!(
+            pg_ado_to_url(
+                "Host=127.0.0.1;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=VerifyFull"
+            )
+            .is_err(),
+            "an SSL Mode with no sqlx spelling"
+        );
+    }
+
+    /// The reply hex of a stamped step's text, as the captures record it.
+    fn hex_of_text(text: &str) -> String {
+        text.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// One stamped step as the oracle records it.
+    fn stamped_step(label: &str, clock: i64, expiration: i64, reply: &str) -> serde_json::Value {
+        serde_json::json!({
+            "label": label,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\"}",
+            "status": 200,
+            "contentType": "text/html; charset=UTF-8",
+            "reply": reply,
+            "clock": clock,
+            "expiration": expiration,
+        })
+    }
+
+    /// A capture over the steps given, on the store `backend` names.
+    fn capture_at(backend: &str, pin: &str, steps: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!({ "pin": pin, "backend": backend, "steps": steps })
+    }
+
+    /// The MySQL classifieds upsert re-stamps `expirationdate` and leaves
+    /// `creationdate` at the row's first write, so the fresh run's echo of a
+    /// twice-written row carries the seconds between the two writes — the
+    /// recording's timing, and within what the runs' own recorded clocks
+    /// bound. The compare passes the drift; dropping the bound fails this,
+    /// and so does widening it past the recorded interval in the next test.
+    #[test]
+    fn the_frozen_creationdate_drift_within_the_recorded_interval_passes() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let committed = capture_at(
+            "mysql",
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1000 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        let fresh = capture_at(
+            "mysql",
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1001, 1001 + BASE, &reply),
+                // The echo reads the row the second write re-stamped: its
+                // creationdate is still the first write's clock.
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1001 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        compare_captures_values("the-pin", &fresh, &committed, "mysql")
+            .expect("a one-second drift inside the recorded write interval");
+    }
+
+    /// A span the two runs' write intervals cannot explain is the stamp
+    /// computation moving, which is the failure the arithmetic check exists
+    /// for: the fresh side's writes three seconds apart, the echo five seconds
+    /// past the base the committed side recorded.
+    #[test]
+    fn a_span_beyond_the_recorded_write_interval_fails() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let committed = capture_at(
+            "mysql",
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1000 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        let fresh = capture_at(
+            "mysql",
+            "the-pin",
+            &[
+                stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+                stamped_step("classified_update no flags", 1003, 1003 + BASE, &reply),
+                stamped_step(
+                    "classifieds_info_query flags after",
+                    1000,
+                    1005 + BASE,
+                    &reply,
+                ),
+            ],
+        );
+        let error = compare_captures_values("the-pin", &fresh, &committed, "mysql")
+            .expect_err("five seconds past the base with a three-second interval to cover it");
+        assert!(
+            error.contains("the expiration arithmetic differs"),
+            "the failure names the arithmetic: {error}"
+        );
+        assert!(
+            error.contains("more than the 3 seconds"),
+            "the failure names the window it measured against: {error}"
+        );
+    }
+
+    /// The write-interval window belongs to the frozen-`creationdate` leg
+    /// alone. The same pair — the fresh side's writes three seconds apart and
+    /// its echo one second past the committed span — passes on MySQL, where the
+    /// recording's own timing moves the span, and reddens on SQLite and
+    /// PostgreSQL, whose plugins re-stamp `creationdate` on every write (Pin10
+    /// `SQLiteUserProfilesData.cs` 126, 129-130 and `PGSQLUserProfilesData.cs`
+    /// 136-138), so their spans are the duration rule alone. A window earned by
+    /// the helper rather than by the backend would pass all three and this test
+    /// goes green on the loosened compare.
+    #[test]
+    fn only_the_frozen_backend_earns_the_write_interval_window() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let committed_steps = vec![
+            stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+            stamped_step("classified_update no flags", 1000, 1000 + BASE, &reply),
+            stamped_step(
+                "classifieds_info_query flags after",
+                1000,
+                1000 + BASE,
+                &reply,
+            ),
+        ];
+        let fresh_steps = vec![
+            stamped_step("classified_update", 1000, 1000 + BASE, &reply),
+            stamped_step("classified_update no flags", 1003, 1003 + BASE, &reply),
+            stamped_step(
+                "classifieds_info_query flags after",
+                1000,
+                1001 + BASE,
+                &reply,
+            ),
+        ];
+        for (backend, drift_passes) in [("mysql", true), ("sqlite", false), ("postgres", false)] {
+            let outcome = compare_captures_values(
+                "the-pin",
+                &capture_at(backend, "the-pin", &fresh_steps),
+                &capture_at(backend, "the-pin", &committed_steps),
+                backend,
+            );
+            if drift_passes {
+                outcome.expect("the frozen-creationdate leg's window covers the drift");
+            } else {
+                let error =
+                    outcome.expect_err("a store that re-stamps creationdate compares exactly");
+                assert!(
+                    error.contains("the expiration arithmetic differs"),
+                    "{backend}: the failure names the arithmetic: {error}"
+                );
+                assert!(
+                    error.contains(&format!("the {backend} store re-stamps creationdate")),
+                    "{backend}: the failure names the rule this store applies: {error}"
+                );
+            }
+        }
+    }
+
+    /// The recording's own backend does not earn the window either: both sides
+    /// must name the store the leg recorded, so a fresh MySQL recording compared
+    /// against a SQLite fixture — the swap that would let one store's recording
+    /// answer for another's — is the mismatch and not a compare, and a leg that
+    /// names a store neither capture recorded is refused the same way.
+    #[test]
+    fn the_two_sides_must_name_the_backend_the_leg_recorded() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let steps = vec![stamped_step("classified_update", 1000, 1000 + BASE, &reply)];
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("mysql", "the-pin", &steps),
+            &capture_at("sqlite", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("a fresh recording of another store");
+        assert!(
+            error.contains("the fresh capture records the mysql store"),
+            "{error}"
+        );
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("sqlite", "the-pin", &steps),
+            &capture_at("mysql", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("a committed fixture of another store");
+        assert!(
+            error.contains("the committed capture records the mysql store"),
+            "{error}"
+        );
+        let error = compare_captures_values(
+            "the-pin",
+            &capture_at("mysql", "the-pin", &steps),
+            &capture_at("mysql", "the-pin", &steps),
+            "sqlite",
+        )
+        .expect_err("the leg naming a store neither capture recorded");
+        assert!(error.contains("the run recorded sqlite"), "{error}");
+    }
+
+    /// A capture that names no store, or one naming a store this repository
+    /// does not record, is refused rather than compared: the allowance follows
+    /// from the name, so an unknown one has no rule to fall back on.
+    #[test]
+    fn a_capture_naming_no_known_backend_is_refused() {
+        const BASE: i64 = 31_536_000;
+        let reply = hex_of_text(r#"{"CreationDate":1000,"ExpirationDate":2}"#);
+        let steps = vec![stamped_step("classified_update", 1000, 1000 + BASE, &reply)];
+        let unnamed = serde_json::json!({ "pin": "the-pin", "steps": steps });
+        for capture in [unnamed, capture_at("oracle", "the-pin", &steps)] {
+            let error = compare_captures_values(
+                "the-pin",
+                &capture,
+                &capture_at("sqlite", "the-pin", &steps),
+                "sqlite",
+            )
+            .expect_err("a capture whose backend is not one of the three");
+            assert!(
+                error.contains("not one of sqlite, mysql or postgres"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A stamp number sitting at the end of the string: the mask is shorter
+    /// than the number it hides, so without the clamp the next `find` would
+    /// slice the shortened string past its end. The clamp keeps the cursor on
+    /// the tail, which holds no further copy of the key.
+    #[test]
+    fn the_stamp_mask_clamps_when_the_number_sits_at_the_end() {
+        assert_eq!(
+            mask_stamps(r#"{"CreationDate":1796779901}"#),
+            r#"{"CreationDate":0}"#
+        );
+        assert_eq!(
+            mask_stamps(r#"{"a":1,"ExpirationDate":1828315901}"#),
+            r#"{"a":1,"ExpirationDate":0}"#
         );
     }
 }

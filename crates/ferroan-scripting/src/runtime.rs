@@ -1,0 +1,1242 @@
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/VM/RuntimeState.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds. This file was changed: it keeps TotalRuntime's
+// formula in the pin's own float order and ResetRuntime's two assignments, and
+// carries them as per-session marks that the script thread publishes and the
+// region frame answers from, because the frame answers a run-time call while
+// the thread that owns the session is blocked inside it. It is not the VM's
+// state.
+//
+// Ported to Rust for Ferroan from
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
+//     OtherRuntime and TotalRuntime), 403 (the constructor's Reset call) and
+//     565-569 (ResetRuntime)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The script-time state behind the Time row's three script functions
+//! (Q510, P4.G12.13): the per-session run-time marks the frame answers
+//! `llGetTime`, `llResetTime` and `llGetAndResetTime` from, and the clock
+//! they are measured on.
+//!
+//! The pin keeps each script's run time in its `RuntimeState`, on the
+//! engine's one tick source (`RuntimeState.cs` 284-302 and 565-569 at
+//! Pin10 7dbaf74dd6): `TotalRuntime` is `OtherRuntime +
+//! ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`, and
+//! `ResetRuntime` sets `OtherRuntime` to 0 and `StartTimeOnSimulator` to
+//! the clock's reading now. A fresh script's state is built with the
+//! start reading (`RuntimeState.cs` 403's `Reset()` in the constructor),
+//! so the first read is exactly 0 on a clock that has not moved.
+//!
+//! The marks live here, in state both the script thread and the region
+//! frame reach, because a scene call is answered by the frame while the
+//! script thread that owns the session is blocked inside it (D181): the
+//! frame cannot ask the thread for its state during the answer, so the
+//! thread publishes the marks and the frame computes the answer from
+//! them. The clock basis is shared for the same reason — the frame reads
+//! the same frozen cell `ScriptThread::set_region_clock` writes (the pin's
+//! `Clock.SetSourceForTesting`, the seam the recording freezes) and the
+//! same epoch the thread's monotonic readings use, so a frozen recording
+//! reads exactly and a live region reads the thread's own clock.
+//!
+//! Q494 (P4.G11.2, detected pose and touch geometry) publishes a second
+//! per-session map through the same door, and for the same reason: the ten
+//! `llDetected*` pose and touch-surface reads answer from the running
+//! event's detect array (`LSLSystemAPI.cs` 5198's
+//! `m_thisScript?.ScriptState?.RunningEvent?.DetectVars`), which lives on
+//! the script thread with the posted queue and not with the scene. The
+//! thread publishes the array where a drive hands an object event's head to
+//! its handler and the frame answers the ten reads from it. The two maps
+//! differ in one rule that matters: a mark's absence is the internal
+//! mismatch [`SharedRuntime::runtime_s`] documents and the frame refuses,
+//! while a detect array's absence is the pin's own `RunningEvent == null`
+//! and the frame answers the invalid record
+//! (`DetectVars`' out-of-range defaults, `detect.rs`).
+//!
+//! Q372's review FIX adds the one cell here that runs the other way: the
+//! HTTP release hook the frame writes when it installs or removes the
+//! request door, and the script thread's reset reads in `apply_reset`. The
+//! pin's `OnScriptReset` releases the item's HTTP requests on its own
+//! thread (`LSLSystemAPI.cs` 693, 807-838 at Pin10 `7dbaf74dd6`), and the
+//! release has to run before the fresh `state_entry` can start a new
+//! request — a queued note or a polled drain would both let a request the
+//! reset did not see slip past, and the pin's `RemoveEvents` snapshots the
+//! outstanding set at the reset itself.
+//!
+//! The map is bounded by the session bounds it mirrors: a mark goes in
+//! where a session is admitted and comes out where the session comes out,
+//! so it holds no more entries than the thread holds sessions, and those
+//! are what `script.region-held` and `script.rezzed` bound
+//! (docs/LIMITS.md). The map carries no bound of its own and adds no
+//! limit id. The detect map is bounded the same way and by the post's own
+//! record cap beside it: [`SharedRuntime::publish_detect`] runs only for a
+//! live session's drive, [`SharedRuntime::forget`] and
+//! [`SharedRuntime::clear`] retire its entries, and each entry holds at most
+//! the `POST_DETECT_RECORDS` records one post admitted, the cap
+//! `ScriptThread::post_object` checks before it copies.
+//!
+//! The retiring paths, named, because the claim above is only as good as
+//! the list and "the derez" is not on it. A held (`SessionId::Item`) mark
+//! is published at the region start's admission (`thread.rs` 3355) and
+//! retired on every path that drops the session: the start's lane fault
+//! (3412) and its first-drive fault (3478), a held drive's lane fault
+//! (1482) and fault or kill (1520), a timer restart's fault (1664), and the
+//! two clears that end the thread: `Command::Stop`'s own (3276) and the one
+//! past the loop's closing brace (4161), which covers every other route the
+//! loop leaves by breaking — the three breaks in the command select where the
+//! channel ends. A frame therefore reads no stale session however the thread
+//! ended, a panic unwinding through a drive being the one exception; what
+//! such a thread leaves is bounded by the session bounds above, and the frame
+//! reads a runtime only for a session that runtime's own thread published, so
+//! no live script can read what a dead one left. The three in the held-drive
+//! helpers each sit beside the `started.remove` that drops the session, and
+//! the two in the start handler retire a mark published before the session
+//! was kept (3457's insert comes after them), so there is no path that drops
+//! a held session and leaves its mark.
+//!
+//! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
+//! publishes it: it goes in before the `state_entry` drive (3815) and comes
+//! out when that drive returns, whatever it returned (3824), so a rezzed
+//! script is never in the map while it is held. `Command::Derez` removes
+//! the id from the rezzed set and nothing else (3853-3856), which is why it
+//! retires no mark — there is none left to retire, and a region that rezzes
+//! and derez's a thousand scripts leaves the map as empty as it started.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use uuid::Uuid;
+
+use crate::detect::DetectVars;
+// The record the tests below build to publish; the production side of this
+// module moves the array and never names one of its records.
+#[cfg(test)]
+use crate::detect::DetectRecord;
+use crate::scene::SessionId;
+
+/// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
+/// the cell's `u64::MAX` as no freeze; a freeze reading of exactly
+/// `u64::MAX` is therefore not expressible, a millisecond count no test
+/// or region reaches (the pin's own clock is milliseconds since boot).
+const NOT_FROZEN: u64 = u64::MAX;
+
+/// One session's run-time mark: the clock reading its run time started
+/// at (`RuntimeState.StartTimeOnSimulator`), the seconds carried in
+/// from earlier sessions (`RuntimeState.OtherRuntime`, which only a
+/// state restore sets — a Ferroan restore carries no marks until P4.27c
+/// wires host state into the save payload, D181), and the two per-script
+/// figures Q772's four object-detail codes read behind it (the pin keeps
+/// both on the same `ScriptState` the run time lives on,
+/// `RuntimeState.cs` 347-352 and `MemInfo` beside it).
+///
+/// The two ride the mark's one lifecycle — the admission publishes them
+/// with it and the session's end retires them with it — because the
+/// accounting codes read exactly the sessions the run-time calls read: a
+/// held session's script, keyed by the same [`SessionId`]. Splitting them
+/// into a second map would publish and retire the same keys twice over
+/// and let the two drift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RuntimeMark {
+    start_ms: u64,
+    other_s: f32,
+    /// The pin's decaying per-slice execution time in milliseconds
+    /// (`Interpreter._execMs`, `Interpreter.cs` 143-150): every completed
+    /// drive folds its wall-clock elapsed in as `exec_ms * 0.9 + ms * 0.1`,
+    /// the scheduler's slice-end write (`PhloxExecutionScheduler.cs`
+    /// 1467-1471, the `m_SliceWatch` reading at the timeslice's close).
+    /// Zero until a drive completes, so a script mid its first drive —
+    /// the recording's solo asker, inside its own `state_entry` — reads
+    /// the zero the pin's mid-slice read answers, and a script whose slice
+    /// completed reads its decaying average (`Interpreter.GetExecutionTime`,
+    /// 153).
+    exec_ms: f64,
+    /// The VM memory the script holds, the counter `ll.GetUsedMemory`
+    /// reads (`executor.cpp` 12946-12951, `Script::getUsedMemory`), sampled
+    /// live at every scene call the way the pin's `ScriptTotal` reads
+    /// `ScriptState.MemInfo.MemoryUsed` at the call
+    /// (`PhloxEngine.cs` 2278-2290). Zero until the session's first scene
+    /// call samples it; a session that never makes a scene call keeps the
+    /// zero, as an idle pin script's frame-charged memory reads once its
+    /// `state_entry` frame has popped.
+    memory_used: i32,
+}
+
+impl RuntimeMark {
+    /// The pin's `TotalRuntime`: `OtherRuntime + ((now - start) / 1000.0f)`
+    /// (`RuntimeState.cs` 296-301), in the pin's own float order — the
+    /// millisecond difference converted to `f32`, divided by 1000.0f,
+    /// added to `OtherRuntime`. A `now` behind the start wraps the way
+    /// C#'s unchecked `UInt64` subtraction wraps, which is what the pin
+    /// does with a clock moved backwards.
+    fn total_runtime_s(&self, now_ms: u64) -> f32 {
+        let delta_ms = now_ms.wrapping_sub(self.start_ms);
+        self.other_s + (delta_ms as f32) / 1000.0
+    }
+}
+
+/// The engine-side reading behind three of the four object-detail
+/// accounting codes (Q772), summed over one group's LSL items: the held
+/// sessions' count, their decaying execution time in seconds, and their
+/// VM memory in use. The frame answers code 9 with [`ScriptTotals::running`],
+/// code 12 with [`ScriptTotals::time_s`] and code 10001 with
+/// [`ScriptTotals::memory_used`]; code 11's allowance is deliberately not
+/// here — the pin reads it from the inventory loop, not from what the
+/// engine holds, and [`SharedRuntime::script_totals`] records why.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScriptTotals {
+    /// The items whose region-start session is held — Ferroan's reading
+    /// of the pin's `RunningScriptCount` (`SceneObjectPartInventory.cs`
+    /// 1875-1899: per LSL item, per engine that holds it and answers it
+    /// running), one engine and one held session per item here.
+    pub running: i32,
+    /// The held sessions' execution time in seconds: each one's decaying
+    /// average cast to the pin's float and accumulated into a float
+    /// (`PhloxEngine.cs` 2221-2233), then divided by 1000.0f as the pin's
+    /// `ScriptTotal` divides the group's sum (`LSLSystemAPI.cs` 11402).
+    pub time_s: f32,
+    /// The held sessions' VM memory in use, summed as the pin sums it
+    /// (`PhloxEngine.cs` 2278-2290 over `MemInfo.MemoryUsed`).
+    pub memory_used: i32,
+}
+
+/// The clock every run-time mark is measured on: the script thread's own
+/// monotonic milliseconds since its epoch, or the frozen reading
+/// [`ScriptThread::set_region_clock`](crate::ScriptThread::set_region_clock)
+/// wrote — the pin's one tick source (`InWorldz.Phlox.Util.Clock`) and
+/// its `SetSourceForTesting` seam, shared here so the frame answers a
+/// run-time call on the same reading the thread's scheduler uses.
+pub struct SharedClock {
+    epoch: Instant,
+    frozen: AtomicU64,
+}
+
+impl SharedClock {
+    pub(crate) fn new(epoch: Instant) -> Self {
+        Self {
+            epoch,
+            frozen: AtomicU64::new(NOT_FROZEN),
+        }
+    }
+
+    /// The epoch the thread's monotonic readings count from. The lane's
+    /// own clock shares it (`LaneClock::Monotonic`), as before the split.
+    pub fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
+    /// The reading now: the frozen value when the cell holds one, else
+    /// the thread's monotonic milliseconds since the epoch, saturated
+    /// the way `region_clock` saturates.
+    pub fn now_ms(&self) -> u64 {
+        let frozen = self.frozen.load(Ordering::Acquire);
+        if frozen == NOT_FROZEN {
+            u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+        } else {
+            frozen
+        }
+    }
+
+    /// Freeze the clock at `now`, or lift the freeze with `None`.
+    pub(crate) fn freeze(&self, now: Option<u64>) {
+        self.frozen
+            .store(now.unwrap_or(NOT_FROZEN), Ordering::Release);
+    }
+}
+
+/// The HTTP release hook (Q372's review FIX): the region frame installs it
+/// when it installs the request door, and the script thread's reset calls
+/// it with the part's local id and the script's item — the pin's
+/// `HttpRequestPlugin.RemoveEvents(m_localID, m_itemID, stopInCore: false)`
+/// plus `StopHttpRequestsInCore` (`LSLSystemAPI.cs` 826, 829-836 at Pin10
+/// `7dbaf74dd6`), which the pin runs on its scheduler thread inside
+/// `OnScriptReset`. The two identities are the pin's core call's own.
+pub type HttpReleaseHook = Arc<dyn Fn(u32, Uuid) + Send + Sync>;
+
+/// The run-time marks and their clock, shared between the script thread
+/// (which publishes a mark where a session is admitted and retires it
+/// where the session ends) and the region frame (which answers the three
+/// script-time calls from it, D181's answer path).
+pub struct SharedRuntime {
+    clock: SharedClock,
+    marks: Mutex<HashMap<SessionId, RuntimeMark>>,
+    /// The held sessions' posted-event depths (Q372), published by the
+    /// script thread at each drive's start and read by the frame's
+    /// `llHTTPRequest` handler inside the call the drive is running — the
+    /// pin's `GetEventQueueFreeSpacePercentage` reads the scheduler's queue
+    /// at the call (`PhloxEngine.cs` 235-243), and the frame cannot ask the
+    /// blocked script thread for the figure, so the thread publishes it
+    /// ahead of the call. The lifecycle is the marks' own: a fresh start
+    /// replaces, a retire forgets, a stop clears.
+    depths: Mutex<HashMap<SessionId, usize>>,
+    detects: Mutex<HashMap<SessionId, Arc<DetectVars>>>,
+    /// The HTTP release hook (Q372's review FIX): the frame writes it when
+    /// it installs or removes the request door, and the script thread's
+    /// reset reads it in `apply_reset` — the one cell here the frame writes
+    /// and the thread reads, the wall clock's own shape. The hook runs on
+    /// the script thread, where the pin runs its reset release, and the
+    /// door's locks are short — the wire runs off both threads — so the
+    /// pin's synchronous shape needs no command round trip.
+    http_release: Mutex<Option<HttpReleaseHook>>,
+}
+
+impl SharedRuntime {
+    pub(crate) fn new(epoch: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            clock: SharedClock::new(epoch),
+            marks: Mutex::new(HashMap::new()),
+            depths: Mutex::new(HashMap::new()),
+            detects: Mutex::new(HashMap::new()),
+            http_release: Mutex::new(None),
+        })
+    }
+
+    /// The clock the marks are measured on.
+    pub fn clock(&self) -> &SharedClock {
+        &self.clock
+    }
+
+    /// The clock's reading now — the frame answers a run-time call at
+    /// this reading, as the pin's `TotalRuntime` reads `Clock.Now` at the
+    /// call.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    /// Publish a session's mark at `start_ms`: the session started its
+    /// run time now, as the pin's fresh `RuntimeState` does
+    /// (`RuntimeState.cs` 403). A mark already under the id is replaced —
+    /// the admission that made it stale has ended the old session. The
+    /// accounting fields start at their fresh-session readings: no slice
+    /// has completed and no scene call has sampled the VM (Q772).
+    pub fn mark(&self, id: SessionId, start_ms: u64) {
+        let mut marks = self.lock_marks();
+        marks.insert(
+            id,
+            RuntimeMark {
+                start_ms,
+                other_s: 0.0,
+                exec_ms: 0.0,
+                memory_used: 0,
+            },
+        );
+    }
+
+    /// Retire a session's mark, where the thread retires the session
+    /// itself. An id with no mark is not an error: the retire runs beside
+    /// the session's own removal, and a refusal that never admitted the
+    /// session has nothing to retire.
+    pub fn forget(&self, id: SessionId) {
+        let mut marks = self.lock_marks();
+        marks.remove(&id);
+        let mut depths = self.lock_depths();
+        depths.remove(&id);
+        // Q494's published detect array goes with the mark: the two maps
+        // hold the same session ids and are retired by the same calls, so a
+        // frame reads no dead session's records however the thread ended
+        // (the entry above's list).
+        self.lock_detects().remove(&id);
+    }
+
+    /// Publish the detect array the session's running event carries (Q494):
+    /// the thread calls this where a drive hands an object event's head to
+    /// its handler — and only there, because a drive that resumes a parked
+    /// handler delivers no head — and the frame answers the ten `llDetected*`
+    /// pose and touch-surface reads from it.
+    ///
+    /// The pin's own read is `m_thisScript?.ScriptState?.RunningEvent
+    /// ?.DetectVars` (`LSLSystemAPI.cs` 5198), and `RunningEvent` is set
+    /// when a handler starts (`RuntimeState.DoEvent` 468). It is cleared
+    /// when the script goes idle to wait for its next event
+    /// (`TransitionToWait`, `PhloxExecutionScheduler.cs` 1515, 1518-1519),
+    /// at a reset (429) and at a restore (200) — but **not** when its handler
+    /// finishes while the script still has work, and not across a sleep's
+    /// park and resume: the park goes through `TrackSleep` (3424) and the
+    /// resume through `CheckSleepingScripts`' plain-wake case, which puts
+    /// the script back on the run queue with `RunningEvent` untouched
+    /// (1588-1589), and `DoEvent` sets the next event only at the following
+    /// handler's start. So this publication replaces the previous one per
+    /// delivered object event and is left standing across everything else —
+    /// a sleep's park and resume, a slice, an event the state has no handler
+    /// for — exactly as the pin's read does. A session that has published
+    /// nothing answers the invalid record, which is what the pin answers with
+    /// `RunningEvent == null`.
+    ///
+    /// Bounded by the same session bounds the marks mirror: an entry goes in
+    /// where a live session's drive publishes one and comes out where
+    /// [`Self::forget`] retires it, and each entry holds at most the records
+    /// one post admitted (`POST_DETECT_RECORDS`, checked at the post before
+    /// the copy), so the map adds no bound and no limit id of its own.
+    pub fn publish_detect(&self, id: SessionId, detect: DetectVars) {
+        let mut detects = self.lock_detects();
+        detects.insert(id, Arc::new(detect));
+    }
+
+    /// The detect array the session's running event carries, or `None` when
+    /// it has published none — the pin's `RunningEvent == null`, which reads
+    /// as the invalid record and not as a refusal.
+    pub fn detect(&self, id: SessionId) -> Option<Arc<DetectVars>> {
+        self.lock_detects().get(&id).cloned()
+    }
+
+    /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
+    /// past the loop's closing brace, which covers every other route the loop
+    /// leaves by breaking — the three breaks in the command select where the
+    /// channel ends. A frame therefore reads no stale session however the
+    /// thread ended; a panic unwinding through a drive is the one exception,
+    /// and what it leaves is bounded by the session bounds the map mirrors.
+    pub fn clear(&self) {
+        let mut marks = self.lock_marks();
+        marks.clear();
+        let mut depths = self.lock_depths();
+        depths.clear();
+        self.lock_detects().clear();
+    }
+
+    /// The session's run time in seconds at the clock's reading now, or
+    /// `None` when no mark is held: the pin's `m_thisScript?.ScriptState`
+    /// null answers `0f` only for a script with no state at all, and a
+    /// Ferroan session without a mark is the internal mismatch the frame
+    /// refuses rather than answer a guess from.
+    pub fn runtime_s(&self, id: SessionId) -> Option<f32> {
+        let marks = self.lock_marks();
+        marks
+            .get(&id)
+            .map(|mark| mark.total_runtime_s(self.clock.now_ms()))
+    }
+
+    /// Reset the session's run time at the reading now: `OtherRuntime` to
+    /// 0 and the start to now (`RuntimeState.ResetRuntime`, 565-569).
+    /// `false` when no mark is held — the caller's internal mismatch, not
+    /// a silent no-op.
+    pub fn reset(&self, id: SessionId) -> bool {
+        let mut marks = self.lock_marks();
+        match marks.get_mut(&id) {
+            None => false,
+            Some(mark) => {
+                mark.start_ms = self.clock.now_ms();
+                mark.other_s = 0.0;
+                true
+            }
+        }
+    }
+
+    /// `llGetAndResetTime`'s answer at the reading now — the run time
+    /// before the reset — and the reset itself, the pin's two calls
+    /// (`LSLSystemAPI.cs` 1939-1944) on one reading: under a frozen clock
+    /// the pin's own two reads are the same reading, and a live region
+    /// gains no more than its clock's own jitter between them.
+    pub fn get_and_reset_s(&self, id: SessionId) -> Option<f32> {
+        let mut marks = self.lock_marks();
+        let mark = marks.get(&id)?;
+        let now_ms = self.clock.now_ms();
+        let elapsed = mark.total_runtime_s(now_ms);
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.start_ms = now_ms;
+            mark.other_s = 0.0;
+        }
+        Some(elapsed)
+    }
+
+    /// Fold one completed drive's wall-clock elapsed into the session's
+    /// decaying execution time (Q772): the pin's slice-end write
+    /// `AddExecutionTime(m_SliceWatch.Elapsed.TotalMilliseconds)` at
+    /// `PhloxExecutionScheduler.cs` 1467-1471 — guarded there by
+    /// `!terminated && m_NextScript == currentNode`, and a Ferroan drive
+    /// that faulted or was replaced has no completed slice to fold in, so
+    /// the caller calls this only on a drive that ran — into
+    /// `_execMs = (_execMs * 0.9) + (ms * 0.1)` (`Interpreter.cs`
+    /// 143-150). An id with no mark folds nothing: the drive's own caller
+    /// published the mark before the drive ran, and a drive that outran
+    /// its retirement has no script left to account for.
+    pub fn note_drive(&self, id: SessionId, ms: f64) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.exec_ms = (mark.exec_ms * 0.9) + (ms * 0.1);
+        }
+    }
+
+    /// Publish one live VM memory sample for the session (Q772). The
+    /// scene-call entry samples `Script::getUsedMemory` on the script
+    /// thread — the counter `ll.GetUsedMemory` reads — and hands it here
+    /// before the frame answers the call, the way the pin's `ScriptTotal`
+    /// reads `ScriptState.MemInfo.MemoryUsed` at the call it answers
+    /// (`PhloxEngine.cs` 2278-2290). An id with no mark publishes nothing:
+    /// the four codes read only the region-start sessions the admission
+    /// published, and an eval, quanta or rezzed call has no item-keyed
+    /// mark to update.
+    pub fn note_memory(&self, id: SessionId, used: i32) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.memory_used = used;
+        }
+    }
+
+    /// Publish the session's posted-event depth at its drive's start
+    /// (Q372): the count the pin's `GetEventQueueFreeSpacePercentage`
+    /// divides by `MAX_EVENT_QUEUE_SIZE` when the script's own `llHTTPRequest`
+    /// asks how full the queue is (`PhloxEngine.cs` 235-243, read through
+    /// `HttpQueuePressureSleep`, `LSLSystemAPI.cs` 15225-15236). The thread
+    /// publishes what the drive was handed less the head the drive delivers —
+    /// the pin's queue has already taken the delivered event out when its
+    /// handler runs (`ProcessEventQueue` pops before dispatch, and a post
+    /// with no handler never queues at all, `PhloxExecutionScheduler.cs`
+    /// 1810-1813) — so the figure a scene call inside the drive reads is the
+    /// queue's own less that one. An id with no published depth reads
+    /// `None`: the pin answers 1.0 for a script the engine does not run, and
+    /// the frame's pressure sleep takes the same reading.
+    pub fn note_queue_depth(&self, id: SessionId, depth: usize) {
+        let mut depths = self.lock_depths();
+        depths.insert(id, depth);
+    }
+
+    /// The session's last published posted-event depth, or `None` when the
+    /// thread published none — the script the region does not hold, the
+    /// reading the pin answers 1.0 for (`PhloxEngine.cs` 237-238).
+    pub fn queue_depth(&self, id: SessionId) -> Option<usize> {
+        let depths = self.lock_depths();
+        depths.get(&id).copied()
+    }
+
+    /// Installs or removes the HTTP release hook (Q372's review FIX). The
+    /// frame calls this when it installs or removes the request door: the
+    /// hook is the door's `forget`, and a reset with no hook releases
+    /// nothing, as a world that never registered the module keeps no
+    /// requests (`HttpRequestModule.cs` 224-226 registers it on every
+    /// region the pin loads).
+    pub fn set_http_release_hook(&self, hook: Option<HttpReleaseHook>) {
+        *self.lock_http_release() = hook;
+    }
+
+    /// The installed hook, for the script thread's reset to call.
+    pub(crate) fn http_release_hook(&self) -> Option<HttpReleaseHook> {
+        self.lock_http_release().clone()
+    }
+
+    /// The engine-side reading behind codes 9, 12 and 10001 for one
+    /// group's LSL items (Q772): [`ScriptTotals`] documents the three
+    /// figures and the pin's arithmetic behind each.
+    ///
+    /// Code 11's allowance is deliberately not answered here. The pin
+    /// reads it from the inventory loop — one `MemoryInfo.MAX_MEMORY`
+    /// (131072) per LSL item the engine holds, another engine's running
+    /// script 16384 (`LSLSystemAPI.cs` 11403-11414) — and the engine
+    /// holds a fresh script whose `Running` flag is off, loaded without a
+    /// `state_entry` (`PhloxExecutionScheduler.cs` 395-405). Ferroan's
+    /// region never produces that state: a stored item's `running` is true
+    /// on every loaded item and the engine starts none of them stopped, so
+    /// the two rules agree on every state both sides reach, and the frame
+    /// answers the inventory count because the recording's stopped section
+    /// — a held-not-running script beside its running asker — only matches
+    /// it (docs/found/Q772.md records the pair and the load-refusal state
+    /// neither side's recording reaches).
+    pub fn script_totals(&self, items: &[Uuid]) -> ScriptTotals {
+        let marks = self.lock_marks();
+        let mut totals = ScriptTotals::default();
+        let mut time: f32 = 0.0;
+        for item in items {
+            if let Some(mark) = marks.get(&SessionId::Item(*item)) {
+                totals.running += 1;
+                time += mark.exec_ms as f32;
+                // The pin's sum is an unchecked C# `int` accumulation
+                // (`PhloxEngine.cs` 2278-2290 over `MemInfo.MemoryUsed`, an
+                // `int` at `MemoryInfo.cs` 29), so it wraps past `i32::MAX`
+                // instead of trapping; the frame's code-11 arm wraps its
+                // product the same way. `running` stays a plain `+= 1`: it
+                // counts the loop's own iterations over the items slice, and
+                // the bounds allow a group 100,000,000 of those — 10,000 prims
+                // at 10,000 items each — which is short of `i32`'s 2.15e9. The
+                // count cannot reach the width where the product can.
+                totals.memory_used = totals.memory_used.wrapping_add(mark.memory_used);
+            }
+        }
+        totals.time_s = time / 1000.0;
+        totals
+    }
+
+    fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    fn lock_depths(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, usize>> {
+        self.depths
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_detects(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<DetectVars>>> {
+        self.detects
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_http_release(&self) -> std::sync::MutexGuard<'_, Option<HttpReleaseHook>> {
+        self.http_release
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// A frozen runtime at a base reading, for the arithmetic tests.
+    fn frozen_runtime(base: u64) -> Arc<SharedRuntime> {
+        let runtime = SharedRuntime::new(Instant::now());
+        runtime.clock.freeze(Some(base));
+        runtime
+    }
+
+    /// The pin's `TotalRuntime` float arithmetic, against the values the
+    /// committed recording carries (`fixtures/time-row/measurements.txt`,
+    /// `runtime` section — the first round's probe.cs, committed as
+    /// `tools/time-oracle`; the pin's own engine answers the same spans
+    /// as `fixtures/script-oracle/time.txt`'s `engine-read` lines): each
+    /// `now` against the same `start` of 1_000_000, the bits the
+    /// recording's `BitConverter.SingleToInt32Bits` printed.
+    #[test]
+    fn the_runtime_arithmetic_is_the_pins_float_arithmetic() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        let cases: [(u64, u32); 6] = [
+            (1_000_000, 0x0000_0000),  // 0
+            (1_002_500, 0x4020_0000),  // 2.5
+            (1_000_750, 0x3f40_0000),  // 0.75
+            (1_090_061, 0x42b4_1f3b),  // 90.061
+            (17_779_717, 0x4683_176f), // 16779.717
+            (18_779_717, 0x468a_e76f), // 17779.717
+        ];
+        for (now, bits) in cases {
+            runtime.clock.freeze(Some(now));
+            let got = runtime.runtime_s(id).expect("the mark is held");
+            assert_eq!(
+                got.to_bits(),
+                bits,
+                "the runtime at {now} is {got:?}, bits {:#x}, not the pin's {bits:#x}",
+                got.to_bits()
+            );
+        }
+    }
+
+    /// A mark whose run time was carried in (the pin's restore shape,
+    /// `SerializedRuntimeState.cs` 353) adds to the live span: the
+    /// recording's `runtime` section measures
+    /// `100.25 + 2.5 = 102.75` at bits `42cd8000`.
+    #[test]
+    fn a_carried_runtime_adds_to_the_live_span() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        // The pin's restore path sets `OtherRuntime` directly; Ferroan's
+        // marks carry 0 until P4.27c, so the test drives the arithmetic
+        // through the mark itself.
+        {
+            let mut marks = runtime.lock_marks();
+            marks.get_mut(&id).expect("the mark").other_s = 100.25;
+        }
+        runtime.clock.freeze(Some(1_002_500));
+        let got = runtime.runtime_s(id).expect("the mark is held");
+        assert_eq!(got.to_bits(), 0x42cd_8000, "100.25 + 2.5 lost bits");
+    }
+
+    /// A clock moved backwards wraps the subtraction the way C#'s
+    /// unchecked `UInt64` does — the pin's shape for the same move.
+    #[test]
+    fn a_backwards_clock_wraps_like_the_pins_unchecked_subtraction() {
+        let runtime = frozen_runtime(2_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        runtime.clock.freeze(Some(500_000));
+        let got = runtime.runtime_s(id).expect("the mark is held");
+        assert!(got.is_finite() && got > 1e15, "the wrap lost: {got}");
+        let wrapped = 500_000u64.wrapping_sub(1_000_000);
+        assert_eq!(got, 0.0 + (wrapped as f32) / 1000.0);
+    }
+
+    /// `get_and_reset_s` answers the span before the reset and leaves the
+    /// mark starting at the same reading, exactly 0 after; `reset` alone
+    /// leaves it 0 too.
+    #[test]
+    fn the_reset_answers_the_span_and_leaves_zero() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        runtime.clock.freeze(Some(1_002_500));
+        assert_eq!(runtime.get_and_reset_s(id), Some(2.5));
+        assert_eq!(runtime.runtime_s(id), Some(0.0));
+        runtime.clock.freeze(Some(1_090_061));
+        assert_eq!(runtime.runtime_s(id), Some(87.561f32));
+        runtime.reset(id);
+        assert_eq!(runtime.runtime_s(id), Some(0.0));
+    }
+
+    /// The published detect array follows its session the way the marks do
+    /// (Q494), and both of its retirement paths are calls the thread's own
+    /// teardown makes: [`SharedRuntime::forget`] from `close_faulted` and the
+    /// derez routes, [`SharedRuntime::clear`] from the command loop's closing
+    /// arm. So this asserts the removal rather than a second implementation of
+    /// it, with a bystander session beside each one: a frame reading a retired
+    /// session's records would answer a touch that ended, and a map that kept
+    /// them would grow with every session the region ever held.
+    #[test]
+    fn the_detect_array_follows_its_session() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(494_001));
+        let b = SessionId::Rez(7);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "a session that published nothing answers none"
+        );
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        runtime.publish_detect(b, DetectVars::empty());
+        assert_eq!(runtime.detect(a).expect("the array").len(), 1);
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "an empty publication is an entry of its own and not an absence"
+        );
+        runtime.forget(a);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "forget left the retired session's records standing"
+        );
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "forget took a bystander's array out with it"
+        );
+        // The id comes back as a new session, and what it answers is what its
+        // own drive published: the key differs from the retired session's, so
+        // a stale entry would answer the old record instead of none.
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        let admitted = runtime.detect(a).expect("the re-admitted array");
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(
+            admitted.key(0),
+            "00000000-0000-0000-0000-000000000495",
+            "the re-admitted id answers the retired session's record"
+        );
+        runtime.clear();
+        assert_eq!(runtime.detect(a), None, "clear left the records standing");
+        assert_eq!(runtime.detect(b), None, "clear left the records standing");
+    }
+
+    /// An id with no mark answers `None` on every read, and `forget` and
+    /// `clear` retire what was published.
+    #[test]
+    fn the_marks_follow_the_sessions() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(510_001));
+        let b = SessionId::Rez(7);
+        assert_eq!(runtime.runtime_s(a), None);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+        runtime.clock.freeze(Some(1_001_000));
+        assert_eq!(runtime.runtime_s(a), Some(1.0));
+        assert_eq!(runtime.runtime_s(b), Some(1.0));
+        runtime.forget(a);
+        assert_eq!(runtime.runtime_s(a), None);
+        assert_eq!(runtime.runtime_s(b), Some(1.0));
+        runtime.clear();
+        assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// The posted-event depths follow the sessions the way the marks do
+    /// (Q372): an id with no published depth reads `None` — the pin's 1.0
+    /// for a script the engine does not run (`PhloxEngine.cs` 237-238) — a
+    /// drive's publication replaces the previous one, and a retire or a stop
+    /// drops it, so a frame reading a retired session's depth answers the
+    /// not-run reading rather than a stale queue.
+    #[test]
+    fn the_queue_depths_follow_the_sessions() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(372_001));
+        let b = SessionId::Item(Uuid::from_u128(372_002));
+        assert_eq!(runtime.queue_depth(a), None);
+        runtime.note_queue_depth(a, 63);
+        runtime.note_queue_depth(b, 0);
+        assert_eq!(runtime.queue_depth(a), Some(63));
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.note_queue_depth(a, 12);
+        assert_eq!(runtime.queue_depth(a), Some(12));
+        runtime.forget(a);
+        assert_eq!(runtime.queue_depth(a), None);
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.clear();
+        assert_eq!(runtime.queue_depth(b), None);
+    }
+
+    /// The Q772 engine arithmetic against the pin's own formulas, which the
+    /// recording's verdicts cannot carry: the decaying execution time the
+    /// slice-end write folds in (`Interpreter.AddExecutionTime`,
+    /// `_execMs = (_execMs * 0.9) + (ms * 0.1)`, `Interpreter.cs` 143-150,
+    /// written at `PhloxExecutionScheduler.cs` 1467-1471), the live memory
+    /// sample the scene-call funnel publishes (`PhloxEngine.cs` 2278-2290
+    /// over `MemInfo.MemoryUsed`), and the group sum `ScriptTotal` answers
+    /// codes 9, 12 and 10001 from (`LSLSystemAPI.cs` 11402 divides the
+    /// summed milliseconds by 1000.0f). Every expected figure is the pin's
+    /// formula hand-computed from a zero mark, so a fold that accumulated
+    /// instead of decaying, a sample charged to the wrong group member, or a
+    /// sum reading the wrong field fails here even though the positive
+    /// verdicts would still hold. The faulted-drive guard is the caller's,
+    /// not this function's — `note_drive` folds whatever it is handed, and
+    /// the thread calls it only on a drive that ran (its doc comment and
+    /// `docs/found/Q772.md` record the pin's `!terminated &&
+    /// m_NextScript == currentNode` guard it mirrors).
+    #[test]
+    fn the_accounting_folds_the_pins_arithmetic_per_session() {
+        let runtime = frozen_runtime(1_000_000);
+        let item_a = Uuid::from_u128(77_200);
+        let item_b = Uuid::from_u128(77_201);
+        let item_unmarked = Uuid::from_u128(77_202);
+        let a = SessionId::Item(item_a);
+        let b = SessionId::Item(item_b);
+        let unmarked = SessionId::Item(item_unmarked);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+
+        // An id with no mark folds and publishes nothing: the drive's own
+        // caller published the mark, and a session retired mid-drive has no
+        // script left to account for.
+        runtime.note_drive(unmarked, 500.0);
+        runtime.note_memory(unmarked, 8192);
+
+        // Two completed drives of 100 ms each. From a zero mark the first
+        // folds 0.0 * 0.9 + 100 * 0.1 = 10.0 and the second 10.0 * 0.9 +
+        // 100 * 0.1 = 19.0 — a decay, not the 200.0 an accumulating fold
+        // leaves and not the 100.0 a non-decaying write leaves. b's drive
+        // never folded, so its figure stays zero beside a's.
+        runtime.note_drive(a, 100.0);
+        runtime.note_drive(a, 100.0);
+        // The memory sample lands on the session it was published for and
+        // only there: charged to b instead of a, the group's sum would
+        // still read positive and the recording's verdict could not tell.
+        runtime.note_memory(a, 4096);
+
+        {
+            let marks = runtime.lock_marks();
+            assert_eq!(marks[&a].exec_ms, 19.0, "the fold is not the pin's decay");
+            assert_eq!(marks[&b].exec_ms, 0.0, "b's unfelt drive folded");
+            assert_eq!(marks[&a].memory_used, 4096);
+            assert_eq!(marks[&b].memory_used, 0, "the sample left its session");
+            assert!(
+                !marks.contains_key(&unmarked),
+                "an id with no mark published a session"
+            );
+        }
+
+        // The group sum the frame answers from: a and b held, a folded and
+        // published, b neither. time_s is the summed milliseconds cast to
+        // the pin's float and divided by 1000.0f.
+        let totals = runtime.script_totals(&[item_a, item_b]);
+        assert_eq!(totals.running, 2);
+        assert_eq!(totals.memory_used, 4096);
+        assert_eq!(totals.time_s, 19.0f32 / 1000.0);
+
+        // An id with no mark contributes nothing to any of the three.
+        let none = runtime.script_totals(&[item_unmarked]);
+        assert_eq!(none.running, 0);
+        assert_eq!(none.time_s, 0.0);
+        assert_eq!(none.memory_used, 0);
+    }
+
+    /// The group's memory sum wraps the way the pin's unchecked `int`
+    /// accumulation wraps (`PhloxEngine.cs` 2278-2290 over the `int
+    /// MemoryUsed` at `MemoryInfo.cs` 29): two samples whose sum passes
+    /// `i32::MAX` answer the wrapped figure — `-2_147_483_647`, `i32::MIN`
+    /// plus one — where a plain `+=` panics in debug and in the
+    /// overflow-checks release, the two profiles the pin never traps in.
+    /// The expected figure is the literal, not a second `wrapping_add`, so
+    /// the test pins the number and not the operation. A plain `+=` fails
+    /// it in both of those profiles; plain release wraps identically and
+    /// cannot tell the two apart, which is where the divergence lives.
+    #[test]
+    fn the_memory_sum_wraps_like_the_pins_unchecked_int() {
+        let runtime = frozen_runtime(1_000_000);
+        let item_a = Uuid::from_u128(77_210);
+        let item_b = Uuid::from_u128(77_211);
+        let a = SessionId::Item(item_a);
+        let b = SessionId::Item(item_b);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+        runtime.note_memory(a, i32::MAX);
+        runtime.note_memory(b, 2);
+        let totals = runtime.script_totals(&[item_a, item_b]);
+        assert_eq!(
+            totals.memory_used, -2_147_483_647,
+            "the sum did not wrap the way the pin's unchecked int sum does"
+        );
+        assert_eq!(totals.running, 2, "the wrap lost a held session");
+    }
+
+    /// The freeze lifts with `None`: the reading falls back to the epoch
+    /// basis, small and growing, where the frozen value was large.
+    #[test]
+    fn the_freeze_lifts() {
+        let runtime = SharedRuntime::new(Instant::now());
+        runtime.clock.freeze(Some(9_000_000_000));
+        assert_eq!(runtime.now_ms(), 9_000_000_000);
+        runtime.clock.freeze(None);
+        let live = runtime.now_ms();
+        assert!(
+            live < 60_000,
+            "the unfrozen reading is {live} ms, not the thread's own"
+        );
+    }
+
+    /// The measurement oracle's committed recording —
+    /// `fixtures/time-row/measurements.txt`, written by `tools/time-oracle`
+    /// at the pin its header names — matched against every literal the Time
+    /// row's tests hold: each `wall`, `truncate`, `runtime` and `order`
+    /// line is re-driven through the production answers and compared with
+    /// the recording's own values, and the file's SHA-256 against the
+    /// digest committed beside it, so neither side moves without the other
+    /// failing. The test lives in this module because the carried-runtime
+    /// line needs `lock_marks`, private here; `time_replay.rs` ties the
+    /// getters line's four literals beside its own constants. The `winid`
+    /// and `culture` sections are evidence for the deviations the crate
+    /// README and this row's found doc name, and no literal cites them.
+    #[test]
+    fn the_time_row_measurements_match_every_literal() {
+        use crate::{
+            WallNow, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+            wallclock_seconds,
+        };
+        use chrono::Timelike;
+        use sha2::Digest;
+        use std::path::Path;
+
+        let text = include_str!("../../../fixtures/time-row/measurements.txt");
+
+        // The digest: the file moved only together with its digest.
+        let digest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/time-row/measurements.sha256"),
+        )
+        .expect("the measurement's digest");
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(text.as_bytes());
+        let computed: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            format!("{computed}\n"),
+            "the measurement moved without its digest"
+        );
+
+        // The sections: comment lines describe, and `# section <name>`
+        // opens one.
+        let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("# section ") {
+                sections.push((name, Vec::new()));
+            } else if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            } else {
+                sections
+                    .last_mut()
+                    .expect("a section header precedes every line")
+                    .1
+                    .push(line);
+            }
+        }
+        let section = |name: &str| -> Vec<&str> {
+            sections
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("the measurement holds no {name} section"))
+                .1
+                .clone()
+        };
+        fn value<'a>(line: &'a str, key: &str) -> &'a str {
+            for word in line.split(' ') {
+                if let Some(rest) = word.strip_prefix(key)
+                    && let Some(found) = rest.strip_prefix('=')
+                {
+                    return found;
+                }
+            }
+            panic!("the line holds no {key}=: {line}");
+        }
+        fn words(line: &str) -> Vec<&str> {
+            line.split(' ').filter(|word| !word.is_empty()).collect()
+        }
+        fn bits(hex: &str) -> u32 {
+            u32::from_str_radix(hex, 16).unwrap_or_else(|e| panic!("bad bits {hex}: {e}"))
+        }
+        fn floats(spelling: &str) -> f32 {
+            spelling
+                .parse()
+                .unwrap_or_else(|e| panic!("bad float {spelling}: {e}"))
+        }
+        fn instant(spelling: &str) -> WallNow {
+            let parsed = chrono::DateTime::parse_from_rfc3339(spelling)
+                .unwrap_or_else(|e| panic!("the measurement's instant {spelling}: {e}"));
+            let utc = parsed.with_timezone(&chrono::Utc);
+            WallNow {
+                secs: utc.timestamp(),
+                nanos: utc.nanosecond(),
+            }
+        }
+
+        let la = match lookup_zone("America/Los_Angeles") {
+            ZoneLookup::Known(zone) => zone,
+            other => panic!("the IANA id did not resolve: {other:?}"),
+        };
+
+        // The wall section: the ten seam instants, the GMT bit case and
+        // the getters section's injected instant, each re-derived.
+        let wall = section("wall");
+        assert_eq!(wall.len(), 12, "the wall section's line count moved");
+        for line in wall {
+            if let Some(rest) = line.strip_prefix("getters ") {
+                let now = instant(value(rest, "ts"));
+                assert_eq!(
+                    timestamp_text(now),
+                    value(rest, "ts"),
+                    "the timestamp at {line}"
+                );
+                assert_eq!(date_text(now), value(rest, "date"), "the date at {line}");
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT clock at {line}"
+                );
+                assert_eq!(
+                    floats(value(rest, "gmt")).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT value's own bits at {line}"
+                );
+                assert_eq!(
+                    unix_seconds(now),
+                    value(rest, "unix")
+                        .parse::<i32>()
+                        .expect("the Unix seconds"),
+                    "the Unix seconds at {line}"
+                );
+                continue;
+            }
+            let line_words = words(line);
+            if line_words[0] == "gmt" && line_words[1] == "ms" {
+                let now = instant(line_words[2]);
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms case at {line}"
+                );
+                assert_eq!(
+                    floats(value(line, "val")).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms value's own bits at {line}"
+                );
+                continue;
+            }
+            let now = instant(line_words[0]);
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(value(line, "la")).to_bits(),
+                "the Pacific wall clock at {line}"
+            );
+            assert_eq!(
+                wallclock_seconds(now, None).to_bits(),
+                floats(value(line, "utc")).to_bits(),
+                "the UTC wall clock at {line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                floats(value(line, "gmt")).to_bits(),
+                "the GMT clock at {line}"
+            );
+            assert_eq!(
+                unix_seconds(now),
+                value(line, "unix")
+                    .parse::<i32>()
+                    .expect("the Unix seconds"),
+                "the Unix seconds at {line}"
+            );
+            assert_eq!(
+                timestamp_text(now),
+                value(line, "ts"),
+                "the timestamp at {line}"
+            );
+            assert_eq!(date_text(now), value(line, "date"), "the date at {line}");
+        }
+
+        // The truncate section: the four tick instants through the text
+        // and the GMT clock, and the wall clock's own truncation at the
+        // same four, paired by their tick count.
+        let truncate = section("truncate");
+        let tick_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("ticks="))
+            .collect();
+        let wall_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("wall "))
+            .collect();
+        assert_eq!(
+            tick_lines.len(),
+            4,
+            "the truncate section's tick lines moved"
+        );
+        assert_eq!(
+            wall_lines.len(),
+            4,
+            "the truncate section's wall lines moved"
+        );
+        for (tick_line, wall_line) in tick_lines.iter().zip(&wall_lines) {
+            assert_eq!(
+                value(wall_line, "ticks"),
+                value(tick_line, "ticks"),
+                "the wall line is not paired with the tick line"
+            );
+            let now = instant(value(tick_line, "seven"));
+            assert_eq!(
+                timestamp_text(now),
+                value(tick_line, "six"),
+                "the six digits at {tick_line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT bits at {tick_line}"
+            );
+            assert_eq!(
+                floats(value(tick_line, "gmt")).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT value's own bits at {tick_line}"
+            );
+            let last = words(wall_line).pop().expect("the wall value");
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(last).to_bits(),
+                "the wall clock at {tick_line}"
+            );
+        }
+
+        // The runtime section: every line re-driven through the shared
+        // state the frame answers from, at the recording's own start.
+        let id = SessionId::Item(Uuid::nil());
+        let runtime_lines = section("runtime");
+        for line in &runtime_lines {
+            let line_words = words(line);
+            let arrow = line_words
+                .iter()
+                .position(|word| *word == "->")
+                .expect("the arrow");
+            let want = bits(value(line, "bits"));
+            assert_eq!(
+                floats(line_words[arrow + 1]).to_bits(),
+                want,
+                "the line's own R spelling at {line}"
+            );
+            if let Some(rest) = line.strip_prefix("runtime other=") {
+                let carried = floats(words(rest).first().copied().expect("the carried value"));
+                let now: u64 = value(rest, "now").parse().expect("the reading");
+                let runtime = frozen_runtime(1_000_000);
+                runtime.mark(id, 1_000_000);
+                {
+                    let mut marks = runtime.lock_marks();
+                    marks.get_mut(&id).expect("the mark").other_s = carried;
+                }
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), want, "the carried-runtime line at {line}");
+                continue;
+            }
+            let now: u64 = value(line, "now").parse().expect("the reading");
+            let runtime = frozen_runtime(1_000_000);
+            runtime.mark(id, 1_000_000);
+            runtime.clock.freeze(Some(now));
+            let got = runtime.runtime_s(id).expect("the mark is held");
+            assert_eq!(got.to_bits(), want, "the runtime line at {line}");
+        }
+
+        // The order section: the two conversion orders agree at every line
+        // — the equivalent mutant this row's found doc names — the f32
+        // order equals the runtime section's own answer for the same span,
+        // and the wrapped span is re-driven through the shared state.
+        for line in section("order") {
+            let line_words = words(line);
+            let what = line_words[0];
+            assert_eq!(
+                value(line, "same"),
+                "True",
+                "the two orders diverge at {line}"
+            );
+            let hexes: Vec<u32> = line_words
+                .iter()
+                .filter_map(|word| word.strip_prefix("bits="))
+                .map(bits)
+                .collect();
+            assert_eq!(hexes.len(), 2, "the order line's two bit fields at {line}");
+            assert_eq!(hexes[0], hexes[1], "the two orders' bits at {line}");
+            let f32_word = line_words
+                .iter()
+                .find(|word| word.starts_with("f32order="))
+                .copied()
+                .expect("the f32 field");
+            assert_eq!(
+                floats(f32_word.strip_prefix("f32order=").expect("the f32 value")).to_bits(),
+                hexes[0],
+                "the f32 spelling's own bits at {line}"
+            );
+            let delta: u64 = value(line, "delta").parse().expect("the delta");
+            let now = delta.wrapping_add(1_000_000);
+            if what == "wrap" {
+                let runtime = frozen_runtime(2_000_000);
+                runtime.mark(id, 1_000_000);
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), hexes[0], "the wrapped span at {line}");
+                continue;
+            }
+            let prefix = if what == "other=100.25" {
+                "runtime other="
+            } else {
+                "runtime now="
+            };
+            let found = runtime_lines
+                .iter()
+                .find(|line| {
+                    line.starts_with(prefix)
+                        && value(line, "now").parse::<u64>().expect("the reading") == now
+                })
+                .unwrap_or_else(|| {
+                    panic!("the runtime section holds no {prefix}line at now={now}")
+                });
+            assert_eq!(
+                value(found, "bits"),
+                line_words[3]
+                    .strip_prefix("bits=")
+                    .expect("the first bits field"),
+                "the f32 order's bits differ from the runtime section's at {line}"
+            );
+        }
+    }
+}

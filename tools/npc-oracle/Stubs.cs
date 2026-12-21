@@ -99,7 +99,7 @@ namespace OpenSim.Framework
     /// Source/OpenSim.Framework/
     /// RegionInfo.cs.
     /// </summary>
-    public class RegionInfo
+    public partial class RegionInfo
     {
         public string RegionName { get; set; } = "";
         public UUID ScopeID { get; set; }
@@ -233,7 +233,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// flag the pin passes, which is what tells a copy from an identity
     /// assignment in the recording. Source/OpenSim.Framework/AvatarAppearance.cs.
     /// </summary>
-    public class AvatarAppearance
+    public partial class AvatarAppearance
     {
         public AvatarAppearance()
         {
@@ -243,6 +243,11 @@ namespace OpenSim.Region.Framework.Scenes
         {
             Source = copy;
             CopiedVisualParams = copyVisualParams;
+            // The Q631 marker rides a copy, so a recording can read which
+            // appearance a create took the look from after the two copies
+            // `CreateBotIn` (513) and `CreateNPC` (204-212) put between the
+            // seat and the original.
+            Tag = copy.Tag;
         }
 
         /// <summary>The appearance the copy constructor was given, or null.</summary>
@@ -332,7 +337,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// title and appearance and the two `CompleteMovement` facts back off it.
     /// Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs.
     /// </summary>
-    public class ScenePresence
+    public partial class ScenePresence
     {
         public ScenePresence()
         {
@@ -346,7 +351,14 @@ namespace OpenSim.Region.Framework.Scenes
         /// `PresenceType` setter (130-137) sets `IsNPC`. `Grouptitle` stays
         /// null (the `m_groupTitle` field, 704-709) until CreateNPC's 235
         /// stores it. The draw distance (1190-1197), the user-account lookup
-        /// (1208+) and the animator carry no recording.
+        /// (1208+) and the animator carry no recording. The constructor also
+        /// places the presence at the client's start position (1226-1227:
+        /// `AbsolutePosition = posLastMove = posLastSignificantMove =
+        /// CameraPosition = m_reprioritizationLastPosition =
+        /// ControllingClient.StartPos`); the double carries the one field the
+        /// recordings read, so a seated bot or viewer starts where its
+        /// `NPCAvatar` was told — Q634's arrival and follow geometry must not
+        /// read the default zero.
         /// </summary>
         public ScenePresence(NPCAvatar client, Scene scene, AvatarAppearance appearance, PresenceType type)
         {
@@ -360,6 +372,7 @@ namespace OpenSim.Region.Framework.Scenes
             PresenceType = type;
             Appearance = appearance;
             LocalId = scene.AllocateLocalId();
+            AbsolutePosition = client.StartPos;
         }
 
         public UUID UUID { get; set; }
@@ -367,7 +380,18 @@ namespace OpenSim.Region.Framework.Scenes
         public string FirstName { get; set; } = "";
         public string LastName { get; set; } = "";
         public bool IsChildAgent { get; set; }
+
+        /// <summary>
+        /// The two sit flags the module's move refusal reads (`NPCModule.cs`
+        /// 256-257: `IsSatOnObject || SitGround` answers false before the move
+        /// call). `IsSatOnObject` is the pin's `ParentID != 0`
+        /// (`ScenePresence.cs` 1019); the scenarios set the flags as inputs —
+        /// the double does not simulate a sit, because `ScenePresence.cs` is
+        /// not compiled here (D193, D13).
+        /// </summary>
         public bool IsSatOnObject { get; set; }
+
+        /// <summary>`ScenePresence.SitGround` (362); a scenario input, as above.</summary>
         public bool SitGround { get; set; }
         public string Grouptitle { get; set; }
         public Vector3 Velocity { get; set; }
@@ -437,20 +461,91 @@ namespace OpenSim.Region.Framework.Scenes
                 World.AttachmentsModule.RezAttachments(this);
         }
 
+        /// <summary>
+        /// How many times `MoveToTarget` ran. The pinned module calls it only
+        /// past both of its checks and the seated/ground-sitting refusal
+        /// (`NPCModule.cs` 246-266: the record test, `TryGetScenePresence`,
+        /// then `IsSatOnObject || SitGround` at 256-257); the refusal answers
+        /// false before the call, so a scenario that sets the flags reads the
+        /// count back as zero.
+        /// </summary>
+        public int MoveToTargetCalls { get; private set; }
+
+        /// <summary>The `pos` argument the last `MoveToTarget` was given.</summary>
+        public Vector3 LastMoveTarget { get; private set; }
+
+        /// <summary>The `noFly`, `landAtTarget` and `running` arguments the last
+        /// `MoveToTarget` was given, each read back on its own so a swapped pair
+        /// of flags cannot match (246-266 passes all three through).</summary>
+        public bool LastMoveNoFly { get; private set; }
+        public bool LastMoveLandAtTarget { get; private set; }
+        public bool LastMoveRunning { get; private set; }
+
         public void MoveToTarget(Vector3 pos, bool noFly, bool landAtTarget, bool running)
         {
+            MoveToTargetCalls++;
+            LastMoveTarget = pos;
+            LastMoveNoFly = noFly;
+            LastMoveLandAtTarget = landAtTarget;
+            LastMoveRunning = running;
         }
+
+        /// <summary>
+        /// `ScenePresence.ResetMoveToTarget`, which `NPCModule.StopMoveToTarget`
+        /// (NPCModule.cs 283-284) calls after zeroing the velocity. The counter
+        /// is what tells a remove that stopped a move from one that skipped it;
+        /// the pin's own body carries no recording.
+        /// </summary>
+        public int ResetMoveCalls { get; private set; }
 
         public void ResetMoveToTarget()
         {
+            ResetMoveCalls++;
         }
+
+        /// <summary>
+        /// How many times `HandleAgentRequestSit` ran. The pinned module calls
+        /// it past both of its checks (`NPCModule.cs` 329-340) with the record's
+        /// own avatar, the agent id, the part id and `Vector3.Zero` — the zero
+        /// offset the row names — and the double records the arguments so a
+        /// wrong avatar, a wrong part or a non-zero offset cannot match.
+        /// </summary>
+        public int SitCalls { get; private set; }
+
+        /// <summary>The `avatar` argument the last `HandleAgentRequestSit` was
+        /// given: the module's own `m_avatars` entry (338), not any other client.</summary>
+        public NPCAvatar LastSitAvatar { get; private set; }
+
+        /// <summary>The `agentID` argument the last `HandleAgentRequestSit` was given.</summary>
+        public UUID LastSitAgentId { get; private set; }
+
+        /// <summary>The `partID` argument the last `HandleAgentRequestSit` was given.</summary>
+        public UUID LastSitPartId { get; private set; }
+
+        /// <summary>The `offset` argument the last `HandleAgentRequestSit` was given.</summary>
+        public Vector3 LastSitOffset { get; private set; }
 
         public void HandleAgentRequestSit(NPCAvatar avatar, UUID agentID, UUID partID, Vector3 offset)
         {
+            SitCalls++;
+            LastSitAvatar = avatar;
+            LastSitAgentId = agentID;
+            LastSitPartId = partID;
+            LastSitOffset = offset;
         }
+
+        /// <summary>
+        /// How many times `StandUp` ran. The pinned module calls it past both of
+        /// its checks (`NPCModule.cs` 364-375); the double records the call, and
+        /// the sit state the pinned `ScenePresence.StandUp` (3334-3436) would
+        /// clear is the scene test's, not this double's — `ScenePresence.cs` is
+        /// not compiled here (D193, D13).
+        /// </summary>
+        public int StandUpCalls { get; private set; }
 
         public void StandUp()
         {
+            StandUpCalls++;
         }
     }
 
@@ -464,7 +559,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// parts the recording reads back. Source/OpenSim.Region.Framework/Scenes/
     /// Scene.cs.
     /// </summary>
-    public class Scene
+    public partial class Scene
     {
         public RegionInfo RegionInfo { get; set; } = new();
         public IAttachmentsModule AttachmentsModule { get; set; }
@@ -646,7 +741,7 @@ namespace OpenSim.Region.OptionalModules.World.NPC
     /// calls on it and the six INPC members INPCModule.cs declares. Source/
     /// OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs.
     /// </summary>
-    public class NPCAvatar : INPC
+    public partial class NPCAvatar : INPC
     {
         public NPCAvatar(
             string firstname, string lastname, Vector3 position, UUID ownerID, bool senseAsAgent, Scene scene)
@@ -712,18 +807,57 @@ namespace OpenSim.Region.OptionalModules.World.NPC
         public UUID profileImage { get; set; }
         public string Born { get; set; }
 
+        /// <summary>
+        /// Q630: the chat the pinned module handed this avatar, in call order.
+        ///
+        /// `NPCModule.Say`, `Shout` and `Whisper` (NPCModule.cs 294-362) call
+        /// `NPCAvatar.Say`, `Shout` and `Whisper` (NPCAvatar.cs 138-156), and
+        /// each of those names the `ChatTypeEnum` it forwards to
+        /// `SendOnChatFromClient` (255-278) with. NPCAvatar.cs is not compiled
+        /// into this oracle — the real one implements `IClientAPI`, whose whole
+        /// surface the recording never reaches — so what these record is the
+        /// module's own call and the type the avatar's method names, not a
+        /// transcription of the avatar's body. The trim, the empty channel-0
+        /// drop and the null-handler return are `NPCAvatar.cs` 257-262 and are
+        /// cited lines, not recordings; docs/found/Q630.md names them as such.
+        /// </summary>
+        public List<NpcChatCall> Chats { get; } = new();
+
         public void Say(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Say));
 
         public void Shout(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Shout));
 
         public void Whisper(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Whisper));
+
+        /// <summary>`NPCAvatar.Broadcast` (158-161): channel 0 and
+        /// `ChatTypeEnum.Broadcast`. Nothing in the tree calls it and
+        /// `NPCModule` has no route to it, so no scenario drives it; it is
+        /// here so the double carries the method the row cites.</summary>
+        public void Broadcast(string message)
+            => Chats.Add(new NpcChatCall(0, message, ChatTypeEnum.Broadcast));
 
         public bool Touch(UUID objectID) => false;
+    }
+
+    /// <summary>
+    /// One chat the pinned `NPCModule` handed an `NPCAvatar`: the channel it
+    /// passed, the text it passed and the type the avatar's method forwards to
+    /// `SendOnChatFromClient` with (NPCAvatar.cs 143-156). Q630.
+    /// </summary>
+    public sealed class NpcChatCall
+    {
+        public NpcChatCall(int channel, string text, ChatTypeEnum kind)
+        {
+            Channel = channel;
+            Text = text;
+            Kind = kind;
+        }
+
+        public int Channel { get; }
+        public string Text { get; }
+        public ChatTypeEnum Kind { get; }
     }
 }

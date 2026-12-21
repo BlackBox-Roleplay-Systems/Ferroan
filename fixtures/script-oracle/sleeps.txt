@@ -1,0 +1,106 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script say 7ba8e92cef50050558d910970ce013581632d476a36cf5db0376b114c59aab7c
+script owner bf03ea3fc982c5d93007972304ab711e5d0489fab1b9b1254c39acb5f0ea1edd
+script pos 7e817cc10e51384373ac2af33f13e968f1c187ed47a2e9508f575fbc66f49701
+script rot 6b60d4cac9261ee6f61c9253dcdfc696e06eaaa7a4a2a509a338d6c75ba80e78
+script lrot 6644721d78d859836346153e9b06f3cd423e16114e2a5110c39364edfa764bce
+script email 7d2dd31fe7b9acf120aa2ceb240120d45e0f0d9bfd6576d4301f84f67828dfd5
+script im 36009d29f074697b92646b98e28b456f4881b5eacc10b3aba774eb2af4914f97
+script sender 0b0bd71e23a3c25d93c02c20ad02cd57060573f4574f031b2096742b306cfa9c
+script receiver f84ca28668aeb99af2f0500df961ce785d3a3f738a2ea20ca41ae035d654ff3e
+script count 8edfc728c1467e3c3f20fbff0a12b8292b9a217b3148cffb051c839a5666fe4d
+script line dddbc7ad5bd866e937cd8c941de5443511c0e561273c71516c406f1656026b19
+script storm a579f4430f0c9fe2ab456d87254c012a6573c1919d10b5ba5dba32d113af45a3
+script http eaa3707d8b82d3d65be2cace8d1c8de94cc716ea2520d3a623fa2f173317d09a
+script pressure 527e8360a81de5f7ebd3d45a1d705c9a8b9f2408d149af43dd5ccb1340e7921f
+script http-filter 3112eb9e719a340f287028e471b26f35e9402bb0e5a39bcf7fae5393ee419030
+script http-mime 7ce2a511cb3cebe2ac8c942a9c2bf82d2b06e442469e12ee62c1e7f055ad20e7
+script http-odd 34674ad5aa047b316bbea790c94904dc72e9d495d538fbfc4e20bb92ab550733
+script http-flag e3ce22bf168bdc3d3a32ecddc0b84f02811a13bf2422f2668c990de2518be9a5
+script http-cheader 3d934a4df30797c1990caa0d7986112b716754be48a874ee568aad64feba766e
+script http-ctype 6cded9495ec7a843b5415e5d28e715a8438c1055a17be321ed6540d8eb1703ac
+script http-proxy d2e8576c7a75de1fe6215b8225840743a431f5d874b91cf9527f75855f89be3f
+script http-cut 67f493dd468fbcfba89eaef45bbddeed40470b9af31ccb461c48320397c5e933
+section say
+chat-throttle true
+say wake 15
+say state Sleeping
+owner-say wake 15
+owner-say state Sleeping
+said say
+chat-throttle false
+say-off wake none
+say-off state Waiting
+section moves
+set-pos wake 200
+set-pos state Sleeping
+set-rot wake 200
+set-rot state Sleeping
+set-local-rot wake 200
+set-local-rot state Sleeping
+section email
+email wake 20000
+email state Sleeping
+section im
+im wake 2000
+im state Sleeping
+section link
+drive 1 wake none
+drive 1 state Waiting
+receiver-queue 63
+drive 2 wake 50
+drive 2 state Sleeping
+section notecard
+notecard-pause sl
+count wake 100
+count state Sleeping
+line wake 100
+line state Sleeping
+section storm
+chat-throttle false
+resets 6
+throttled-at 6
+reset-sleeps 1
+storm state Sleeping
+storm wake 5000
+warned-count 1
+entries 6
+entries after wake 7
+section http-capped
+in-flight-throttle true
+requests 4
+said 2147483647 536372697074206572726f723a206c6c48545450526571756573743a2072657175657374207468726f74746c65643a20746f6f206d616e7920485454502072657175657374732066726f6d2074686973206f626a656374206f72206f776e65722e
+capped wake 80
+capped state Sleeping
+in-flight-throttle false
+said-off 2147483647 536372697074206572726f723a206c6c48545450526571756573743a2072657175657374207468726f74746c65643a20746f6f206d616e7920485454502072657175657374732066726f6d2074686973206f626a656374206f72206f776e65722e
+capped-off wake none
+capped-off state Waiting
+section http-pressure
+fill 64
+queued 63 wake 48 state Sleeping
+fill 40
+queued 39 wake 1 state Sleeping
+fill 39
+queued 38 wake none state Waiting
+queue drained 0
+section http-refusals
+chat-throttle true
+filter wake 1000 state Sleeping
+mime wake 1000 state Sleeping
+odd-options wake 15 state Sleeping
+invalid-flag wake 15 state Sleeping
+valueless-custom-header wake 15 state Sleeping
+content-type wake none state Waiting
+proxy-name wake none state Waiting
+header-cut wake none state Waiting
+chat-throttle false
+filter-off wake 1000 state Sleeping
+mime-off wake 1000 state Sleeping
+odd-options-off wake none state Waiting
+invalid-flag-off wake none state Waiting
+valueless-custom-header-off wake none state Waiting
+content-type-off wake none state Waiting
+proxy-name-off wake none state Waiting
+header-cut-off wake none state Waiting

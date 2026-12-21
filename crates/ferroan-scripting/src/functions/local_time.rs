@@ -735,6 +735,53 @@ fn is_multi_byte(first: u8) -> bool {
     (first & 0xE0) == 0xC0 || (first & 0xF0) == 0xE0 || (first & 0xF8) == 0xF0
 }
 
+// ── The two renderings the region's creation stamps answer with (Q546) ──────
+//
+// `RegionSettings.LoadedCreationDate` and `.LoadedCreationTime`
+// (`RegionSettings.cs` 432-450 at Pin10 7dbaf74dd6) each build
+// `new DateTime(1970, 1, 1) + new TimeSpan(0, 0, LoadedCreationDateTime)` —
+// the field's three-int `TimeSpan` constructor takes hours, minutes and
+// **seconds**, so the stamp is the epoch plus that many seconds, which a probe
+// of the pin's own expression confirmed (`0, 0, 1440` renders `00:24:00` and
+// `0, 0, 1000000` renders `11.13:46:40`; docs/found/Q546.md records it) — and
+// answer `ToLongDateString()` and `ToLongTimeString()` on it. Both are the
+// en-US `D` and `T` standard specifiers of the engine above, and both render a
+// `DateTimeKind.Unspecified` instant's own fields with no zone conversion, so
+// the UTC rendering of the same instant is the same text. The region frame
+// (ferroan-scene) answers `osLoadedCreationDate` and `osLoadedCreationTime`
+// with these; the wall clock needs no part of it.
+
+/// `DateTime.ToLongDateString()` for one instant, as Unix seconds from the
+/// epoch: the en-US long date (`dddd, MMMM d, yyyy`), the text
+/// `RegionSettings.LoadedCreationDate` answers.
+///
+/// The empty text for an instant outside chrono's range, which the pin's own
+/// `int` stamp cannot reach: `i32::MIN` seconds is 1901-12-13 and `i32::MAX` is
+/// 2038-01-19, both inside the range's -262144 to 262143 years, and the probe
+/// of 12 December 2026 renders both. The pin's own empty answer is a different
+/// cause — `LSLSystemAPI.cs` 11939's `?? string.Empty`, when the region has no
+/// settings to read — and the frame's installed model answers that one.
+pub fn dotnet_long_date(unix_seconds: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(at) = DateTime::<Utc>::from_timestamp(unix_seconds, 0) {
+        long_date(&mut out, at.naive_utc().date());
+    }
+    out
+}
+
+/// `DateTime.ToLongTimeString()` for one instant, as Unix seconds from the
+/// epoch: the en-US long time (`h:mm:ss` with the narrow no-break space
+/// before the designator, as ICU 72+ spells it and [`DESIGNATOR_SEP`]
+/// carries), the text `RegionSettings.LoadedCreationTime` answers. The same
+/// unreachable-instant rule as [`dotnet_long_date`].
+pub fn dotnet_long_time(unix_seconds: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(at) = DateTime::<Utc>::from_timestamp(unix_seconds, 0) {
+        long_time(&mut out, at.naive_utc().time());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

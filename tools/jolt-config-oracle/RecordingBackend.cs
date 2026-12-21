@@ -117,6 +117,14 @@ sealed class RecordingBackend : IPhysicsBackend
     // Off unless the crossing capture is restoring a parked body or removing one.
     // Those calls are accepted and not stored as gravity writes.
     internal bool RecordCrossing;
+    // Off unless the vehicle capture is restoring a parked body under a vehicle
+    // prim. A vehicle prim's restore also applies the vehicle's own body params
+    // (JoltPrim.cs 2755-2767): the friction-min, sleeping, continuous-collision
+    // and activation calls are accepted under this flag alone, so the ordinary
+    // crossing capture, whose prim has no vehicle and whose pin makes none of
+    // these calls, keeps throwing on them. The step provider is never attached,
+    // because the capture's prim never steps one.
+    internal bool RecordVehicleRestore;
     internal int RebuildRequests;
     internal readonly List<uint> RemovedBodies = new();
     internal int Activates;
@@ -149,6 +157,13 @@ sealed class RecordingBackend : IPhysicsBackend
     public void SetCharacterMovement(CharacterId character, Vector3 desiredVelocity, bool jump, bool flying)
     {
         Moves.Add(new Movement(desiredVelocity, jump, flying));
+    }
+
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 887); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public void SetCharacterCarry(CharacterId character, Vector3 velocity, float holdSeconds = 0f)
+    {
+        Unexpected();
     }
 
     public void SetCharacterShape(CharacterId character, float capsuleHalfHeight, float capsuleRadius)
@@ -436,7 +451,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyFrictionMin(BodyId body, bool min)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public float GetShapeVolume(ShapeId shape)
@@ -497,7 +512,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void ActivateBody(BodyId body)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
         Activates++;
     }
@@ -507,12 +522,12 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyAllowSleeping(BodyId body, bool allow)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyContinuousCollision(BodyId body, ContinuousCollision mode)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyWantsContactEvents(BodyId body, bool wants)
@@ -602,6 +617,14 @@ sealed class RecordingBackend : IPhysicsBackend
     public void SetWaterHeight(float height)
     {
         Unexpected();
+    }
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 980); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public bool ShapeCast(ShapeId shape, Vector3 origin, Quaternion orientation, Vector3 direction,
+        float maxDistance, QueryFilter filter, out RayHit hit, BodyId movingBody = default)
+    {
+        hit = default;
+        return Unexpected<bool>();
     }
     public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
     {

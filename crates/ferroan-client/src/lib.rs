@@ -16,6 +16,7 @@ mod chat;
 mod circuit;
 mod datagram_log;
 mod entity_feed;
+mod estate_owner_message;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
@@ -25,10 +26,12 @@ mod handshake;
 mod json_rpc_root;
 mod names;
 mod return_hop;
+mod server_teleport;
 mod source_hop;
 mod teleport;
 mod throttle;
 mod viewer_bakes;
+mod world_map;
 
 pub use agent_animations::{AgentAnimations, Anim};
 pub use appearance::{
@@ -39,19 +42,30 @@ pub use arrival::{
 };
 pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
-    CapsServer, UploaderRoutes,
+    CapsServer, SeedFlags, UploaderRoutes,
 };
-pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
+pub use chat::{
+    AudienceSource, ChatAudience, ChatListener, deliver_npc_chat, deliver_object_chat,
+    deliver_script_say,
+};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
-    LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery,
-    PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall, SceneDeparture,
-    SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
+    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, PENDING_LOGINS,
+    ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall,
+    SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest,
+    UdpCounters,
 };
 pub use entity_feed::{
-    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
-    alert_message, avatar_animation, blue_box_message, coarse_update, kill_packets,
+    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
+    agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,
+    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound,
+    triggered_sound,
+};
+pub use estate_owner_message::{
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
+    TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
@@ -60,6 +74,10 @@ pub use names::{
     UserName,
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
+pub use server_teleport::{
+    HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
+    ServerTeleportHub,
+};
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,
     SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
@@ -70,3 +88,8 @@ pub use throttle::{
     ThrottleShare, child_throttle_factor,
 };
 pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};
+pub use world_map::{
+    CircuitWorldMap, MAX_MAP_NAME_QUEUE, MAX_NAME_SEARCH, MapBlockRequestData, MapBlockRequested,
+    MapBlockRow, MapBlockSource, MapNameRequestData, MapNameRequested, MapNameSource,
+    MapSearchAlert, NO_MATCHES_ALERT, REGION_SIZE, SHORT_NAME_ALERT, WorldMap,
+};

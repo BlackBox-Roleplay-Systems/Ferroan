@@ -1,63 +1,47 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// linkinventory.txt: Q536's link inventory row (P4.G19.2) — osRemoveLinkInventory
-// and the seven osGetLinkInventory* getters — recorded from a real Phlox engine
-// on the Tranquillity pin, in three sections.
+// link-inventory.txt: Q432d's worked example for need 4 — the caller's own
+// item id and an answer that carries a shout, through the two
+// `iwGetLinkInventory*` scene reads (LSLSystemAPI.cs 6016-6026 and 6031-6042
+// at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a), three sections:
 //
-// Every section stands the same two-prim linkset up: the root at link 1 and the
-// child at link 2, the numbers the region's own link path gives them
-// (SceneObjectGroup.LinkPartsToGroup), with the script in the child. The child
-// carries two notecards — "cfg", full permission and described, and "secret",
-// Copy only, so its key must not be handed out while its name still is — and the
-// root carries one of its own, so a getter aimed at LINK_ROOT reads a different
-// inventory from the one aimed at LINK_THIS. Every id is fixed: the recording
-// prints the ids the lists answer and the replay builds the same items, so a
-// random one would make the recording differ on every run. A fixed id collides
-// in the two stores the pin's engine keeps beyond one section — the compiled
-// script, keyed by the asset id, and the saved state, keyed by the item id — so
-// each section runs on a bytecode folder of its own and on no saved state at
-// all; `IsolateSection` below carries the measurement.
+// - key: the solo prim's answer shapes for iwGetLinkInventoryKey — the
+//   full-perm item's asset, the copy-only item's NULL_KEY (AssetKeyIfFullPerm,
+//   7207-7209, over IsFullPerm's Transfer|Modify|Copy block, 7193-7199 and
+//   Util.cs 54-80), the nil-asset item's NULL_KEY, and the calling script's
+//   own item answering its asset with its perms zeroed — IsMyScript (5443-
+//   5445) is the only path left that can answer it — plus a link past the
+//   prim count, which selects nothing (GetLinkParts' default branch, 7072-
+//   7078) and answers NULL_KEY. The key never shouts.
+// - creator: the solo prim's iwGetLinkInventoryCreator — the hit's creator
+//   id, the miss's "" with Halcyon's "No item named '...'" shout on the debug
+//   channel (ScriptShoutError, 269-273, over ShoutError, 658-663), and the
+//   link-past-the-count case, which the pin answers NULL_KEY silently (its own
+//   test, LinkInventoryOrderTests.cs 109). A solo prim's LinkNum is 0
+//   (SceneObjectGroup.cs 4394's own comment, SetRootPart at 2898), so the
+//   miss takes the no-suffix branch of 6039.
+// - creator-link: the same read over a root-and-child linkset, the script in
+//   the root — the child's creator at link 2, the child miss's " in link 2"
+//   suffix, the root miss's " in link 0" suffix (linking renumbers the root to
+//   1, SceneObjectGroup.cs 4394-4398, so the no-suffix branch no longer
+//   holds), and the LINK_SET miss's " in link -1" (GetLinkParts yields every
+//   prim ordered by LinkNum, 7056-7058). The root miss and the creator
+//   section's miss together pin that the suffix turns on the selected part's
+//   LinkNum, not on the part count.
 //
-// "read" asks all seven getters of every link number the resolver answers —
-// LINK_THIS, LINK_ROOT, 0, 1, 2, a number past PrimCount, the three multi-prim
-// selectors and an unknown negative — of both a name and an id form, of a
-// matching and a mismatching type, of a full-permission and a locked item, and
-// of a name that is not there. osGetLinkInventoryNames is asked beside the key
-// getters on purpose: the pin's body filters the type alone (LSLSystemAPI.cs
-// 14317), so a locked item's name is recorded while its key is not, and a
-// Ferroan that filtered all four the same way fails here. The key getters' miss
-// is compared to NULL_KEY as well as printed, because the two representations of
-// a key — the pin's UUID-shaped string and the engine's UUID userdata — have to
-// answer the same comparison, not merely the same text.
+// The items are notecards added at fixed ids with their perms set explicitly —
+// a fresh item defaults to 0x7FFFFFFF (TaskInventoryItem.cs 119), which
+// already carries the full block, so every case that turns the perm gate on or
+// off sets its mask itself. The key section's script item is renamed, given a
+// fixed asset and zeroed after the rez: the load is queued (PhloxScriptLoader.cs
+// 261-275), so the overwrite lands before the script runs, and the zero is
+// what leaves IsMyScript the only path that can answer the "own" case.
 //
-// "remove" removes "secret" from the child and reads the lists after it, then
-// asks for a name that is not there, removes the root's card from the root, and
-// tries the multi-prim selector and a number past the count, each of which must
-// leave the inventories alone. The inventories the run left are recorded from
-// the parts the scene holds, beside what the script said.
-//
-// "disabled" runs with [OSSL] AllowOSFunctions = false: osRemoveLinkInventory is
-// the row's one gated call (OsslCheck, LSLSystemAPI.cs 11747, the bare master
-// switch), so the script says its three getter answers, is stopped by the
-// removal and never says the line after it. The getters' answers are recorded
-// before the stop because the pin gates no getter.
-//
-// The item lines record what each item carries — its id, its asset id, its name,
-// the Type and InvType numbers the pin's own filters read, its permissions and
-// its description — because the type filter's answer depends on the number the
-// harness's helper puts in Type, and the replay builds Ferroan's items to the
-// recorded numbers rather than to a guess. Each script's type filter is asked
-// with both INVENTORY_NOTECARD and the recorded number, so the filter is never
-// vacuous whichever of the two the harness's helper writes.
-//
-// The three scripts are link-inventory-read.lsl, link-inventory-remove.lsl and
-// link-inventory-disabled.lsl; linkinventory.sha256 is the SHA-256 of
-// linkinventory.txt alone. The Rust compare in
-// crates/ferroan-scene/src/frame/tests/link_inventory_replay.rs replays the
-// three sections on the Ferroan frame through the region-start path.
-
-using System.IO;
+// Every fact is the function's own return value: each case says its result
+// beside its name, and the debug-channel shouts are recorded in the order they
+// fire — a miss shouts while its expression evaluates, before the say. The
+// queue is 0 everywhere: these reads post no script event.
 
 namespace Ferroan.ScriptOracle;
 
@@ -65,242 +49,100 @@ internal static partial class Program
 {
     private sealed class LinkInventorySet : RecordingSet
     {
-        public override string Name => "linkinventory";
+        public override string Name => "link-inventory";
 
-        public override string Record(string revision, bool yengine) =>
-            RunLinkInventory(revision, yengine);
+        public override string Record(string revision, bool yengine) => RunLinkInventory(revision, yengine);
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
-            new[]
-            {
-                ("link-inventory-read.lsl", ReadScript()),
-                ("link-inventory-remove.lsl", RemoveScript()),
-                ("link-inventory-disabled.lsl", DisabledScript()),
+            new[] {
+                ("link-inventory-key.lsl", KeyScript),
+                ("link-inventory-key-cases.txt", CasesText(KeyCases)),
+                ("link-inventory-creator.lsl", CreatorScript),
+                ("link-inventory-creator-cases.txt", CasesText(CreatorCases)),
+                ("link-inventory-creator-link.lsl", CreatorLinkScript),
+                ("link-inventory-creator-link-cases.txt", CasesText(CreatorLinkCases)),
             };
     }
 
-    // ── The linkset and its inventory (Q536) ──────────────────────────────────
+    // ── The pinned ids of this set, distinct from every other set's ────────────
 
-    // The root at link 1 and the child at link 2. The script lives in the child,
-    // so LINK_THIS and 2 read the child's inventory and LINK_ROOT, 0 and 1 read
-    // the root's.
-    private static readonly UUID LinkInvRootId = new("00000000-0000-0000-0000-000000053600");
-    private static readonly UUID LinkInvChildId = new("00000000-0000-0000-0000-000000053601");
-    private static readonly Vector3 LinkInvRootAt = new(12.5f, 40f, 23f);
-    private static readonly Vector3 LinkInvChildAt = new(14.5f, 40f, 23f);
+    // The linkset prims: the solo prim of the key and creator sections, and
+    // the root of the linkset section.
+    private static readonly UUID LiRoot = new("00000000-0000-0000-0000-0000432d0005");
+    private static readonly UUID LiChild = new("00000000-0000-0000-0000-0000432d0006");
 
-    // The child's two notecards and the root's one. "cfg" carries Copy, Transfer
-    // and Modify and a description; "secret" carries Copy alone, so the pin's
-    // OsslFullPerm (LSLSystemAPI.cs 13949-13950) refuses its keys while its name
-    // and its description still answer.
-    private const string CfgName = "cfg";
-    private const string CfgDescription = "the config";
-    private const string LockedName = "secret";
-    private const string LockedDescription = "the locked card";
-    private const string RootNoteName = "rootnote";
-    private const string RootNoteDescription = "the root card";
-    private const string ScriptName = "script1";
+    // The inventory items, their assets, the script item's own id and asset
+    // and the two creators.
+    private static readonly UUID LiNoteItem = new("00000000-0000-0000-0000-0000432d0121");
+    private static readonly UUID LiNoteAsset = new("00000000-0000-0000-0000-0000432d0201");
+    private static readonly UUID LiCopyItem = new("00000000-0000-0000-0000-0000432d0122");
+    private static readonly UUID LiCopyAsset = new("00000000-0000-0000-0000-0000432d0202");
+    private static readonly UUID LiNilItem = new("00000000-0000-0000-0000-0000432d0123");
+    private static readonly UUID LiNilAsset = new("00000000-0000-0000-0000-0000432d0203");
+    private static readonly UUID LiOwnItem = new("00000000-0000-0000-0000-0000432d0126");
+    private static readonly UUID LiOwnAsset = new("00000000-0000-0000-0000-0000432d0204");
+    private static readonly UUID LiNote2Item = new("00000000-0000-0000-0000-0000432d0124");
+    private static readonly UUID LiNote2Asset = new("00000000-0000-0000-0000-0000432d0205");
+    private static readonly UUID LiChildNoteItem = new("00000000-0000-0000-0000-0000432d0125");
+    private static readonly UUID LiChildNoteAsset = new("00000000-0000-0000-0000-0000432d0206");
+    private static readonly UUID LiCreator1 = new("00000000-0000-0000-0000-0000432d0301");
+    private static readonly UUID LiCreator2 = new("00000000-0000-0000-0000-0000432d0302");
 
-    private static readonly UUID CfgItemId = new("00000000-0000-0000-0000-000000053610");
-    private static readonly UUID CfgAssetId = new("00000000-0000-0000-0000-000000053611");
-    private static readonly UUID LockedItemId = new("00000000-0000-0000-0000-000000053612");
-    private static readonly UUID LockedAssetId = new("00000000-0000-0000-0000-000000053613");
-    private static readonly UUID RootNoteItemId = new("00000000-0000-0000-0000-000000053614");
-    private static readonly UUID RootNoteAssetId = new("00000000-0000-0000-0000-000000053615");
-    private static readonly UUID ScriptItemId = new("00000000-0000-0000-0000-000000053616");
-    private static readonly UUID ScriptAssetId = new("00000000-0000-0000-0000-000000053617");
+    // Util.cs 54-80: the three perms IsFullPerm (LSLSystemAPI.cs 7193-7199)
+    // compares an item's mask against. A fresh item defaults to 0x7FFFFFFF
+    // (TaskInventoryItem.cs 119), which already carries the block, so every
+    // case that turns the gate on or off sets its mask itself.
+    private const uint LiFullPerms = 0x0000E000;
+    private const uint LiCopyPerms = 0x00008000;
 
-    private const uint FullPerms =
-        (uint)(OpenSim.Framework.PermissionMask.Copy
-        | OpenSim.Framework.PermissionMask.Transfer
-        | OpenSim.Framework.PermissionMask.Modify);
+    // ── The scripts ──────────────────────────────────────────────────────────
 
-    private const uint CopyOnly = (uint)OpenSim.Framework.PermissionMask.Copy;
-
-    // ── The three scripts ─────────────────────────────────────────────────────
-
-    /// <summary>
-    /// A key argument written as an LSL key literal, whose text the engine
-    /// parses as a compact UUID or keeps as an uncompressed key
-    /// (llsl.cpp 1231-1253). The pin's test passes a key as a variable and not
-    /// as a literal — `osGetLinkInventoryName(LINK_THIS, k)` at
-    /// OsslReadOnlyTests.cs 81, with `k` bound from a getter at 74 — and reads a
-    /// key answer against its dashed text by casting the comparison,
-    /// `(string)(k == "...")` at 75 and 82, so there is no literal in it to
-    /// copy. The table types the argument `VarType.Key` (Defaults.cs 6628) and
-    /// the shim pops it through `ConvToString`, an `o.ToString()` on the UUID
-    /// (SyscallShim.cs 53-58 and 9134), so the C# body receives the dashed text
-    /// either way.
-    /// </summary>
-    private static string Key(UUID id) => "(key)\"" + id + "\"";
-
-    /// <summary>
-    /// One list case: the getter's answer bound to a name, then said as its
-    /// length and its dump. Bound rather than evaluated twice, so the getter runs
-    /// once, and the length beside the dump so an empty list cannot read as the
-    /// empty text a null would.
-    /// </summary>
-    private static void ListCase(StringBuilder sb, string name, string tag, string call)
+    // The key section's cases: the four answer shapes and the link past the
+    // prim count. The key never shouts, so the run's debug count is zero.
+    private static readonly (string Name, string Expr)[] KeyCases =
     {
-        sb.Append("        list ").Append(name).Append(" = ").Append(call).Append(";\n");
-        sb.Append("        llSay(0, \"").Append(tag).Append(" \" + (string)llGetListLength(")
-            .Append(name).Append(") + \" \" + llDumpList2String(").Append(name)
-            .Append(", \",\"));\n");
-    }
+        ("full", "iwGetLinkInventoryKey(0, \"Q432dNote\")"),
+        ("copy", "iwGetLinkInventoryKey(0, \"Q432dCopy\")"),
+        ("nil", "iwGetLinkInventoryKey(0, \"Q432dNilAsset\")"),
+        ("own", "iwGetLinkInventoryKey(0, \"Q432dOwn\")"),
+        ("absent", "iwGetLinkInventoryKey(0, \"Q432dAbsent\")"),
+        ("oob", "iwGetLinkInventoryKey(5, \"Q432dNote\")"),
+    };
 
-    /// <summary>One scalar case: the expression said under its name.</summary>
-    private static void Say(StringBuilder sb, string tag, string expression)
-        => sb.Append("        llSay(0, \"").Append(tag).Append(" \" + ").Append(expression)
-            .Append(");\n");
+    // The creator section's cases: the hit, the miss that shouts the no-suffix
+    // wording, and the past-the-count link the pin answers silently.
+    private static readonly (string Name, string Expr)[] CreatorCases =
+    {
+        ("hit", "iwGetLinkInventoryCreator(0, \"Q432dNote2\")"),
+        ("miss", "iwGetLinkInventoryCreator(0, \"Q432dAbsent\")"),
+        ("oob", "iwGetLinkInventoryCreator(5, \"Q432dAbsent\")"),
+    };
 
-    /// <summary>
-    /// The read section's script, in the child prim. Each line names the case it
-    /// answers, so the recording reads as a table and the replay's compare fails
-    /// on the line that moved.
-    /// </summary>
-    private static string ReadScript()
+    // The linkset section's cases: the child's hit, then the three misses —
+    // the child's, the root's (LinkNum 1 after linking, so the suffix holds)
+    // and LINK_SET's.
+    private static readonly (string Name, string Expr)[] CreatorLinkCases =
+    {
+        ("child-hit", "iwGetLinkInventoryCreator(2, \"Q432dChildNote\")"),
+        ("child-miss", "iwGetLinkInventoryCreator(2, \"Q432dAbsent\")"),
+        ("root-miss", "iwGetLinkInventoryCreator(0, \"Q432dAbsent\")"),
+        ("set-miss", "iwGetLinkInventoryCreator(LINK_SET, \"Q432dAbsent\")"),
+    };
+
+    private static string KeyScript => LiBuild(KeyCases);
+
+    private static string CreatorScript => LiBuild(CreatorCases);
+
+    private static string CreatorLinkScript => LiBuild(CreatorLinkCases);
+
+    private static string LiBuild((string Name, string Expr)[] cases)
     {
         var sb = new StringBuilder();
-        sb.Append("// Q536's read section: the seven getters of a two-prim linkset, run in the\n");
-        sb.Append("// child prim (link 2). One line per case, named after it.\n");
         sb.Append("default\n{\n    state_entry()\n    {\n");
-
-        // The link resolver, through the getter that takes an id and answers a
-        // name: the same item asked of every number the row cares about, then the
-        // argument's own forms. The body parses the id (LSLSystemAPI.cs 14271), so
-        // a name and a text that is neither are both misses here.
-        sb.Append("        // the link resolver, by one getter\n");
-        Say(sb, "this-id", "osGetLinkInventoryName(LINK_THIS, " + Key(CfgItemId) + ")");
-        Say(sb, "root-id", "osGetLinkInventoryName(LINK_ROOT, " + Key(CfgItemId) + ")");
-        Say(sb, "zero-id", "osGetLinkInventoryName(0, " + Key(CfgItemId) + ")");
-        Say(sb, "one-id", "osGetLinkInventoryName(1, " + Key(CfgItemId) + ")");
-        Say(sb, "two-id", "osGetLinkInventoryName(2, " + Key(CfgItemId) + ")");
-        Say(sb, "three-id", "osGetLinkInventoryName(3, " + Key(CfgItemId) + ")");
-        Say(sb, "set-id", "osGetLinkInventoryName(LINK_SET, " + Key(CfgItemId) + ")");
-        Say(sb, "others-id", "osGetLinkInventoryName(LINK_ALL_OTHERS, " + Key(CfgItemId) + ")");
-        Say(sb, "children-id", "osGetLinkInventoryName(LINK_ALL_CHILDREN, " + Key(CfgItemId) + ")");
-        Say(sb, "negative-id", "osGetLinkInventoryName(-5, " + Key(CfgItemId) + ")");
-        Say(sb, "root-this", "osGetLinkInventoryName(LINK_ROOT, " + Key(RootNoteItemId) + ")");
-        Say(sb, "this-locked", "osGetLinkInventoryName(LINK_THIS, " + Key(LockedItemId) + ")");
-        Say(sb, "this-name", "osGetLinkInventoryName(LINK_THIS, \"" + CfgName + "\")");
-        Say(sb, "this-garbage", "osGetLinkInventoryName(LINK_THIS, \"not-a-uuid\")");
-
-        // Desc, whose argument is a name or an id (OsslItemByNameOrId,
-        // LSLSystemAPI.cs 13951-13955) and whose body carries no permission
-        // filter, so the locked card's description answers.
-        sb.Append("        // osGetLinkInventoryDesc, by name and by id\n");
-        Say(sb, "desc-name", "osGetLinkInventoryDesc(LINK_THIS, \"" + CfgName + "\")");
-        Say(sb, "desc-id", "osGetLinkInventoryDesc(LINK_THIS, " + Key(CfgItemId) + ")");
-        Say(sb, "desc-locked", "osGetLinkInventoryDesc(LINK_THIS, \"" + LockedName + "\")");
-        Say(sb, "desc-missing", "osGetLinkInventoryDesc(LINK_THIS, \"nope\")");
-        Say(sb, "desc-empty", "osGetLinkInventoryDesc(LINK_THIS, \"\")");
-        Say(sb, "desc-garbage", "osGetLinkInventoryDesc(LINK_THIS, \"not-a-uuid\")");
-        Say(sb, "desc-root", "osGetLinkInventoryDesc(LINK_ROOT, \"" + RootNoteName + "\")");
-        Say(sb, "desc-set", "osGetLinkInventoryDesc(LINK_SET, \"" + CfgName + "\")");
-        Say(sb, "desc-three", "osGetLinkInventoryDesc(3, \"" + CfgName + "\")");
-
-        // The two key getters: the type filter, the permission filter and the
-        // miss, each on its own line, and the miss compared to NULL_KEY as well
-        // as printed.
-        sb.Append("        // osGetLinkInventoryKey: the asset id, the type filter, the perm filter\n");
-        Say(sb, "key-nc", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", INVENTORY_NOTECARD)");
-        Say(sb, "key-any", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", -1)");
-        Say(sb, "key-textype", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", INVENTORY_TEXTURE)");
-        Say(sb, "key-locked", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + LockedName + "\", -1)");
-        Say(sb, "key-missing", "(string)osGetLinkInventoryKey(LINK_THIS, \"nope\", -1)");
-        Say(sb, "key-root", "(string)osGetLinkInventoryKey(LINK_ROOT, \"" + RootNoteName + "\", -1)");
-        Say(sb, "key-set", "(string)osGetLinkInventoryKey(LINK_SET, \"" + CfgName + "\", -1)");
-        Say(sb, "key-three", "(string)osGetLinkInventoryKey(3, \"" + CfgName + "\", -1)");
-        Say(sb, "key-name", "(string)osGetLinkInventoryKey(LINK_THIS, " + Key(CfgItemId) + ", -1)");
-        Say(sb, "key-isnull", "(string)(osGetLinkInventoryKey(LINK_THIS, \"nope\", -1) == NULL_KEY)");
-        Say(sb, "key-hitsnull", "(string)(osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", -1) == NULL_KEY)");
-        sb.Append("        // osGetLinkInventoryItemKey: the item's own id, no type argument\n");
-        Say(sb, "itemkey-nc", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"" + CfgName + "\")");
-        Say(sb, "itemkey-locked", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"" + LockedName + "\")");
-        Say(sb, "itemkey-missing", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"nope\")");
-        Say(sb, "itemkey-root", "(string)osGetLinkInventoryItemKey(LINK_ROOT, \"" + RootNoteName + "\")");
-        Say(sb, "itemkey-script", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"" + ScriptName + "\")");
-
-        // The three lists. The names one is asked beside the key ones because it
-        // carries no permission filter, and every type filter is asked with the
-        // constant and with the number the item's own line records.
-        sb.Append("        // osGetLinkInventoryNames: no permission filter\n");
-        ListCase(sb, "namesAny", "names-any", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        ListCase(sb, "namesNc", "names-nc", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_NOTECARD)");
-        ListCase(sb, "namesTexture", "names-textype", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_TEXTURE)");
-        ListCase(sb, "namesRoot", "names-root", "osGetLinkInventoryNames(LINK_ROOT, -1)");
-        ListCase(sb, "namesThree", "names-three", "osGetLinkInventoryNames(3, -1)");
-        ListCase(sb, "namesSet", "names-set", "osGetLinkInventoryNames(LINK_SET, -1)");
-        ListCase(sb, "namesNegative", "names-negative", "osGetLinkInventoryNames(-5, -1)");
-        sb.Append("        // osGetLinkInventoryKeys and osGetLinkInventoryItemKeys\n");
-        ListCase(sb, "keysAny", "keys-any", "osGetLinkInventoryKeys(LINK_THIS, -1)");
-        ListCase(sb, "keysNc", "keys-nc", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_NOTECARD)");
-        ListCase(sb, "keysTexture", "keys-textype", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_TEXTURE)");
-        ListCase(sb, "keysRoot", "keys-root", "osGetLinkInventoryKeys(LINK_ROOT, -1)");
-        ListCase(sb, "keysSet", "keys-set", "osGetLinkInventoryKeys(LINK_SET, -1)");
-        ListCase(sb, "itemKeysAny", "itemkeys-any", "osGetLinkInventoryItemKeys(LINK_THIS, -1)");
-        ListCase(sb, "itemKeysNc", "itemkeys-nc", "osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_NOTECARD)");
-        ListCase(sb, "itemKeysRoot", "itemkeys-root", "osGetLinkInventoryItemKeys(LINK_ROOT, -1)");
-        // The element's type: a UUID-shaped string reports the key type on the
-        // pin (LSLSystemAPI.cs 16127-16130), and the replay's list carries the
-        // same text, so this line ties the two representations together. An empty
-        // list answers 0, which is the pin's own first line (16121).
-        Say(sb, "keytype", "(string)llGetListEntryType(keysAny, 0)");
-        Say(sb, "keytype-empty", "(string)llGetListEntryType(keysTexture, 0)");
-        sb.Append("        llSay(0, \"read-done\");\n");
-        sb.Append("    }\n}\n");
-        return sb.ToString();
-    }
-
-    /// <summary>The remove section's script: the removal and the lists after it.</summary>
-    private static string RemoveScript()
-    {
-        var sb = new StringBuilder();
-        sb.Append("// Q536's remove section: osRemoveLinkInventory, then the lists after it.\n");
-        sb.Append("default\n{\n    state_entry()\n    {\n");
-        ListCase(sb, "before", "before", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        sb.Append("        osRemoveLinkInventory(LINK_THIS, \"" + LockedName + "\");\n");
-        ListCase(sb, "after", "after", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        // The removed item's key is the nil id now, and the one beside it still
-        // answers: the removal took one item, not the inventory.
-        Say(sb, "locked-key", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + LockedName + "\", -1)");
-        Say(sb, "cfg-key", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", -1)");
-        ListCase(sb, "keysAfter", "keys-any", "osGetLinkInventoryKeys(LINK_THIS, -1)");
-        // A name that is not there removes nothing.
-        sb.Append("        osRemoveLinkInventory(LINK_THIS, \"nope\");\n");
-        ListCase(sb, "afterMissing", "missing-name", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        // The root's card, removed from the root: the child keeps its own.
-        sb.Append("        osRemoveLinkInventory(LINK_ROOT, \"" + RootNoteName + "\");\n");
-        ListCase(sb, "rootAfter", "root-after", "osGetLinkInventoryNames(LINK_ROOT, -1)");
-        Say(sb, "root-key-after", "(string)osGetLinkInventoryKey(LINK_ROOT, \"" + RootNoteName + "\", -1)");
-        ListCase(sb, "childAfter", "child-after", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        // The two selectors that take no prim, and a number past the count: each
-        // must leave both inventories alone.
-        sb.Append("        osRemoveLinkInventory(LINK_SET, \"" + CfgName + "\");\n");
-        sb.Append("        osRemoveLinkInventory(3, \"" + CfgName + "\");\n");
-        ListCase(sb, "afterSelectors", "after-selectors", "osGetLinkInventoryNames(LINK_THIS, -1)");
-        ListCase(sb, "rootAfterSelectors", "root-after-selectors", "osGetLinkInventoryNames(LINK_ROOT, -1)");
-        sb.Append("        llSay(0, \"remove-done\");\n");
-        sb.Append("    }\n}\n");
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// The disabled section's script: getters that answer and the gated removal
-    /// that stops the script. The line after the removal is never said, and the
-    /// recording's stop text is the master switch's.
-    /// </summary>
-    private static string DisabledScript()
-    {
-        var sb = new StringBuilder();
-        sb.Append("// Q536's disabled section: with the master switch off, the getters still\n");
-        sb.Append("// answer and osRemoveLinkInventory stops the script.\n");
-        sb.Append("default\n{\n    state_entry()\n    {\n");
-        sb.Append("        llSay(0, \"before\");\n");
-        Say(sb, "name", "osGetLinkInventoryName(LINK_THIS, " + Key(CfgItemId) + ")");
-        Say(sb, "key", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", -1)");
-        sb.Append("        osRemoveLinkInventory(LINK_THIS, \"" + LockedName + "\");\n");
-        Say(sb, "after", "\"-\"");
+        foreach (var (name, expr) in cases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + ").Append(expr).Append(");\n");
+        }
         sb.Append("    }\n}\n");
         return sb.ToString();
     }
@@ -308,331 +150,242 @@ internal static partial class Program
     // ── The runs ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The two-prim linkset with its inventory, as all three sections share it:
-    /// the root and the child added and linked the way the region links them, the
-    /// child's two notecards and the root's one added with fixed ids, and the
-    /// script rezzed into the child last, so the child's inventory order is the
-    /// two cards and then the script.
+    /// The three sections, each on its own harness: the key shapes on the solo
+    /// prim, the creator's hit, miss and silent past-the-count on the same
+    /// solo prim, and the suffix logic over a root-and-child linkset.
     /// </summary>
-    private static (SceneObjectPart Root, SceneObjectPart Child, TaskInventoryItem Cfg,
-        TaskInventoryItem Locked, TaskInventoryItem RootNote, UUID Script) BuildLinkset(
-        SchedulerHarness h, string source)
-    {
-        var root = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero,
-                                        Quaternion.Identity, Vector3.Zero)
-        {
-            Name = "Q536 root",
-            UUID = LinkInvRootId,
-            Scale = Vector3.One,
-        };
-        var rootGroup = new SceneObjectGroup(root);
-        h.Scene.AddNewSceneObject(rootGroup, false);
-        rootGroup.AbsolutePosition = LinkInvRootAt;
-
-        var child = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero,
-                                        Quaternion.Identity, Vector3.Zero)
-        {
-            Name = "Q536 child",
-            UUID = LinkInvChildId,
-            Scale = Vector3.One,
-        };
-        var childGroup = new SceneObjectGroup(child);
-        h.Scene.AddNewSceneObject(childGroup, false);
-        childGroup.AbsolutePosition = LinkInvChildAt;
-
-        // The link, as the region makes it when the two prims are linked: the
-        // child's group leaves the scene and its part joins the root's, the root
-        // taking link 1 and the child link 2 (SceneObjectGroup.LinkPartsToGroup).
-        rootGroup.LinkToGroup(childGroup);
-        if (rootGroup.PrimCount != 2 || rootGroup.RootPart != root
-            || child.ParentGroup != rootGroup || root.LinkNum != 1 || child.LinkNum != 2)
-            throw new InvalidOperationException(
-                "the linkset is not two prims at links 1 and 2: " + rootGroup.PrimCount
-                + " prims, root link " + root.LinkNum + ", child link " + child.LinkNum);
-
-        TaskInventoryItem cfg = TaskInventoryHelpers.AddNotecard(
-            h.Scene.AssetService, child, CfgName, CfgItemId, CfgAssetId, "the config card");
-        cfg.Description = CfgDescription;
-        cfg.CurrentPermissions = FullPerms;
-        TaskInventoryItem locked = TaskInventoryHelpers.AddNotecard(
-            h.Scene.AssetService, child, LockedName, LockedItemId, LockedAssetId, "the locked card");
-        locked.Description = LockedDescription;
-        locked.CurrentPermissions = CopyOnly;
-        TaskInventoryItem rootNote = TaskInventoryHelpers.AddNotecard(
-            h.Scene.AssetService, root, RootNoteName, RootNoteItemId, RootNoteAssetId, "the root card");
-        rootNote.Description = RootNoteDescription;
-        rootNote.CurrentPermissions = FullPerms;
-
-        UUID script = RezScriptFixed(h, child, ScriptName, ScriptItemId, ScriptAssetId, source);
-        return (root, child, cfg, locked, rootNote, script);
-    }
-
-    /// <summary>
-    /// Rez a script into a part with both ids pinned, the way
-    /// <c>SchedulerHarness.RezScriptInto</c> does but without <c>UUID.Random()</c>:
-    /// the recording prints the item ids the lists answer, and a random one would
-    /// make the recording differ on every run.
-    /// </summary>
-    private static UUID RezScriptFixed(SchedulerHarness h, SceneObjectPart part, string name,
-        UUID itemId, UUID assetId, string source)
-    {
-        TaskInventoryItem item = TaskInventoryHelpers.AddScript(
-            h.Scene.AssetService, part, itemId, assetId, name, source);
-        MethodInfo rez = h.Engine.GetType().GetMethod("OnRezScript",
-            BindingFlags.NonPublic | BindingFlags.Instance);
-        if (rez == null)
-            throw new InvalidOperationException("the engine has no OnRezScript to call");
-        rez.Invoke(h.Engine,
-            new object[] { part.LocalId, item.ItemID, source, 0, false, h.Engine.Name, 0 });
-        return item.ItemID;
-    }
-
-    /// <summary>
-    /// One item's recorded facts: the ids the lists answer, the two type numbers
-    /// the pin's filters read, the permissions the full-permission test reads and
-    /// the description the desc getter answers.
-    /// </summary>
-    private static void ItemLine(StringBuilder sb, string tag, TaskInventoryItem item)
-    {
-        Line(sb, "item " + tag + " name " + item.Name
-             + " id " + item.ItemID + " asset " + item.AssetID
-             + " type " + item.Type.ToString(CultureInfo.InvariantCulture)
-             + " invtype " + item.InvType.ToString(CultureInfo.InvariantCulture)
-             + " perms " + item.CurrentPermissions.ToString(CultureInfo.InvariantCulture)
-             + " desc " + item.Description);
-    }
-
-    /// <summary>The linkset's own facts, printed once per section.</summary>
-    private static void LinksetLines(StringBuilder sb, SceneObjectPart root, SceneObjectPart child)
-    {
-        Line(sb, "prim root " + LinkInvRootId + " owner " + Owner + " at " + V(LinkInvRootAt) + " link " + root.LinkNum);
-        Line(sb, "prim child " + LinkInvChildId + " owner " + Owner + " at " + V(LinkInvChildAt) + " link " + child.LinkNum);
-        Line(sb, "prim count " + root.ParentGroup.PrimCount.ToString(CultureInfo.InvariantCulture));
-    }
-
-    /// <summary>The inventory a part holds after a run, in the order it enumerates.</summary>
-    private static void ItemsLine(StringBuilder sb, string tag, SceneObjectPart part)
-        => Line(sb, tag + " " + string.Join(",", part.Inventory.GetInventoryItems()
-            .Select(item => item.Name)));
-
-    /// <summary>
-    /// Pump a script that says everything in its <c>state_entry</c> and then
-    /// waits, holding a window open after it so a late say is recorded too.
-    /// </summary>
-    private static void PumpFinished(SchedulerHarness h, EventTap tap, UUID item, int says)
-    {
-        if (!tap.PumpUntil(
-                () => h.SaidOn.Count >= says && h.RunStateOf(item) == "Waiting",
-                Cap))
-            throw new InvalidOperationException(
-                "the script did not finish its " + says + " says: ran "
-                + h.SaidOn.Count + " of them, state " + h.RunStateOf(item));
-        tap.PumpFor(TimeSpan.FromMilliseconds(500));
-        if (h.RunStateOf(item) != "Waiting")
-            throw new InvalidOperationException("the script is not Waiting: " + h.RunStateOf(item));
-        // Exact, not "at least". The three sections run one after another in one
-        // process; a section that loaded a neighbour's script would clear a ">="
-        // wait with the neighbour's longer run and then record the wrong says as
-        // its own. The count and the first line name what actually ran.
-        if (h.SaidOn.Count != says)
-            throw new InvalidOperationException(
-                "the section said " + h.SaidOn.Count.ToString(CultureInfo.InvariantCulture)
-                + " lines, not the " + says.ToString(CultureInfo.InvariantCulture)
-                + " its script makes; first was "
-                + (h.SaidOn.Count == 0 ? "(none)" : h.SaidOn[0].Message));
-    }
-
-    /// <summary>
-    /// How many <c>llSay</c> calls the script makes, the number
-    /// <see cref="PumpFinished"/> waits for. Counted from the source so a case
-    /// added to one cannot leave the pump waiting for the old count.
-    /// </summary>
-    private static int CountSays(string source)
-    {
-        int count = 0;
-        int from = 0;
-        while (true)
-        {
-            int at = source.IndexOf("llSay(0,", from, StringComparison.Ordinal);
-            if (at < 0)
-                break;
-            count++;
-            from = at + "llSay(0,".Length;
-        }
-        return count;
-    }
-
-    /// <summary>
-    /// Gives one section an engine of its own: a bytecode folder no other
-    /// section shares, and no saved script state from another section or from an
-    /// earlier run. Returns the folder for the harness's <c>bytecodeDir</c>.
-    /// </summary>
-    /// <remarks>
-    /// This set rez's fixed ids on purpose — the recording prints the ids the
-    /// lists answer — and the pin's engine keeps two stores that a fixed id
-    /// collides in, both of them outliving the section that wrote them.
-    /// <para>
-    /// **The compiled script**, keyed by the **asset id**:
-    /// <c>PhloxScriptLoader.GetCachePath</c> 1217-1220 writes
-    /// <c>&lt;cache dir&gt;/&lt;prefix&gt;/&lt;asset id&gt;.plx</c> and 871 treats
-    /// that file's presence as an already-compiled script. The harness resolves
-    /// the cache directory through <c>BytecodeDirForCaller</c>
-    /// (<c>SchedulerHarness.cs</c> 101-103, 214-232), which names the folder
-    /// after the outermost stack frame whose type belongs to
-    /// <c>typeof(SchedulerHarness).Assembly</c>. **This set's harness is that
-    /// assembly**: <c>ScriptOracle.csproj</c> compiles <c>SchedulerHarness.cs</c>
-    /// into the oracle's own output (<c>&lt;Compile Include&gt;</c> over
-    /// <c>$(PhloxTests)/SchedulerHarness.cs</c>, <c>AssemblyName</c>
-    /// <c>InWorldz.Phlox.Tests</c>), so the walk lands on
-    /// <c>Ferroan.ScriptOracle.Program</c> and all three sections share one
-    /// folder. The method's own comment names the hazard — "a restore test's
-    /// second engine can still load the first one's bytecode" — and the harness's
-    /// <c>RezScript</c> sidesteps it by defaulting the asset id to
-    /// <c>UUID.Random()</c> (298-306). Measured: the read section's
-    /// <c>…53617.plx</c> left the remove section saying the read script's
-    /// fifty-seven lines instead of its own twelve, which a "at least N says"
-    /// wait passes silently and the exact count catches, and left the disabled
-    /// section answering from the same file with nothing to kill.
-    /// </para>
-    /// <para>
-    /// **The saved state**, keyed by the **item id**: a SQLite file under
-    /// <c>[InWorldz.Phlox] ScriptEnginesPath</c>, defaulting to the working
-    /// directory's <c>ScriptEngines/Phlox</c> (<c>PhloxEngine.cs</c> 150-153,
-    /// 262-267, 365-377; <c>StateDbFile</c> 2356; <c>StateManager.cs</c> 82 and
-    /// 207), which outlives the process. Measured: a row the read section left
-    /// made a second generate run's read section say nothing at all — "ran 0 of
-    /// them, state Waiting". <c>ScriptEnginesPath</c> would move that file per
-    /// section, but the harness opens the <c>InWorldz.Phlox</c> section before it
-    /// calls <c>configure</c> (<c>SchedulerHarness.cs</c> 78, 101-102) and
-    /// <c>IConfigSource.AddConfig</c> refuses a name that already exists — "An
-    /// IConfig of that name already exists", measured — so the file the resolved
-    /// path names is removed instead. It sits under the build output this run
-    /// writes (<c>Main</c> makes <c>AppContext.BaseDirectory</c> the working
-    /// directory, Program.cs 66), holds only state this run's own sets saved, and
-    /// every <c>generate</c> rewrites it as each set records.
-    /// </para>
-    /// </remarks>
-    private static string IsolateSection(string section)
-    {
-        string state = Path.Combine(AppContext.BaseDirectory, "ScriptEngines", "Phlox", "state");
-        if (Directory.Exists(state))
-            foreach (string file in Directory.GetFiles(state, "script_state.db*"))
-                File.Delete(file);
-
-        // The harness only takes the folder when it is rooted
-        // (SchedulerHarness.cs 103), and the loader creates it
-        // (PhloxScriptLoader.cs 192), so it is made here and emptied.
-        string dir = Path.Combine(Path.GetTempPath(),
-            "ferroan-script-oracle-linkinventory-" + section);
-        if (Directory.Exists(dir))
-            Directory.Delete(dir, true);
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
-
     private static string RunLinkInventory(string revision, bool yengine)
     {
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
-
-        // ── read: the seven getters of every link number ──
-        string read = ReadScript();
-        using (var h = new SchedulerHarness(
-                   bytecodeDir: IsolateSection("read"),
-                   withYEngine: yengine))
-        {
-            RequireEngines(h, yengine);
-            Line(sb, "engine " + h.Engine.Name);
-            Line(sb, "section read");
-            Line(sb, "script read " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(read))));
-            var (root, child, cfg, locked, rootNote, script) = BuildLinkset(h, read);
-            LinksetLines(sb, root, child);
-            ItemLine(sb, "cfg", cfg);
-            ItemLine(sb, "locked", locked);
-            ItemLine(sb, "rootnote", rootNote);
-            ItemLine(sb, "script", RezzedScript(child, script));
-
-            var tap = new EventTap(h, script);
-            PumpFinished(h, tap, script, CountSays(read));
-            foreach (var (channel, message) in h.SaidOn)
-                Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-            Line(sb, "queue " + tap.Queue().Count.ToString(CultureInfo.InvariantCulture));
-        }
-
-        // ── remove: the removal and the lists after it ──
-        string remove = RemoveScript();
-        using (var h = new SchedulerHarness(
-                   bytecodeDir: IsolateSection("remove"),
-                   withYEngine: yengine))
-        {
-            RequireEngines(h, yengine);
-            Line(sb, "section remove");
-            Line(sb, "script remove " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(remove))));
-            var (root, child, cfg, locked, rootNote, script) = BuildLinkset(h, remove);
-            LinksetLines(sb, root, child);
-            ItemLine(sb, "cfg", cfg);
-            ItemLine(sb, "locked", locked);
-            ItemLine(sb, "rootnote", rootNote);
-            ItemLine(sb, "script", RezzedScript(child, script));
-
-            var tap = new EventTap(h, script);
-            PumpFinished(h, tap, script, CountSays(remove));
-            foreach (var (channel, message) in h.SaidOn)
-                Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-            Line(sb, "queue " + tap.Queue().Count.ToString(CultureInfo.InvariantCulture));
-            // The inventories after the run, read from the parts the scene holds:
-            // what the removal left is a fact about the scene, not only about
-            // what the script said.
-            ItemsLine(sb, "child-items", child);
-            ItemsLine(sb, "root-items", root);
-        }
-
-        // ── disabled: the master switch off ──
-        string disabled = DisabledScript();
-        using (var h = new SchedulerHarness(
-                   cfg => cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false"),
-                   withYEngine: yengine,
-                   bytecodeDir: IsolateSection("disabled")))
-        {
-            RequireEngines(h, yengine);
-            Line(sb, "engine " + h.Engine.Name);
-            Line(sb, "section disabled");
-            Line(sb, "script disabled " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(disabled))));
-            var (root, child, _, _, _, script) = BuildLinkset(h, disabled);
-            LinksetLines(sb, root, child);
-            // What the harness had said before a single pump: a non-zero count
-            // here means the build itself ran a script this section never rezzed.
-            int saysAfterBuild = h.SaidOn.Count;
-
-            var tap = new EventTap(h, script);
-            if (!tap.PumpUntil(() => h.RunStateOf(script) == "Killed", Cap))
-                throw new InvalidOperationException(
-                    "the disabled script was not killed: " + h.Diagnose(script)
-                    + " saysAfterBuild=" + saysAfterBuild.ToString(CultureInfo.InvariantCulture)
-                    + " source=" + disabled.Length.ToString(CultureInfo.InvariantCulture) + " bytes "
-                    + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(disabled)))
-                    + " item=" + script + " engine=" + h.Engine.Name
-                    + " first=" + (h.SaidOn.Count == 0 ? "(none)" : h.SaidOn[0].Message));
-            tap.PumpFor(TimeSpan.FromMilliseconds(500));
-            string status = h.StatusOf(script);
-            if (!status.Contains("RunState=Killed") || !status.Contains("GeneralEnable=False"))
-                throw new InvalidOperationException("the disabled script's status is " + status);
-            foreach (var (channel, message) in h.SaidOn)
-                Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-            Line(sb, "status " + status);
-            // The removal stopped the script, so the locked card is still there.
-            ItemsLine(sb, "child-items", child);
-        }
-
+        RunLiKey(sb, yengine);
+        RunLiCreator(sb, yengine);
+        RunLiCreatorLink(sb, yengine);
         return sb.ToString();
     }
 
-    /// <summary>The rezzed script item as the child's inventory holds it.</summary>
-    private static TaskInventoryItem RezzedScript(SceneObjectPart child, UUID script)
+    /// <summary>
+    /// The key section: the solo prim with the four answer shapes and the
+    /// past-the-count link, and the script rezzed into it from an item born
+    /// correct — the "Q432dOwn" the section asks for, with its mask zeroed.
+    /// </summary>
+    private static void RunLiKey(StringBuilder sb, bool yengine)
     {
-        TaskInventoryItem item = child.Inventory.GetInventoryItem(script);
-        if (item == null)
-            throw new InvalidOperationException("the rezzed script is not in the child's inventory");
+        using var h = LiHarness(yengine);
+        var part = LiPart(LiRoot, PrimName);
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        AddLiItem(h, part, "Q432dNote", LiNoteItem, LiNoteAsset, LiFullPerms, null);
+        AddLiItem(h, part, "Q432dCopy", LiCopyItem, LiCopyAsset, LiCopyPerms, null);
+        var nil = AddLiItem(h, part, "Q432dNilAsset", LiNilItem, LiNilAsset, LiCopyPerms, null);
+        // The nil-asset item: the asset stored at its fixed id, then the item's
+        // asset id zeroed the way a deleted asset leaves it — directly, because
+        // the inventory's update refuses the zero: UpdateInventoryItem restores
+        // the old asset when the incoming one is zero (SceneObjectPartInventory.cs
+        // 1427-1428), so an update here would silently leave …0203 in place.
+        nil.AssetID = UUID.Zero;
+
+        var script = KeyScript;
+        // The script item is born correct, not overwritten after the rez: the
+        // first recording run of this set rez-then-overwrote the item — a new
+        // name, asset and a zeroed mask through UpdateInventoryItem — and the
+        // queued load never started (no interpreter, no says), the pin's own
+        // save path treating a script item's asset change as a remove and a
+        // re-rez (SchedulerHarness.ResaveScript fires both after its update).
+        // AddScript stores the asset at the fixed id and names the item, the
+        // perms go to zero on the returned item directly — the way the pin's
+        // own perm-mask test mutates the item it added
+        // (LinkInventoryOrderTests.cs 91) — so nothing touches the item after
+        // the rez, and the zero is what leaves IsMyScript the only path that
+        // can answer the "own" case.
+        var compiler = PhloxCompiler.Compile(script);
+        Require(!compiler.HasErrors(), $"the key script does not compile: {compiler.Report}");
+        Require(h.Scene.GetSceneObjectPart(part.LocalId) != null,
+            "the scene does not resolve the part before the rez");
+        var own = TaskInventoryHelpers.AddScript(
+            h.Scene.AssetService, part, LiOwnItem, LiOwnAsset, "Q432dOwn", script);
+        Require(own != null, "the script item was not added");
+        own.CurrentPermissions = 0;
+        var rez = h.Engine.GetType().GetMethod("OnRezScript", BindingFlags.NonPublic | BindingFlags.Instance);
+        Require(rez != null, "the engine carries no OnRezScript");
+        rez!.Invoke(h.Engine, new object[] { part.LocalId, own.ItemID, script, 0, false, h.Engine.Name, 0 });
+        UUID item = own.ItemID;
+        Require(part.Inventory.GetInventoryItem(item) != null,
+            "the script item is not in the part's inventory after the rez");
+
+        var (said, queue) = PumpLiScript(h, item, "key", KeyCases.Length, 0);
+        Line(sb, "section key");
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        WriteLiSaid(sb, said);
+        Line(sb, "queue " + queue);
+    }
+
+    /// <summary>
+    /// The creator section: the solo prim's hit, its miss with the no-suffix
+    /// shout, and the past-the-count link the pin answers NULL_KEY silently.
+    /// </summary>
+    private static void RunLiCreator(StringBuilder sb, bool yengine)
+    {
+        using var h = LiHarness(yengine);
+        var part = LiPart(LiRoot, PrimName);
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        AddLiItem(h, part, "Q432dNote2", LiNote2Item, LiNote2Asset, LiCopyPerms, LiCreator1);
+
+        var script = CreatorScript;
+        UUID item = RezLiScript(h, part, "creator", script);
+        var (said, queue) = PumpLiScript(h, item, "creator", CreatorCases.Length, 1);
+        Line(sb, "section creator");
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        WriteLiSaid(sb, said);
+        Line(sb, "queue " + queue);
+    }
+
+    /// <summary>
+    /// The creator-link section: the root and the child as pinned parts, the
+    /// script in the root, and the three misses whose suffixes tell the
+    /// selections apart.
+    /// </summary>
+    private static void RunLiCreatorLink(StringBuilder sb, bool yengine)
+    {
+        using var h = LiHarness(yengine);
+        var root = LiPart(LiRoot, PrimName);
+        var rootGroup = new SceneObjectGroup(root);
+        h.Scene.AddNewSceneObject(rootGroup, false);
+        rootGroup.AbsolutePosition = PrimAt;
+        var child = LiPart(LiChild, "Child");
+        var childGroup = new SceneObjectGroup(child);
+        h.Scene.AddNewSceneObject(childGroup, false);
+        // The child's item goes in while the child is still its own group, so
+        // the add cannot land on the wrong part's inventory.
+        AddLiItem(h, child, "Q432dChildNote", LiChildNoteItem, LiChildNoteAsset, LiCopyPerms, LiCreator2);
+        // OnRezScript resolves the script's host through the scene's own
+        // lookup (PhloxEngine.cs 807), so a child the scene no longer resolves
+        // after the link would rez into a null host; the run fails here
+        // instead of recording it.
+        rootGroup.LinkToGroup(childGroup);
+        Require(h.Scene.GetSceneObjectPart(child.LocalId) != null,
+            "the scene does not resolve the child part after linking");
+
+        var script = CreatorLinkScript;
+        UUID item = RezLiScript(h, root, "creator-link", script);
+        var (said, queue) = PumpLiScript(h, item, "creator-link", CreatorLinkCases.Length, 3);
+        Line(sb, "section creator-link");
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        WriteLiSaid(sb, said);
+        Line(sb, "queue " + queue);
+    }
+
+    /// <summary>
+    /// The harness every section runs on: the chat throttle's config the said
+    /// runs use and the ChatModule that records every llSay.
+    /// </summary>
+    private static SchedulerHarness LiHarness(bool yengine)
+    {
+        var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+        return h;
+    }
+
+    private static SceneObjectPart LiPart(UUID uuid, string name) =>
+        new(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = name,
+            UUID = uuid,
+        };
+
+    /// <summary>
+    /// One notecard item at the section's fixed ids, its perms set to what the
+    /// case turns on or off and its creator set when the case reads one. The
+    /// fields go on the item the inventory holds directly, the way the pin's
+    /// own perm-mask test mutates the item it added
+    /// (LinkInventoryOrderTests.cs 91): the reads answer from the live
+    /// inventory, and the inventory's update is not a neutral write — it fires
+    /// `TriggerScriptChangedEvent(Changed.INVENTORY)`
+    /// (SceneObjectPartInventory.cs 1437-1438) and refuses a zeroed asset
+    /// (1427-1428), so the set keeps it away from everything around a queued
+    /// load.
+    /// </summary>
+    private static TaskInventoryItem AddLiItem(
+        SchedulerHarness h, SceneObjectPart part, string name, UUID item, UUID asset, uint perms, UUID? creator)
+    {
+        var added = TaskInventoryHelpers.AddNotecard(h.Scene.AssetService, part, name, item, asset, name + " body");
+        added.CurrentPermissions = perms;
+        if (creator.HasValue)
+        {
+            added.CreatorID = creator.Value;
+        }
+        return added;
+    }
+
+    /// <summary>
+    /// The section's rez: the compiler's own verdict first (a script that does
+    /// not compile never reaches an interpreter, and the loader drops the load
+    /// to the engine's log, which the run cannot see), then the part's liveness
+    /// the rez resolves its host through (PhloxEngine.cs 807), then the script
+    /// itself.
+    /// </summary>
+    private static UUID RezLiScript(SchedulerHarness h, SceneObjectPart part, string section, string script)
+    {
+        var compiler = PhloxCompiler.Compile(script);
+        Require(!compiler.HasErrors(), $"the {section} script does not compile: {compiler.Report}");
+        Require(h.Scene.GetSceneObjectPart(part.LocalId) != null,
+            "the scene does not resolve the part before the rez");
+        UUID item = h.RezScriptInto(part, script);
+        Require(part.Inventory.GetInventoryItem(item) != null,
+            "the script item is not in the part's inventory after the rez");
         return item;
+    }
+
+    /// <summary>
+    /// One section's pump: until every case said and the script waits, then a
+    /// fixed window so a line that comes later is recorded too. The run holds
+    /// every say on channel 0 or the debug channel, the channel-0 count is the
+    /// case count, and the debug count is what the section's misses shout — a
+    /// say on any other channel, a missing case say or a shout that did not
+    /// fire fails the run before the recording is written.
+    /// </summary>
+    private static (List<(int Channel, string Message)> Said, int Queue) PumpLiScript(
+        SchedulerHarness h, UUID item, string section, int caseCount, int expectedDebug)
+    {
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Count(s => s.Channel == 0) >= caseCount && h.RunStateOf(item) == "Waiting",
+                Cap))
+            throw new InvalidOperationException($"the {section} script did not say every case: " + h.Diagnose(item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException($"the {section} script is " + h.RunStateOf(item));
+        foreach (var (channel, _) in h.SaidOn)
+            if (channel != 0 && channel != DebugChannel)
+                throw new InvalidOperationException("the " + section + " script said on channel " + channel);
+        int said = h.SaidOn.Count(s => s.Channel == 0);
+        if (said != caseCount)
+            throw new InvalidOperationException($"the {section} run said {said} channel-0 lines, not {caseCount}");
+        int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        if (debug != expectedDebug)
+            throw new InvalidOperationException($"the {section} run shouted {debug} times, not {expectedDebug}");
+        return (h.SaidOn.ToList(), tap.Queue().Count);
+    }
+
+    /// <summary>
+    /// The said lines in the order they fired, each with its channel: the
+    /// debug-channel shouts sit beside the case says they preceded, which is
+    /// the order the pin spoke them in.
+    /// </summary>
+    private static void WriteLiSaid(StringBuilder sb, List<(int Channel, string Message)> said)
+    {
+        foreach (var (channel, message) in said)
+        {
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
     }
 }

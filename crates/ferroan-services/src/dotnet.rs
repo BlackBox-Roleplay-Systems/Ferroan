@@ -67,8 +67,13 @@ pub fn parse_uuid(raw: &str) -> Option<Uuid> {
     parse_uuid_body(raw, false)
 }
 
-/// The `UUID(string)` constructor, which `BuildFolder`, `BuildItem` and
-/// `HandleCreateUserInventory` read their uuid fields with. It takes the same
+/// The `UUID(string)` constructor and the static `UUID.Parse`, which
+/// `BuildFolder`, `BuildItem` and `HandleCreateUserInventory` read their uuid
+/// fields with, and which `ExperienceInfo`'s dictionary constructor calls for
+/// its four ids (`IExperienceService.cs` 71, 73, 75 and 81 — the served
+/// handler builds one from the request dictionary at
+/// `ExperienceServerPostHandler.cs` 281, and the region's connector from a
+/// reply at `ExperienceServicesConnector.cs` 142, 226 and 255). It takes the same
 /// two forms as [`parse_uuid`] and refuses the same bodies, but the tail after
 /// the body is not read at all: probed on .NET 10 against
 /// `UtopiaSkye.OpenMetaverse.Types` 1.2.9, `"<uuid>\0"`, `"<uuid>\t"`,
@@ -1052,10 +1057,25 @@ mod tests {
         assert!(parse_uuid_ctor("11111111-1111-4111-8111-11111111111").is_none());
         assert!(parse_uuid_ctor("not-a-uuid").is_none());
         assert!(parse_uuid_ctor("").is_none());
+        // An interior U+0020 is not skipped and not trimmed. Probed over
+        // twenty-four spellings of `UUID.Parse`, `UUID.TryParse` and the
+        // `UUID(string)` constructor on the pin's UtopiaSkye.OpenMetaverse.Types
+        // 1.2.9 under .NET 10 — at each of the four dash slots, inside a
+        // group, standing in for a hex digit, two at once and as a tab — and
+        // every one throws `FormatException` in the first two entry points and
+        // refuses in the third. A rule that collected the first 36 non-space
+        // characters wherever they sat would read the first four through.
+        assert!(parse_uuid_ctor("11111111 1111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("11111111-1111 4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("1111 1111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-1111111111 1").is_none());
+        assert!(parse_uuid_ctor("1111111\t1-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("111111111111 11181111111111111").is_none());
         // TryParse refuses what the constructor takes: the same body with a
         // trailing NUL, tab or word.
         assert!(parse_uuid("11111111-1111-4111-8111-111111111111\0").is_none());
         assert!(parse_uuid("11111111-1111-4111-8111-111111111111\t").is_none());
         assert!(parse_uuid("11111111-1111-4111-8111-111111111111 garbage").is_none());
+        assert!(parse_uuid("11111111 1111-4111-8111-111111111111").is_none());
     }
 }

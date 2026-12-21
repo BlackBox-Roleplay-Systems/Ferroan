@@ -186,8 +186,23 @@ pub fn null_folder_block() -> FolderData {
 /// this file keeps its own rather than widen another crate's API. The
 /// region's copy is probe-confirmed on all nineteen spellings its fixture
 /// records, and the test below pins the two answers that differ from the
-/// strict `Uuid::parse_str`.
-fn try_parse_uuid(raw: &str) -> Option<Uuid> {
+/// strict `Uuid::parse_str`. Crate-visible since Q476: the scene-call
+/// handlers for `llGetAnimation`, `llGetAnimationList`, `llStopAnimation`
+/// and `llSetAnimationOverride` parse the key text a script's call crossed
+/// with (`LSLSystemAPI.cs` 4654, 4671, the stop form's `AnimationToStop` at
+/// 4710-4711 and the override set's resolution at 4827, all Pin10,
+/// `UUID.TryParse`), and this is the pin's grammar in this crate already.
+/// The animation recording runs the acceptance table's spellings through
+/// all four handlers — the `ga`/`gl`, `sp` and `ovrp` lines of
+/// `fixtures/script-oracle/animation.txt` — beside the engine's sniff, so
+/// this port and the sniff's helper answer the pin on every spelling the
+/// tables carry or the replay fails byte for byte. For the two reads this
+/// port is the sole judge: the engine's strict key parse compresses the
+/// canonical spelling alone — `slua-patch/ll-uuid-dash-check.patch` made it
+/// demand the dash at each position it skips — and every other text crosses
+/// here as the raw key, as Phlox's shim passes a string argument to the body
+/// raw (`SyscallShim.cs` 53-58).
+pub(crate) fn try_parse_uuid(raw: &str) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
     if chars.len() < 32 {
