@@ -20,6 +20,7 @@ global using Phlox.ScriptEngine;
 global using OpenSim.Framework;
 global using OpenSim.Region.ClientStack.LindenUDP;
 global using OpenSim.Region.CoreModules.Avatar.Chat;
+global using OpenSim.Region.CoreModules.World.Media.Moap;
 global using OpenSim.Region.Framework.Scenes;
 global using OpenSim.Tests.Common;
 global using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;

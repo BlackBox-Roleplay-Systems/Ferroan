@@ -44,13 +44,14 @@ use crate::scene::{
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_MEMORY_GROW,
-    SCRIPT_PERLIN_OCTAVES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
-    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY,
-    SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES,
-    SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_CODEC_PARKED_SHOUT_BYTES, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES,
+    SCRIPT_LANE_ANSWER_BYTES, SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS,
+    SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES, SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit,
+    refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -70,6 +71,22 @@ pub const CHUNK_BYTES: u64 = 1_048_576;
 /// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
 /// refusal bound and the buffer it restates cannot drift.
 pub(crate) const ERR_BYTES: usize = 512;
+
+/// The capacity of the one shim buffer that is not `ERR_BYTES`: the parked
+/// codec shout's, in `executor.cpp`'s kill path. It carries the pin's own cap on
+/// the text `ShoutError` speaks — `MaxChatBytes`, 1,024 UTF-8 bytes cut back to
+/// the start of the split character (`LSLSystemAPI.cs` 662, 1563, 1570-1582 at
+/// Pin10) — plus the trailing NUL, so the shout the kill path speaks is the
+/// pin's at every length rather than cut 511 bytes short of it.
+/// `kParkedShoutBytes` in `src/executor.cpp` is the same number.
+///
+/// Test-gated rather than a lib constant because the library never picks the
+/// figure: the shim passes its own buffer's size as `cap` and every bound and
+/// report here reads that. The constant exists so the test drives the buffer the
+/// shim really declares and so the two sides have one named number to be read
+/// against; nothing in the build outside `cfg(test)` can use it.
+#[cfg(test)]
+pub(crate) const PARKED_SHOUT_BYTES: usize = 1025;
 
 /// Bytes one snapshot parse may charge its element and entry counts against.
 ///
@@ -360,6 +377,12 @@ pub enum RanEvent {
     /// events, and the engine reports its completion with the ran code this
     /// row's shim writes for it (`executor.cpp` 9753-9755).
     HttpResponse,
+    /// A posted `object_rez` event ran to completion (Q450c): a script of the
+    /// prim a rez named took the rezzed root's key the region posted to it
+    /// (`PostObjectRez`, `LSLSystemAPI.cs` 6418-6423 at Pin10). A dropped post
+    /// — the state has no `object_rez` handler — leaves no ran entry, as the
+    /// pin's trace never runs a dropped event.
+    ObjectRez,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -397,12 +420,13 @@ impl RanEvent {
             | Self::Email
             | Self::OnRez
             | Self::LinkMessage
-            | Self::HttpResponse => return None,
+            | Self::HttpResponse
+            | Self::ObjectRez => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-one). The
+    /// (the drive's own completion list only carries these twenty-two). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -427,6 +451,7 @@ impl RanEvent {
             19 => Some(Self::LinkMessage),
             20 => Some(Self::Control),
             21 => Some(Self::HttpResponse),
+            22 => Some(Self::ObjectRez),
             _ => None,
         }
     }
@@ -469,6 +494,7 @@ impl fmt::Display for RanEvent {
             Self::OnRez => "ON_REZ",
             Self::LinkMessage => "LINK_MESSAGE",
             Self::HttpResponse => "HTTP_RESPONSE",
+            Self::ObjectRez => "OBJECT_REZ",
         })
     }
 }
@@ -2891,6 +2917,50 @@ fn region_continue_inner(
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
         }
+        // An object_rez head (Q450c) carries the tuple's defaults and nothing
+        // else of them: its one value, the rezzed root's key, is the 16 bytes
+        // the queue's payload holds and crosses as the binding below borrows,
+        // the way the email head's packed mail does. The boundary refuses a
+        // null key for this kind and ignores it for every other.
+        Some(crate::events::PostRef::ObjectRez(_)) => {
+            head_kind = 11;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -2931,6 +3001,18 @@ fn region_continue_inner(
             head_hr_body_len = 0;
         }
     }
+    // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
+    // borrowed out of the queue's payload for the call's duration, the way the
+    // control head's agent is and for the same reason — the engine interns
+    // them as a key and reads them whole while it sets up the handler's
+    // argument. Every other kind passes null, and the boundary refuses a null
+    // for this kind alone (`FERROAN_HEAD_OBJECT_REZ` in
+    // `ferroan_executor.h`), so the null below is the kind's own statement and
+    // not a default a later kind could inherit by accident.
+    let head_oz_key: *const u8 = match head {
+        Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
     // The `email` head's packed mail (Q273a). The four texts are not one
     // contiguous run in the queue's payload, so this is the one head whose
     // payload is packed rather than borrowed: four
@@ -2991,7 +3073,15 @@ fn region_continue_inner(
     // post's vector argument and hold finite values the post checked. A
     // control head's agent is the queue's fixed 16 bytes
     // (`ControlPost::agent`), non-null by shape, and a changed head's mask
-    // is one integer; neither crosses as a length the shim must bound.
+    // is one integer; neither crosses as a length the shim must bound. An
+    // `object_rez` head's `head_oz_key` (Q450c) is the queue's fixed 16 bytes
+    // too — `SessionPost::ObjectRez`'s payload, borrowed by `root.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, so it is
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own. Like the control agent it crosses as
+    // neither a length nor an owned buffer: the payload is owned by the
+    // session and outlives the call, and the shim reads it only while the
+    // engine sets up the handler's argument, inside this call.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -3043,6 +3133,7 @@ fn region_continue_inner(
             head_hr_status,
             head_hr_body,
             head_hr_body_len,
+            head_oz_key,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -5546,6 +5637,7 @@ unsafe extern "C" {
         head_hr_status: i32,
         head_hr_body: *const u8,
         head_hr_body_len: usize,
+        head_oz_key: *const u8,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -6038,6 +6130,87 @@ pub unsafe extern "C" fn ferroan_codec_sleep_take() -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
     crate::halcyon::codec_sleep_clear();
+}
+
+/// The shout text a killed `iwStringCodec` call parked (Q350), written
+/// NUL-terminated into `buf` cut at a character boundary the way [`write_err`]
+/// cuts, and the channel cleared for the next call; it answers the bytes
+/// written, the NUL not counted, or 0 when nothing was parked. The pin's hash
+/// arm shouts through `LSLError` and then answers the null the VM refuses to
+/// push (`HalcyonStringCodec.cs` 219-224, `Interpreter.Actions.cs` 28-31), so
+/// the engine's kill path speaks this shout on DEBUG_CHANNEL before it stops
+/// the script and the chat carries the shout line before the stop's, as the
+/// pin's chat does. Only the codec's null answer parks one, so every other
+/// kill finds the channel empty and is unchanged.
+///
+/// The shout is script-supplied text — the hash arm echoes its `output codec`
+/// value verbatim (`HalcyonStringCodec.cs` 219-222) — and `buf` is the shim's
+/// fixed 1,025 bytes (`PARKED_SHOUT_BYTES` in the test build, `kParkedShoutBytes`
+/// in `executor.cpp`), so a long value is cut. The cut lands where the
+/// pin's own cut does: `ShoutError` speaks its text through `CapChatBytes`,
+/// which caps it at `MaxChatBytes`, 1,024 UTF-8 bytes backed off to the start of
+/// the split character (`LSLSystemAPI.cs` 662, 1563, 1570-1582 at Pin10), and
+/// `err_cut` walks back over the same continuation bytes. Past that cap the two
+/// cut at the same figure and differ only in that the pin's cut is silent, so
+/// this one reports as a truncate with the text's whole length instead of
+/// vanishing into the truncation (`script.codec-parked-shout-bytes`,
+/// `docs/limits/script.codec-parked-shout-bytes.md`, `docs/found/Q350.md`).
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run's kill path, and the
+/// script thread is the only writer and the only reader of the thread local
+/// behind it. `buf` is writable for `cap` bytes and the caller keeps it for the
+/// say that follows this return. The text is a plain string: no pointer crosses
+/// the boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_take(buf: *mut c_char, cap: usize) -> usize {
+    let Some(text) = crate::halcyon::codec_shout_take() else {
+        return 0;
+    };
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    // A parked shout past the buffer is cut, and the cut reports: the text is
+    // the script's own `output codec` value echoed into the arm's shout, the
+    // buffer is the shim's fixed figure, and the pin cuts the same text at the
+    // same 1,024 UTF-8 bytes but says nothing when it does (`LSLSystemAPI.cs`
+    // 662, 1563, 1570-1582). `>=` and not `>` is the figure that matters — a
+    // text of exactly `cap` bytes loses its last byte to the NUL, so that one
+    // shape is a cut too (`docs/found/Q350.md`).
+    if text.len() >= cap {
+        hit(&Hit {
+            id: SCRIPT_CODEC_PARKED_SHOUT_BYTES,
+            kind: Kind::Hard,
+            configured: u64::try_from(cap).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: crate::halcyon::ROUTE,
+            agent_id: None,
+        });
+    }
+    let n = err_cut(&text, cap);
+    // SAFETY: the caller passes a writable `buf` of `cap` bytes, as the contract
+    // states; `err_cut` keeps the copy inside the buffer and on a character
+    // boundary, and the NUL lands at or below `cap - 1`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+    n
+}
+
+/// Clear the shout channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's parked shout for the next one's kill path to speak (Q350).
+///
+/// # Safety
+///
+/// As [`ferroan_codec_shout_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_clear() {
+    crate::halcyon::codec_shout_clear();
 }
 
 /// Reports a Ferroan bound the shim refused from inside a running script, so
@@ -10771,6 +10944,127 @@ seen = 1
             truncate_hits(id),
             before + 2,
             "a kill text that fits reports no cut"
+        );
+    }
+
+    /// One `iwStringCodec` hash call whose `output codec` the pin does not know,
+    /// driven through the entry that produces the parked shout and the boundary
+    /// function the shim's kill path reads it with, answering the bytes the
+    /// buffer kept. The shout under test is the arm's own, the recording's case
+    /// 60 shape (`fixtures/script-oracle/stringcodec.txt`), and not a literal
+    /// built for the test: the value is the script-supplied text the arm echoes
+    /// verbatim, so what is measured is what the kill path speaks.
+    fn drive_parked_shout(output_codec: &[u8], cap: usize) -> Vec<u8> {
+        crate::halcyon::codec_shout_clear();
+        let params = [
+            crate::scene::ListValue::Text(b"output codec".to_vec()),
+            crate::scene::ListValue::Text(output_codec.to_vec()),
+        ];
+        let outcome = crate::halcyon::string_codec_entry(b"Hello, World!", b"md5", 1, &params);
+        assert!(
+            matches!(outcome, crate::executor::Outcome::Kill(_)),
+            "a bad output codec on a hash name answers the null the VM refuses, not another outcome"
+        );
+        let mut buf = vec![0i8; cap];
+        // SAFETY: the buffer is this test's own, on this test's thread, and
+        // writable for `cap` bytes; `ferroan_codec_shout_take` copies at most
+        // `cap - 1` text bytes and puts the NUL at or below `cap - 1`, and
+        // nothing Rust-owned outlives the call.
+        let n = unsafe { ferroan_codec_shout_take(buf.as_mut_ptr(), cap) };
+        assert!(
+            n < cap,
+            "the take wrote {} bytes into a {}-byte buffer",
+            n,
+            cap
+        );
+        buf[..n].iter().map(|&byte| byte as u8).collect()
+    }
+
+    /// The shout a killed `iwStringCodec` call parks is script-supplied text and
+    /// its buffer is the shim's fixed [`PARKED_SHOUT_BYTES`], so a long
+    /// `output codec` value is cut; the pin cuts the same text at the same
+    /// 1,024 UTF-8 bytes (`MaxChatBytes`, `LSLSystemAPI.cs` 1563) but says
+    /// nothing when it does, so the cut reports here as
+    /// `script.codec-parked-shout-bytes` with the observed length
+    /// (docs/LIMITS.md, docs/found/Q350.md).
+    ///
+    /// Four shapes, each killing a different wrong implementation. The control
+    /// is the recording's own case and measures the shout's fixed parts, so the
+    /// two boundary shapes are derived from the text and not from a counted
+    /// literal: one byte under the cap is not a cut and reports nothing, a `>`
+    /// where `>=` belongs would miss the exact-cap shape and leave it silent,
+    /// and the far shape is multibyte so a cut that ignored [`err_cut`]'s
+    /// boundary walk would leave a split sequence where the pin's
+    /// `CapUtf8Bytes` backs off over continuation bytes. Only this test drives a
+    /// parked shout through this boundary, so the before-and-after counts are
+    /// race-free against the shared counter.
+    #[test]
+    fn the_parked_shout_reports_its_cut() {
+        let id = ferroan_diag::SCRIPT_CODEC_PARKED_SHOUT_BYTES;
+        let cap = PARKED_SHOUT_BYTES;
+        let before = truncate_hits(id);
+
+        // The control: the recording's case 60, a shout inside the cap. Its
+        // length over the value's is the arm's fixed parts — the two prefixes
+        // `ShoutError` and `LSLError` add and the codec name the arm echoes —
+        // and every shape below is built from that measure.
+        let control = drive_parked_shout(b"rot13", cap);
+        assert_eq!(
+            control,
+            b"Script error: LSL Runtime Error: Error: invalid codec for md5 hash: rot13".to_vec(),
+            "the parked shout is not the arm's own"
+        );
+        assert!(control.len() < cap, "the control fits the buffer");
+        let fixed = control.len() - b"rot13".len();
+        assert_eq!(
+            truncate_hits(id),
+            before,
+            "a shout the pin speaks whole reports no cut"
+        );
+
+        // One byte under the cap: 1,024 text bytes, the pin's own `MaxChatBytes`
+        // figure, so nothing is cut and nothing reports.
+        let under = vec![b'x'; cap - 1 - fixed];
+        let text = drive_parked_shout(&under, cap);
+        assert_eq!(text.len(), cap - 1, "the whole shout is kept under the cap");
+        assert_eq!(
+            text,
+            [control[..fixed].to_vec(), under].concat(),
+            "the shout under the cap is the arm's text and the value"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before,
+            "a shout at the pin's own cap is not cut and reports nothing"
+        );
+
+        // The boundary shape: exactly `cap` bytes, the one the NUL costs. It
+        // loses its last byte, so it is a cut and it reports — the shape a `>`
+        // condition misses.
+        let edge = vec![b'x'; cap - fixed];
+        let text = drive_parked_shout(&edge, cap);
+        assert_eq!(text.len(), cap - 1, "the exact-cap shout is cut to 1,024");
+        assert_eq!(
+            truncate_hits(id),
+            before + 1,
+            "the cut at the buffer's own size reports"
+        );
+
+        // Far past the cap, in two-byte characters: the cut backs off to a code
+        // point, the way `CapUtf8Bytes` backs off over continuation bytes
+        // (`LSLSystemAPI.cs` 1580), and reports.
+        let wide: Vec<u8> = "\u{e9}".repeat(2_000).into_bytes();
+        assert!(wide.len() > cap, "the multibyte value is past the cap");
+        let text = drive_parked_shout(&wide, cap);
+        assert_eq!(text.len(), cap - 1, "the wide shout is cut to 1,024");
+        assert!(
+            std::str::from_utf8(&text).is_ok(),
+            "the cut ends on a whole code point, not inside a two-byte one"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "the cut past the cap reports"
         );
     }
 

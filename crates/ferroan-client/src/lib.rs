@@ -45,7 +45,8 @@ pub use caps::{
     CapsServer, SeedFlags, UploaderRoutes,
 };
 pub use chat::{
-    AudienceSource, ChatAudience, ChatListener, deliver_object_chat, deliver_script_say,
+    AudienceSource, ChatAudience, ChatListener, deliver_npc_chat, deliver_object_chat,
+    deliver_script_say,
 };
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
@@ -62,8 +63,9 @@ pub use entity_feed::{
     triggered_sound,
 };
 pub use estate_owner_message::{
-    EstateAccessDeltaMessage, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
-    TerrainHeightsMessage, TerrainTextureMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
+    TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
