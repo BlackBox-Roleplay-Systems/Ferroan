@@ -394,6 +394,19 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
 pub const REGION_PARCELS: &str = "region.parcels";
+/// The per-parcel `SendLandUpdateToAvatarsOverMe` walks (`LandObject.cs`
+/// 1002-1026) one estate environment clear runs
+/// (`crates/ferroan-scene/src/frame/scene_estate_flag_write.rs`, Q716). The
+/// pin caps none of them: `LandChannel.ClearAllEnvironments` (216-221) walks
+/// every parcel and `LandObject.StoreEnvironment` (2152-2168) runs the walk
+/// for every parcel whose environment version moved, so at the 65,536-parcel
+/// bound `region.parcels` allows a single `estatechangeinfo` or
+/// `EstateChangeInfo` write could start that many walks on the frame thread,
+/// each over every attached viewer. Ferroan stops the clear's walks at this
+/// budget and reports the drop under this id with the moved count as the
+/// observed value; every parcel is still cleared — the budget bounds the
+/// sends, not the map replacement.
+pub const REGION_ESTATE_CLEAR_WALKS: &str = "region.estate-clear-walks";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
@@ -495,6 +508,22 @@ pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 /// starts it holds. A full queue refuses the post: the copy stays and the
 /// script hears the refusal the way the pin's `catch` hears an exception.
 pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
+/// Response jobs the frame's queue holds (`region.response-jobs`, Q665). One
+/// job is one admitted `InventoryDeclined`, `TaskInventoryDeclined` or
+/// `TaskInventoryAccepted` message whose copy the region's response worker
+/// moves; an `InventoryAccepted` never queues, because its arm reads no
+/// service and the frame forwards it at once.
+pub const REGION_RESPONSE_JOBS: &str = "region.response-jobs";
+/// Folder collections one response job's bulk walk reads
+/// (`region.response-walk-folders`, Q665): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the folder a decline or
+/// a task accept moves. Past the ceiling the walk stops and posts no packet.
+pub const REGION_RESPONSE_WALK_FOLDERS: &str = "region.response-walk-folders";
+/// Item rows one response job's bulk walk collects
+/// (`region.response-walk-items`, Q665): the rows the walk's packets
+/// accumulate before the frame delivers them. The same stop as the
+/// walk-folder ceiling's.
+pub const REGION_RESPONSE_WALK_ITEMS: &str = "region.response-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -718,6 +747,11 @@ pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
 /// metres. The refusal reports the four bounds measured and the count that
 /// broke the rule.
 pub const PARCEL_DIVIDE_WALK: &str = "parcel.divide-walk";
+/// The rule the join's four-metre sample walk runs under (Q650): every sampled
+/// point inside the region and on a parcel, so the walk visits at most the
+/// region's cells. The refusal reports the four bounds measured and the one
+/// sample that broke the rule.
+pub const PARCEL_JOIN_WALK: &str = "parcel.join-walk";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -937,6 +971,13 @@ pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The bytes a posted `http_response` event may carry (Q372): the request id
+/// under the scene-call key cap's number and the body under the module's own
+/// default `HTTP_BODY_MAXLENGTH` cap (16,384, `HttpRequestModule.cs` 72 at
+/// Pin10). Ferroan's own bound — the pin's pump posts both whole
+/// (`HttpRequest.cs` 94-100) — refused before the command queues, and the
+/// readout's observed value is the byte length that would have been copied.
+pub const SCRIPT_HTTP_RESPONSE_POST: &str = "script.http-response-post-bytes";
 /// The bytes a posted `email` event's four texts may carry together (Q273a):
 /// the time, the sender, the subject and the message. Ferroan's own bound — the
 /// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
