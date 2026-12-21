@@ -387,6 +387,17 @@ pub struct RegionConfig {
     /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
     /// `"WorldMap"` default and the module registers.
     pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
+    /// The three `[LandManagement]` keys the god mark reads (Q706):
+    /// `DefaultAdministratorOwnerUUID`, `DefaultAdministratorGroupUUID` and
+    /// `DefaultAdministratorParcelName` (`LandManagementModule.cs` 140-142).
+    /// The shipped section carries none of them
+    /// (`fixtures/config/region-shipped/resolved.txt` 286-288 lists the three
+    /// keys it does carry), so a stock region keeps the two zero ids and the
+    /// `"Admin Parcel"` name, and the mark's ini alert is its only outcome.
+    /// The section's other keys belong to rows that have not landed: the layer
+    /// update distance and view distance (138-139) are the parcel overlay's and
+    /// the three ban keys (143-148) are P5.4c's.
+    pub land_management: ferroan_scene::parcels::god::LandManagementConfig,
     /// `[BotPersistence]`: the bot persistence file, its three caps and its
     /// default TTL (Q632). The section is absent from the shipped defaults, so
     /// a region that does not name it leaves persistence off, and `Enabled`
@@ -905,6 +916,7 @@ impl RegionConfig {
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             world_map_module: world_map_module(server),
+            land_management: land_management_config(server)?,
             bot_persistence: bot_persistence_config(server)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1514,6 +1526,47 @@ fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModu
         .or_else(|| server.get("Map", "WorldMapModule"))
         .unwrap_or("WorldMap");
     ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
+}
+
+/// The `[LandManagement]` keys `LandManagementModule.Initialise` (135-149)
+/// reads for the god mark (Q706). A missing section leaves all three at their
+/// field defaults: the two ids zero and the name `"Admin Parcel"` (141).
+///
+/// The pin's `new UUID(text)` (140, 142) answers a mangled id on text that is
+/// not one and stores it; Ferroan stops startup, as every other configuration
+/// UUID does. [docs/found/Q706.md](../../docs/found/Q706.md) records that.
+fn land_management_config(
+    server: &Config,
+) -> Result<ferroan_scene::parcels::god::LandManagementConfig, RegionConfigError> {
+    // Nini's `GetString` answers the default only for an absent key, so a key
+    // present and empty stores the empty name; `get` is the same rule and the
+    // default below is the pin's own (141). The pin bounds this text none, and
+    // Ferroan adds no bound of its own here: the two reported limits that do
+    // reach it are the ini file's `config.ini-bytes` and `config.expand-bytes`,
+    // which cap the text where it is read, and `parcel.text`, which refuses the
+    // element a stored name would push past its headroom at the send
+    // (`parcels/properties.rs` 401-411) with a readout. A new bound would
+    // refuse a region the pin starts, for a size neither limit above lets
+    // through.
+    let name = server
+        .get("LandManagement", "DefaultAdministratorParcelName")
+        .map(str::to_owned);
+    Ok(ferroan_scene::parcels::god::LandManagementConfig {
+        god_parcel_owner: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_group: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_name: name
+            .unwrap_or_else(|| ferroan_scene::parcels::god::GOD_PARCEL_NAME_DEFAULT.to_owned()),
+    })
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -5840,6 +5893,79 @@ mod tests {
             Err(RegionConfigError::XmlRegions)
         ));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The `[LandManagement]` keys the god mark reads (Q706): both ids zero and
+    /// the name `"Admin Parcel"` with no section at all, which is what the
+    /// shipped region ships — `fixtures/config/region-shipped/resolved.txt`
+    /// 286-288 carries neither key — then each key when present, a name key
+    /// present and empty storing the empty name Nini's `GetString` stores (141),
+    /// and a mangled id stopping startup rather than reaching the mark, where
+    /// the pin's `new UUID(text)` (140, 142) would not.
+    #[test]
+    fn land_management_reads_the_three_god_parcel_keys() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::nil());
+        assert_eq!(land.god_parcel_group, Uuid::nil());
+        assert_eq!(land.god_parcel_name, "Admin Parcel");
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            "00000000-0000-0000-0000-0000000000f0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorParcelName",
+            "Governor Land",
+        );
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::from_u128(0xc0));
+        assert_eq!(land.god_parcel_group, Uuid::from_u128(0xf0));
+        assert_eq!(land.god_parcel_name, "Governor Land");
+
+        // The keys live in `[LandManagement]` and nowhere else: a read that
+        // also picked them up from an unrelated section would pass every case
+        // above and fail here.
+        server.set(
+            "Startup",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c1",
+        );
+        assert_eq!(
+            read(&server).unwrap().land_management.god_parcel_owner,
+            Uuid::from_u128(0xc0),
+            "the section is the pin's own (135)"
+        );
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "not-a-uuid",
+        );
+        assert!(read(&server).is_err());
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+
+        server.set("LandManagement", "DefaultAdministratorParcelName", "");
+        assert!(
+            read(&server)
+                .unwrap()
+                .land_management
+                .god_parcel_name
+                .is_empty(),
+            "an empty key stores the empty name, not the default (141)"
+        );
     }
 
     /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own
