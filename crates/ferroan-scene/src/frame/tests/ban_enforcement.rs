@@ -1097,10 +1097,13 @@ fn an_infinite_velocity_refuses_the_march_and_the_centre_leg_answers() {
 /// review's own example): the avatar at cell (31, 31) stands on the banned
 /// corner parcel inside the L's bounding box and unheld by it, so the clip's
 /// zero-direction arm — the only arm a NaN direction takes (201-250) — lets
-/// the march start, and on a port without the guard the
-/// NaN step changes neither the test point nor any bounds test, the loop's
-/// only exits, and the region thread spins: this case hangs on that port
-/// and the gate's timeout is its red. On this one the guard refuses the
+/// the march start, and without the guard the NaN step changes neither the
+/// test point nor any bounds test, the loop's only exits, and the region
+/// thread spins. The pre-fix port — no guard and no cap — hangs on this
+/// case and the gate's timeout is its red; a port that drops only the guard
+/// is caught by the cap, which refuses the spin after the corner box's
+/// 2 × 144 + 8 steps and leaves this case red on the counter instead — the
+/// battery's M1 and M2, measured. On this one the guard refuses the
 /// direction under `region.ban-march-direction` and the centre leg answers.
 ///
 /// The centre leg's march runs the diagonal from (31, 31) down-left, five
@@ -1157,10 +1160,11 @@ fn the_march_refuses_a_direction_that_would_spin_the_loop() {
 /// 6172's `dirlen > 1.0` on its Z, the march's squared XY flushes to zero
 /// in f32, and the normalisation's else arm writes the zero pair. The
 /// re-test refuses it under `region.ban-march-direction`; a port that drops
-/// the zero-pair half of the guard spins this case to the gate's timeout,
-/// because the zero pair then takes the clip's zero arm — the test point
-/// already sits inside the corner's box — and the march stands still: a
-/// step of zero changes neither the test point nor any bounds test. The
+/// the zero-pair half lets the still march run — the zero pair takes the
+/// clip's zero arm, the test point already sitting inside the corner's box,
+/// and a step of zero changes neither the test point nor any bounds test —
+/// where the cap refuses the spin after the corner box's steps and this
+/// case is red on the counter instead, the battery's M3, measured. The
 /// centre leg's answer is the infinite-velocity case's, the same fixture at
 /// the same position with the same refused velocity branch.
 #[test]

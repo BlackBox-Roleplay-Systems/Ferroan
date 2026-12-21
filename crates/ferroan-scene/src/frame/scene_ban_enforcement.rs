@@ -1277,7 +1277,12 @@ impl Scene {
 /// 2·W·H+8 > √2·min(W,H)+2 for every box. The cap therefore bounds a
 /// direction some future caller slips past the guards, and the frame test
 /// drives the loop with the zero direction the guards refuse upstream to pin
-/// the refusal and its readout.
+/// the refusal and its readout. The mutation battery measured the backstop:
+/// with the guard deleted, or either half of its test dropped, the cap turns
+/// every spin into this bounded rejection under the other id, and those
+/// mutants die on the direction counter's assertion rather than on a hang —
+/// the guard's refusal is what makes the cap's rejection the right one, and
+/// the cap is what makes a broken guard a readout rather than a hang.
 pub(super) fn march_to_held_cell(
     parcels: &ParcelMap,
     parcel: &Parcel,
