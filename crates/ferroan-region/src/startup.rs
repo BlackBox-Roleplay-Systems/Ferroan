@@ -83,6 +83,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut script_rez_drive,
         mut give_drive,
         mut remote_load_drive,
+        mut response_drive,
         mut notecard_drive,
         region_write_drive,
         teleport_hub,
@@ -155,6 +156,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
+        &mut response_drive,
         &mut notecard_drive,
         &mut http,
         stop_http,
@@ -740,6 +742,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -764,6 +767,7 @@ async fn stage_workers(
     let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
+    let mut response_drive = None;
     let mut notecard_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -1137,6 +1141,40 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the remote-load queue was already taken");
             }
         }
+        // The response worker (Q665). An admitted decline or task accept waits
+        // here for the inventory service's trash read and move; the frame holds
+        // the acceptor and the worker is the queue's one receiver. A closed
+        // queue — no response worker holds the receiver, a missing inventory
+        // URI, or an inbox already taken — is not the bound: the job drops with
+        // its own log line instead, and nothing moves or is sent. Only a full
+        // queue reports `region.response-jobs` (docs/LIMITS.md).
+        match frame.response_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        response_drive = Some(ferroan_region::response_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory accepts and declines will not move; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the response queue was already taken");
+            }
+        }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
         // their misses here, as the pin queues every miss on the thread pool
         // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
@@ -1247,6 +1285,7 @@ async fn stage_workers(
         script_rez_drive,
         give_drive,
         remote_load_drive,
+        response_drive,
         notecard_drive,
         region_write_drive,
         teleport_hub,
@@ -1642,6 +1681,7 @@ async fn stage_register(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -1722,6 +1762,12 @@ async fn stage_register(
         // rez worker's does: the copied item stays in the destination's
         // task inventory.
         if let Some(task) = remote_load_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The response worker goes with it (Q665): a decline or task accept in
+        // flight is abandoned the way the give worker's is.
+        if let Some(task) = response_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
