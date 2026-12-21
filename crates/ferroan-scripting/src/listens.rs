@@ -814,6 +814,13 @@ impl ListenRouter {
     /// while `llRegionSay` arrives cut in `CapCharacters`' code units and can
     /// carry up to [`LISTEN_TEXT_BYTES`] of it, which the listener hears in full
     /// and the viewer's packet field shortens again.
+    ///
+    /// The NPC's four chat doors reach the same method with the kind their
+    /// `ChatTypeEnum` gives (Q630), unaddressed, and so does every later
+    /// chat builtin: `PhloxEngine.DeliverSceneChat` (`PhloxEngine.cs`
+    /// 1057–1072) passes `chat.Type`, `chat.Channel`, the speaker name and
+    /// key, the message and the position to the one `DeliverChat`, whatever
+    /// spoke.
     #[allow(clippy::too_many_arguments)]
     pub fn deliver_object_chat(
         &mut self,
