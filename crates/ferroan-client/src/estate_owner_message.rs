@@ -56,11 +56,16 @@
 //      `setregionterrain` case at 11095–11125 (Q622), the
 //      `estatechangecovenantid` case at 11137–11146 (Q724), the
 //      `estateaccessdelta` case at 11148–11152, the
+//      `simulatormessage` case at 11165–11174 and the `instantmessage`
+//      case at 11175–11201 (Q664), the
 //      `setregiondebug` case at 11202–11214, the `terrain` case at
 //      11235–11262 (Q739) and the `refreshmapvisibility`
 //      case at 11290–11316)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
-//     (HandleEstateDebugRegionRequest 1633–1656)
+//     (HandleEstateDebugRegionRequest 1633–1656,
+//     SendSimulatorBlueBoxMessage 1618–1625 and SendEstateBlueBoxMessage
+//     1627–1631, the two blue-box handlers the Q664 structs name their
+//     arguments after)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349,
 //     EstateDebugRegionRequest 388–389, SetRegionTerrainSettings 931)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
@@ -87,8 +92,9 @@
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
 //! (Q621), `setregionterrain` (Q622), `estatechangecovenantid` (Q724),
 //! `estateaccessdelta` (Q617), `refreshmapvisibility` (Q740), `texturecommit`
-//! (Q623), `setregiondebug` (Q741) and the `terrain` method's `bake`
-//! parameter (Q739). `texturecommit` reads nothing beyond the method name and
+//! (Q623), `setregiondebug` (Q741), the `terrain` method's `bake`
+//! parameter (Q739) and the two blue-box methods `simulatormessage` and
+//! `instantmessage` (Q664). `texturecommit` reads nothing beyond the method name and
 //! its handler is empty, so the commit changes no setting and resends no
 //! handshake.
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
@@ -589,6 +595,110 @@ pub fn estate_access_delta(message: &msgs::EstateOwnerMessage) -> Option<EstateA
     })
 }
 
+/// One `simulatormessage` message with the three arguments
+/// LLClientView.cs 11168–11170 converts, in the delegate's order minus the
+/// two the handlers drop. `SendSimulatorBlueBoxMessage`
+/// (`EstateManagementModule.cs` 1618–1625) passes the sender id and name to
+/// `IDialogModule.SendNotificationToUsersInRegion`, which reads the message
+/// alone (`DialogModule.cs` 189–195), and the invoice and the session the
+/// case raises with (11171–11172) reach no reader either; the region's
+/// delivery is the frame's root walk, so this carries what the pin's chain
+/// carries between its own halves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimulatorBlueBoxMessage {
+    /// Parameter 2: `new UUID(Utils.BytesToString(...))` (11168), the sender
+    /// under the constructor's rules ([`omv_uuid_ctor`]).
+    pub sender_id: Uuid,
+    /// Parameter 3: `Utils.BytesToString(...)` (11169), the sender's name.
+    pub sender_name: String,
+    /// Parameter 4: `Utils.BytesToString(...)` (11170), the blue-box text.
+    pub message: String,
+}
+
+/// One `simulatormessage` message converted (LLClientView.cs 11165–11174,
+/// Q664), or `None` when the pin does nothing: another method name, fewer
+/// than five parameter blocks — the case reads `ParamList[2]`, `[3]` and
+/// `[4]` with no length check of its own, so a short list throws
+/// `IndexOutOfRangeException` into the job queue (JobEngine.cs 218–252) —
+/// or a sender parameter the `UUID(string)` constructor refuses. The gate
+/// at 11166 is the region's, where the staff state lives, and a refusal
+/// there is silent exactly as `None` posts nothing here.
+pub fn simulator_blue_box(message: &msgs::EstateOwnerMessage) -> Option<SimulatorBlueBoxMessage> {
+    if bytes_to_string(&message.method_data.method) != "simulatormessage" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 5 {
+        return None;
+    }
+    Some(SimulatorBlueBoxMessage {
+        sender_id: omv_uuid_ctor(&bytes_to_string(&params[2].parameter))?,
+        sender_name: bytes_to_string(&params[3].parameter),
+        message: bytes_to_string(&params[4].parameter),
+    })
+}
+
+/// One `instantmessage` message with the three arguments
+/// LLClientView.cs 11181–11196 converts, under the delegate's names.
+/// `SendEstateBlueBoxMessage` (`EstateManagementModule.cs` 1627–1631) hands
+/// them to `TriggerEstateMessage` (2407–2410), which raises
+/// `OnEstateMessage` with the region's own id beside them; the in-process
+/// delivery is ferroan-region's Q663 `on_estate_message`, whose local half
+/// reads the message alone, and the connector's post to the estate's other
+/// regions is P5.17c's. The invoice and the session the case raises with
+/// (11198–11199) reach no reader in this row's chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateBlueBoxMessage {
+    /// The sender: parameter 2 under the `UUID(string)` constructor's rules
+    /// (11193) in the long form, or the client's own agent id (11187) in the
+    /// short form the case reads when fewer than five blocks arrive.
+    pub sender_id: Uuid,
+    /// Parameter 0 in the short form (11188), parameter 3 in the long form
+    /// (11194): `Utils.BytesToString(...)`, the sender's name.
+    pub sender_name: String,
+    /// Parameter 1 in the short form (11189), parameter 4 in the long form
+    /// (11195): `Utils.BytesToString(...)`, the blue-box text.
+    pub message: String,
+}
+
+/// One `instantmessage` message converted (LLClientView.cs 11175–11201,
+/// Q664), or `None` when the pin does nothing: another method name, fewer
+/// than two parameter blocks (11178–11179 is the case's own return), a long
+/// form whose parameter 2 the `UUID(string)` constructor refuses, or any
+/// other throw into the job queue. `agent_id` is the circuit's own — the
+/// pin's `c.m_agentId` the short form stores as the sender (11187) — which
+/// `valid_packet_ids` already proved equal to the packet's.
+///
+/// The two forms are the case's own split (11185): two to four blocks read
+/// the sender name and text from parameters 0 and 1 and the sender from
+/// nowhere, five or more read all three from parameters 2, 3 and 4 and drop
+/// parameters 0 and 1 unread. The gate at 11176 is the region's, as
+/// [`simulator_blue_box`]'s is.
+pub fn estate_blue_box(
+    message: &msgs::EstateOwnerMessage,
+    agent_id: Uuid,
+) -> Option<EstateBlueBoxMessage> {
+    if bytes_to_string(&message.method_data.method) != "instantmessage" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 2 {
+        return None;
+    }
+    if params.len() < 5 {
+        return Some(EstateBlueBoxMessage {
+            sender_id: agent_id,
+            sender_name: bytes_to_string(&params[0].parameter),
+            message: bytes_to_string(&params[1].parameter),
+        });
+    }
+    Some(EstateBlueBoxMessage {
+        sender_id: omv_uuid_ctor(&bytes_to_string(&params[2].parameter))?,
+        sender_name: bytes_to_string(&params[3].parameter),
+        message: bytes_to_string(&params[4].parameter),
+    })
+}
+
 /// The OpenMetaverse `UUID(string)` constructor the pin runs on parameter 2
 /// (LLClientView.cs 11152): leading ASCII spaces skipped, then the
 /// 36-character hyphenated form — dashes at indexes 8, 13, 18 and 23 — or
@@ -600,7 +710,9 @@ pub fn estate_access_delta(message: &msgs::EstateOwnerMessage) -> Option<EstateA
 /// trailing NUL, a tab and garbage all construct; a leading NUL, an interior
 /// NUL and a one-character-short body throw), and the fixture's `uuid260`
 /// rows measure it on the assemblies the pin links; this crate keeps its own
-/// copy because that module is crate-private, as `xmlrpc`'s does.
+/// copy because that module is crate-private, as `xmlrpc`'s does. The two
+/// blue-box cases run the same constructor on their parameter 2
+/// (11168, 11193, Q664).
 fn omv_uuid_ctor(text: &str) -> Option<Uuid> {
     let rest = text.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
@@ -1241,13 +1353,14 @@ fn u32_from_text(text: &str) -> Result<u32, ConversionError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConversionError, Decimal, EstateAccessDeltaMessage, RegionDebugMessage,
-        RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
-        bake_terrain, bytes_to_string, commit_estate_terrain_texture, convert_param_string_to_bool,
-        decimal_en_us, estate_access_delta, estate_covenant_change, estate_info_invoice,
+        ConversionError, Decimal, EstateAccessDeltaMessage, EstateBlueBoxMessage,
+        RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage,
+        TerrainHeightsMessage, TerrainTextureMessage, bake_terrain, bytes_to_string,
+        commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
+        estate_access_delta, estate_blue_box, estate_covenant_change, estate_info_invoice,
         int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
-        set_region_info, set_region_terrain, single_en_us, split_fields, terrain_heights,
-        terrain_textures, to_int16_plain, to_u32_plain,
+        set_region_info, set_region_terrain, simulator_blue_box, single_en_us, split_fields,
+        terrain_heights, terrain_textures, to_int16_plain, to_u32_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -2289,6 +2402,259 @@ mod tests {
         let mut ten = three.to_vec();
         ten.extend_from_slice(&[b"x", b"y", b"z", b"w", b"v", b"u"]);
         assert!(estate_access_delta(&message(b"estateaccessdelta", &ten)).is_some());
+    }
+
+    /// The `simulatormessage` conversion (LLClientView.cs 11165–11174, Q664):
+    /// parameters 2, 3 and 4 are the three the case reads, parameters 0 and 1
+    /// go by unread, and the terminated blocks the viewer writes decode
+    /// through `Utils.BytesToString` before the constructor and the text read
+    /// run — the composition the `uuid260` and `param260 bytes` rows record
+    /// separately.
+    #[test]
+    fn simulator_blue_box_converts_the_three_read_blocks() {
+        let sender = Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap();
+        let bluebox = message(
+            b"simulatormessage",
+            &[
+                b"ignored",
+                b"ignored",
+                b"00000000-0000-0000-0000-00000000002b\0",
+                b"Region Owner\0",
+                b"The estate meeting starts\0",
+            ],
+        );
+        assert_eq!(
+            simulator_blue_box(&bluebox),
+            Some(SimulatorBlueBoxMessage {
+                sender_id: sender,
+                sender_name: "Region Owner".to_owned(),
+                message: "The estate meeting starts".to_owned(),
+            })
+        );
+        // The one-trailing-NUL method name drops and converts, and the flat
+        // id body reads under the constructor's rules.
+        let flat = message(
+            b"simulatormessage\0",
+            &[
+                b"ignored",
+                b"ignored",
+                b"0000000000000000000000000000002b",
+                b"Bob",
+                b"hi",
+            ],
+        );
+        assert_eq!(
+            simulator_blue_box(&flat),
+            Some(SimulatorBlueBoxMessage {
+                sender_id: sender,
+                sender_name: "Bob".to_owned(),
+                message: "hi".to_owned(),
+            })
+        );
+        // Seven blocks post the five the case reads: the extra two go by
+        // unread, exactly as the pin's indexed reads leave them.
+        let mut seven = vec![
+            b"ignored".to_vec(),
+            b"ignored".to_vec(),
+            b"00000000-0000-0000-0000-00000000002b".to_vec(),
+            b"Bob".to_vec(),
+            b"hi".to_vec(),
+        ];
+        seven.extend_from_slice(&[b"x".to_vec(), b"y".to_vec()]);
+        let mut wrapped = msgs::EstateOwnerMessage::default();
+        wrapped.method_data.method = b"simulatormessage".to_vec();
+        wrapped.param_list = seven
+            .into_iter()
+            .map(|parameter| msgs::estate_owner_message::ParamList { parameter })
+            .collect();
+        assert_eq!(
+            simulator_blue_box(&wrapped),
+            Some(SimulatorBlueBoxMessage {
+                sender_id: sender,
+                sender_name: "Bob".to_owned(),
+                message: "hi".to_owned(),
+            })
+        );
+    }
+
+    /// What posts nothing on `simulatormessage`: another method name, fewer
+    /// than five blocks — the case indexes `ParamList[2]`, `[3]` and `[4]`
+    /// with no length check of its own, so a short list throws
+    /// `IndexOutOfRangeException` into the job queue — and a sender parameter
+    /// the constructor throws on, the `uuid260` rows' spellings.
+    #[test]
+    fn simulator_blue_box_rejects() {
+        let five: &[&[u8]] = &[
+            b"ignored",
+            b"ignored",
+            b"0000000000000000000000000000002b",
+            b"Bob",
+            b"hi",
+        ];
+        assert!(simulator_blue_box(&message(b"instantmessage", five)).is_none());
+        assert!(simulator_blue_box(&message(b"simulatormessage ", five)).is_none());
+        assert!(simulator_blue_box(&message(b"simulatormessage\0\0", five)).is_none());
+        assert!(simulator_blue_box(&message(b"", five)).is_none());
+        for count in 0..5 {
+            assert!(
+                simulator_blue_box(&message(b"simulatormessage", &five[..count])).is_none(),
+                "{count} blocks post nothing: the indexed reads throw"
+            );
+        }
+        assert!(simulator_blue_box(&message(b"simulatormessage", five)).is_some());
+        // Parameter 2 the constructor throws on: short, interior space, tab,
+        // brace, URN, leading NUL — the fixture's `uuid260` rows.
+        for bad in [
+            "",
+            "00000000-0000-0000-0000-00000000002",
+            "00000000 0000-0000-0000-00000000002b",
+            "00000000-0000-0000-0000\t00000000002b",
+            "{00000000-0000-0000-0000-00000000002b}",
+            "urn:uuid:00000000-0000-0000-0000-00000000002b",
+            "\u{0}000000000000000000000000000002b",
+        ] {
+            assert!(
+                simulator_blue_box(&message(
+                    b"simulatormessage",
+                    &[b"ignored", b"ignored", bad.as_bytes(), b"Bob", b"hi"]
+                ))
+                .is_none(),
+                "parameter 2 carrying {bad:?} posts nothing"
+            );
+        }
+    }
+
+    /// The `instantmessage` two forms (LLClientView.cs 11175–11201, Q664):
+    /// two to four blocks are the short form — the sender is the circuit's own
+    /// agent id (11187), the name and text parameters 0 and 1 (11188–11189) —
+    /// and five or more are the long form, all three from parameters 2, 3 and
+    /// 4 (11193–11195) with parameters 0 and 1 gone by unread. The short form
+    /// runs no conversion, so nothing in its blocks can refuse.
+    #[test]
+    fn estate_blue_box_reads_the_two_forms() {
+        let agent = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        // Two blocks: the case's own floor (11178–11179).
+        let short = message(b"instantmessage", &[b"Bob\0", b"hi\0"]);
+        assert_eq!(
+            estate_blue_box(&short, agent),
+            Some(EstateBlueBoxMessage {
+                sender_id: agent,
+                sender_name: "Bob".to_owned(),
+                message: "hi".to_owned(),
+            })
+        );
+        // Three and four blocks are still the short form: the split is at
+        // five (11185), and parameters 2 and 3 — had they existed — go by
+        // unread.
+        for count in [3usize, 4] {
+            let texts: Vec<String> = (0..count).map(|index| format!("b{index}")).collect();
+            let blocks: Vec<&[u8]> = texts.iter().map(|text| text.as_bytes()).collect();
+            let many = message(b"instantmessage", &blocks);
+            assert_eq!(
+                estate_blue_box(&many, agent),
+                Some(EstateBlueBoxMessage {
+                    sender_id: agent,
+                    sender_name: "b0".to_owned(),
+                    message: "b1".to_owned(),
+                }),
+                "{count} blocks are the short form"
+            );
+        }
+        // The sender is the agent the circuit holds, not a block: two circuits
+        // sending the same packet carry different senders.
+        let other = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+        assert_eq!(
+            estate_blue_box(&short, other).map(|box_| box_.sender_id),
+            Some(other)
+        );
+        // Five blocks: the long form.
+        let sender = Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap();
+        let long = message(
+            b"instantmessage",
+            &[
+                b"ignored",
+                b"ignored",
+                b"00000000-0000-0000-0000-00000000002b\0",
+                b"Region Owner\0",
+                b"The meeting starts\0",
+            ],
+        );
+        assert_eq!(
+            estate_blue_box(&long, agent),
+            Some(EstateBlueBoxMessage {
+                sender_id: sender,
+                sender_name: "Region Owner".to_owned(),
+                message: "The meeting starts".to_owned(),
+            })
+        );
+        // The one-trailing-NUL method name drops and converts, and the flat
+        // id body reads.
+        let flat = message(
+            b"instantmessage\0",
+            &[
+                b"ignored",
+                b"ignored",
+                b"0000000000000000000000000000002b",
+                b"Bob",
+                b"hi",
+            ],
+        );
+        assert_eq!(
+            estate_blue_box(&flat, agent),
+            Some(EstateBlueBoxMessage {
+                sender_id: sender,
+                sender_name: "Bob".to_owned(),
+                message: "hi".to_owned(),
+            })
+        );
+    }
+
+    /// What posts nothing on `instantmessage`: another method name, the
+    /// case's own floor of one block (11178–11179), and the long form whose
+    /// parameter 2 the constructor throws on. The short form refuses nothing:
+    /// its two blocks are text, and text the pin does not convert.
+    #[test]
+    fn estate_blue_box_rejects() {
+        let two: &[&[u8]] = &[b"Bob", b"hi"];
+        assert!(estate_blue_box(&message(b"simulatormessage", two), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"instantmessage ", two), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"instantmessage\0\0", two), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"", two), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"instantmessage", &[]), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"instantmessage", &two[..1]), Uuid::nil()).is_none());
+        assert!(estate_blue_box(&message(b"instantmessage", two), Uuid::nil()).is_some());
+        // The long form's parameter 2 the constructor throws on: short,
+        // interior space, tab, brace, URN, leading NUL — the `uuid260` rows.
+        for bad in [
+            "",
+            "00000000-0000-0000-0000-00000000002",
+            "00000000 0000-0000-0000-00000000002b",
+            "00000000-0000-0000-0000\t00000000002b",
+            "{00000000-0000-0000-0000-00000000002b}",
+            "urn:uuid:00000000-0000-0000-0000-00000000002b",
+            "\u{0}000000000000000000000000000002b",
+        ] {
+            assert!(
+                estate_blue_box(
+                    &message(
+                        b"instantmessage",
+                        &[b"ignored", b"ignored", bad.as_bytes(), b"Bob", b"hi"]
+                    ),
+                    Uuid::nil()
+                )
+                .is_none(),
+                "parameter 2 carrying {bad:?} posts nothing"
+            );
+        }
+        // The short form's blocks refuse nothing, even text the long form
+        // would not parse as an id.
+        assert!(
+            estate_blue_box(
+                &message(b"instantmessage", &[b"not-a-uuid", b"hi"]),
+                Uuid::nil()
+            )
+            .is_some()
+        );
     }
 
     /// The constructor's spellings, row for row against the fixture's

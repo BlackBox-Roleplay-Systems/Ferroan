@@ -10602,6 +10602,10 @@ int ran_code(int event) {
     // Q372: the completed request the module's pump posted to the prim's
     // scripts reports its own code, the shape the dataserver code took.
     case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
+    // Q450c: the object_rez post the region delivers to the scripts of the
+    // prim a rez named (`LSLSystemAPI.cs` 6418-6423 at Pin10), through the
+    // same posted-event path as every other kind.
+    case Luau::LSLEvent::ObjectRez: return FERROAN_RAN_OBJECT_REZ;
     default: return 0;
     }
 }
@@ -11739,6 +11743,19 @@ struct HeadEvent {
     int32_t hr_status = 0;
     const uint8_t *hr_body = nullptr;
     size_t hr_body_len = 0;
+    // The `object_rez` event's one argument (Q450c): the rezzed object's root
+    // key. The pin's `PostObjectRez` posts it as the text of the root's uuid
+    // (`LSLSystemAPI.cs` 6420 at Pin10, `new object[] { rootKey }`), the engine
+    // interns that text as a key and the handler's own declaration is
+    // `object_rez( key id )` (builtins.txt 1643 at SLua a02d459a,
+    // SupportedEventList.cs 237-242's `{VarType.Key}`), so the Rust side sends
+    // the same 16 bytes the pin's text parses to — `Uuid::as_bytes()`, the
+    // order `parse_uuid_str` assembles — and the pusher below pushes them the
+    // way the listen head's speaker key and the control head's agent ride. The
+    // event's detect array is the empty one the call builds
+    // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
+    // refuses a head without the full 16 bytes, so the pusher reads them whole.
+    const uint8_t *oz_key = nullptr; // 16 bytes
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -11965,6 +11982,22 @@ void push_link_message_args(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, head->lm_num);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
     luaSL_pushuuidbytes(handler, head->lm_key);
+}
+
+// The `object_rez()` handler's one argument — the rezzed root's key
+// (LSLSystemAPI.cs 6418-6423 at Pin10 7dbaf74dd6, the post at 6420), pushed
+// from the head the drive was handed (Q450c). The key crosses as the engine
+// holds a key: its 16 bytes pushed compactly, the same push the listen head's
+// speaker key, the dataserver head's query key and the control head's agent
+// ride (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247), and the same
+// representation the pin's own post lands — it passes the root uuid's text and
+// the engine's string-to-key cast interns it to these same 16 bytes. The
+// script's `(string)id` therefore prints what the post carried, which is what
+// the recording reads back. The entry refuses a head whose key is null, so the
+// push reads the full 16.
+void push_object_rez_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->oz_key);
 }
 
 // The work clock of a drive (Q630a). The engine reads its quanta clock at
@@ -12305,6 +12338,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::HttpResponse;
                     kind_event = Luau::LSLEvent::HttpResponse;
                     break;
+                case FERROAN_HEAD_OBJECT_REZ:
+                    // The rezzed object's key (Q450c): the mask bit is the
+                    // engine's own — `LSLEventBit::ObjectRez`, the bit of
+                    // `LSLEvent::ObjectRez` 31 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the entry validated the kind and the
+                    // key's presence at the boundary, as the control case's
+                    // agent is. A state with no `object_rez` handler takes the
+                    // drop below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::ObjectRez;
+                    kind_event = Luau::LSLEvent::ObjectRez;
+                    break;
                 default:
                     break;
                 }
@@ -12445,6 +12491,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // words the head carries (Q475), in the order the handler
             // declares them.
             result = script->callEventHandler(event, push_control_args, &head);
+        } else if (event == Luau::LSLEvent::ObjectRez) {
+            // The rezzed object's key (Q450c): the one argument the head
+            // carries, posted by the region to every script of the prim the
+            // rez named, as the pin's `PostObjectRez` posts it to the calling
+            // prim's lane (`LSLSystemAPI.cs` 6418-6423 at Pin10).
+            result = script->callEventHandler(event, push_object_rez_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -14867,6 +14919,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 int32_t head_hr_status,
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
+                                                const uint8_t *head_oz_key,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -14966,12 +15019,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_status = head_hr_status;
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
+    head.oz_key = head_oz_key;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
         head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
-        head_kind != FERROAN_HEAD_HTTP_RESPONSE) {
+        head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
+        head_kind != FERROAN_HEAD_OBJECT_REZ) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -15027,6 +15082,16 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
         write_cstr(err, err_cap, "posted http_response event is not valid");
+        return 1;
+    }
+    // An object_rez head's key is the fixed 16 bytes the pusher reads whole
+    // (Q450c), as a control head's agent is: a null pointer is the only
+    // invalid shape, the length being the type and not a parameter. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::ObjectRez`), so the null is a caller fault and is refused
+    // here before anything runs.
+    if (head_kind == FERROAN_HEAD_OBJECT_REZ && head_oz_key == nullptr) {
+        write_cstr(err, err_cap, "posted object_rez event is not valid");
         return 1;
     }
     *lane_parked = 0;

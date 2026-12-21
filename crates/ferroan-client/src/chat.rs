@@ -32,6 +32,18 @@
 // Viewer chat channels and delivery to active clients follow ChatModule.cs and
 // Source/OpenSim.Framework/ChatTypeEnum.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Chat message bytes follow LLClientView.SendChatMessage at the same Pin8 revision.
+// The agent-side door Q630 adds (`publish_agent` and `deliver_npc_chat`) reads
+// Source/OpenSim.Region.CoreModules/Avatar/Chat/ChatModule.cs at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10, BSD-3-Clause, the
+// OpenSimulator contributors): `OnChatFromClient` 160–187 with its channel gate
+// 167 and its debug-type rewrite 212, `DeliverChatToAvatars` 197–330 with the
+// 1100/1000 cut 260–261, the presence loop 294–329 and the parcel hide
+// 267–279 that `publish_agent` does not run, and `TrySendChatMessage`
+// 418–461 with its type switch 429–443 — the
+// `default: maxDistSQ = -1f` that leaves a broadcast outside every range — and
+// its range refusal 451. The four type bytes follow
+// Source/OpenSim.Framework/ChatTypeEnum.cs 30–43 at the same revision. The C#
+// source is not copied.
 // The seat map and the outbound queue are new Rust. Parcel hide, the god
 // prefix and instant messages are not ported. An object say on channel 0
 // uses this same seat queue and the 20 m say range. Distances are the
@@ -280,6 +292,79 @@ impl ChatAudience {
             chat_type,
             cut_message(message),
         );
+        self.fan_out(&packet, from_pos, chat_type, places);
+    }
+
+    /// Deliver one agent-source chat line from a speaker that holds no seat: an
+    /// NPC (Q630).
+    ///
+    /// This is `ChatModule.DeliverChatToAvatars`'s agent branch
+    /// (`ChatModule.cs` 221–330) with the seat map standing in for the scene's
+    /// presences. Two of its reads differ, and both are recorded:
+    ///
+    /// - The pin takes `fromName` off `ScenePresence.Name` (228) and
+    ///   `fromPos` off `avatar.AbsolutePosition` (227), after refusing the line
+    ///   when the presence is missing (224–226). The caller holds an NPC's name
+    ///   and pose from the frame's door, which read the same two facts
+    ///   (`NPCAvatar.Name`, `NPCAvatar.Position`), and the frame's record check
+    ///   is the presence check.
+    /// - The pin's freeze test (176–182) reads `ScenePresence.AllowMovement` and
+    ///   alerts the speaker. Ferroan's seats carry no freeze state in production
+    ///   (parcel freeze is not ported, [`RegionChat::freeze`]), and an NPC has
+    ///   no seat to carry it on, so no alert is sent. The pin's
+    ///   `IsViewerUIGod` admin prefix (230–234) is false for an NPC and Ferroan
+    ///   holds no god flag on a seat either.
+    ///
+    /// The parcel-hide test the pin runs for an agent source (267–279,
+    /// 314–328) is not ported on either agent path: Ferroan's chat holds no
+    /// `SeeAVs` read, as the viewer's own say does not either.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_agent(
+        &self,
+        from: Uuid,
+        name: &str,
+        from_pos: [f32; 3],
+        chat_type: u8,
+        channel: i32,
+        message: &str,
+        places: &HashMap<Uuid, [f32; 3]>,
+    ) {
+        // 167: a channel other than 0 or the debug channel reaches no viewer.
+        // The script side hears every channel; that filter is the listen
+        // manager's, not this one's.
+        if !matches!(channel, 0 | DEBUG_CHANNEL) {
+            return;
+        }
+        // 212: the debug channel is delivered as type 6 whatever was spoken.
+        let chat_type = if channel == DEBUG_CHANNEL {
+            DEBUG_CHAT_TYPE
+        } else {
+            chat_type
+        };
+        // 260–261 and 346–347: the same cut both agent paths run.
+        let packet = chat_packet(from, name, from_pos, chat_type, cut_message(message));
+        self.fan_out(&packet, from_pos, chat_type, places);
+    }
+
+    /// The fan-out both agent-source paths end in: one packet to every seat
+    /// whose pose is inside the type's range.
+    ///
+    /// `ChatModule.TrySendChatMessage` (418–461) picks `maxDistSQ` by type and
+    /// refuses when `maxDistSQ < DistanceSquared` (451), so a viewer exactly at
+    /// the range is served; `default: maxDistSQ = -1f` (440–442) leaves
+    /// `Broadcast` and every other unlisted type with no test at all, and
+    /// `range_limit` answers `None` for them. The pin also skips a presence that
+    /// is deleted, in transit or inactive (423–424); Ferroan's seats are live
+    /// circuits, and an NPC holds none, so `NPCAvatar.SendChatMessage`'s
+    /// self-delivery (718–723) — whose `OnChatToNPC` nothing subscribes — has no
+    /// counterpart here either.
+    fn fan_out(
+        &self,
+        packet: &ChatFromSimulator,
+        from_pos: [f32; 3],
+        chat_type: u8,
+        places: &HashMap<Uuid, [f32; 3]>,
+    ) {
         let limit = range_limit(chat_type);
         for (id, seat) in self.0.iter() {
             if let Some(&to) = places.get(id)
@@ -484,6 +569,60 @@ pub fn deliver_object_chat(
     packet
 }
 
+/// Deliver one NPC chat line to the viewers and to the listens (Q630).
+///
+/// The two halves are the pin's two subscribers of
+/// `EventManager.OnChatFromClient`, which `ChatModule.OnChatFromClient` raises
+/// for every line an NPC speaks (`ChatModule.cs` 160–164):
+///
+/// - the viewer half, `ChatAudience::publish_agent` — channel 0 or the debug
+///   channel only (167), and the say, shout or whisper range by type (429–451);
+/// - the listen half, [`ListenRouter::deliver_object_chat`] (`ferroan_scripting`)
+///   — every channel, the NPC's name as the speaker name and its agent id as
+///   the speaker key, with the range the type carries, unaddressed and with
+///   the host resolver closed as `deliver_object_chat`'s own callers do.
+///   `ChatTypeEnum.Broadcast` reaches no listen, as
+///   `PhloxListenManager.DeliverChat`'s `default: return` (508) does.
+///
+/// `places` answers where a key speaks and listens from. It need not hold the
+/// NPC: the line carries its own position, and the manager re-reads the
+/// speaker's only when the resolver answers one
+/// (`PhloxListenManager.cs` 511–521).
+///
+/// The pin's `WorldCommModule.DeliverClientMessage` (`WorldCommModule.cs`
+/// 513–546) is the other listener, YEngine's beside Phlox's; it takes
+/// `e.Sender.Name` and `e.Sender.AgentId` for a non-null sender (545), the same
+/// two facts this passes, and its `default: return` (538–539) refuses
+/// `Broadcast` too. Ferroan holds one listen manager, so one call covers both.
+pub fn deliver_npc_chat(
+    audience: &ChatAudience,
+    places: &HashMap<Uuid, [f32; 3]>,
+    router: &mut ferroan_scripting::ListenRouter,
+    chat: &ferroan_scene::npc::NpcChat,
+) {
+    let kind = chat.kind.chat_type();
+    audience.publish_agent(
+        chat.agent,
+        &chat.name,
+        chat.position,
+        kind,
+        chat.channel,
+        &chat.message,
+        places,
+    );
+    router.deliver_object_chat(
+        kind,
+        chat.agent,
+        chat.channel,
+        &chat.name,
+        &chat.message,
+        chat.position,
+        Uuid::nil(),
+        &|key| places.get(&key).copied(),
+        &|_| None,
+    );
+}
+
 fn is_typing(chat_type: u8) -> bool {
     chat_type == START_TYPING || chat_type == STOP_TYPING
 }
@@ -672,12 +811,387 @@ mod tests {
         assert!(take(&mut listener.rx).is_empty());
     }
 
+    /// One line an NPC spoke, as [`TerrainFrame::npc_chat`] raises it (Q630).
+    fn npc_chat(
+        kind: ferroan_scene::npc::NpcChatKind,
+        channel: i32,
+        name: &str,
+        agent: Uuid,
+        position: [f32; 3],
+        message: &str,
+    ) -> ferroan_scene::npc::NpcChat {
+        ferroan_scene::npc::NpcChat {
+            channel,
+            message: message.to_owned(),
+            kind,
+            name: name.to_owned(),
+            agent,
+            position,
+        }
+    }
+
+    /// A listening prim on one channel, with no name, key or message filter.
+    fn listening_router(channel: i32) -> (ferroan_scripting::ListenRouter, Uuid, Uuid) {
+        let item = Uuid::from_u128(63102);
+        let host = Uuid::from_u128(63103);
+        let mut router =
+            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
+        assert_ne!(
+            router.add(item, host, channel, "", Uuid::nil(), ""),
+            -1,
+            "the listen is registered"
+        );
+        (router, item, host)
+    }
+
+    /// Q630: an NPC's say on channel 0 reaches a viewer inside the say range and
+    /// a listen on the same channel, and the two carry the same trimmed text.
+    /// The viewer's packet names the NPC and carries its agent id as both the
+    /// source and the owner with the agent source type, as
+    /// `ChatModule.DeliverChatToAvatars`'s agent branch does (221–243); the
+    /// listen's four arguments are the channel, the NPC's name, its agent id and
+    /// the message (`PhloxListenManager.PostListenEvent`, 581).
+    #[test]
+    fn an_npc_say_reaches_a_viewer_in_range_and_a_listen_on_its_channel() {
+        let hub = RegionChat::new();
+        let npc = Uuid::from_u128(63100);
+        let viewer = Uuid::from_u128(63101);
+        let mut seat = hub.seat(viewer, "Test User".to_string());
+        let (mut router, item, host) = listening_router(0);
+
+        // Fifteen metres: inside the say range, outside the whisper one.
+        let at = [15.0, 0.0, 0.0];
+        let here = places(&[(npc, [0.0, 0.0, 0.0]), (viewer, at), (host, at)]);
+        // The line the frame's door raises is already trimmed
+        // (`NPCAvatar.cs` 260, pinned in `ferroan-scene`), so what this
+        // test carries is the trimmed text and what it asserts is that both
+        // halves deliver it unchanged.
+        let chat = npc_chat(
+            ferroan_scene::npc::NpcChatKind::Say,
+            0,
+            "Speaker Npc",
+            npc,
+            [0.0; 3],
+            "hello",
+        );
+        deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
+
+        let bound = seat.rx.try_recv().expect("the viewer heard it");
+        let ViewerBound::Chat(packet) = bound else {
+            panic!("expected chat, got {bound:?}")
+        };
+        assert_eq!(field_str(&packet.chat_data.from_name), "Speaker Npc");
+        assert_eq!(packet.chat_data.source_id, npc, "the source is the NPC");
+        assert_eq!(packet.chat_data.owner_id, npc, "the owner is the NPC");
+        assert_eq!(packet.chat_data.source_type, SOURCE_AGENT);
+        assert_eq!(packet.chat_data.chat_type, SAY);
+        assert_eq!(packet.chat_data.audible, AUDIBLE_FULLY);
+        assert_eq!(
+            field_str(&packet.chat_data.message),
+            "hello",
+            "the packet carries the line's text"
+        );
+
+        let event = router.take(item).expect("the listen heard it");
+        assert_eq!(event.channel, 0);
+        assert_eq!(event.name, "Speaker Npc", "the listen's speaker name");
+        assert_eq!(event.key, npc.to_string(), "the listen's speaker key");
+        assert_eq!(event.message, "hello", "the listen's message");
+        assert!(router.take(item).is_none(), "one line, one event");
+    }
+
+    /// Q630: an NPC's line is cut on the viewer's side exactly as a viewer's own
+    /// is — `ChatModule.DeliverChatToAvatars` keeps the first 1000 UTF-16 code
+    /// units past 1100 (260–261), and `publish_agent` reaches the same
+    /// `cut_message` — while a listen hears the line in full. The listen bound
+    /// `script.listen-text-bytes` is 3072 UTF-8 bytes now, the densest line
+    /// `llRegionSay`'s `CapCharacters` leaves (Q365), not the 1024-byte
+    /// object-chat cut it was when Q630 landed, so a 1101-byte line fits it
+    /// and `PhloxListenManager`'s `DeliverChat` — which cuts nothing, 485–583 —
+    /// delivers it whole. The seam is the split: a port that dropped the cut
+    /// from `publish_agent`, or that cut the listen's copy too, fails here.
+    /// A line past 3072 bytes still drops at the listen bound before its
+    /// filters; its readout is pinned in `tests/npc_chat_drop_readout.rs`, a
+    /// separate test binary with one test inside it, where the delta across
+    /// the one call is exactly that call's.
+    #[test]
+    fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer_and_heard_in_full_by_a_listen() {
+        // The premise is arithmetic: this line is one unit past the viewer's
+        // cut trigger and still inside the listen bound.
+        const _: () = assert!(1101 <= ferroan_scripting::LISTEN_TEXT_BYTES);
+        let hub = RegionChat::new();
+        let npc = Uuid::from_u128(63113);
+        let viewer = Uuid::from_u128(63114);
+        let mut seat = hub.seat(viewer, "Test User".to_string());
+        let (mut router, item, host) = listening_router(0);
+
+        let here = places(&[
+            (npc, [0.0, 0.0, 0.0]),
+            (viewer, [0.0, 0.0, 0.0]),
+            (host, [0.0, 0.0, 0.0]),
+        ]);
+        // 1101 one-byte characters are 1101 UTF-16 code units, one past the
+        // cut's trigger, so the pin keeps the first 1000 of them for a viewer.
+        let long = "c".repeat(1101);
+        let chat = npc_chat(
+            ferroan_scene::npc::NpcChatKind::Shout,
+            0,
+            "Speaker Npc",
+            npc,
+            [0.0; 3],
+            &long,
+        );
+        deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
+
+        let bound = seat.rx.try_recv().expect("the viewer heard it");
+        let ViewerBound::Chat(packet) = bound else {
+            panic!("expected chat, got {bound:?}")
+        };
+        assert_eq!(
+            packet.chat_data.message,
+            str_field(&"c".repeat(1000)),
+            "the viewer's packet carries the cut line"
+        );
+
+        let event = router.take(item).expect("the listen heard it in full");
+        assert_eq!(event.message, long, "the listen hears the uncut line");
+        assert!(router.take(item).is_none(), "one line, one event");
+    }
+
+    /// Q630: the NPC's whisper, say and shout each stop at their own squared
+    /// range for a viewer, and a speaker exactly at the range is served —
+    /// `ChatModule.TrySendChatMessage` refuses on `maxDistSQ < DistanceSquared`
+    /// (451), so equality delivers.
+    #[test]
+    fn an_npc_whisper_say_and_shout_stop_at_their_squared_distances() {
+        let cases = [
+            (
+                ferroan_scene::npc::NpcChatKind::Whisper,
+                WHISPER,
+                10.0f32,
+                10.5f32,
+            ),
+            (ferroan_scene::npc::NpcChatKind::Say, SAY, 20.0, 20.5),
+            (ferroan_scene::npc::NpcChatKind::Shout, SHOUT, 100.0, 100.5),
+        ];
+        for (kind, chat_type, inside, outside) in cases {
+            let hub = RegionChat::new();
+            let npc = Uuid::from_u128(63104);
+            let viewer = Uuid::from_u128(63105);
+            let mut seat = hub.seat(viewer, "Test User".to_string());
+            let (mut router, item, host) = listening_router(0);
+            // The listening prim sits at the speaker, so it is inside every
+            // range and the distances walked here are the viewer's.
+            let near = places(&[
+                (npc, [0.0; 3]),
+                (viewer, [inside, 0.0, 0.0]),
+                (host, [0.0; 3]),
+            ]);
+            deliver_npc_chat(
+                &hub.audience(),
+                &near,
+                &mut router,
+                &npc_chat(kind, 0, "Speaker Npc", npc, [0.0; 3], "near"),
+            );
+            assert_eq!(
+                chat_of(&take(&mut seat.rx)).len(),
+                1,
+                "{chat_type}: a viewer at {inside} m is inside the range"
+            );
+            assert!(
+                router.take(item).is_some(),
+                "{chat_type}: a listen at the speaker is inside the range"
+            );
+
+            let far = places(&[
+                (npc, [0.0; 3]),
+                (viewer, [outside, 0.0, 0.0]),
+                (host, [0.0; 3]),
+            ]);
+            deliver_npc_chat(
+                &hub.audience(),
+                &far,
+                &mut router,
+                &npc_chat(kind, 0, "Speaker Npc", npc, [0.0; 3], "far"),
+            );
+            assert!(
+                take(&mut seat.rx).is_empty(),
+                "{chat_type}: a viewer at {outside} m is outside the range"
+            );
+            assert!(
+                router.take(item).is_some(),
+                "{chat_type}: the listen at the speaker is inside every range"
+            );
+        }
+    }
+
+    /// Q630: a channel other than 0 or the debug channel reaches no viewer
+    /// (`ChatModule.cs` 167) and does reach a listen on that channel, which is
+    /// the row's "every channel reaches a script listen".
+    #[test]
+    fn an_npc_line_on_a_nonzero_channel_reaches_a_listen_and_no_viewer() {
+        let hub = RegionChat::new();
+        let npc = Uuid::from_u128(63106);
+        let viewer = Uuid::from_u128(63107);
+        let mut seat = hub.seat(viewer, "Test User".to_string());
+        let (mut router, item, host) = listening_router(3);
+        let here = places(&[
+            (npc, [0.0; 3]),
+            (viewer, [1.0, 0.0, 0.0]),
+            (host, [1.0, 0.0, 0.0]),
+        ]);
+
+        for kind in [
+            ferroan_scene::npc::NpcChatKind::Whisper,
+            ferroan_scene::npc::NpcChatKind::Say,
+            ferroan_scene::npc::NpcChatKind::Shout,
+        ] {
+            deliver_npc_chat(
+                &hub.audience(),
+                &here,
+                &mut router,
+                &npc_chat(kind, 3, "Speaker Npc", npc, [0.0; 3], "private"),
+            );
+            assert!(
+                take(&mut seat.rx).is_empty(),
+                "{kind:?}: channel 3 reaches no viewer"
+            );
+            let event = router
+                .take(item)
+                .unwrap_or_else(|| panic!("{kind:?}: the listen on channel 3 heard it"));
+            assert_eq!(event.channel, 3);
+            assert_eq!(event.message, "private");
+            assert_eq!(event.name, "Speaker Npc");
+            assert_eq!(event.key, npc.to_string());
+        }
+
+        // A listen on another channel hears nothing, so the channel is the
+        // filter and not the type.
+        let (mut other, other_item, other_host) = listening_router(4);
+        let here = places(&[(npc, [0.0; 3]), (other_host, [0.0; 3])]);
+        deliver_npc_chat(
+            &hub.audience(),
+            &here,
+            &mut other,
+            &npc_chat(
+                ferroan_scene::npc::NpcChatKind::Say,
+                3,
+                "Speaker Npc",
+                npc,
+                [0.0; 3],
+                "x",
+            ),
+        );
+        assert!(other.take(other_item).is_none(), "channel 4 hears nothing");
+    }
+
+    /// Q630: a broadcast is `ChatTypeEnum.Broadcast` (0xFF) on channel 0.
+    /// `ChatModule`'s distance switch has no case for it, so `maxDistSQ` stays
+    /// `-1f` (440–443) and every viewer hears it whatever the distance;
+    /// `PhloxListenManager`'s `default: return` (508) means no listen does.
+    #[test]
+    fn an_npc_broadcast_reaches_every_viewer_and_no_listen() {
+        let hub = RegionChat::new();
+        let npc = Uuid::from_u128(63108);
+        let near = Uuid::from_u128(63109);
+        let far = Uuid::from_u128(63110);
+        let mut near_seat = hub.seat(near, "Near User".to_string());
+        let mut far_seat = hub.seat(far, "Far User".to_string());
+        let (mut router, item, host) = listening_router(0);
+        let here = places(&[
+            (npc, [0.0; 3]),
+            (near, [1.0, 0.0, 0.0]),
+            (far, [500.0, 500.0, 0.0]),
+            (host, [0.0; 3]),
+        ]);
+
+        deliver_npc_chat(
+            &hub.audience(),
+            &here,
+            &mut router,
+            &npc_chat(
+                ferroan_scene::npc::NpcChatKind::Broadcast,
+                0,
+                "Speaker Npc",
+                npc,
+                [0.0; 3],
+                "region",
+            ),
+        );
+
+        for (name, seat) in [("near", &mut near_seat), ("far", &mut far_seat)] {
+            let bound = seat
+                .rx
+                .try_recv()
+                .unwrap_or_else(|_| panic!("{name} heard it"));
+            let ViewerBound::Chat(packet) = bound else {
+                panic!("{name}: expected chat")
+            };
+            assert_eq!(
+                packet.chat_data.chat_type, 0xFF,
+                "{name}: the type is Broadcast"
+            );
+            assert_eq!(field_str(&packet.chat_data.message), "region", "{name}");
+            assert_eq!(packet.chat_data.source_id, npc, "{name}: the source");
+        }
+        assert!(
+            router.take(item).is_none(),
+            "no listen hears a broadcast, as Phlox's default does"
+        );
+    }
+
+    /// Q630: the debug channel. `ChatModule` triggers the script engines first
+    /// (164) and rewrites the type to `DebugChannel` only inside
+    /// `DeliverChatToAvatars` (212), so a viewer's packet carries 6 with no
+    /// distance test while the listen still hears the type that was spoken.
+    #[test]
+    fn a_debug_channel_npc_line_rewrites_the_viewers_type_and_keeps_the_listens() {
+        let hub = RegionChat::new();
+        let npc = Uuid::from_u128(63111);
+        let far = Uuid::from_u128(63112);
+        let mut far_seat = hub.seat(far, "Far User".to_string());
+        let (mut router, item, host) = listening_router(DEBUG_CHANNEL);
+        // The viewer is far, outside every range; the listening prim sits
+        // at the speaker, inside the whisper one.
+        let here = places(&[(npc, [0.0; 3]), (far, [500.0, 0.0, 0.0]), (host, [0.0; 3])]);
+
+        deliver_npc_chat(
+            &hub.audience(),
+            &here,
+            &mut router,
+            &npc_chat(
+                ferroan_scene::npc::NpcChatKind::Whisper,
+                DEBUG_CHANNEL,
+                "Speaker Npc",
+                npc,
+                [0.0; 3],
+                "debug",
+            ),
+        );
+
+        let bound = far_seat.rx.try_recv().expect("the far viewer heard it");
+        let ViewerBound::Chat(packet) = bound else {
+            panic!("expected chat")
+        };
+        assert_eq!(
+            packet.chat_data.chat_type, DEBUG_CHAT_TYPE,
+            "the packet carries the rewritten type"
+        );
+        assert_eq!(field_str(&packet.chat_data.message), "debug");
+
+        // The listen is on the debug channel too, and hears a whisper: the
+        // spoken type, not the rewritten one, because the engines ran first.
+        let event = router.take(item).expect("the listen heard it");
+        assert_eq!(event.channel, DEBUG_CHANNEL);
+        assert_eq!(event.message, "debug");
+    }
+
     #[test]
     fn debug_channel_converts_a_whisper_to_type_six_across_the_region() {
         let (hub, mut speaker, mut listener, from, to) = seat_pair();
         let far = places(&[(from, [0.0; 3]), (to, [250.0, 250.0, 0.0])]);
         hub.audience()
-            .publish(from, WHISPER, i32::MAX, "debug", &far);
+            .publish(from, WHISPER, DEBUG_CHANNEL, "debug", &far);
         for seat in [&mut speaker, &mut listener] {
             let ViewerBound::Chat(chat) = seat.rx.try_recv().unwrap() else {
                 panic!("expected chat")
