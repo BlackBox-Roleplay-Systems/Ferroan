@@ -98,7 +98,7 @@ internal static partial class Program
     /// and the same shout with the empty string a dashed name's <c>Hash</c> default answers
     /// instead (case 61). Case 62 arms a 1,000-unit length sleep the shout's 15 ms replaces.
     /// Case 73 is the parked shout's length: a 450-character <c>output codec</c> value puts the
-    /// shout at 517 units, past the 512 bytes every other shim message uses and under the pin's
+    /// shout at 518 units, past the 512 bytes every other shim message uses and under the pin's
     /// 1,024-byte <c>MaxChatBytes</c> cap, so the pin answers it whole and the engine's buffer for
     /// the parked shout carries that same cap — a buffer at the 512-byte convention cuts it and
     /// <c>tests/codec_hashes.rs</c> goes red (LSLSystemAPI.cs 662, 1563, 1570-1582).
@@ -207,13 +207,13 @@ internal static partial class Program
         new(71, "md5-input-codec-ignored", "md5", 1, "48006500", null, 0, new object[] { "input codec", "base16" }),
         new(72, "md5-odd-params-skipped", "md5", 1, "Hello", null, 0, new object[] { "nonce", "x", "output" }),
         // The parked shout's own length. The value is script-supplied text the arm echoes
-        // verbatim (219-222), and 450 of its characters put the shout at 517 UTF-16 units:
+        // verbatim (219-222), and 450 of its characters put the shout at 518 UTF-16 units:
         // past the 512 bytes every other shim message uses, and still under the pin's
         // `MaxChatBytes` cap of 1,024 UTF-8 bytes, which `ShoutError` applies through
         // `CapUtf8Bytes` (LSLSystemAPI.cs 662, 1563, 1570-1582) and which this shout
         // therefore answers whole. The engine's buffer for the parked shout carries that
         // same cap, so the two speak the same text; a buffer left at the 512-byte
-        // convention cuts this one six bytes short and `tests/codec_hashes.rs` goes red.
+        // convention cuts this one seven bytes short and `tests/codec_hashes.rs` goes red.
         new(73, "md5-bad-output-codec-long-shout", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", new string('x', 450) }),
     };
 

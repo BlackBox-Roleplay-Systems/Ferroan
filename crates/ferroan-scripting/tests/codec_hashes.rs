@@ -374,7 +374,7 @@ fn long_shout_script() -> String {
 /// The engine's buffer for the parked shout carries that same cap
 /// (`kParkedShoutBytes` in `executor.cpp`, the bound
 /// `script.codec-parked-shout-bytes`), and this is what holds it: a buffer left
-/// at the 512-byte convention cuts the line six bytes short and the comparison
+/// at the 512-byte convention cuts the line seven bytes short and the comparison
 /// goes red. The shout's fixed parts are measured off case 60's own recorded
 /// text and not counted here, so the two cases cannot drift apart.
 #[test]
@@ -435,5 +435,38 @@ fn the_engine_speaks_the_parked_shout_whole() {
     assert_eq!(
         fault, NULL_PUSH,
         "the stop the long shout precedes is not the VM's refusal"
+    );
+}
+
+/// The shim's buffer figure, read off the declaration rather than inferred from
+/// a behaviour, because the capture above cannot see the two ways this number is
+/// got wrong beside the one it does catch. A buffer at 1,024 instead of 1,025
+/// passes the capture — case 73's shout is 518 bytes, well under both — and
+/// still costs a shout of exactly the pin's cap its last byte, the NUL taking
+/// it; a buffer above the cap passes it too, and delivers whole a shout the pin
+/// cuts at 1,024. Only the declaration ties the two figures together, and
+/// `bindings_generated.rs` already reads this same file for its markers, so a
+/// test reading the shim's source is the shape this crate uses.
+#[test]
+fn the_shims_parked_shout_buffer_is_the_pins_cap_plus_its_nul() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/executor.cpp");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let declaration = source
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("constexpr size_t kParkedShoutBytes"))
+        .unwrap_or_else(|| panic!("{} declares no kParkedShoutBytes", path.display()));
+    let figure: usize = declaration
+        .split('=')
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .and_then(|rest| rest.trim().parse().ok())
+        .unwrap_or_else(|| panic!("kParkedShoutBytes is not a plain number: {declaration}"));
+    assert_eq!(
+        figure,
+        1024 + 1,
+        "the parked shout's buffer is not the pin's 1,024-byte MaxChatBytes cap \
+         plus the NUL say_on_debug_channel reads (LSLSystemAPI.cs 662, 1563, 1570-1582)"
     );
 }
