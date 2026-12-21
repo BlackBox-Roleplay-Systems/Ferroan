@@ -428,8 +428,6 @@ against the pinned `PGSQLUserProfilesData` on the PostgreSQL 16 schema-server
 container; [docs/found/Q34c.md](../../docs/found/Q34c.md) records what the
 phases compare.
 
-## Pending
-
 `cargo xtask profiles service-verify` (Q34e) builds this and compares the Rust
 service with a fresh capture: it records `service generate` under `.scratch/`,
 replays the fresh recording through
@@ -439,7 +437,24 @@ committed fixture with the wall-clock stamps normalised — the oracle's own
 stamp the day each step was recorded. See
 [docs/found/Q34e.md](../../docs/found/Q34e.md).
 
-The `service-mysql` and `service-postgres` modes still have no xtask caller
-and no fixture beside them: this row's service evidence is the SQLite leg
-(`fixtures/profiles/service.json`), and a capture of the other two backends
-belongs to a later row.
+The `service-mysql` and `service-postgres` modes are called by
+`cargo xtask profiles service-verify mysql|postgres` (Q34f): each run creates a
+dedicated database on the schema-server container, records
+`service-mysql`/`service-postgres generate` into it, replays the fresh
+recording through `crates/ferroan-services/tests/profiles_service.rs` —
+single-threaded, because every server-backed test shares the one database and
+empties the six tables as it opens its store — and compares the fresh capture
+with the committed `fixtures/profiles/service-mysql.json` and
+`service-postgres.json` by the same masked-stamp compare, a span difference
+allowed within the two runs' recorded write intervals on the MySQL leg alone —
+its upsert leaves `creationdate` at the row's first write, so an echo of a
+twice-written row carries the seconds between the two writes — while
+PostgreSQL's UPDATE arm names both columns
+(`PGSQLUserProfilesData.cs` 136-138) and its spans compare exactly, as the
+SQLite capture's do (`SQLiteUserProfilesData.cs` 126, 129-130). The two backends'
+captures differ from the SQLite one where the plugins do: the classifieds
+upserts differ — PostgreSQL's, with no `WHERE` on its UPDATE, re-keys the row
+it finds — the classified delete answers success where SQLite's mistyped
+`:ClasifiedId` placeholder refuses, and the app-data and preference operations
+answer their own backend's error texts.
+[docs/found/Q34f.md](../../docs/found/Q34f.md) records the round.
