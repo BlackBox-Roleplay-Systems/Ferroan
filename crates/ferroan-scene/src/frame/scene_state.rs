@@ -404,6 +404,14 @@ pub(super) struct Scene {
     /// (`PhysicsActor.cs` 541), leaves nothing to read.
     #[cfg(test)]
     pub(super) float_on_water_forwarded: Vec<(u32, bool)>,
+    /// Tests only: every `(root, call)` pair the Q472 vehicle handlers
+    /// forwarded to the worker through [`Scene::forward_vehicle`], in call
+    /// order, refusals included. The worker's controller keeps the record the
+    /// pin's `PhysActor` keeps and nothing in a scene reads it back, so like
+    /// [`submit_inertia`]'s and [`Scene::float_on_water_forwarded`]'s records
+    /// this is the only observation that the forward ran.
+    #[cfg(test)]
+    pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
@@ -699,6 +707,16 @@ pub(super) struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     pub(super) wall_override: Arc<Mutex<Option<i64>>>,
+    /// The collision-sound clock cell (Q611): a fixed millisecond instant
+    /// [`Scene::collision_now_ms`] reads when a test injects one, and `None`
+    /// reads the scene clock. The pin reads two boot-based clocks through
+    /// this behaviour — `Util.GetTimeStampMS` for the group windows and
+    /// `Util.EnvironmentTickCount` for the part window — and one millisecond
+    /// clock feeds both, the tick mask and the subtract rule
+    /// ([`crate::collision_sounds`]) reproducing the pin's arithmetic on it.
+    /// Shared with [`TerrainFrame::collision_clock`] the way
+    /// `wall_override` is; the frame never writes it from the handle side.
+    pub(super) collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's

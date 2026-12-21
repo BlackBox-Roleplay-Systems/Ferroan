@@ -138,6 +138,7 @@ jobs:
           cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
+          cargo xtask god-land verify
           cargo xtask land-buy verify
           cargo xtask access-list verify
           cargo xtask oar-assets verify

@@ -77,9 +77,17 @@ fn a_temporary_spool_warns_and_another_path_does_not() {
     );
     assert!(text.contains("as at a restart"));
 
-    let kept = std::env::current_dir()
+    // Use the filesystem root, not the current directory: a checkout in
+    // /tmp (or under $TMPDIR) makes a current-directory spool a temporary
+    // one, so the warning correctly fires there. The root is not under
+    // /tmp or the temp directory, and FsFiles::new does not create it.
+    let root = std::env::current_dir()
         .unwrap()
-        .join(format!("ferroan-fs-not-temp-{}", unique()));
+        .ancestors()
+        .last()
+        .unwrap()
+        .to_path_buf();
+    let kept = root.join(format!("ferroan-fs-not-temp-{}", unique()));
     let _files = FsFiles::new(dir.base(), &kept, false);
     assert!(!ferroan_diag::render().contains("ferroan-fs-not-temp-"));
 }
