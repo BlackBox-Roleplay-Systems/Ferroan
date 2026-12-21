@@ -351,6 +351,7 @@ use run::run;
 use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
+use scene_damage_health::DamageWait;
 use scene_dynamic_texture_blend::AssetDecision;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
@@ -2434,27 +2435,45 @@ pub(crate) enum Request {
     /// resolves the local id the entry carries from the first. `caller` is the
     /// lane worker's own thread, captured on it and not on the frame, because
     /// the door's `canWait` test compares it against the script thread
-    /// (`PhloxEngine.cs` 1877). The reply rides the frame's plain request
-    /// channel, as `SimulatorFacts`' does, and is sent once the door has run,
-    /// so the script resumes after the damage landed — the pin's
-    /// `CompleteSyscall` follows `ApplyDamage` inside the deferred delegate.
+    /// (`PhloxEngine.cs` 1877).
+    ///
+    /// The reply is the door's **raise half** and not its answer. `None` is the
+    /// pin's return before it raises anything, and also a raise that owed no
+    /// wait and the frame landed there; `Some` carries the post's remains where
+    /// `on_damage` is up and the wait is owed. The worker then waits — it is the
+    /// pin's pool worker's counterpart and not the script thread 1877 skips —
+    /// and sends [`Request::LlDamageLanded`] to land the batch. The frame is
+    /// back in its loop for the whole of that wait, which is what lets a worn
+    /// handler make a scene call and then adjust before the amounts land.
     LlDamage {
         host: (Uuid, Uuid),
         target: Uuid,
         amount: f32,
         damage_type: i32,
         caller: ThreadId,
+        reply: Sender<Option<DamageWait>>,
+    },
+    /// The door's landing half (Q474): the lane worker's wait has ended, and the
+    /// batch the handlers adjusted lands on the frame thread beside the state it
+    /// writes. `wait` carries what the raise left behind — the delivery, the
+    /// batch, the presence and the announce rule — and not the scene's own
+    /// `damage_listener`, which is what a *region-installed* delivery answers
+    /// with and must not be swapped for the length of a call that now spans two
+    /// requests and a wait.
+    LlDamageLanded {
+        wait: DamageWait,
         reply: Sender<()>,
     },
-    /// `llSetHealth`'s body (Q474): the same deferral and the same shape, with
-    /// the absolute health the pin clamps to 0..100 and turns into the
-    /// difference the door lands (`LSLSystemAPI.cs` 20157-20171).
+    /// `llSetHealth`'s body (Q474): the same deferral, the same two-request
+    /// shape and the same raise-half reply, with the absolute health the pin
+    /// clamps to 0..100 and turns into the difference the door lands
+    /// (`LSLSystemAPI.cs` 20157-20171).
     LlSetHealth {
         host: (Uuid, Uuid),
         target: Uuid,
         health: f32,
         caller: ThreadId,
-        reply: Sender<()>,
+        reply: Sender<Option<DamageWait>>,
     },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
@@ -3170,6 +3189,24 @@ pub(crate) enum Request {
     WaterHeight {
         height: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// Seat one stored part on a presence (Q474), the way
+    /// `AttachmentsModule.AttachToAgent` wears one: `Scene::add_attachment` is
+    /// the only writer of a presence's attachment list and no production request
+    /// wears a prim yet, so a live frame has no door to a worn delivery.
+    /// Test-only. The answer is whether the scene holds both the part and the
+    /// presence the seat needs, and `None` writes neither half.
+    ///
+    /// The reply rides the plain request channel and not a `oneshot`, as
+    /// `ScriptScene`'s does: the caller is a test on the main thread, which
+    /// bounds the wait with `recv_timeout` and a `oneshot::Receiver` cannot be
+    /// awaited without a runtime.
+    #[cfg(test)]
+    Wear {
+        agent: Uuid,
+        part: Uuid,
+        point: u8,
+        reply: Sender<bool>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
@@ -8449,8 +8486,12 @@ fn answer(
             let _ = reply.send(());
         }
         // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
-        // frame thread to put the damage through the door, and the reply goes
-        // back once it has, so the script resumes after the damage landed.
+        // frame thread for the door's raise half, and the frame answers with the
+        // post's remains and returns to its loop. The worker owns the door's
+        // bounded wait — it is the pin's pool worker's counterpart and not the
+        // script thread `PhloxEngine.cs` 1877 skips — and sends the landing half
+        // back once the wait has ended, so the script resumes after the adjusted
+        // amounts landed and the frame stayed answerable for the whole wait.
         Request::LlDamage {
             host,
             target,
@@ -8459,7 +8500,11 @@ fn answer(
             caller,
             reply,
         } => {
-            scene.ll_damage(host, target, amount, damage_type, caller);
+            let wait = scene.ll_damage(host, target, amount, damage_type, caller);
+            let _ = reply.send(wait);
+        }
+        Request::LlDamageLanded { wait, reply } => {
+            scene.land_damage_worn(wait);
             let _ = reply.send(());
         }
         Request::LlSetHealth {
@@ -8469,8 +8514,8 @@ fn answer(
             caller,
             reply,
         } => {
-            scene.ll_set_health(host, target, health, caller);
-            let _ = reply.send(());
+            let wait = scene.ll_set_health(host, target, health, caller);
+            let _ = reply.send(wait);
         }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -9440,6 +9485,23 @@ fn answer(
             // is counted there, not answered here.
             scene.water_pending = Some(height);
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::Wear {
+            agent,
+            part,
+            point,
+            reply,
+        } => {
+            // `AttachmentsModule.AttachToAgent`'s seat, which no production
+            // request reaches yet: the group-side mark and the presence-side
+            // list in one call (`ScenePresence.cs` 5858-5871), and `None` when
+            // either half is absent writes neither.
+            let seated = scene
+                .objects
+                .local_id_of_uuid(part)
+                .is_some_and(|local| scene.add_attachment(agent, local, point).is_some());
+            let _ = reply.send(seated);
         }
         Request::WorldMapModule { module, reply } => {
             scene.world_map = module;
@@ -13662,15 +13724,7 @@ impl Scene {
             &batch,
             announce,
         );
-        if let Some(DamageOutcome {
-            send: Some(health), ..
-        }) = outcome
-        {
-            // 5848 and 5854: `ControllingClient.SendHealth`, the `HealthMessage`
-            // on the task throttle (`LLClientView.cs` 3439–3445).
-            self.send(&agent, AvatarPacket::Health(health));
-        }
-        outcome
+        self.announce_damage(agent, outcome)
     }
 
     /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
@@ -14792,7 +14846,7 @@ impl Scene {
     /// is written at 1042-1045 for a root over the parcel and again by every
     /// `SendLandProperties` at 492-495, from the parcel's `AllowDamage` bit or
     /// the region's `AllowDamage` setting; Ferroan holds that flag
-    /// (`AvatarHealth::invulnerable`, `health.rs` 300) and a door that writes it
+    /// (`AvatarHealth::invulnerable`, `health.rs` 314) and a door that writes it
     /// (4642), but no land walk does — the parcel edit's
     /// [`Self::send_land_update`] does not either, so this is not a gap this row
     /// opens. `currentParcelUUID` (1047) assigns the root over the parcel the id

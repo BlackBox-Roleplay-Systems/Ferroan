@@ -9,7 +9,7 @@
 //! The row lands here and not in `frame.rs` because that file is busy: this
 //! module is one `impl Scene` block beside the others Q795c split out, and
 //! `frame.rs` carries only the one `mod` line, the two `SCENE_*` import names,
-//! the three `Request` variants and the dispatch arms that reach it.
+//! the `Request` variants and the dispatch arms that reach it.
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 6696-6714 (`llSetDamage` and
 //! `PrimSetDamage`), 20124-20132 (`llGetHealth`), 20157-20171 (`llSetHealth`)
@@ -19,15 +19,24 @@
 //! reach is `ScenePresence.ApplyDamage` (`ScenePresence.cs` 5813-5855), which
 //! [`crate::health::apply_damage`] already ports.
 //!
-//! `llAdjustDamage` is not here: it is script-local, because the frame thread
-//! is the one blocked in the door's `on_damage` wait exactly when a legitimate
-//! adjust runs. Its half of the row is the adjust hook [`BatchHook`] carries
-//! into the post and the C entry in `ferroan-scripting`'s executor, which reads
-//! the handoff the drive published for the session running it.
+//! `llAdjustDamage` is not here: it is script-local, writing the running
+//! handler's own batch through [`BatchHook`] and the C entry in
+//! `ferroan-scripting`'s executor, which reads the handoff the drive published
+//! for the session running it. The split is the pin's own —
+//! `Shim_llAdjustDamage` (`SyscallShim.cs` 6812-6818, table slot 604) pops its
+//! float and its integer and calls `LSLSystemAPI.llAdjustDamage` inline, beside
+//! the two shims that defer through `RunAsync` — and it is **not** because the
+//! frame thread is the one blocked in the door's wait. The pin blocks the thread
+//! that raised the damage (`PhloxEngine.cs` 1888), which for `llDamage` and
+//! `llSetHealth` is the scheduler's pool worker and not the region's; Ferroan's
+//! counterpart is the async lane's drain worker, so that worker owns the wait
+//! here and [`DamageWait`] carries the post's remains across the two frame
+//! requests, which lets the frame return to its loop between them and answer a
+//! handler's own scene call while the batch is still unlanded.
 
 use super::*;
 
-use crate::health::{DamageDone, DamageEntry, DamagePosted, HEALTH_DEFAULT, TYPE_GENERIC};
+use crate::health::{DamageDone, DamageEntry, DamagePosted, Door, HEALTH_DEFAULT, TYPE_GENERIC};
 use ferroan_scripting::{
     DamageAdjust, DamageEventKind, DamageLaneFactory, DamagePost, LaneAnswer, LaneArg, LaneFault,
     LaneKind, LaneOutcome, LaneRegistration, ServiceHost,
@@ -182,6 +191,52 @@ impl DamageListener for ScriptDelivery {
     fn avatar_kill(&self, _killer_local_id: u32, _agent: Uuid) {}
 }
 
+/// The door's handoff between the frame thread and the lane worker (Q474): what
+/// the raise left behind when it returned to its loop, and what the landing half
+/// needs after the wait the worker owns has ended.
+///
+/// The pin needs no such thing. `ApplyDamage` posts `on_damage` and then blocks
+/// in `CountdownEvent.Wait` on one thread (`ScenePresence.cs` 5828,
+/// `PhloxEngine.cs` 1888), so the batch and the delivery are locals of the frame
+/// that ran the door. Ferroan's scene state belongs to the frame thread (D39)
+/// and the thread that raised the damage is the async lane's drain worker (D6),
+/// so the door is two frame requests and this carries what crosses between them.
+///
+/// `listener` is the delivery the raise built and not the scene's installed one,
+/// for the reason [`Scene::raise_damage_worn`] states: a second damage landing
+/// during the wait must not be answered by this batch's scripts.
+pub(crate) struct DamageWait {
+    /// The `CountdownEvent` the delivery built, at one count per posted handler
+    /// and signalled by each of them. The landing half does not read it; the
+    /// worker waits on it between the two requests.
+    done: DamageDone,
+    /// The batch the handlers adjust and the landing reads, shared over one
+    /// `Arc<Mutex<Vec>>` — which is what makes an `llAdjustDamage` that runs
+    /// during the wait the amount that lands.
+    batch: DamageBatch,
+    /// Whose health the batch lands on.
+    agent: Uuid,
+    /// The delivery `final_damage` and the kill go through.
+    listener: Arc<dyn DamageListener>,
+    /// The door's announce rule, which [`Scene::ll_damage`] and
+    /// [`Scene::ll_set_health`] both set to the scripted `true`.
+    announce: bool,
+}
+
+impl DamageWait {
+    /// The worker's first step: bound the posted handlers where the pin bounds
+    /// them, through the same [`crate::health::wait_for_damage_handlers`] the
+    /// single-threaded door runs.
+    ///
+    /// The fields are private to this module, so the raw-scene rig — which has
+    /// no frame to send [`Request::LlDamageLanded`] to and so cannot run
+    /// [`damage_waited`] — reaches the production wait through this rather than
+    /// rebuilding a second one beside it.
+    pub(crate) fn wait_for_handlers(&self) {
+        crate::health::wait_for_damage_handlers(self.agent, &self.done);
+    }
+}
+
 impl Scene {
     // ── The Q474 damage and health row ────────────────────────────────────
 
@@ -253,35 +308,141 @@ impl Scene {
         items
     }
 
-    /// [`Scene::apply_damage`] with this row's delivery installed for the call
-    /// (Q474): a [`ScriptDelivery`] over the script thread and the scripts worn
-    /// on `agent`, swapped into `damage_listener`, the door run, and the
-    /// previous listener put back.
+    /// The door's raise half with this row's delivery (Q474), and the handoff
+    /// its wait leaves behind.
     ///
-    /// A thread the region never started posts nothing and runs the door with
-    /// the pin's null-handler case — `PhloxEngine.OnAvatarDamage`'s
-    /// `m_ExeScheduler == null` return (1872) leaves `posted` at zero and the
-    /// damage landing as it stands — which is what no installed listener
-    /// answers, so the call is the plain one.
-    fn apply_damage_worn(
+    /// `None` is the pin's return before it raises anything — an empty batch, a
+    /// batch past [`crate::health::DAMAGE_BATCH`], the guard at 5822, a god or
+    /// an invulnerable presence taking nothing — and also a raise that owed no
+    /// wait and this function landed there: nothing posted, which is
+    /// `PhloxEngine.OnAvatarDamage`'s `m_ExeScheduler == null` return (1872) and
+    /// what a region that never started a script thread gives, or the raiser
+    /// being the script thread the `canWait` test (1877) skips the wait for.
+    ///
+    /// `Some` is the case the pin runs on the thread that raised the damage and
+    /// Ferroan runs on the async lane's worker: `on_damage` is posted, the wait
+    /// is owed and the batch is unlanded. [`DamageWait`] carries it to that
+    /// worker, which waits and then asks the frame to land it.
+    ///
+    /// The delivery is built here and carried in the handoff and **not** swapped
+    /// into `damage_listener`: that field is what a region-installed delivery
+    /// answers with, and a swap would put this batch's scripts in front of a
+    /// second damage landing during the wait, which the single-threaded door
+    /// could not see and this one now can.
+    fn raise_damage_worn(
         &mut self,
         agent: Uuid,
         batch: DamageBatch,
         announce: bool,
         caller: ThreadId,
-    ) -> Option<DamageOutcome> {
+    ) -> Option<DamageWait> {
         let Some(thread) = self.script_clock.thread.clone() else {
-            return self.apply_damage(agent, batch, announce, caller);
+            // No thread to post to: the pin's null-handler case, and the whole
+            // door on one thread, which is what every non-scripted caller runs.
+            let _ = self.apply_damage(agent, batch, announce, caller);
+            return None;
         };
-        let delivery = ScriptDelivery {
+        let delivery = Arc::new(ScriptDelivery {
             thread,
             items: self.worn_script_items(agent),
+        }) as Arc<dyn DamageListener>;
+        // Both guard reads are the frame's own, taken before the presence is
+        // borrowed mutably, exactly as `Scene::apply_damage` takes them.
+        let viewer_god = self.viewer_is_god(agent);
+        let script = self.script_clock.thread.as_ref().map(|thread| thread.id());
+        let may_wait = may_wait_for(caller, script);
+        let avatar = self.presences.get_mut(&agent)?;
+        let posted = crate::health::raise_damage(
+            &mut avatar.health,
+            &Door {
+                agent,
+                viewer_god,
+                listener: Some(delivery.as_ref()),
+                may_wait,
+            },
+            &batch,
+        )?;
+        // `PhloxEngine.cs` 1888's own three conditions, and the same landing
+        // either way: the wait runs where it is owed and the batch lands as the
+        // handlers left it.
+        let owed = if posted.posted() > 0 && may_wait {
+            posted.done().cloned()
+        } else {
+            None
         };
-        let installed = self
-            .damage_listener
-            .replace(Arc::new(delivery) as Arc<dyn DamageListener>);
-        let outcome = self.apply_damage(agent, batch, announce, caller);
-        self.damage_listener = installed;
+        let Some(done) = owed else {
+            let outcome = crate::health::land_damage(
+                &mut avatar.health,
+                agent,
+                Some(delivery.as_ref()),
+                &batch,
+                announce,
+            );
+            self.announce_damage(agent, Some(outcome));
+            return None;
+        };
+        Some(DamageWait {
+            done,
+            batch,
+            agent,
+            listener: delivery,
+            announce,
+        })
+    }
+
+    /// The door's landing half (Q474), on the second request the lane worker
+    /// sends once the wait it owns has ended.
+    ///
+    /// A presence that left during the wait lands nothing. The pin's `sp` is a
+    /// live `ScenePresence` the deferred delegate holds, so its batch lands on
+    /// an orphan and the `SendHealth` goes to a client that may be gone;
+    /// Ferroan's presence is gone from `self.presences` with the viewer, and
+    /// [docs/found/Q474.md](../../../../docs/found/Q474.md) records the
+    /// divergence rather than inventing an orphan.
+    pub(super) fn land_damage_worn(&mut self, wait: DamageWait) {
+        let DamageWait {
+            batch,
+            agent,
+            listener,
+            announce,
+            ..
+        } = wait;
+        let outcome = {
+            let Some(avatar) = self.presences.get_mut(&agent) else {
+                tracing::warn!(
+                    "ferroan-scene: the damage batch for {agent} landed on no presence: \
+                     the on_damage wait outlived it"
+                );
+                return;
+            };
+            crate::health::land_damage(
+                &mut avatar.health,
+                agent,
+                Some(listener.as_ref()),
+                &batch,
+                announce,
+            )
+        };
+        self.announce_damage(agent, Some(outcome));
+    }
+
+    /// The `HealthMessage` the door's answer names (Q474): 5848 and 5854's
+    /// `ControllingClient.SendHealth`, the `HealthMessage` on the task throttle
+    /// (`LLClientView.cs` 3439–3445), and handed the answer back so the caller
+    /// still has it. [`Scene::apply_damage`] and [`Self::land_damage_worn`] both
+    /// announce through this, so the single-threaded door and the lane's landing
+    /// half cannot drift on the one packet a recording compares.
+    pub(super) fn announce_damage(
+        &mut self,
+        agent: Uuid,
+        outcome: Option<DamageOutcome>,
+    ) -> Option<DamageOutcome> {
+        if let Some(DamageOutcome {
+            send: Some(health), ..
+        }) = &outcome
+        {
+            self.send(&agent, AvatarPacket::Health(*health));
+        }
         outcome
     }
 
@@ -299,6 +460,13 @@ impl Scene {
     /// A host part the scene no longer holds is this row's answer for the
     /// pin's missing host: the pin's `m_host` is a live part whose script stops
     /// with it, so the two cannot be told apart from here and both do nothing.
+    ///
+    /// The answer is the door's raise half: `None` when the pin returns before
+    /// it raises anything or when the frame landed the batch itself, and `Some`
+    /// with the post's remains where the wait is owed — see
+    /// [`Scene::raise_damage_worn`]. The pin's body is `void` and returns
+    /// nothing whatever the gates did; the two are not the same question, and
+    /// the lane body answers the void from the second.
     pub(super) fn ll_damage(
         &mut self,
         host: (Uuid, Uuid),
@@ -306,22 +474,22 @@ impl Scene {
         amount: f32,
         damage_type: i32,
         caller: ThreadId,
-    ) {
+    ) -> Option<DamageWait> {
         let Some(local_id) = self.objects.local_id_of_uuid(host.0) else {
-            return;
+            return None;
         };
         let child = self
             .presences
             .get(&target)
             .map(|avatar| avatar.body.child_agent());
         let Some(child) = child else {
-            return;
+            return None;
         };
         if child {
-            return;
+            return None;
         }
         if !self.allow_damage {
-            return;
+            return None;
         }
         let batch = DamageBatch::new(vec![DamageEntry::new(
             host.0,
@@ -330,7 +498,7 @@ impl Scene {
             amount,
             damage_type,
         )]);
-        let _ = self.apply_damage_worn(target, batch, true, caller);
+        self.raise_damage_worn(target, batch, true, caller)
     }
 
     /// `llSetHealth` (Q474): the pin's body at `LSLSystemAPI.cs` 20157-20171,
@@ -344,29 +512,30 @@ impl Scene {
     /// The pin has no host-null test here — unlike `llDamage` (21737) — because
     /// its `m_host` is a live part; the local id this resolves for the entry is
     /// resolved the same way, and a part the scene no longer holds does nothing,
-    /// as [`Self::ll_damage`] records.
+    /// as [`Self::ll_damage`] records. The answer is the door's raise half, for
+    /// the reason that records.
     pub(super) fn ll_set_health(
         &mut self,
         host: (Uuid, Uuid),
         target: Uuid,
         health: f32,
         caller: ThreadId,
-    ) {
+    ) -> Option<DamageWait> {
         let presence = self
             .presences
             .get(&target)
             .map(|avatar| (avatar.body.child_agent(), avatar.health.health()));
         let Some((child, current)) = presence else {
-            return;
+            return None;
         };
         if child {
-            return;
+            return None;
         }
         if !self.allow_damage {
-            return;
+            return None;
         }
         let Some(local_id) = self.objects.local_id_of_uuid(host.0) else {
-            return;
+            return None;
         };
         let wanted = math_clamp(health, 0.0, HEALTH_DEFAULT);
         let batch = DamageBatch::new(vec![DamageEntry::new(
@@ -376,7 +545,7 @@ impl Scene {
             current - wanted,
             TYPE_GENERIC,
         )]);
-        let _ = self.apply_damage_worn(target, batch, true, caller);
+        self.raise_damage_worn(target, batch, true, caller)
     }
 }
 
@@ -438,15 +607,20 @@ pub(crate) fn damage_lane_factory(requests: Sender<Request>) -> DamageLaneFactor
 /// reaching the frame, and the three arguments the declared signature gives
 /// (`builtins.txt` 44) cross as they are.
 ///
-/// The frame answers once the door has run, so the script resumes after the
-/// damage landed — the pin's `CompleteSyscall` follows `ApplyDamage` inside the
-/// deferred delegate (7173-7174) — and the `canWait` test the door's wait makes
-/// (`PhloxEngine.cs` 1877) reads true here, because the caller is a lane worker
-/// and not the script thread the request was raised on.
+/// The frame answers with the door's raise half and returns to its loop, so this
+/// worker — the async lane's counterpart of the pin's pool worker, and the thread
+/// `PhloxEngine.cs` 1888 blocks — owns the bound, and a second request lands the
+/// batch once the wait has ended. The script therefore resumes after the
+/// adjusted amounts landed, as the pin's `CompleteSyscall` following
+/// `ApplyDamage` inside the deferred delegate does (7173-7174), and the `canWait`
+/// test the door's wait makes (1877) reads true here: the caller is this worker
+/// and not the script thread the request was raised on. [`damage_waited`] is the
+/// wait and the landing, and states why the bound is here.
 ///
 /// A frame that has stopped answers at once with no damage, the pin's
 /// `World == null` return (21736): the send fails, or the frame drops the reply
-/// without answering, and both read as the guard.
+/// without answering, or it raises nothing and lands the batch itself, and all
+/// three read as the guard.
 fn ll_damage_body(
     args: &[LaneArg],
     name: &str,
@@ -475,7 +649,10 @@ fn ll_damage_body(
     {
         return Ok(void_outcome());
     }
-    let _ = answered.recv();
+    let Ok(Some(wait)) = answered.recv() else {
+        return Ok(void_outcome());
+    };
+    damage_waited(requests, wait);
     Ok(void_outcome())
 }
 
@@ -484,8 +661,8 @@ fn ll_damage_body(
 /// (`slua-patch/ll-builtins.txt`, the engine's own key form for the family —
 /// `llGetHealth key id` at `builtins.txt` 129).
 ///
-/// The frame answers once the door has run, for the reason [`ll_damage_body`]
-/// states, and a frame that has stopped answers at once.
+/// The two requests and the wait the worker owns are [`ll_damage_body`]'s, for
+/// the reason it states, and a frame that has stopped answers at once.
 fn ll_set_health_body(
     args: &[LaneArg],
     name: &str,
@@ -510,8 +687,39 @@ fn ll_set_health_body(
     {
         return Ok(void_outcome());
     }
-    let _ = answered.recv();
+    let Ok(Some(wait)) = answered.recv() else {
+        return Ok(void_outcome());
+    };
+    damage_waited(requests, wait);
     Ok(void_outcome())
+}
+
+/// The wait and the landing (Q474), the two steps both bodies share: bound the
+/// posted handlers where the pin bounds them, then ask the frame to land the
+/// batch the handlers adjusted.
+///
+/// The bound is this worker's and not the frame's, and that is the whole of the
+/// split. `PhloxEngine.cs` 1888 blocks the thread that raised the damage, and
+/// for the pin's two deferred calls that thread is the scheduler's pool worker
+/// under `Task.Run(DrainAsyncQueue)` (`PhloxExecutionScheduler.cs` 3480–3497)
+/// and not the script thread 1877 skips the wait for; the async lane's drain
+/// worker is Ferroan's counterpart. With the bound on the frame instead, a worn
+/// handler's own scene call — which only the loop the frame is inside can
+/// answer — could not be answered until the bound expired, and the handler's
+/// `llAdjustDamage` would land after the batch it was meant to rewrite.
+///
+/// A frame that has stopped after the raise lands nothing here, and the pin's
+/// `CompleteSyscall` in the delegate's `finally` answers the script either way.
+fn damage_waited(requests: &Sender<Request>, wait: DamageWait) {
+    wait.wait_for_handlers();
+    let (reply, landed) = std::sync::mpsc::channel();
+    if requests
+        .send(Request::LlDamageLanded { wait, reply })
+        .is_err()
+    {
+        return;
+    }
+    let _ = landed.recv();
 }
 
 /// The key argument at `index`, or `None` for a text the pin's parser refuses —

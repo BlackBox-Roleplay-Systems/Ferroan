@@ -122,13 +122,27 @@
 //! script thread, because a synchronous syscall could never be waited on from
 //! itself (1866–1869).
 //!
-//! Ferroan has no attachments (P2.13a–g are TODO) and no script-event bus, so
-//! nothing installs a listener yet and the door runs with the pin's own
-//! null-handler case: no event, no wait. [`DamageBatch`] is the shared view a
-//! future delivery needs — the pin's `List<DamageEntry>` is one list the region
-//! thread and the script handlers both hold, and a handler's adjustment is what
-//! lands. [Q572's found entry](../../../docs/found/Q572.md) records that gap and
-//! the rows that close it.
+//! The wait is the raising thread's, and for the pin's two scripted callers that
+//! thread is not the region's: `llDamage` and `llSetHealth` are deferred off the
+//! script thread through `RunAsync` and drained on the scheduler's pool worker
+//! (`SyscallShim.cs` 6824 and 7173, `PhloxExecutionScheduler.cs` 3480–3497),
+//! which is the thread `OnAvatarDamage` blocks. The door is therefore three
+//! stages — [`raise_damage`], [`wait_for_damage_handlers`] and [`land_damage`] —
+//! and Q474's lane path runs the two that touch the scene state on the frame
+//! thread and hands the wait to the lane worker between them, so the frame
+//! returns to its loop and a handler's own scene call is answered while the
+//! batch is still unlanded. [`apply_damage`] is the same three stages on one
+//! thread, which is what every other caller runs.
+//!
+//! The delivery is built per call and not installed, because the pin's resolves
+//! the worn scripts off the presence it is handed (`PhloxEngine.AttachmentScripts`,
+//! 1938–1956) and Ferroan's scene state lives behind the frame thread's `&mut
+//! Scene`, which a long-lived listener cannot hold; Q474's `ScriptDelivery` is
+//! the one that installs per call, and [Q572's found entry]
+//! (../../../docs/found/Q572.md) records the gap it closed. [`DamageBatch`] is
+//! the shared view the delivery and the handlers both hold — the pin's
+//! `List<DamageEntry>` is one list the region thread and the script handlers
+//! both hold, and a handler's adjustment is what lands.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -671,7 +685,7 @@ fn caught<T>(trigger: &str, agent: Uuid, deliver: impl FnOnce() -> T) -> Option<
 }
 
 /// `ScenePresence.ApplyDamage(List<DamageEntry>, bool)` (5818–5855): the one
-/// door.
+/// door, in one call.
 ///
 /// In the pin's order (5810–5813's comment and the body): the guard, `on_damage`
 /// with its bounded wait, the adjusted amounts landing, the clamp to 0..100,
@@ -682,12 +696,51 @@ fn caught<T>(trigger: &str, agent: Uuid, deliver: impl FnOnce() -> T) -> Option<
 /// batch (5819–5820), a batch past [`DAMAGE_BATCH`] (a Ferroan bound, reported as
 /// `region.damage-batch`), or the guard (5822–5823), a god or an invulnerable
 /// presence taking nothing.
+///
+/// The three stages are public on their own — [`raise_damage`],
+/// [`wait_for_damage_handlers`] and [`land_damage`] — because the pin does not
+/// run this door on one thread for its two scripted callers. `llDamage` and
+/// `llSetHealth` are deferred off the script thread through `RunAsync`
+/// (`SyscallShim.cs` 6824 and 7173) and drained on the scheduler's pool worker
+/// (`PhloxExecutionScheduler.cs` 3480–3497), so the thread that raises them and
+/// blocks in the wait at 1888 is that worker and not the region's. Ferroan's
+/// scene state belongs to the frame thread (D39), so its lane path runs the two
+/// stages that touch it on the frame and hands the wait to the worker between
+/// them; this function is the same three stages on one thread, which is what
+/// every other caller runs.
 pub fn apply_damage(
     health: &mut AvatarHealth,
     door: Door<'_>,
     batch: &DamageBatch,
     announce: bool,
 ) -> Option<DamageOutcome> {
+    let posted = raise_damage(health, &door, batch)?;
+    if posted.posted() > 0
+        && door.may_wait
+        && let Some(done) = posted.done()
+    {
+        wait_for_damage_handlers(door.agent, done);
+    }
+    Some(land_damage(
+        health,
+        door.agent,
+        door.listener,
+        batch,
+        announce,
+    ))
+}
+
+/// The door's first half (Q474): the three guards and the `on_damage` post.
+///
+/// `None` is the pin's return before it raises anything — an empty batch
+/// (5819–5820), a batch past [`DAMAGE_BATCH`], reported as `region.damage-batch`,
+/// or the guard (5822–5823), a god or an invulnerable presence taking nothing —
+/// and the caller lands nothing.
+pub fn raise_damage(
+    health: &AvatarHealth,
+    door: &Door<'_>,
+    batch: &DamageBatch,
+) -> Option<DamagePosted> {
     if batch.is_empty() {
         return None;
     }
@@ -705,35 +758,69 @@ pub fn apply_damage(
         return None;
     }
 
-    // 5826: on_damage sees the batch and may adjust it. The wait is the bound the
-    // pin runs at 1888, held here so the door that asked for it owns the timeout;
-    // a delivery that posted nothing skips it, as `posted > 0` does. A delivery
-    // that threw is logged and answers nothing, so its wait is skipped too: the
-    // pin's catch (2519–2523, and the subscriber's own 1874–1890) leaves the
-    // landing to run as the batch stands.
-    let posted = match door.listener {
+    // 5826: on_damage sees the batch and may adjust it. A delivery that posted
+    // nothing skips the wait, as `posted > 0` does. A delivery that threw is
+    // logged and answers nothing, so its wait is skipped too: the pin's catch
+    // (2519–2523, and the subscriber's own 1874–1890) leaves the landing to run
+    // as the batch stands.
+    Some(match door.listener {
         Some(listener) => caught("on_damage", door.agent, || {
             listener.avatar_damage(door.agent, batch)
         })
         .unwrap_or_else(DamagePosted::none),
         None => DamagePosted::none(),
-    };
-    if posted.posted() > 0
-        && door.may_wait
-        && let Some(done) = posted.done()
-        && !done.wait(Duration::from_millis(ON_DAMAGE_WAIT_MS))
-    {
-        // The pin's warning (1889–1890): the batch lands as adjusted so far,
-        // and the handlers still running keep their adjustments.
-        tracing::warn!(
-            "ferroan-scene: on_damage for {agent}: {still} handler(s) still running \
-             after {wait} ms; applying the batch as adjusted so far",
-            agent = door.agent,
-            still = done.current_count(),
-            wait = ON_DAMAGE_WAIT_MS,
-        );
-    }
+    })
+}
 
+/// The door's bounded wait, held out of it for the lane path (Q474).
+///
+/// `PhloxEngine.OnAvatarDamage` runs the wait on the thread that raised the
+/// damage (1888), and for `llDamage` and `llSetHealth` that thread is the
+/// scheduler's pool worker: both shims defer through `RunAsync`
+/// (`SyscallShim.cs` 6824 and 7173), which enqueues the body and the scheduler
+/// drains it under `Task.Run(DrainAsyncQueue)` capped at `MAX_ASYNC_WORKERS`
+/// (`PhloxExecutionScheduler.cs` 3480–3497). The script thread is the one
+/// thread the wait is skipped for (1877's `canWait`), and the worker is not it.
+///
+/// Ferroan's counterpart of that worker is the lane worker the async lane runs
+/// the two bodies on, so the lane path waits here and there, and the frame
+/// thread — which owns the scene state (D39) — returns to its loop between the
+/// post and the landing and keeps answering the handler's own scene calls.
+///
+/// True when every posted handler finished inside [`ON_DAMAGE_WAIT_MS`]. The
+/// pin's warning (1889–1890) is logged when they did not, and the batch lands as
+/// adjusted so far either way, the handlers still running keeping their
+/// adjustments.
+pub fn wait_for_damage_handlers(agent: Uuid, done: &DamageDone) -> bool {
+    if done.wait(Duration::from_millis(ON_DAMAGE_WAIT_MS)) {
+        return true;
+    }
+    tracing::warn!(
+        "ferroan-scene: on_damage for {agent}: {still} handler(s) still running \
+         after {wait} ms; applying the batch as adjusted so far",
+        agent = agent,
+        still = done.current_count(),
+        wait = ON_DAMAGE_WAIT_MS,
+    );
+    false
+}
+
+/// The door's second half (Q474): the adjusted amounts landing, the clamp to
+/// 0..100, `final_damage`, then death with `TriggerAvatarKill` exactly once, or
+/// the announce rule (5829–5854).
+///
+/// The wait is not here — [`wait_for_damage_handlers`] is, and the lane path
+/// runs it on the worker that owns it — and the two guard fields [`Door`]
+/// carries are not re-read. 5822 runs once, before the raise, so a presence
+/// made invulnerable or a viewer made god while the handlers run still takes
+/// the batch, as the pin's does.
+pub fn land_damage(
+    health: &mut AvatarHealth,
+    agent: Uuid,
+    listener: Option<&dyn DamageListener>,
+    batch: &DamageBatch,
+    announce: bool,
+) -> DamageOutcome {
     // 5829–5837: the adjusted amounts land. The killer is the last entry whose
     // local id is not the ground's and that left health at or below zero, so a
     // ground entry after a prim entry does not take the killer away.
@@ -760,9 +847,9 @@ pub fn apply_damage(
     // 5845: final_damage sees what landed. Not waited on (1903–1911), and its
     // detect records carry no adjust hook (1932). A delivery that threw is
     // logged, and the death test below still runs (2531–2538).
-    if let Some(listener) = door.listener {
-        let _ = caught("final_damage", door.agent, || {
-            listener.avatar_damage_applied(door.agent, batch)
+    if let Some(listener) = listener {
+        let _ = caught("final_damage", agent, || {
+            listener.avatar_damage_applied(agent, batch)
         });
     }
 
@@ -773,16 +860,16 @@ pub fn apply_damage(
         // fires it from the door and not from a one-shot. A delivery that threw
         // is logged, and the answer below and the `SendHealth` the frame queues
         // after the door return still happen (2545–2554).
-        if let Some(listener) = door.listener {
-            let _ = caught("on_death", door.agent, || {
-                listener.avatar_kill(killer_local_id, door.agent)
+        if let Some(listener) = listener {
+            let _ = caught("on_death", agent, || {
+                listener.avatar_kill(killer_local_id, agent)
             });
         }
-        return Some(DamageOutcome {
+        return DamageOutcome {
             send: Some(health.health()),
             kill: Some(killer_local_id),
             dead: true,
-        });
+        };
     }
 
     // 5853–5854: the announce rule. Scripted damage always announces; the
@@ -792,11 +879,11 @@ pub fn apply_damage(
     } else {
         None
     };
-    Some(DamageOutcome {
+    DamageOutcome {
         send,
         kill: None,
         dead: false,
-    })
+    }
 }
 
 /// One injected contact, as `CollisionEventUpdate.m_objCollisionList` holds it
