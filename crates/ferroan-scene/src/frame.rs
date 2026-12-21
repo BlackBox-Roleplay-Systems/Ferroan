@@ -3669,6 +3669,11 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// [`Scene::collision_clock`]: the same shape for the collision-sound
+    /// throttle windows (Q611), read on the frame thread and written by the
+    /// tests alone through [`Self::set_collision_clock_override`].
+    #[cfg(test)]
+    collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4), the same [`Arc`] [`Scene::attached_seam`] holds and
     /// [`Scene::play_attached_sound`]'s test-only write pushes into: the
@@ -5853,6 +5858,14 @@ impl TerrainFrame {
         self.push(Inbound::SoundTriggerLimited(limited))
     }
 
+    /// `SceneObjectPart.PhysicsCollision`'s delivery (Q611): one struck part
+    /// and the collider set P3.18a's dispatch named for it, terrain included
+    /// as id 0. One inbound slot, no answer: the pin's collision dispatch
+    /// replies to nothing, so a refused post is lost.
+    pub fn collision_sound(&self, delivery: ferroan_physics::Delivery) -> Result<(), TerrainError> {
+        self.push(Inbound::CollisionSound(delivery))
+    }
+
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
     /// inbound slot, no answer: the method writes the part and sends a full
     /// update, so a refused post is lost. Nothing calls it yet — the rows that
@@ -7699,6 +7712,21 @@ impl TerrainFrame {
             .wall_override
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
+    }
+
+    /// Injects the fixed millisecond instant the collision-sound clock cell
+    /// holds, or lifts it with `None`, which reads the scene clock (Q611).
+    /// The pin reads its two throttle windows off boot-based clocks
+    /// (`Util.GetTimeStampMS`, `Util.EnvironmentTickCount`); the cell freezes
+    /// both to one value so a window boundary is a recorded number and not a
+    /// race with the host. Tests only, on the handle side the same way
+    /// [`Self::set_wallclock_override`] is.
+    #[cfg(test)]
+    pub(crate) fn set_collision_clock_override(&self, now_ms: Option<i64>) {
+        *self
+            .collision_clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = now_ms;
     }
 
     /// The `PlayAttachedSound` arguments the frame's attached-sound seam has
@@ -11230,6 +11258,293 @@ impl Scene {
                     handle: self.region_handle,
                     position: target.position,
                     gain: crate::sound::limited_gain(volume, dis, max_distance),
+                }),
+            );
+        }
+    }
+
+    /// The collision-sound clock (Q611): the cell a test injects through
+    /// [`TerrainFrame::set_collision_clock_override`], else the scene clock
+    /// in milliseconds. Both of the pin's windows read one boot-based
+    /// millisecond clock (`Util.GetTimeStampMS` 3685-3688 for the group,
+    /// `Util.EnvironmentTickCount` 3620-3623 for the part), and the tick mask
+    /// and subtract rule reproduce the part window's arithmetic on this one.
+    fn collision_now_ms(&self) -> i64 {
+        let cell = *self
+            .collision_clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cell {
+            Some(now_ms) => now_ms,
+            None => scene_now_ms(),
+        }
+    }
+
+    /// `SceneObjectPart.PhysicsCollision` (2982-3129) on one P3.18a delivery:
+    /// the guard, the empty-update state clear, the started and land-start
+    /// reads that gate the sound list, and the state the next delivery reads.
+    /// The script events the method also fires — collision start/end, the
+    /// land events (3001-3005, 3088-3117) — belong to the rows that wire the
+    /// script side and are not built; the state they read is, because the
+    /// sound gate reads it too.
+    fn collision_sound(&self, delivery: &ferroan_physics::Delivery) {
+        // 2984-2986: the group must exist, be alive and not be crossing. A
+        // removed or hidden part resolves to nothing, which is the pin's
+        // `Scene == null || IsDeleted`.
+        let Some((part, _root)) = self.objects.parts_of(delivery.prim) else {
+            return;
+        };
+        let Some(facts) = self.objects.describe(delivery.prim) else {
+            return;
+        };
+        if self.objects.in_transit(facts.root_local_id) {
+            return;
+        }
+
+        let mut state = self.objects.part_sound_state(delivery.prim);
+
+        if delivery.colliders.is_empty() {
+            // 2993-3009: nothing to do when the state is already empty;
+            // otherwise the end events would fire here and the state clears
+            // (3007-3008).
+            if state.last_colliders.is_empty() && !state.last_land_collide {
+                return;
+            }
+            state.last_colliders.clear();
+            state.last_land_collide = false;
+            self.objects.set_part_sound_state(delivery.prim, state);
+            return;
+        }
+
+        // 3021: the sound gate. The per-contact gate is
+        // `ferroan_physics::collision_sound` — the started flag plus the two
+        // compares of 3036 (land-start) and 3056 (new object collider) — so
+        // the list holds exactly what the pin's `soundinfolist` would.
+        let sound_gate =
+            part.collision_sound_type >= 0 && part.flags & crate::stored_scene::VOLUME_DETECT == 0;
+        let mut this_hit_land = false;
+        let mut this_hit_colliders: Vec<u32> = Vec::new();
+        let mut sound_infos: Vec<crate::collision_sounds::SoundInfo> = Vec::new();
+        for (id, contact) in &delivery.colliders {
+            if *id == 0 {
+                this_hit_land = true;
+                let start_land = !state.last_land_collide;
+                if sound_gate
+                    && ferroan_physics::collision_sound(
+                        contact.relative_speed.to_bits(),
+                        start_land,
+                    )
+                {
+                    sound_infos.push(crate::collision_sounds::SoundInfo {
+                        collider_id: 0,
+                        position: contact.position,
+                        relative_vel: contact.relative_speed,
+                    });
+                }
+            } else {
+                this_hit_colliders.push(*id);
+                let started = !state.last_colliders.contains(id);
+                if sound_gate
+                    && ferroan_physics::collision_sound(contact.relative_speed.to_bits(), started)
+                {
+                    sound_infos.push(crate::collision_sounds::SoundInfo {
+                        collider_id: *id,
+                        position: contact.position,
+                        relative_vel: contact.relative_speed,
+                    });
+                }
+            }
+        }
+
+        // 3069-3071: the sound plays on a non-empty list only, and
+        // `PartCollisionSound` re-reads the two guards of its own (117-131)
+        // inside [`crate::collision_sounds::part_collision_sound`].
+        if !sound_infos.is_empty() {
+            let struck = crate::collision_sounds::PartSoundFacts {
+                local_id: delivery.prim,
+                root_local_id: facts.root_local_id,
+                material: part.material,
+                sound_type: part.collision_sound_type,
+                sound: part.collision_sound,
+                volume: part.collision_sound_volume,
+                physics: part.flags & crate::prim_flags::PHYSICS != 0,
+                volume_detect: part.flags & crate::stored_scene::VOLUME_DETECT != 0,
+                // The 2984 guard above already refused a crossing group, so
+                // the pin's second read (127) sees what this one saw.
+                group_in_transit: false,
+            };
+            let resolve_other = |id: u32| -> Option<crate::collision_sounds::OtherSoundFacts> {
+                // 194: `sog.Scene.GetSceneObjectPart(id)`. A null part and a
+                // deleted or crossing other group all skip the collider.
+                let (other, _other_root) = self.objects.parts_of(id)?;
+                let other_facts = self.objects.describe(id)?;
+                Some(crate::collision_sounds::OtherSoundFacts {
+                    local_id: id,
+                    root_local_id: other_facts.root_local_id,
+                    material: other.material,
+                    sound_type: other.collision_sound_type,
+                    sound: other.collision_sound,
+                    volume: other.collision_sound_volume,
+                    volume_detect: other.flags & crate::stored_scene::VOLUME_DETECT != 0,
+                    group_in_transit: self.objects.in_transit(other_facts.root_local_id),
+                })
+            };
+            // 130 and 207: the group throttle, checked and stamped in one
+            // call, reading the clock per call the way the pin's does.
+            let mut group_throttled = |group_root: u32, sound_type: i8| -> bool {
+                let now_ms = self.collision_now_ms() as f64;
+                let stamp = self.objects.group_collision_stamp(group_root);
+                let throttled =
+                    crate::collision_sounds::collision_sound_throttled(sound_type, stamp, now_ms);
+                if !throttled {
+                    self.objects.set_group_collision_stamp(group_root, now_ms);
+                }
+                throttled
+            };
+            let sends = crate::collision_sounds::part_collision_sound(
+                &struck,
+                &sound_infos,
+                &resolve_other,
+                &mut group_throttled,
+            );
+            for send in sends {
+                self.send_collision_sound(send);
+            }
+        }
+
+        // 3127-3128: the state the next delivery's started and land-start
+        // reads. Both branches of the 3021 gate end here. The write re-reads
+        // the part's state: the pin mutates the part in place, and a send
+        // inside this call stamped the tick (3150) — the two dispatcher
+        // fields are all this write owns.
+        let mut final_state = self.objects.part_sound_state(delivery.prim);
+        final_state.last_colliders = this_hit_colliders;
+        final_state.last_land_collide = this_hit_land;
+        self.objects
+            .set_part_sound_state(delivery.prim, final_state);
+    }
+
+    /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
+    /// return, the 200 ms part window, the clamp, the stamp, and the module
+    /// call with the receiver's own identity arguments. The module-null
+    /// return (3141-3143) has no Ferroan case: the frame thread is the
+    /// module, and it is never null.
+    fn send_collision_sound(&self, send: crate::collision_sounds::CollisionSend) {
+        // 3134-3135.
+        if send.sound_id.is_nil() {
+            return;
+        }
+        // 3137-3139. `None` is never stamped and passes
+        // ([`crate::collision_sounds::PartSoundState`], Q611).
+        let tick = crate::collision_sounds::tick_mask(self.collision_now_ms());
+        let mut state = self.objects.part_sound_state(send.receiver);
+        if let Some(prev) = state.last_col_sound_sent_time
+            && crate::collision_sounds::tick_subtract(tick, prev) < 200
+        {
+            return;
+        }
+        // 3145-3148, then the stamp at 3150 — before the module call, so a
+        // send that played is the send that closes the window.
+        let volume = crate::collision_sounds::clamped_volume(send.volume);
+        state.last_col_sound_sent_time = Some(tick);
+        self.objects.set_part_sound_state(send.receiver, state);
+        // 3152-3157: the receiver's owner and root uuids. A part that
+        // resolved for the selection cannot be missing here — the frame
+        // thread is between the two reads — and the `let`-else keeps the
+        // path total rather than unwrapping.
+        let Some((part, root)) = self.objects.parts_of(send.receiver) else {
+            return;
+        };
+        self.trigger_collision_sound(&crate::sound::TriggerSound {
+            sound_id: send.sound_id,
+            owner_id: part.owner_id,
+            object_id: root.uuid,
+            parent_id: root.uuid,
+            gain: volume,
+            position: send.position,
+            handle: self.region_handle,
+        });
+    }
+
+    /// `SoundModule.TriggerCollisionSound` (`SoundModule.cs` 211-258):
+    /// `TriggerSound` (163-209) with one difference — the per-presence
+    /// delegate skips a presence with `MuteCollisions` (248-249), before the
+    /// distance test. The pin sets that field from the `AgentUpdate` flags
+    /// (`ScenePresence.cs` 2815, `AgentUpdateFlags.MuteCollisions` 0x80 at
+    /// 74); the frame reads the same flag off the presence's movement
+    /// ([`crate::motion`], `Motion::mute_collisions`).
+    fn trigger_collision_sound(&self, request: &crate::sound::TriggerSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
+        let crate::sound::TriggerSound {
+            sound_id,
+            owner_id,
+            object_id,
+            parent_id,
+            gain,
+            position,
+            handle,
+        } = *request;
+        let max_distance = self.sound_max_distance;
+        let radius_squared = match self.objects.sound_target(object_id) {
+            None => {
+                // The owner branch (216-222), as in `trigger_sound`: an
+                // owner who is not in the region sends nothing at all, and
+                // the parcel gate runs before the radius.
+                if !self.presences.contains_key(&owner_id) {
+                    return;
+                }
+                if !self.parcel_allows_avatar_sounds(owner_id) {
+                    return;
+                }
+                max_distance * max_distance
+            }
+            Some(target) => {
+                if target.attachment {
+                    // Q610 F1: `SceneObjectGroup.AttachedAvatar` is not
+                    // modelled, so the pin's wearer lookup (230-235) finds
+                    // no presence and returns without sending. Recorded in
+                    // docs/found/Q610.md; the same guard answers here.
+                    return;
+                }
+                let (squared, written) =
+                    crate::sound::trigger_radius(target.sound_radius, max_distance);
+                if let Some(radius) = written {
+                    // 241: `part.SoundRadius = MaxDistance`, with no update
+                    // scheduled for it, as in `trigger_sound`.
+                    let _ = self
+                        .objects
+                        .set_sound_radius(target.local_id, f64::from(radius));
+                }
+                squared
+            }
+        };
+        for agent in self.root_recipients() {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            // 248-249: a presence with mute collisions receives nothing,
+            // before the distance test.
+            if avatar.body.view().mute_collisions {
+                continue;
+            }
+            if crate::sound::beyond_squared(
+                crate::sound::distance_squared(avatar.pose.position, position),
+                radius_squared,
+            ) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::TriggeredSound(TriggeredSound {
+                    sound_id,
+                    owner_id,
+                    object_id,
+                    parent_id,
+                    handle,
+                    position,
+                    gain: gain as f32,
                 }),
             );
         }
@@ -29856,6 +30171,8 @@ mod tests {
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
+    mod collision_sound_behaviors;
+    mod collision_sound_replay;
     mod colour_replay;
     mod controls_replay;
     mod controls_state;
@@ -30074,6 +30391,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
             backup: crate::persist::BackupPolicy {
@@ -53840,6 +54158,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
             backup: crate::persist::BackupPolicy {

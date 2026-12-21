@@ -699,6 +699,16 @@ pub(super) struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     pub(super) wall_override: Arc<Mutex<Option<i64>>>,
+    /// The collision-sound clock cell (Q611): a fixed millisecond instant
+    /// [`Scene::collision_now_ms`] reads when a test injects one, and `None`
+    /// reads the scene clock. The pin reads two boot-based clocks through
+    /// this behaviour — `Util.GetTimeStampMS` for the group windows and
+    /// `Util.EnvironmentTickCount` for the part window — and one millisecond
+    /// clock feeds both, the tick mask and the subtract rule
+    /// ([`crate::collision_sounds`]) reproducing the pin's arithmetic on it.
+    /// Shared with [`TerrainFrame::collision_clock`] the way
+    /// `wall_override` is; the frame never writes it from the handle side.
+    pub(super) collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's
