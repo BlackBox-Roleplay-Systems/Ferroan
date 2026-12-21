@@ -300,6 +300,134 @@ static class Program
         new("folder-absent") { GiveFolder = true, Present = false, FolderChild = true },
     ];
 
+    // Q665 (P5.34): the accept and decline arms (InventoryTransferModule.cs
+    // 274-401). The acceptor is the Recipient — the offer's recipient, whose
+    // inventory holds the copy — and the giver is the Sender, who the forward
+    // is addressed to. The copy, the Trash folder and the task accept's
+    // destination folder carry fixed ids clear of every id above and of the
+    // walk's sentinels.
+    static readonly UUID Copy = new("00000000-0000-4000-8000-0000000000a0");
+    static readonly UUID TrashFolder = new("00000000-0000-4000-8000-0000000000a1");
+    static readonly UUID DestFolder = new("00000000-0000-4000-8000-0000000000a2");
+    /// A decline or an accept's bucket: forwarded to the giver unchanged (392),
+    /// so the recording proves the forward carries the packet's own bucket and
+    /// not a rewrite. Three bytes, clear of the task accept's sixteen.
+    static readonly byte[] PlainBucket = [0x06, 0xAA, 0xBB];
+
+    /// <summary>One accept or decline: the dialog, the copy's state, and the
+    /// inventory behind it.</summary>
+    record ResponseCase(
+        string Name,
+        byte Dialog = (byte)InstantMessageDialog.InventoryDeclined,
+        /// Whether the giver — the forward's address (283, 392) — is a presence
+        /// in the region. False takes the module's off-region branch.
+        bool GiverPresent = true,
+        /// The copy the session id names is a folder, so `GetItem` misses and
+        /// the folder branch runs (375, 329).
+        bool CopyIsFolder = false,
+        /// Neither `GetItem` nor `GetFolder` finds the copy: nothing moves.
+        bool MissingCopy = false,
+        /// The copy already sits in the destination, so the item branch's move
+        /// and create-update are skipped (364, 318) while the folder branch's
+        /// walk still runs (384, 339).
+        bool AlreadyInPlace = false,
+        /// `GetFolderForType(agentID, Trash)` answers null (348-353).
+        bool MissingTrash = false,
+        /// `im.imSessionID` is the zero uuid (355-359, 312-313, 276-278).
+        bool ZeroSession = false,
+        /// The task accept's destination folder is absent (306-309).
+        bool MissingDestination = false,
+        /// The task accept's bucket names the zero destination (300-301).
+        bool ZeroDestination = false,
+        /// The task accept's bucket is shorter than sixteen bytes (296-297).
+        bool ShortBucket = false,
+        /// The copy is owned by someone other than the acceptor, so the move's
+        /// principal — `item.Owner` for an item (370, 324), `folder.Owner` for
+        /// a folder (371) — reads back as the copy's own and not the acceptor's.
+        bool CopyOwnedByOther = false);
+
+    static readonly ResponseCase[] Responses =
+    [
+        // The user decline of an item: the trash read, the copy, the move under
+        // the trash, the create-update, and the forward to the giver.
+        new("decline-item"),
+        // The accept: the forward and nothing else — no service call, no move,
+        // the copy left where the offer put it (274-291).
+        new("accept-item") { Dialog = (byte)InstantMessageDialog.InventoryAccepted },
+        // The task decline: the same trash move, and no forward (387's test is
+        // false, so the arm ends after the move).
+        new("task-decline-item") { Dialog = (byte)InstantMessageDialog.TaskInventoryDeclined },
+        // The task accept: the destination read, the copy, the move under the
+        // destination, the create-update, and no forward.
+        new("task-accept-item") { Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted },
+        // The folder branches: the item read misses, the folder read finds the
+        // copy, the folder moves under its own owner, and the bulk walk runs
+        // with the folder's own id as the transaction.
+        new("decline-folder") { CopyIsFolder = true },
+        new("task-accept-folder")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            CopyIsFolder = true,
+        },
+        // The refusals. A missing trash alerts first even with a zero session,
+        // because the trash read (348) comes before the session check (355).
+        new("decline-no-trash") { MissingTrash = true },
+        new("decline-zero-session") { ZeroSession = true },
+        new("decline-no-trash-zero-session") { MissingTrash = true, ZeroSession = true },
+        new("accept-zero-session")
+        {
+            Dialog = (byte)InstantMessageDialog.InventoryAccepted,
+            ZeroSession = true,
+        },
+        // The copy already in the destination: the item branch moves nothing
+        // and sends nothing, and a user decline still forwards (387).
+        new("decline-item-already-in-trash") { AlreadyInPlace = true },
+        new("task-accept-item-already-in-destination")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            AlreadyInPlace = true,
+        },
+        // The folder already in the destination: no move, but the walk runs.
+        new("decline-folder-already-in-trash") { CopyIsFolder = true, AlreadyInPlace = true },
+        // A copy neither read finds: nothing moves, and a user decline still
+        // forwards.
+        new("decline-item-missing") { MissingCopy = true },
+        // The task accept's silent returns: a missing destination (308) and a
+        // zero session (313), each before the other read.
+        new("task-accept-missing-destination")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            MissingDestination = true,
+        },
+        new("task-accept-zero-session")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            ZeroSession = true,
+        },
+        new("task-accept-short-bucket")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            ShortBucket = true,
+        },
+        new("task-accept-zero-destination")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            ZeroDestination = true,
+        },
+        // The off-region giver: the move still happens, and the forward goes to
+        // the transfer module (394-396) instead of a viewer.
+        new("decline-item-giver-absent") { GiverPresent = false },
+        // The copy owned by someone else: the move's principal is the copy's
+        // own owner, not the acceptor's.
+        new("decline-item-owned-by-other") { CopyOwnedByOther = true },
+        new("task-accept-folder-owned-by-other")
+        {
+            Dialog = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            CopyIsFolder = true,
+            CopyOwnedByOther = true,
+        },
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -314,6 +442,7 @@ static class Program
         string path = Path.GetFullPath(Path.Combine(args[1], "cases.json"));
         Directory.SetCurrentDirectory(AppContext.BaseDirectory); // ScenePresenceAnimator loads data/avataranimations.xml.
         var rows = Cases.Select(input => new { input, expected = Observe(input) }).ToArray();
+        var responseRows = Responses.Select(input => new { input, expected = ObserveResponse(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -335,6 +464,9 @@ static class Program
                     fieldToString = FieldToStringCuts(),
                     bytesToString = BytesToStringCuts(),
                     cases = rows,
+                    // Q665: the accept and decline arms' recordings, each an
+                    // input case beside what the pinned module produced.
+                    responses = responseRows,
                 },
                 options)
             .ReplaceLineEndings("\n") + "\n";
@@ -367,7 +499,7 @@ static class Program
                 return 1;
             }
         }
-        Console.WriteLine($"give: {rows.Length} cases {args[0]} passed");
+        Console.WriteLine($"give: {rows.Length} cases + {responseRows.Length} responses {args[0]} passed");
         return 0;
     }
 
@@ -386,17 +518,18 @@ static class Program
                 if (!observed.TryGetProperty(field.Name, out _)) return $"{path}.{field.Name} (extra)";
             return null;
         }
-        if (path == "fixture.cases")
+        if (path is "fixture.cases" or "fixture.responses")
         {
+            string kind = path == "fixture.cases" ? "case" : "response case";
             int index = 0;
             foreach (var row in observed.EnumerateArray())
             {
                 string name = row.GetProperty("input").GetProperty("name").GetString();
-                string key = $"case {name}";
+                string key = $"{kind} {name}";
                 if (index >= stored.GetArrayLength()) return $"{key} (missing)";
                 if (Difference(row, stored[index++], key) is { } difference) return difference;
             }
-            return index == stored.GetArrayLength() ? null : $"fixture.cases[{index}] (extra)";
+            return index == stored.GetArrayLength() ? null : $"{path}[{index}] (extra)";
         }
         return JsonElement.DeepEquals(observed, stored) ? null : path;
     }
@@ -436,6 +569,15 @@ static class Program
         public JsonArray BulkFolder { get; set; }
         public int FolderSeq;
         public int ItemSeq;
+
+        // Q665 (P5.34) accept and decline. The moves the module's arms make
+        // through the inventory service, the items the item branch hands to
+        // `SendInventoryItemCreateUpdate`, and the folder the folder branch's
+        // bulk walk was called with (its transaction, the folder's own id).
+        public List<string> Moved { get; } = [];
+        public List<InventoryItemBase> CreateUpdates { get; } = [];
+        public List<uint> CallbackIds { get; } = [];
+        public UUID? BulkTransaction;
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -666,7 +808,15 @@ static class Program
                 case "get_IsDeleted": return false;
                 case "SendAgentAlertMessage": return Note(rig.AgentAlerts, rig.Calls, "agentAlert", (string)a[0]);
                 case "SendAlertMessage": return Note(rig.Alerts, rig.Calls, "alert", (string)a[0]);
-                case "SendBulkUpdateInventory": return BulkUpdate(rig, (InventoryNodeBase)a[0], agent);
+                // Q665: the folder branch of a decline or a task accept calls
+                // the two-argument overload with the folder's own id as the
+                // transaction (384, 339); the offer's folder give calls the
+                // one-argument form and the pin draws a random one, which the
+                // rig replaces with its sentinel. `BulkUpdate` reads `a[1]`.
+                case "SendBulkUpdateInventory": return BulkUpdate(rig, (InventoryNodeBase)a[0], agent, a);
+                // Q665: the item branch of a decline or a task accept sends the
+                // moved item's create-update (371, 325), with callback id 0.
+                case "SendInventoryItemCreateUpdate": return CreateUpdate(rig, (InventoryItemBase)a[0], (uint)a[1]);
                 case "SendInstantMessage": return RecipientMessage(rig, (GridInstantMessage)a[0]);
                 case "SendRemoveInventoryItems":
                     rig.Calls.Add("removeInventoryItems");
@@ -877,7 +1027,7 @@ static class Program
         return null;
     }
 
-    static object BulkUpdate(Rig rig, InventoryNodeBase node, UUID agent)
+    static object BulkUpdate(Rig rig, InventoryNodeBase node, UUID agent, object[] args)
     {
         rig.Calls.Add("bulkUpdate");
         if (node is InventoryItemBase item)
@@ -904,8 +1054,32 @@ static class Program
             // passes none (2696), so the recorded packets are the same on every
             // run. An absent recipient never reaches here (211-214), leaving
             // `BulkFolder` null.
-            rig.BulkFolder = PacketWalk.Walk(agent, WalkTransaction, folder, rig.Inventory);
+            //
+            // Q665: a decline or a task accept's folder branch passes the
+            // folder's own id as the transaction (384, 339), so `a[1]` carries
+            // it and the walk uses it rather than the drawn sentinel; the
+            // offer's one-argument call leaves it null.
+            UUID? transaction = args.Length > 1 && args[1] != null ? (UUID)args[1] : null;
+            rig.BulkTransaction = transaction;
+            rig.BulkFolder = PacketWalk.Walk(agent, transaction ?? WalkTransaction, folder, rig.Inventory);
         }
+        return null;
+    }
+
+    /// <summary>
+    /// Q665: the item branch of a decline or a task accept hands the moved item
+    /// to <c>SendInventoryItemCreateUpdate</c> (371, 325). The rig intercepts
+    /// the call at the viewer boundary, as it does <c>SendInstantMessage</c>,
+    /// and records the item's fields — the folder the move put it in among
+    /// them — which the Rust replay rebuilds a
+    /// <c>create_update_packet</c> from; the packet's own encoding and CRC are
+    /// pinned by Q213's take oracle and the protocol fixtures, not here.
+    /// </summary>
+    static object CreateUpdate(Rig rig, InventoryItemBase item, uint callbackId)
+    {
+        rig.Calls.Add("createUpdate");
+        rig.CreateUpdates.Add(item);
+        rig.CallbackIds.Add(callbackId);
         return null;
     }
 
@@ -1043,6 +1217,250 @@ static class Program
         };
     }
 
+    // -----------------------------------------------------------------------
+    // Q665 (P5.34): the accept and decline arms
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Q665: one accept or decline, run through the pinned module's three other
+    /// arms (274-401). The acceptor is the Recipient — the client the module
+    /// sees, whose inventory holds the copy — and the message is addressed to
+    /// the Sender, the offer's giver and the forward's address. The copy is
+    /// seeded before the run, as the offer's give left it: an item in
+    /// `ObjectFolder`, or a folder under it with nothing inside, so the folder
+    /// branch's walk is the one packet its root block makes.
+    ///
+    /// The rig is the offer's, with the response's own inventory fake: the
+    /// trash read, the copy read, the destination read, the two moves and the
+    /// walk's content reads. The viewer is the offer's, recording the forward
+    /// (`SendInstantMessage` to the giver), the create-update
+    /// (`SendInventoryItemCreateUpdate`) and the folder walk
+    /// (`SendBulkUpdateInventory(folder, folder.ID)`).
+    /// </summary>
+    static object ObserveResponse(ResponseCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene };
+
+        bool isTaskAccept = c.Dialog == (byte)InstantMessageDialog.TaskInventoryAccepted;
+        // The destination the move puts the copy under: the Trash folder for a
+        // decline (348), the bucket's folder for a task accept (300). An accept
+        // moves nothing, so its destination is unused.
+        UUID destination = isTaskAccept ? DestFolder : TrashFolder;
+        // The copy's owner: the acceptor, or someone else for the
+        // `CopyOwnedByOther` cases, whose move's principal — `item.Owner`
+        // (370, 324) or `folder.Owner` (371) — reads back as the copy's own.
+        UUID owner = c.CopyOwnedByOther ? Other : Recipient;
+        // The copy's folder before the move, or the destination when the case
+        // puts it there already (364, 318's test).
+        UUID copyFolder = c.AlreadyInPlace ? destination : ObjectFolder;
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        var folders = new Dictionary<UUID, InventoryFolderBase>();
+        var contents = new Dictionary<UUID, FolderStore>();
+        if (!c.MissingCopy)
+        {
+            if (c.CopyIsFolder)
+            {
+                folders[Copy] = new InventoryFolderBase(
+                    Copy, "Copy Folder", owner, (short)FolderType.Object, copyFolder, 1);
+                // Empty content: the walk is the one packet its root block makes.
+                contents[Copy] = new FolderStore();
+            }
+            else
+            {
+                items[Copy] = new InventoryItemBase(Copy, owner)
+                {
+                    AssetID = SourceAsset,
+                    AssetType = (int)AssetType.Object,
+                    InvType = (int)InventoryType.Object,
+                    Folder = copyFolder,
+                    Name = "Copy",
+                    Description = "a description",
+                    CurrentPermissions = FullPerm,
+                    BasePermissions = FullPerm,
+                    NextPermissions = (uint)(Mask.Move | Mask.Transfer),
+                    EveryOnePermissions = 0,
+                    GroupPermissions = 0,
+                    Flags = 0,
+                    SaleType = 0,
+                    SalePrice = 0,
+                    CreatorId = Creator.ToString(),
+                    CreationDate = FixedDate,
+                    GroupID = UUID.Zero,
+                    GroupOwned = false,
+                };
+            }
+        }
+        // The task accept's destination folder, when it is there to be found.
+        if (isTaskAccept && !c.MissingDestination)
+        {
+            folders[DestFolder] = new InventoryFolderBase(
+                DestFolder, "Destination", Recipient, (short)FolderType.Object, RootFolder, 1);
+        }
+
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "GetFolderForType" => ResponseFolderForType(rig, c, (FolderType)a[1]),
+            "GetItem" => ResponseGetItem(rig, items, (UUID)a[1]),
+            "GetFolder" => ResponseGetFolder(rig, folders, (UUID)a[1]),
+            "GetFolderContent" => ResponseFolderContent(rig, (UUID)a[0], contents, (UUID)a[1]),
+            "MoveItems" => ResponseMoveItems(rig, (UUID)a[0], (List<InventoryItemBase>)a[1]),
+            "MoveFolder" => ResponseMoveFolder(rig, (InventoryFolderBase)a[0]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        scene.RegisterModuleInterface<IMessageTransferModule>(InputProxy.For<IMessageTransferModule>((m, a) => m switch
+        {
+            "SendInstantMessage" => Transfer(rig, (GridInstantMessage)a[0], (MessageResultNotification)a[1]),
+            _ => Unexpected(rig, m),
+        }));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        // The giver is a presence only when the case says so; the forward's
+        // `scene.GetScenePresence(new UUID(im.toAgentID))` (280, 388) answers
+        // it, and an absent giver takes the module's off-region branch.
+        if (c.GiverPresent)
+        {
+            AddPresence(scene, Client(rig, Sender, "Fixture Giver", "Fixture"));
+        }
+        var acceptor = Client(rig, Recipient, "Fixture Acceptor", "Fixture");
+
+        var module = new InventoryTransferModule();
+        module.Initialise(config);
+        module.AddRegion(scene);
+        module.RegionLoaded(scene);
+        // The acceptor's client is the one the module is subscribed to (125-129):
+        // it is the client whose `AgentId` the arms read as `agentID`.
+        Invoke(module, "OnNewClient", acceptor);
+        if (rig.InstantMessage is null)
+            throw new InvalidOperationException("the module did not subscribe OnInstantMessage");
+
+        var im = new GridInstantMessage(
+            scene, Recipient, "Fixture Acceptor", Sender,
+            c.Dialog, false, "here", c.ZeroSession ? UUID.Zero : Copy,
+            false, Position, ResponseBucket(c, isTaskAccept), true);
+        rig.InstantMessage.DynamicInvoke(acceptor, im);
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            moved = rig.Moved.ToArray(),
+            // The item the item branch hands `SendInventoryItemCreateUpdate`,
+            // under the names `GenerateBulkUpdateItemDataBlock` carries, so the
+            // replay rebuilds a `CreateUpdateItem` from it.
+            createUpdates = rig.CreateUpdates.Select(i => DescribeFolderItem(i)).ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+            // The folder branch's walk transaction: the folder's own id
+            // (384, 339), or null when no walk ran.
+            bulkTransaction = rig.BulkTransaction?.ToString(),
+            bulkFolder = rig.BulkFolder,
+            forwarded = rig.RecipientMessages.Select(m => DescribeMessage(rig, m)).ToArray(),
+            transferred = rig.Transferred.Select(m => DescribeMessage(rig, m)).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// The task accept's bucket: the destination folder id at offset 0 (300),
+    /// sixteen zero bytes for the zero-destination return (300-301), two bytes
+    /// for the short-bucket return (296-297), and — for the dialogs that do not
+    /// read it — the three bytes a decline or an accept forwards unchanged.
+    /// </summary>
+    static byte[] ResponseBucket(ResponseCase c, bool isTaskAccept)
+    {
+        if (!isTaskAccept) return PlainBucket;
+        if (c.ShortBucket) return [0x06, 0xAA];
+        if (c.ZeroDestination) return new byte[16];
+        var bucket = new byte[16];
+        DestFolder.ToBytes(bucket, 0);
+        return bucket;
+    }
+
+    /// <summary>
+    /// `GetFolderForType(agentID, FolderType.Trash)` (348): the Trash folder,
+    /// or null when the case withholds it — the alert (351) the arm returns on.
+    /// </summary>
+    static InventoryFolderBase ResponseFolderForType(Rig rig, ResponseCase c, FolderType type)
+    {
+        rig.Calls.Add($"folderForType:{(int)type}");
+        if (c.MissingTrash) return null;
+        return new InventoryFolderBase(TrashFolder, "trash", Recipient, (short)FolderType.Trash, UUID.Zero, 1);
+    }
+
+    static InventoryItemBase ResponseGetItem(Rig rig, Dictionary<UUID, InventoryItemBase> items, UUID id)
+    {
+        rig.Calls.Add("getItem");
+        return items.TryGetValue(id, out var item) ? item : null;
+    }
+
+    /// <summary>
+    /// `GetFolder` (306 for the task accept's destination, 331/377 for the copy
+    /// when it is a folder): a folder the case seeded, or null.
+    /// </summary>
+    static InventoryFolderBase ResponseGetFolder(Rig rig, Dictionary<UUID, InventoryFolderBase> folders, UUID id)
+    {
+        rig.Calls.Add("getFolder");
+        return folders.TryGetValue(id, out var folder) ? folder : null;
+    }
+
+    /// <summary>
+    /// `GetFolderContent` behind the folder branch's walk (2738): the copy's
+    /// empty content, so the walk is the one packet its root block makes.
+    /// </summary>
+    static InventoryCollection ResponseFolderContent(
+        Rig rig, UUID principal, Dictionary<UUID, FolderStore> contents, UUID id)
+    {
+        rig.Calls.Add("getFolderContent");
+        FolderStore store = contents.TryGetValue(id, out var found) ? found : new FolderStore();
+        return new InventoryCollection
+        {
+            Items = new List<InventoryItemBase>(store.Items),
+            Folders = new List<InventoryFolderBase>(store.Folders),
+            OwnerID = principal,
+            FolderID = id,
+        };
+    }
+
+    /// <summary>
+    /// `MoveItems(item.Owner, [item])` (370, 324): the principal is the item's
+    /// own owner and the item already carries the folder the arm assigned. The
+    /// pin discards the answer, so this is always true.
+    /// </summary>
+    static bool ResponseMoveItems(Rig rig, UUID principal, List<InventoryItemBase> moves)
+    {
+        foreach (var item in moves)
+        {
+            rig.Calls.Add("moveItems");
+            rig.Moved.Add($"moveItems:{principal}:{item.ID}:{item.Folder}");
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// `MoveFolder(folder)` (371, 337): the principal is the folder's own owner
+    /// and the folder already carries the new parent. The pin discards the
+    /// answer, so this is always true.
+    /// </summary>
+    static bool ResponseMoveFolder(Rig rig, InventoryFolderBase folder)
+    {
+        rig.Calls.Add("moveFolder");
+        rig.Moved.Add($"moveFolder:{folder.ID}:{folder.ParentID}:{folder.Owner}");
+        return true;
+    }
+
     static object Unexpected(Rig rig, string method)
     {
         rig.Calls.Add("unexpected:" + method);
@@ -1058,6 +1476,10 @@ static class Program
             inventoryAccepted = (byte)InstantMessageDialog.InventoryAccepted,
             inventoryDeclined = (byte)InstantMessageDialog.InventoryDeclined,
             taskInventoryOffered = (byte)InstantMessageDialog.TaskInventoryOffered,
+            // Q665 (P5.34): the task arms' two dialogs, which the offer's
+            // recording did not name.
+            taskInventoryAccepted = (byte)InstantMessageDialog.TaskInventoryAccepted,
+            taskInventoryDeclined = (byte)InstantMessageDialog.TaskInventoryDeclined,
             messageFromAgent = (byte)InstantMessageDialog.MessageFromAgent,
             messageFromObject = (byte)InstantMessageDialog.MessageFromObject,
         },

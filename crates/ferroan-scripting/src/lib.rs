@@ -215,12 +215,12 @@ pub use events::{
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
     ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, cast_to_int,
-    dotnet_long_date, dotnet_long_time, float_text, float_to_integer, iw_format_string_with,
-    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
-    iw_match_string, iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, ordinal_index_of, os_format_string, pst_wallclock_at, pst_wallclock_now,
-    single_text, strict_utf8_text, string_to_bytes_no_term, try_parse_double,
-    try_parse_float_component, uuid_try_parse,
+    dotnet_long_date, dotnet_long_time, escape_url, float_text, float_to_integer,
+    iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, ordinal_index_of,
+    os_format_string, pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text,
+    string_to_bytes_no_term, try_parse_double, try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
