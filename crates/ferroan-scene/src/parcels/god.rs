@@ -226,7 +226,7 @@ pub fn god_mark(
     // MediaLoop, MediaType and MediaURL between them; `media_size` is
     // `[width, height]`. Both are zero, so the pair carries no order.
     next.media_size = [0, 0];
-    next.music_url = String::new();
+    next.music_url = "".into();
     next.obscure_media = false;
     next.obscure_music = false;
     next.other_clean_time = 0;
@@ -676,7 +676,7 @@ mod fixture {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: record.music_url.clone().into(),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -729,7 +729,7 @@ mod fixture {
             landing_type: parcel.landing_type,
             user_location: parcel.location,
             user_look_at: parcel.look_at,
-            music_url: parcel.music_url.clone(),
+            music_url: parcel.music_url.to_string(),
             media_url: parcel.media_url.clone(),
             media_id: parcel.media_id.to_string(),
             media_type: parcel.media_type.clone(),

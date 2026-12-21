@@ -57,11 +57,13 @@ pub use circuit::{
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
-    agent_alert_message, alert_message, attached_sound_gain_change, avatar_animation,
-    blue_box_message, coarse_update, kill_packets, triggered_sound,
+    agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,
+    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound,
+    triggered_sound,
 };
 pub use estate_owner_message::{
-    RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;

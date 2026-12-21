@@ -63,6 +63,8 @@
 //! [fixtures/terrain-brush](../../../../fixtures/terrain-brush/README.md),
 //! recorded by `tools/terrain-brush-oracle`.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::client_flags::PermissionMode;
@@ -117,10 +119,19 @@ pub mod flags {
     pub const DENY_AGE_UNVERIFIED: u32 = 2147483648;
 }
 
-/// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers the ported
-/// parcel and terrain methods ask for.
+/// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers the ported parcel
+/// and terrain methods ask for. The values are read out of the
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the oracles resolve, as [`flags`]
+/// is.
 pub mod powers {
     pub const FIND_PLACES: u64 = 131072;
+    /// `LandDivideJoin`, which `Subdivide` (LandManagementModule.cs 1241) and
+    /// `Join` (1384) ask `CanEditParcelProperties` for. Q649 (P5.2) reads it,
+    /// and the divide's oracle now records the assembly's own value as the
+    /// fixture's `landDivideJoin`, which `parcels/divide.rs`' replay asserts
+    /// equal to this constant; the bit's own closing evidence — a member whose
+    /// role lacks it is refused — is P5.30 (Q752).
+    pub const LAND_DIVIDE_JOIN: u64 = 32768;
     pub const LAND_CHANGE_IDENTITY: u64 = 262144;
     pub const SET_LANDING_POINT: u64 = 524288;
     pub const CHANGE_MEDIA: u64 = 1048576;
@@ -382,7 +393,7 @@ pub fn update_land_properties(
         next.media_auto_scale = args.media_auto_scale;
         next.media_id = args.media_id;
         next.media_url = args.media_url.clone();
-        next.music_url = args.music_url.clone();
+        next.music_url = Arc::from(args.music_url.as_str());
         if !args.without_media_details {
             next.media_type = args.media_type.clone();
             next.media_description = args.media_description.clone();
@@ -493,41 +504,81 @@ fn is_member_of(ctx: &EditContext<'_>, group: Uuid) -> bool {
 /// question 11 of the plan). The argument is kept at the call sites so the
 /// ported lines read as the pin's do.
 fn can_edit(ctx: &EditContext<'_>, parcel: &Parcel, power: u64, allow_manager: bool) -> bool {
+    parcel_owner_permission(
+        ctx.agent,
+        parcel,
+        power,
+        ctx.administrator,
+        ctx.permissions,
+        ctx.memberships,
+        allow_manager,
+    )
+}
+
+/// `PermissionsModule.GenericParcelOwnerPermission` (1138-1152), the body
+/// `CanEditParcelProperties` (1405-1411) reaches, for the callers that ask the
+/// question outside a field edit: `Subdivide` (LandManagementModule.cs 1241)
+/// and `Join` (1384) with `GroupPowers.LandDivideJoin`, and
+/// `SetParcelOtherCleanTime` (2384) with `GroupPowers.LandOptions`.
+///
+/// `allow_manager` is the argument the call site passes. The helper drops it and
+/// passes false, so an estate manager who is not the parcel owner and not an
+/// administrator is refused on every one of these powers (TB233, section 5
+/// question 11 of the plan). The argument is kept at the call sites so the
+/// ported lines read as the pin's do.
+///
+/// Under bypass the module answers `m_bypassPermissionsValue` before any
+/// rule (1407-1408), and with no module registered the handler-less
+/// Scene.Permissions.CanEditParcelProperties (942-953) answers true. The
+/// circuit never carries a nil agent, so neither arm's nil shape — the
+/// module's has none here, `IsAdministrator`'s does — is observable on
+/// this path.
+pub fn parcel_owner_permission(
+    agent: Uuid,
+    parcel: &Parcel,
+    power: u64,
+    administrator: bool,
+    permissions: PermissionMode,
+    memberships: &dyn Fn(Uuid) -> Option<u64>,
+    allow_manager: bool,
+) -> bool {
     // The pin's CanEditParcelProperties (1410) passes false for
     // allowEstateManager whatever the call site asked for, so the estate
     // manager branch of GenericParcelOwnerPermission (1146-1147) never fires
     // from here (TB233).
     let _ = allow_manager;
-    // Under bypass the module answers `m_bypassPermissionsValue` before any
-    // rule (1407-1408), and with no module registered the handler-less
-    // Scene.Permissions.CanEditParcelProperties (942-953) answers true. The
-    // circuit never carries a nil agent, so neither arm's nil shape — the
-    // module's has none here, `IsAdministrator`'s does — is observable on
-    // this path.
-    if !matches!(ctx.permissions, PermissionMode::Enforce) {
+    if !matches!(permissions, PermissionMode::Enforce) {
         return true;
     }
-    if parcel.owner == ctx.agent {
+    if parcel.owner == agent {
         return true;
     }
-    if parcel.group_owned && is_group_member(ctx, parcel.group, power) {
+    if parcel.group_owned && is_group_member(memberships, parcel.group, power) {
         return true;
     }
-    ctx.administrator
+    administrator
 }
 
-/// `PermissionsModule.IsAdministrator` (617-631) as the group rule (588) and
-/// `CanResell` (742) read it: the folded rule under enforcement; under bypass
-/// `IsGridAdministrator` (641-643) answers `m_bypassPermissionsValue` for a
-/// non-nil user, after `IsAdministrator`'s own nil check (619-620); with no
-/// module registered the handler-less `Scene.Permissions.IsAdministrator`
-/// (911-923) answers true.
-fn is_administrator(ctx: &EditContext<'_>) -> bool {
-    match ctx.permissions {
-        PermissionMode::Enforce => ctx.administrator,
-        PermissionMode::Bypass => !ctx.agent.is_nil(),
+/// `PermissionsModule.IsAdministrator` (617-631) as the group rule (588),
+/// `CanResell` (742) and `JoinDivideAllowed` (1331-1336) read it: the folded
+/// rule under enforcement; under bypass `IsGridAdministrator` (641-643)
+/// answers `m_bypassPermissionsValue` for a non-nil user, after
+/// `IsAdministrator`'s own nil check (619-620); with no module registered the
+/// handler-less `Scene.Permissions.IsAdministrator` (911-923) answers true.
+pub(crate) fn permissions_administrator(
+    agent: Uuid,
+    administrator: bool,
+    permissions: PermissionMode,
+) -> bool {
+    match permissions {
+        PermissionMode::Enforce => administrator,
+        PermissionMode::Bypass => !agent.is_nil(),
         PermissionMode::NoModule => true,
     }
+}
+
+fn is_administrator(ctx: &EditContext<'_>) -> bool {
+    permissions_administrator(ctx.agent, ctx.administrator, ctx.permissions)
 }
 
 /// `PermissionsModule.CanEditParcelProperties` (1405-1411) for a caller
@@ -618,8 +669,8 @@ pub fn can_terraform_land(
 /// `PermissionsModule.IsGroupMember` (530-544). `powers` of 0 asks for no power
 /// and any membership answers; otherwise the held powers must carry every asked
 /// bit.
-fn is_group_member(ctx: &EditContext<'_>, group: Uuid, power: u64) -> bool {
-    match (ctx.memberships)(group) {
+fn is_group_member(memberships: &dyn Fn(Uuid) -> Option<u64>, group: Uuid, power: u64) -> bool {
+    match memberships(group) {
         None => false,
         Some(held) => (held != 0 && power == 0) || (held & power) == power,
     }
@@ -656,7 +707,7 @@ pub(crate) fn terraform_parcel(owner: Uuid, group: Uuid, group_owned: bool, flag
         media_auto_scale: 0,
         media_id: Uuid::nil(),
         media_url: String::new(),
-        music_url: String::new(),
+        music_url: Arc::from(""),
         pass_hours: 0.0,
         pass_price: 0,
         snapshot: Uuid::nil(),
@@ -955,7 +1006,7 @@ mod tests {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: Arc::from(record.music_url.as_str()),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -1257,7 +1308,11 @@ mod tests {
             "{case}: landing point"
         );
         assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
-        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
         assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
         assert_eq!(
