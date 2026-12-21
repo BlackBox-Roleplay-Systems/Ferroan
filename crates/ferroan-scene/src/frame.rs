@@ -6489,7 +6489,10 @@ impl TerrainFrame {
     /// let one oversized message be copied once per LSL item of the targeted
     /// prim and read as one refusal per item. The text itself is shared rather
     /// than owned by [`LinkMessagePost`], so the walk that does run copies the
-    /// items and not the buffer.
+    /// items and not the buffer. The `id`'s key text rides shared the same
+    /// way, bounded by `script.scene-key-bytes` — the cap the call's own
+    /// boundary enforced where the text crossed it, and the one the thread
+    /// refuses a longer post on.
     pub fn post_link_message(
         &self,
         part: Uuid,

@@ -139,9 +139,12 @@ extern "C" {
  * number is the script-chunk buffer bound (script.chunk-bytes), which the
  * other script-supplied-text bounds reuse. The Rust side refuses a longer
  * event before the call and reports it under script.link-message-bytes; the
- * call refuses this cap too as the boundary's own bound. The key is fixed at
- * 16 bytes and the two integers are the caller's own, so none of the three
- * needs a cap here. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
+ * call refuses this cap too as the boundary's own bound. The key is the id's
+ * text, not fixed 16 bytes (Q371's fix): it rides head_lm_key with
+ * head_lm_key_len at most FERROAN_EXECUTOR_POST_KEY_BYTES, the same key-text
+ * cap the remote_data head's keys ride, the Rust side refusing a longer post
+ * and reporting it under script.scene-key-bytes, and the two integers are the
+ * caller's own. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
 #define FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES 1048576
 /* The posted event kinds a drive is handed (the head of the session's
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
@@ -587,9 +590,11 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * at most FERROAN_EXECUTOR_EMAIL_POST_BYTES; the packed buffer is that plus
  * twenty bytes for the four lengths and the trailing integer, and the call
  * refuses a buffer longer than that. A link-message head carries the four
- * the pin's call builds (head_lm_sender, head_lm_num, the str bytes, the
- * 16-byte key), each pointer valid for the call and its text length at most
- * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES (Q243).
+ * the pin's call builds (head_lm_sender, head_lm_num, the str bytes at most
+ * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES, and the key's text — head_lm_key
+ * with head_lm_key_len at most FERROAN_EXECUTOR_POST_KEY_BYTES; the push is
+ * the engine's string-to-key cast, which compresses the canonical spelling
+ * and keeps every other text, Q371's fix), each pointer valid for the call.
  * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
@@ -627,6 +632,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_lm_text,
                                      size_t head_lm_text_len,
                                      const uint8_t *head_lm_key,
+                                     size_t head_lm_key_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,

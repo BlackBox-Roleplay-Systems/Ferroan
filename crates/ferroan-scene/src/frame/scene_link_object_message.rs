@@ -104,16 +104,21 @@ impl Scene {
             return gone;
         }
         // The id: the pin coalesces only a null (3082,
-        // `id ?? UUID.Zero.ToString()`), and the key text the engine crossed
-        // parses with the pin's own grammar — `try_parse_uuid`, the
-        // `UUID.TryParse` port the region's xmlrpc copy is probe-confirmed
-        // with. A text the grammar refuses — one the engine would not have
-        // built from a key — crosses as the zero key, the pin's null answer,
-        // rather than stopping the script the pin's call does not stop
-        // (`docs/found/Q371.md`).
-        let key = try_parse_uuid(&String::from_utf8_lossy(id_text))
-            .map(|uuid| *uuid.as_bytes())
-            .unwrap_or([0u8; 16]);
+        // `id ?? UUID.Zero.ToString()`), and a script's key argument never
+        // reaches this handler as null — the binding's key reader answers
+        // every key as its own text, a compressed key's canonical spelling
+        // and an LSL-mode key's raw text alike, bounded by
+        // `script.scene-key-bytes` where the call crossed it. The text
+        // crosses whole: the delivery's push is the engine's string-to-key
+        // cast (`luaSL_pushuuidlstring`, in `push_link_message_args`), which
+        // compresses the canonical dashed spelling to the engine's 16-byte
+        // key — `NULL_KEY` among them, its zero text compressing back to the
+        // zero key — and keeps every other text as the LSL-mode key the pin's
+        // own delivery makes. Substituting the zero key for a text the engine
+        // does not compress would lose the id the pin delivers; the old
+        // grammar-refused-to-zero-key rule was that substitution, and
+        // `docs/found/Q371.md` records the correction.
+        let key: Arc<[u8]> = id_text.clone().into();
         let post = LinkMessagePost {
             sender_link,
             num: *num,

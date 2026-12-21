@@ -57,7 +57,11 @@ int ll_message_linked(lua_State *L) {
     // bytes formatted as the engine's key-to-string cast writes them, a
     // string or LSL-mode key as it is. The pin's body takes the argument as
     // a `string` and coalesces only a null (3082), so the text crosses whole
-    // and the handler runs the pin's parse.
+    // and the handler carries it into the post; the delivery's push is the
+    // engine's string-to-key cast, which compresses the canonical spelling
+    // and keeps every other text as the pin delivers it (Q371's fix — the
+    // zero-key substitution an earlier rule made of a refused spelling is
+    // the divergence docs/found/Q371.md records as corrected).
     char key_text[FERROAN_SCENE_KEY_BYTES + 1];
     size_t key_len = 0;
     args.text[1] = scene_key(L, 4, &key_len, key_text, sizeof(key_text));
