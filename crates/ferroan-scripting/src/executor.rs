@@ -360,6 +360,12 @@ pub enum RanEvent {
     /// events, and the engine reports its completion with the ran code this
     /// row's shim writes for it (`executor.cpp` 9753-9755).
     HttpResponse,
+    /// A posted `object_rez` event ran to completion (Q450c): a script of the
+    /// prim a rez named took the rezzed root's key the region posted to it
+    /// (`PostObjectRez`, `LSLSystemAPI.cs` 6418-6423 at Pin10). A dropped post
+    /// — the state has no `object_rez` handler — leaves no ran entry, as the
+    /// pin's trace never runs a dropped event.
+    ObjectRez,
     /// A posted `linkset_data` event ran to completion (Q440): one of the
     /// linkset's scripts took the store change the frame posted to it.
     LinksetData,
@@ -401,7 +407,8 @@ impl RanEvent {
             | Self::OnRez
             | Self::LinkMessage
             | Self::HttpResponse
-            | Self::LinksetData => return None,
+            | Self::LinksetData
+            | Self::ObjectRez => return None,
         })
     }
 
@@ -431,7 +438,8 @@ impl RanEvent {
             19 => Some(Self::LinkMessage),
             20 => Some(Self::Control),
             21 => Some(Self::HttpResponse),
-            22 => Some(Self::LinksetData),
+            22 => Some(Self::ObjectRez),
+            23 => Some(Self::LinksetData),
             _ => None,
         }
     }
@@ -474,6 +482,7 @@ impl fmt::Display for RanEvent {
             Self::OnRez => "ON_REZ",
             Self::LinkMessage => "LINK_MESSAGE",
             Self::HttpResponse => "HTTP_RESPONSE",
+            Self::ObjectRez => "OBJECT_REZ",
             Self::LinksetData => "LINKSET_DATA",
         })
     }
@@ -2897,16 +2906,60 @@ fn region_continue_inner(
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
         }
-        // A linkset_data head (Q440) carries none of the listen,
-        // remote_data, object, dataserver, link-message, packed-mail or
-        // http-response payloads: its three figures — the action, the name
-        // and the value — ride the `ld_*` bindings below, which the
-        // post-match block reads off the queue's payload (kind 11,
-        // FERROAN_HEAD_LINKSET_DATA in `ferroan_executor.h` — the
-        // http_response kind published 10 on the merge onto origin/main's
-        // Q372 — and the whitelist beside it).
-        Some(crate::events::PostRef::LinksetData(_)) => {
+        // An object_rez head (Q450c) carries the tuple's defaults and nothing
+        // else of them: its one value, the rezzed root's key, is the 16 bytes
+        // the queue's payload holds and crosses as the binding below borrows,
+        // the way the email head's packed mail does. The boundary refuses a
+        // null key for this kind and ignores it for every other.
+        Some(crate::events::PostRef::ObjectRez(_)) => {
             head_kind = 11;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+        }
+        // A linkset_data head (Q440) carries none of the listen,
+        // remote_data, object, dataserver, link-message, packed-mail,
+        // http-response or object-rez payloads: its three figures — the
+        // action, the name and the value — ride the `ld_*` bindings below,
+        // which the post-match block reads off the queue's payload (kind 12,
+        // FERROAN_HEAD_LINKSET_DATA in `ferroan_executor.h` — the
+        // object_rez kind published 11 on the merge onto origin/main's
+        // Q450c — and the whitelist beside it).
+        Some(crate::events::PostRef::LinksetData(_)) => {
+            head_kind = 12;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;
@@ -2984,6 +3037,18 @@ fn region_continue_inner(
             head_hr_body_len = 0;
         }
     }
+    // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
+    // borrowed out of the queue's payload for the call's duration, the way the
+    // control head's agent is and for the same reason — the engine interns
+    // them as a key and reads them whole while it sets up the handler's
+    // argument. Every other kind passes null, and the boundary refuses a null
+    // for this kind alone (`FERROAN_HEAD_OBJECT_REZ` in
+    // `ferroan_executor.h`), so the null below is the kind's own statement and
+    // not a default a later kind could inherit by accident.
+    let head_oz_key: *const u8 = match head {
+        Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
     // The `email` head's packed mail (Q273a). The four texts are not one
     // contiguous run in the queue's payload, so this is the one head whose
     // payload is packed rather than borrowed: four
@@ -3067,7 +3132,15 @@ fn region_continue_inner(
     // post's vector argument and hold finite values the post checked. A
     // control head's agent is the queue's fixed 16 bytes
     // (`ControlPost::agent`), non-null by shape, and a changed head's mask
-    // is one integer; neither crosses as a length the shim must bound.
+    // is one integer; neither crosses as a length the shim must bound. An
+    // `object_rez` head's `head_oz_key` (Q450c) is the queue's fixed 16 bytes
+    // too — `SessionPost::ObjectRez`'s payload, borrowed by `root.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, so it is
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own. Like the control agent it crosses as
+    // neither a length nor an owned buffer: the payload is owned by the
+    // session and outlives the call, and the shim reads it only while the
+    // engine sets up the handler's argument, inside this call.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -3124,6 +3197,7 @@ fn region_continue_inner(
             head_hr_status,
             head_hr_body,
             head_hr_body_len,
+            head_oz_key,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -5632,6 +5706,7 @@ unsafe extern "C" {
         head_hr_status: i32,
         head_hr_body: *const u8,
         head_hr_body_len: usize,
+        head_oz_key: *const u8,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

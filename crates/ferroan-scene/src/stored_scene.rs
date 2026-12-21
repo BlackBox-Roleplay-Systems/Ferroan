@@ -118,6 +118,7 @@ use ferroan_scripting::ItemFacts;
 use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
+use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::linkset_store::{self, LinksetStore};
 use crate::motion::rotate_by_quat;
@@ -126,7 +127,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity};
+use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -823,6 +824,27 @@ struct RuntimeObjects {
     /// the map would otherwise grow by one entry per armed-then-removed root
     /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
+    /// A part's collision-sound runtime state (Q611): `m_lastColliders`,
+    /// `m_lastLandCollide` and `LastColSoundSentTime`
+    /// (`SceneObjectPart.cs` 363-364, 428), which no column carries and the
+    /// pin keeps on the part object. Keyed by the part's local id — the state
+    /// rides the part that took the delivery, a welded linkset's child
+    /// included — and retired with its owner at every `remove_group` branch,
+    /// beside `sound_radius`: local ids come from one region-wide allocator
+    /// and are never reused, so an entry that outlived its part could only
+    /// ever be stale. A part with no entry holds the default, which is the
+    /// pin's fresh state except for the constructor stamps
+    /// ([`crate::collision_sounds::PartSoundState`], Q611).
+    collision_parts: HashMap<u32, PartSoundState>,
+    /// `SceneObjectGroup.m_lastCollisionSoundMS` (2172), the group's
+    /// collision-sound throttle stamp in milliseconds, by the group root's
+    /// local id, read and written by `CollisionSoundThrottled`
+    /// (6948-6971). `None` is never stamped, which passes; the pin's
+    /// constructor grace (`SceneObjectGroup.cs` 2240-2243, 2251) has no
+    /// Ferroan chokepoint and is recorded as a divergence in
+    /// [docs/found/Q611.md](../../../docs/found/Q611.md). Retired at every
+    /// `remove_group` branch beside `collision_parts`.
+    collision_groups: HashMap<u32, f64>,
     /// The linkset data store a group's scripts have written (Q440): the
     /// pin's `SceneObjectPart.LinksetData`, which
     /// `SceneObjectGroup.LinksetData` (556-559 at Pin10) re-reads off the
@@ -877,6 +899,16 @@ struct RuntimeObjects {
     /// over the stored blob; a runtime part carries its motion on its own live
     /// part and has no entry. Retired with its owner, beside `text` and `sale`.
     keyframe: HashMap<u32, Option<KeyframeMotion>>,
+    /// A part's vehicle parameter store, written by its own script (Q472): the
+    /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
+    /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (`SceneObjectPart.cs` 3874-3897) and is `null` — `None` here — before
+    /// that and after a `TYPE_NONE`. Keyed by the part's local id: the pin
+    /// holds it on the group's root and every script call addresses
+    /// `RootPart`, so the writers key it by the root. Retired with the part at
+    /// every site that drops a part's runtime state, as `keyframe` is, because
+    /// local ids come from one region-wide allocator.
+    vehicle: HashMap<u32, Option<Vehicle>>,
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
     /// the readers read, by root local id, with the attachment point the
     /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
@@ -3468,6 +3500,60 @@ impl StoredScene {
         })
     }
 
+    /// The vehicle parameter store the addressed part carries right now (Q472's
+    /// `llGetVehicleFlags`). The pin holds it on `SceneObjectPart.VehicleParams`
+    /// (`SceneObjectPart.cs` 3847-3859, a plain property over `m_vehicleParams`),
+    /// `null` until `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (3874-3897), and the region store persists it as the `Vehicle` column.
+    /// A runtime part reports its live store; an admitted part reports the store
+    /// its own script wrote (`runtime.vehicle`), over the record the region load
+    /// read. The posed overlay is not consulted: a vehicle store is not a viewer
+    /// edit, so no `apply_change` writes one. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_vehicle(&self, local_id: u32) -> Option<Option<Vehicle>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.vehicle.clone());
+            }
+            if let Some(store) = runtime.vehicle.get(&local_id) {
+                return Some(store.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        Some(entry.snapshot.vehicle.clone())
+    }
+
+    /// One part's vehicle parameter store, as a script's vehicle call leaves it
+    /// (Q472). The pin assigns `SceneObjectPart.m_vehicleParams` and marks no
+    /// group changed — `SetVehicleType`, `SetVehicleFlags` and the three
+    /// parameter setters (3874-3962) stamp nothing — so this stamps nothing
+    /// either and the write reaches a backup with the next edit that does dirty
+    /// the root, as in C#. A runtime part takes the store on its live part; an
+    /// admitted part takes it on the runtime overlay [`Self::part_vehicle`]
+    /// reads back, the admitted group staying immutable. A hidden or unknown
+    /// part changes nothing and answers false, the pin's null host.
+    pub(crate) fn set_vehicle(&self, local_id: u32, store: Option<Vehicle>) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.vehicle = store;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.vehicle.insert(local_id, store);
+        true
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505), and the live part Q506's sit-flag, UUID and part-state reads
     /// see: the live runtime part, the posed overlay over the admitted
@@ -4069,6 +4155,7 @@ impl StoredScene {
             runtime.text.remove(id);
             runtime.sale.remove(id);
             runtime.keyframe.remove(id);
+            runtime.vehicle.remove(id);
             runtime.sound_radius.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
@@ -4128,6 +4215,7 @@ impl StoredScene {
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
+        runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
@@ -5158,6 +5246,40 @@ impl StoredScene {
         }
         runtime.sound_queueing.insert(local_id, queueing);
         true
+    }
+
+    /// A part's collision-sound runtime state (Q611). No entry reads as the
+    /// default: nothing was ever stamped, and no collider was ever delivered
+    /// to the part. The state rides the part's local id — a welded linkset's
+    /// child carries its own, as the pin's part objects do — and
+    /// [`Self::remove_group`] retires it with the owner.
+    pub(crate) fn part_sound_state(&self, local_id: u32) -> PartSoundState {
+        self.runtime()
+            .collision_parts
+            .get(&local_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Writes a part's collision-sound state. The frame thread is the only
+    /// writer, reaching it only through a resolved, not-hidden part.
+    pub(crate) fn set_part_sound_state(&self, local_id: u32, state: PartSoundState) {
+        self.runtime().collision_parts.insert(local_id, state);
+    }
+
+    /// `SceneObjectGroup.m_lastCollisionSoundMS` for the group rooted at
+    /// `root_local_id` (Q611). `None` is never stamped, which passes every
+    /// window; the frame thread is the only writer.
+    pub(crate) fn group_collision_stamp(&self, root_local_id: u32) -> Option<f64> {
+        self.runtime().collision_groups.get(&root_local_id).copied()
+    }
+
+    /// The stamp write `CollisionSoundThrottled` makes when a check passes
+    /// (6969), keyed by the group root.
+    pub(crate) fn set_group_collision_stamp(&self, root_local_id: u32, now_ms: f64) {
+        self.runtime()
+            .collision_groups
+            .insert(root_local_id, now_ms);
     }
 
     /// `ClientChangeObject` and `doChangeObject` for one live part.
@@ -7240,6 +7362,7 @@ impl StoredScene {
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
+                    runtime.vehicle.remove(id);
                     runtime.sound_radius.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);
@@ -7250,8 +7373,10 @@ impl StoredScene {
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
+                    runtime.collision_parts.remove(id);
                     overrides.forget(*id);
                 }
+                runtime.collision_groups.remove(&root_local_id);
                 runtime.link_order.remove(&root_local_id);
                 for id in &members {
                     runtime.parts.remove(id);
@@ -7268,6 +7393,8 @@ impl StoredScene {
             runtime.rezzed.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
             runtime.anims.remove(&root_local_id);
+            runtime.collision_parts.remove(&root_local_id);
+            runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
@@ -7313,7 +7440,9 @@ impl StoredScene {
             runtime.look_at.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
+            runtime.collision_parts.remove(&id);
         }
+        runtime.collision_groups.remove(&root_local_id);
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
