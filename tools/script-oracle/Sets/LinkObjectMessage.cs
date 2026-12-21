@@ -97,8 +97,8 @@ internal static partial class Program
             new[]
             {
                 ("link-object-message-root.lsl", RootSenderScript),
-                ("link-object-message-first.lsl", FirstScript),
-                ("link-object-message-second.lsl", SecondScript),
+                ("link-object-message-first.lsl", LomFirstScript),
+                ("link-object-message-second.lsl", LomSecondScript),
                 ("link-object-message-third.lsl", ThirdScript),
                 ("link-object-message-csender.lsl", ChildSenderScript),
                 ("link-object-message-croot.lsl", ChildRootScript),
@@ -242,8 +242,8 @@ internal static partial class Program
         + "    }\n"
         + "}\n";
 
-    private static string FirstScript => ReceiverScript("first", ChFirst);
-    private static string SecondScript => ReceiverScript("second", ChSecond);
+    private static string LomFirstScript => ReceiverScript("first", ChFirst);
+    private static string LomSecondScript => ReceiverScript("second", ChSecond);
     private static string ThirdScript => ReceiverScript("third", ChThird);
 
     // The child-sender section's cases: from a child sender the two "all"
@@ -594,8 +594,8 @@ internal static partial class Program
         // and has settled when the sender's state_entry fires; "first" before
         // "second", the order the child's walk reads. Both sit in the child at
         // link 2.
-        UUID firstItem = RezSettled(h, childA, FirstScript, "first");
-        UUID secondItem = RezSettled(h, childA, SecondScript, "second");
+        UUID firstItem = RezSettled(h, childA, LomFirstScript, "first");
+        UUID secondItem = RezSettled(h, childA, LomSecondScript, "second");
         UUID thirdItem = RezSettled(h, childB, ThirdScript, "third");
 
         // The sender last, in the root.
@@ -686,8 +686,8 @@ internal static partial class Program
         WriteSection(sb, h, "root-sender", "(shipped)");
         WriteScripts(sb,
             ("sender", RootSenderScript),
-            ("first", FirstScript),
-            ("second", SecondScript),
+            ("first", LomFirstScript),
+            ("second", LomSecondScript),
             ("third", ThirdScript));
         WritePrim(sb, "root", RootPrim, Owner, LomRootAt, root.LinkNum);
         WritePrim(sb, "childa", ChildA, Owner, ChildAAt, childA.LinkNum);
