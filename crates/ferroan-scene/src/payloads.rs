@@ -576,7 +576,7 @@ pub(crate) fn parse_materials(data: &[u8]) -> Option<RenderMaterials> {
 }
 
 impl Vehicle {
-    fn blank() -> Self {
+    pub(crate) fn blank() -> Self {
         Self {
             kind: 0,
             flags: 0,
