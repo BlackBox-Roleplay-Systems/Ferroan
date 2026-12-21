@@ -407,6 +407,25 @@ pub const REGION_PARCELS: &str = "region.parcels";
 /// observed value; every parcel is still cleared — the budget bounds the
 /// sends, not the map replacement.
 pub const REGION_ESTATE_CLEAR_WALKS: &str = "region.estate-clear-walks";
+/// The direction rule the ban-enforcement nearest-point march runs under
+/// (Q653): after the pin's `Normalize` (`LandObject.cs` 199), the march's
+/// direction must be finite in both components and not the zero pair. The
+/// pin marches on whatever the normalisation leaves — a non-finite
+/// direction spins the loop or throws on the bitmap index, and an
+/// underflowed one steps nowhere (TB402) — while Ferroan refuses the march,
+/// which falls to the centre leg the pin's own `nearestPoint ??=`
+/// (`Scene.cs` 6176-6177) provides. The refusal reports one direction
+/// measured and the one that broke the rule, the rule convention.
+pub const REGION_BAN_MARCH_DIRECTION: &str = "region.ban-march-direction";
+/// The iteration cap the ban-enforcement march runs under (Q653): twice the
+/// parcel's box cell count plus eight steps. The pin's loop
+/// (`LandObject.cs` 252-263) carries no cap of its own. A unit-normalised
+/// direction cannot reach the cap — its dominant component moves at least
+/// 1/√2 per step, so the walk leaves the box within √2·min(W,H)+2 steps,
+/// under twice the box's cells plus eight — so the cap bounds a direction
+/// some future caller slips past the direction guard's id, and past it the
+/// march refuses, reporting the cap and the step count.
+pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";

@@ -35,6 +35,7 @@ use crate::frame::scene_ban_enforcement::{
     BAN_LEAVE_OWN_WILL_ALERT, BANNED_ALERT, COLLISION_BANNED, COLLISION_NOT_ON_ACCESS_LIST,
     NO_ACCESS_ALERT, PresenceFacts, is_banned_from_land, is_banned_from_land_inner,
     is_in_land_access_list, is_restricted_from_land, is_restricted_from_land_inner,
+    march_to_held_cell,
 };
 use crate::npc::{NpcRecord, PresenceType};
 use crate::parcels::LandAccess;
@@ -103,6 +104,40 @@ fn two_bands(west_flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::Pa
     let mut west = map.parcels()[0].clone();
     west.access = access;
     let mut next = map.replaced(west.local_id, west).expect("the west band");
+    next.update_geometry(None);
+    Arc::new(next)
+}
+
+/// The corner fixture the march guards need, over [`test_dwell_map`]'s cell
+/// rectangles: an L-shaped allowed parcel — the bottom bar x 24..35 over
+/// y 24..27 and the left column x 24..27 over y 28..35, in cells — whose
+/// bounding box holds the 8×8 corner x 28..35, y 28..35 that the parcel
+/// does not, and a banned parcel sitting in that corner at x 30..33,
+/// y 30..33. The avatar lands at cell (31, 31): on the banned parcel,
+/// inside the allowed parcel's box and unheld by it — the one position from
+/// which the clip (203-250) lets a degenerate direction through to the march
+/// on rectangular tiles as well, a neighbour's box never holding the
+/// avatar's own cell. `update_geometry` samples both parcels' boxes the way
+/// region open does, as [`two_bands`] records.
+fn corner_l() -> Arc<crate::parcels::ParcelMap> {
+    let map = crate::parcels::test_dwell_map(&[
+        crate::parcels::DwellCase {
+            local_id: 1,
+            dwell: 0.0,
+            rects: vec![(24, 24, 35, 27), (24, 28, 27, 35)],
+        },
+        crate::parcels::DwellCase {
+            local_id: 2,
+            dwell: 0.0,
+            rects: vec![(30, 30, 33, 33)],
+        },
+    ]);
+    let mut banned = map.parcels()[1].clone();
+    banned.flags = USE_BAN_LIST;
+    banned.access = vec![live(STRANGER, BAN)];
+    let mut next = map
+        .replaced(banned.local_id, banned)
+        .expect("the banned corner");
     next.update_geometry(None);
     Arc::new(next)
 }
@@ -995,6 +1030,159 @@ fn the_walk_follows_the_reverse_velocity() {
         !avatar.forced,
         "428-429: the entry leg's enforcement on the clean west band clears \
          the set, as the pin's second EnforceBans does"
+    );
+}
+
+/// The march's direction guard on the rectangular layout (Q653's
+/// first-pass review): an infinite velocity is outside input the movement
+/// path carries, and 6170-6174's `dirlen > 1.0` admits it — the length the
+/// normalisation computes is infinite, the division leaves the direction
+/// NaN, and on a port without the guard the clip's zero-direction arm is
+/// what answers here (the avatar's cell 50 is outside the west band's box,
+/// so this layout does not spin; the corner case below does). The guard
+/// refuses the direction under `region.ban-march-direction` and the walk
+/// falls to the centre leg the pin's own `nearestPoint ??=` (Scene.cs
+/// 6176-6177) provides — the same [-1, 0] the finite reverse velocity
+/// normalises to, so the answer is the reverse-velocity test's, and the
+/// counter is the only thing this layout tells the two ports apart by.
+#[test]
+fn an_infinite_velocity_refuses_the_march_and_the_centre_leg_answers() {
+    let _limits = crate::parcels::limits_lock();
+    let map = two_bands(0, vec![live(STRANGER, BAN)]);
+    // The ban sits on the east band, so the west stays clean and the walk has
+    // somewhere to put the avatar.
+    let mut east = map.parcels()[1].clone();
+    east.flags = USE_BAN_LIST;
+    east.access = vec![live(STRANGER, BAN)];
+    let map = Arc::new(map.replaced(east.local_id, east).expect("the east band"));
+    let (mut scene, sent) = ban_scene(&map);
+    let feed = landed(&mut scene, &sent, STRANGER, [200.0, 128.0, 70.0]);
+    first_leg(&mut scene, STRANGER, [200.0, 128.0, 70.0]);
+    {
+        let avatar = scene.presences.get_mut(&STRANGER).unwrap();
+        avatar.last_known_allowed = [200.0, 128.0, 70.0];
+        avatar.pose.velocity = [f32::INFINITY, 0.0, 0.0];
+    }
+    let before = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+
+    scene.ban_enforcement_movement(None);
+
+    let after = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+    assert_eq!(
+        after,
+        before + 1,
+        "the velocity march's infinite length refuses the direction once, \
+         and the centre leg's finite direction does not"
+    );
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.position,
+        [127.5, 128.5, 70.0],
+        "6176-6177 into the centre leg: the same answer the finite reverse \
+         velocity gives, both directions normalising to [-1, 0]"
+    );
+    assert_eq!(
+        avatar.pose.velocity, [0.0; 3],
+        "443: the force zeroes the velocity"
+    );
+    assert!(
+        !avatar.forced,
+        "428-429: the entry leg's enforcement on the clean west band clears \
+         the set"
+    );
+}
+
+/// The guard on the layout that spins (Q653's first-pass review, the
+/// review's own example): the avatar at cell (31, 31) stands on the banned
+/// corner parcel inside the L's bounding box and unheld by it, so the clip's
+/// zero-direction arm — the only arm a NaN direction takes (201-250) — lets
+/// the march start, and on a port without the guard the
+/// NaN step changes neither the test point nor any bounds test, the loop's
+/// only exits, and the region thread spins: this case hangs on that port
+/// and the gate's timeout is its red. On this one the guard refuses the
+/// direction under `region.ban-march-direction` and the centre leg answers.
+///
+/// The centre leg's march runs the diagonal from (31, 31) down-left, five
+/// steps through the corner's unheld cells to the bar's (27, 27), and the
+/// snap (273-294) adds 3.5 m to the found point — 113.36 m, the fixture's
+/// corner hole at cell (28, 28), the cell a real region's parcel would hold
+/// there. The pin's snap does the same in this geometry; the
+/// entry leg's null answer (548-551's crash leg, which Ferroan answers with
+/// no entry as the handler's null test at 459 would) therefore leaves the
+/// forced set taken.
+#[test]
+fn the_march_refuses_a_direction_that_would_spin_the_loop() {
+    let _limits = crate::parcels::limits_lock();
+    let parcels = corner_l();
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [124.0, 124.0, 50.0]);
+    first_leg(&mut scene, STRANGER, [124.0, 124.0, 50.0]);
+    {
+        let avatar = scene.presences.get_mut(&STRANGER).unwrap();
+        avatar.last_known_allowed = [124.0, 124.0, 50.0];
+        avatar.pose.velocity = [f32::INFINITY, 0.0, 0.0];
+    }
+    let before = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+
+    scene.ban_enforcement_movement(None);
+
+    let after = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+    assert_eq!(
+        after,
+        before + 1,
+        "the velocity march's NaN direction refuses once"
+    );
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.velocity, [0.0; 3],
+        "443: the force zeroes the velocity"
+    );
+    assert_eq!(
+        avatar.pose.position,
+        [113.35785, 113.35785, 50.0],
+        "6176-6177 into the centre leg: the diagonal march's snap at the \
+         avatar's own height, 50 m being above the ground point"
+    );
+    assert!(
+        avatar.forced,
+        "the snapped cell is the fixture's corner hole, so the entry leg's \
+         null answer (548-551's shape) leaves the set taken at 446"
+    );
+}
+
+/// The march's iteration cap, driven directly: the loop the guards make
+/// unreachable from `nearest_point_along_direction` is the shipped loop, and
+/// a cap whose check a future refactor deletes or inverts is invisible to
+/// every test above — so this case calls it with the zero direction the
+/// guards refuse upstream. The held parcel answers the first `cell_holds`
+/// and takes no step; the ghost id no cell carries never holds, the test
+/// point never moves, and past the cap — twice the 64 × 64 box's cells plus
+/// eight, 8,200 steps — the march refuses under `region.ban-march-steps`
+/// with the cap configured and the step count observed. Deleting the cap
+/// check leaves this case spinning to the gate's timeout.
+#[test]
+fn the_march_cap_refuses_a_direction_that_never_arrives() {
+    let _limits = crate::parcels::limits_lock();
+    let map = one_parcel(0, Vec::new());
+    let mut ghost = map.parcels()[0].clone();
+    ghost.local_id = 999;
+    let parcel = &map.parcels()[0];
+    let before = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_STEPS, "refuse");
+
+    let held = march_to_held_cell(&map, parcel, 1.5, 1.5, [0.0, 0.0]);
+    let mid = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_STEPS, "refuse");
+    assert_eq!(held, Some([1.5, 1.5]), "193-194: already here");
+    assert_eq!(mid, before, "a march that starts held takes no step");
+
+    let refused = march_to_held_cell(&map, &ghost, 1.5, 1.5, [0.0, 0.0]);
+    let after = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_STEPS, "refuse");
+    assert_eq!(refused, None, "252-263's exits, none of them fired");
+    assert_eq!(
+        after,
+        before + 1,
+        "the cap refusal reports region.ban-march-steps once"
     );
 }
 

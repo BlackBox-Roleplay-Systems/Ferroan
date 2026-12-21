@@ -132,7 +132,7 @@
 //! same running average `UpdateGeometryValues` (1203-1331) stores.
 //!
 //! The divergences from the pin are recorded in
-//! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here. Four
+//! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here. Five
 //! are this row's own:
 //!
 //! - The teleport-home leg at 412-416 is unreachable at the pin. Its test is
@@ -159,6 +159,19 @@
 //!   pin's own crash leg — `newover` null after an enforcement that left every
 //!   parcel, 548-551 — answers here with no entry, as the pin's null check at
 //!   456 would.
+//! - The march's direction is guarded and the march is capped. The pin's
+//!   `GetNearestPointAlongDirection` (185-320) normalises by dividing only
+//!   when the length is over zero and then marches until the parcel holds the
+//!   cell or a step leaves the box; a direction that is not finite, or whose
+//!   squares underflow to a zero pair, leaves the loop with no exit — the pin
+//!   spins on the static or NaN test point or throws on the bitmap index —
+//!   and the loop carries no iteration cap of its own. Ferroan re-tests the
+//!   direction after normalisation and refuses a direction that cannot move
+//!   (`region.ban-march-direction`), and caps the march at twice the box's
+//!   cell count plus eight steps (`region.ban-march-steps`). A refusal takes
+//!   the walk down the centre leg the pin's own `nearestPoint ??=`
+//!   (`Scene.cs` 6176-6177) provides. TB402 records the reference's unbounded
+//!   loop and docs/found/Q653.md the paths a degenerate direction takes.
 //!
 //! Two more are shared with the merged land walks rather than opened here, and
 //! [docs/found/Q653.md](../../../docs/found/Q653.md) records them with the
@@ -172,6 +185,7 @@ use crate::npc::PresenceType;
 use crate::parcels::access::{ACCESS, BAN};
 use crate::parcels::edit::flags::{USE_ACCESS_GROUP, USE_ACCESS_LIST, USE_BAN_LIST};
 use crate::parcels::{Parcel, ParcelMap};
+use ferroan_diag::{Kind, REGION_BAN_MARCH_DIRECTION, REGION_BAN_MARCH_STEPS};
 use std::sync::Arc;
 
 /// `LandManagementModule.cs` 388, the alert the pin sends a banned avatar
@@ -1088,10 +1102,11 @@ impl Scene {
     /// `LandObject.GetNearestPointAlongDirection` (185-320), the march: the
     /// cell under the position answers itself when the parcel holds it
     /// (193-194), a zero direction answers null (196-197), the direction
-    /// normalises (199), the AABB's cells bound the walk (201-250), the loop
-    /// steps until the parcel holds the cell or the walk leaves the box
-    /// (252-263), and the answer is snapped inside the found cell on the
-    /// dominant axis (265-319).
+    /// normalises (199) and Ferroan re-tests it, refusing a direction that
+    /// cannot move, the AABB's cells bound the walk (201-250),
+    /// [`march_to_held_cell`] steps until the parcel holds the cell or the
+    /// walk leaves the box, under the iteration cap (252-263), and the answer
+    /// is snapped inside the found cell on the dominant axis (265-319).
     ///
     /// The pin reads `LandBitmap[(int)cell]`, the parcel's own grid over the
     /// region; Ferroan's cell grid holds the parcel's local id per cell, so
@@ -1128,6 +1143,25 @@ impl Scene {
         } else {
             direction[0] = 0.0;
             direction[1] = 0.0;
+        }
+        // Ferroan's guard on the march's direction, where the pin marches on
+        // whatever the normalisation leaves (TB402): a non-finite component
+        // makes every test of the march false — `cell_holds` refuses NaN and
+        // the bounds tests refuse NaN — and the zero pair the underflow arm
+        // above writes steps nowhere, so on either the loop's only exits, the
+        // held cell and the bounds, never fire and the region thread spins.
+        // The direction arrives from `avatar.pose.velocity` through
+        // `GetNearestAllowedPosition`'s `dirlen > 1.0` test (6170-6174 — an
+        // infinite velocity passes it, and its division above leaves NaN) or
+        // from the centre pair, so it is outside input. The refusal takes the
+        // walk down the centre leg the pin's own `nearestPoint ??=`
+        // (Scene.cs 6176-6177) provides; the rule convention reports one
+        // direction measured and the one that broke it.
+        if !(direction[0].is_finite() && direction[1].is_finite())
+            || (direction[0] == 0.0 && direction[1] == 0.0)
+        {
+            ferroan_diag::refuse(REGION_BAN_MARCH_DIRECTION, Kind::Hard, 1, 1, "ban-march");
+            return None;
         }
         let min_x = (parcel.aabb_min[0] / LAND_UNIT) as i32;
         let max_x = (parcel.aabb_max[0] / LAND_UNIT) as i32;
@@ -1168,18 +1202,16 @@ impl Scene {
         } else if test_y < min_y as f32 || test_y >= max_y as f32 {
             return None;
         }
-        // 252-263: the march. The bounds tests run after the step, as they
-        // do in the pin, and every test answers null.
-        while !cell_holds(parcels, test_x, test_y, parcel.local_id) {
-            test_x += direction[0];
-            test_y += direction[1];
-            if test_x < min_x as f32 || test_x >= max_x as f32 {
-                return None;
-            }
-            if test_y < min_y as f32 || test_y >= max_y as f32 {
-                return None;
-            }
-        }
+        // 252-263: the march, under Ferroan's iteration cap. The bounds
+        // tests run after the step, as they do in the pin, and every test
+        // answers null.
+        let [test_x, test_y] = march_to_held_cell(
+            parcels,
+            parcel,
+            test_x,
+            test_y,
+            [direction[0], direction[1]],
+        )?;
         // 265-319: the snap inside the found cell.
         let mut test = [test_x * LAND_UNIT, test_y * LAND_UNIT];
         if direction[0].abs() > direction[1].abs() {
@@ -1225,6 +1257,70 @@ impl Scene {
         }
         Some(test)
     }
+}
+
+/// The march itself (`LandObject.cs` 252-263) under Ferroan's iteration cap:
+/// step the test point along `direction` until the parcel holds the cell or
+/// the walk leaves the box, the bounds tests running after the step as they
+/// do in the pin, and every test answering null. The pin's loop carries no
+/// cap of its own; its exits are the held-cell test and the four bounds
+/// tests, and a direction that steps nowhere — NaN, or the zero pair an
+/// underflowing normalisation leaves — fires none of them (TB402).
+///
+/// The cap is twice the parcel's box cell count plus eight steps, and no
+/// direction that survives the guard in
+/// [`Scene::nearest_point_along_direction`] reaches it: a normalised
+/// direction is a unit vector, its dominant component moves at least 1/√2 of
+/// every step, and the dominant axis crosses the box in at most √2·min(W,H)
+/// steps, so the walk leaves the box — or holds a cell — within
+/// √2·min(W,H)+2 steps; min(W,H) ≥ 1 gives W·H ≥ max(W,H), and
+/// 2·W·H+8 > √2·min(W,H)+2 for every box. The cap therefore bounds a
+/// direction some future caller slips past the guards, and the frame test
+/// drives the loop with the zero direction the guards refuse upstream to pin
+/// the refusal and its readout.
+pub(super) fn march_to_held_cell(
+    parcels: &ParcelMap,
+    parcel: &Parcel,
+    mut test_x: f32,
+    mut test_y: f32,
+    direction: [f32; 2],
+) -> Option<[f32; 2]> {
+    let min_x = (parcel.aabb_min[0] / LAND_UNIT) as i32;
+    let max_x = (parcel.aabb_max[0] / LAND_UNIT) as i32;
+    let min_y = (parcel.aabb_min[1] / LAND_UNIT) as i32;
+    let max_y = (parcel.aabb_max[1] / LAND_UNIT) as i32;
+    // The box's cell count, the spans saturating in i64: the aabb pair is
+    // computed inside the crate and clamped to the region, but the march's
+    // bound must not be the thing a corrupted pair overflows.
+    let cells = (i64::from(max_x) - i64::from(min_x))
+        .max(0)
+        .saturating_mul((i64::from(max_y) - i64::from(min_y)).max(0));
+    let cap = cells.saturating_mul(2).saturating_add(8) as u64;
+    let mut steps: u64 = 0;
+    while !cell_holds(parcels, test_x, test_y, parcel.local_id) {
+        if steps >= cap {
+            // The capacity convention: the cap configured, the step count
+            // that broke through the observed.
+            ferroan_diag::refuse(
+                REGION_BAN_MARCH_STEPS,
+                Kind::Hard,
+                cap,
+                steps + 1,
+                "ban-march",
+            );
+            return None;
+        }
+        steps += 1;
+        test_x += direction[0];
+        test_y += direction[1];
+        if test_x < min_x as f32 || test_x >= max_x as f32 {
+            return None;
+        }
+        if test_y < min_y as f32 || test_y >= max_y as f32 {
+            return None;
+        }
+    }
+    Some([test_x, test_y])
 }
 
 /// The 0.25 m squared leg's gate, the shape
