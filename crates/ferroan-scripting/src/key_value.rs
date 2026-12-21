@@ -113,6 +113,16 @@
 //! `experience_id`). A body therefore captures the door, the id and nothing
 //! the region owns (lane.rs's `LaneBody` rule).
 //!
+//! A session the frame started without gate facts — a rootless link member —
+//! seats the same bodies at admission with the nil experience id (Q445's
+//! review FIX): the wiki names answer the pin's `0,5` no-experience code (or
+//! `0,12` with no store) and the SL names take the owner fallback over the
+//! session's nil host owner, the divergences `docs/found/Q445.md` records —
+//! the pin reads `m_host.OwnerID` at the call, and a facts-less session
+//! carries no owner for the fallback to take. The pin carries no path that
+//! closes a script on these calls, which is why the lane's no-body fault is
+//! not the answer for any of the six.
+//!
 //! The door's [`ServiceDoor::kv_has_store`] false answers both of the pin's
 //! null-store cases at once — `store == null` and `!store.HasKeyValueStore`
 //! (20543-20544) — because Ferroan's client has no module-only shape: the

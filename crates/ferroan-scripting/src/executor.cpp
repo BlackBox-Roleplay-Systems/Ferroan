@@ -11447,24 +11447,25 @@ void register_start_reset(lua_State *L, const char *table) {
 // environment omitted the registrations the other two carry.
 //
 // The lane functions (P4.21) are the calls the pin's shim defers off the
-// interpreter or runs async: `llReadKeyValue` stands in for the
-// OpenSim-specific `iwGetAgentData` the recording's parked sections call
-// (the pin's compiler declares neither here; the stand-in defers under the
-// pin's default advisor and carries the same failure value, SyscallShim.cs
-// 6916), `llRequestUsername` is the recording's async call
-// (builtins.txt 371, RunAsync), and `llRequestSimulatorData` (Q460) is the
-// pin's `Defer` call whose advisor always answers yes
+// interpreter or runs async: `llRequestUsername` is the recording's async
+// call (builtins.txt 371, RunAsync), and `llRequestSimulatorData` (Q460) is
+// the pin's `Defer` call whose advisor always answers yes
 // (`SyscallShim.cs` 3939, shim 290; `LSLSystemAPI.cs` 16844-16904 at Pin10),
-// carrying the same all-zeros key failure value the shim defers with. All
-// are registered in the `ll` and `llcompat` tables, as Q246's permission
+// carrying the same all-zeros key failure value the shim defers with — and
+// it stands in for the OpenSim-specific `iwGetAgentData` the P4.19n
+// recording's parked sections call, which the engine cannot compile (the
+// pin's compiler declares neither here; the stand-in defers under the pin's
+// default advisor and carries the same failure value, SyscallShim.cs 6916).
+// All are registered in the `ll` and `llcompat` tables, as Q246's permission
 // functions and Q360's JSON getters are. A region session whose thread has
 // no body registered for the call faults with the lane's own message. The
 // `llRequestSimulatorData` body is the region frame's: the frame registers
 // it on the script thread at startup (Q460, the frame's
 // `simulator_data` module), the first production body on the seam. Q445
-// gives `llReadKeyValue` its production body per session (below), and
-// `llRequestUsername` is the one of the four that still faults until its
-// own wiring arrives, the same seam the pin's shim bodies sit behind.
+// gives `llReadKeyValue` and its five siblings their production bodies per
+// session (below), and `llRequestUsername` is the one of the four that still
+// faults until its own wiring arrives, the same seam the pin's shim bodies
+// sit behind.
 //
 // `llGetNextEmail` is the fourth of them and the second with a production
 // body (Q273a), and it is not a stand-in: the engine declares it
@@ -11483,14 +11484,18 @@ void register_start_reset(lua_State *L, const char *table) {
 // `default: return true` arm (`LSLSystemAPI.cs` 91-177), so every one is a
 // service-lane call like `llRequestSimulatorData`. Five names are registered
 // here; `llReadKeyValue`'s registration above is the sixth, and Q445 gives
-// it its production body per session — the stand-in note above is the
-// P4.21 recording's history, and a session whose thread registered no body
-// for any of the six (no gate facts: a rootless link member, a restored
-// session until P4.27c, or the tests' stand-in threads) still parks into the
-// name and faults with the lane's own message. The bodies are per session
-// like `llGetNextEmail`'s: the thread registers them under the item at
-// admission (`thread.rs`), because the door each reaches is built from that
-// session's host facts and the experience id is that item's own fact. The
+// all six their production bodies per session — the thread seats them at
+// admission whether or not the start carries gate facts, over the session's
+// own door, with the nil experience id a facts-less session's wiki names
+// answer the pin's `0,5` (or `0,12` with no store) and its SL names the
+// owner fallback, the divergences `docs/found/Q445.md` records (Q445's
+// review FIX: the pin carries no path that closes a script on these calls).
+// A restored session is the wider gap: the restore path seats no lane body
+// at all until P4.27c wires the host facts its payload does not carry, and
+// its calls fault as they always have. The bodies are per session like
+// `llGetNextEmail`'s: the thread registers them under the item at admission
+// (`thread.rs`), because the door each reaches is built from that session's
+// host facts and the experience id is that item's own fact. The
 // two `llUpdateKeyValue` arities share the one closure: the compiler imports
 // both declarations under the one table field (D167's overload rule, as
 // `llMapBeacon`'s), and the body tells the arities apart by the wire's
