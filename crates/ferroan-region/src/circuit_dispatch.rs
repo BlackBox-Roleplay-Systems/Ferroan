@@ -109,6 +109,18 @@ pub(super) async fn dispatch_circuits(
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
+        // The god mark's two existence tests (Q706): the account service and
+        // the groups connector, neither of which the frame thread can reach;
+        // the administrator rule that gates them, which is the frame's own;
+        // and the cap on the resolutions in flight.
+        let mark_services = GodMarkServices {
+            staff: staff.clone(),
+            land: config.land_management.clone(),
+            account_uri: config.user_account_server_uri.clone(),
+            scope: config.scope_id,
+            groups: groups.clone(),
+            marks: Arc::new(AtomicUsize::new(0)),
+        };
         // The commands module's presence for the (260) `setregiondebug`
         // request (Q741), resolved from `[Modules]` at startup and copied out
         // for the same reason.
@@ -121,6 +133,9 @@ pub(super) async fn dispatch_circuits(
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            if let SceneCall::ParcelGodMark { local_id } = call {
+                return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
             }
             if let SceneCall::SetRegionInfo(write) = call {
                 return set_region_info_write(
