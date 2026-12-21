@@ -18716,9 +18716,7 @@ impl Scene {
             SCENE_OS_GET_LINK_INVENTORY_DESC => self.scene_os_get_link_inventory_desc(call),
             SCENE_OS_GET_LINK_INVENTORY_KEY => self.scene_os_get_link_inventory_key(call),
             SCENE_OS_GET_LINK_INVENTORY_KEYS => self.scene_os_get_link_inventory_keys(call),
-            SCENE_OS_GET_LINK_INVENTORY_ITEM_KEY => {
-                self.scene_os_get_link_inventory_item_key(call)
-            }
+            SCENE_OS_GET_LINK_INVENTORY_ITEM_KEY => self.scene_os_get_link_inventory_item_key(call),
             SCENE_OS_GET_LINK_INVENTORY_ITEM_KEYS => {
                 self.scene_os_get_link_inventory_item_keys(call)
             }
