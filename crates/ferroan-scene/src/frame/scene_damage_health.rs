@@ -93,8 +93,7 @@ impl DamageAdjust for BatchHook {
     }
 }
 
-/// One damage delivery, built per call and swapped into [`Scene`]'s
-/// `damage_listener` for the length of it.
+/// One damage delivery, built per call and carried through the door's two halves.
 ///
 /// The pin's delivery is the engine's own subscriber
 /// (`PhloxEngine.cs` 456-457 subscribes all three triggers), which resolves the
@@ -102,11 +101,14 @@ impl DamageAdjust for BatchHook {
 /// lives behind the frame thread's `&mut Scene`, which a long-lived listener
 /// cannot hold, so the delivery carries what the walk resolved *before* the
 /// door ran: the script thread and the worn LSL item ids, in the pin's order.
-/// [`Scene::apply_damage_worn`] installs one for the call and restores whatever
-/// was there, so a delivery the region installed through
-/// [`TerrainFrame::set_damage_listener`] survives the swap
+/// [`Scene::raise_damage_worn`] builds one for the call and [`DamageWait`] hands
+/// it to the lane worker across the wait, so nothing is swapped into
+/// [`Scene`]'s `damage_listener` and a delivery the region installed through
+/// [`TerrainFrame::set_damage_listener`] is neither displaced for the call nor
+/// consulted by a scripted one
 /// ([docs/found/Q474.md](../../../../docs/found/Q474.md) records the deviation
-/// from Q572's "installs one" wording).
+/// from Q572's "installs one" wording, and the two divergences carrying the
+/// delivery instead of installing it opens).
 struct ScriptDelivery {
     /// The script thread the two events post to. Held as an `Arc` because the
     /// frame's own clock holds one; [`ScriptThread::post_damage`] is the
@@ -392,6 +394,18 @@ impl Scene {
 
     /// The door's landing half (Q474), on the second request the lane worker
     /// sends once the wait it owns has ended.
+    ///
+    /// The [`crate::health::DamageOutcome`] it lands is not handed back, and
+    /// that is not a dropped step. The pin's two API methods are `void`, so the
+    /// lane body answers nothing whatever the door did; the outcome's one
+    /// outside-facing field, `send`, is the `HealthMessage`
+    /// [`Self::announce_damage`] writes here exactly as
+    /// [`Scene::apply_damage`] writes it; and the kill is not in the outcome at
+    /// all but delivered inside [`crate::health::land_damage`] through the
+    /// listener this handoff carries. `kill` and `dead` are the report
+    /// [`TerrainFrame::apply_damage`] makes to a region caller, and a scripted
+    /// damage has none — the region's own damage rows are the collision path,
+    /// which is not merged.
     ///
     /// A presence that left during the wait lands nothing. The pin's `sp` is a
     /// live `ScenePresence` the deferred delegate holds, so its batch lands on

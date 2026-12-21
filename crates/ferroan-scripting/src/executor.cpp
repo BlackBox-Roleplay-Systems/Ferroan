@@ -289,9 +289,12 @@ void ferroan_limit_refuse(const char *id, unsigned long long configured,
 int32_t ferroan_codec_sleep_take(void);
 void ferroan_codec_sleep_clear(void);
 /// Q474's `llAdjustDamage` body (P4.G8.11). The call is script-local and not a
-/// scene call: the frame thread is the one blocked in the damage door's wait
-/// exactly when a legitimate adjust runs (D39), so a scene call would deadlock
-/// the very handler it answers. `number` is the batch index the script passed
+/// scene call: it writes the running handler's own batch, which lives in the
+/// per-session handoff the drive published for the session running it, so a
+/// scene call would cross to the frame thread (D39) to reach state the handler
+/// holds — and the frame is the thread that has to be free to answer that
+/// handler's scene calls while the door's wait runs on the lane worker.
+/// `number` is the batch index the script passed
 /// and `new_damage` the amount it asked for; the entry reads the handoff the
 /// drive published for the session running it and answers
 /// `FERROAN_ADJUST_OK` or `FERROAN_ADJUST_SHOUT`. It runs on the script thread
@@ -10933,11 +10936,13 @@ const char kAdjustDamageDenial[] =
 // the handler does `vars[number].Damage = newDamage` run and the entry's
 // `AdjustDamage` callback fire.
 //
-// It cannot be a scene call. The frame thread is the one blocked in the damage
-// door's `on_damage` wait exactly when a legitimate adjust runs (D39), so a
-// scene call here would deadlock the very handler it answers. The body stays
-// script-local and reaches the batch through `ferroan_adjust_damage`, which
-// reads the handoff the drive published for the session running it.
+// It cannot be a scene call. What it writes is the running handler's own batch,
+// which lives in the per-session handoff the drive published, so a scene call
+// here would cross to the frame thread (D39) to reach state the handler holds —
+// and the frame is the thread that has to be free to answer that handler's
+// scene calls while the door's `on_damage` wait runs on the lane worker. The
+// body stays script-local and reaches the batch through `ferroan_adjust_damage`,
+// which reads that same handoff for the session running it.
 //
 // SAFETY: `L` is the script thread the VM called this entry on, and the two
 // arguments are the script's own values at the call's base — a host call runs
