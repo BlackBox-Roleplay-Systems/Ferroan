@@ -33,6 +33,8 @@ default
         llSay(0, "key-nc " + (string)osGetLinkInventoryKey(LINK_THIS, "cfg", INVENTORY_NOTECARD));
         llSay(0, "key-any " + (string)osGetLinkInventoryKey(LINK_THIS, "cfg", -1));
         llSay(0, "key-textype " + (string)osGetLinkInventoryKey(LINK_THIS, "cfg", INVENTORY_TEXTURE));
+        llSay(0, "key-gesture " + (string)osGetLinkInventoryKey(LINK_THIS, "gesture1", INVENTORY_GESTURE));
+        llSay(0, "key-animation " + (string)osGetLinkInventoryKey(LINK_THIS, "gesture1", INVENTORY_ANIMATION));
         llSay(0, "key-locked " + (string)osGetLinkInventoryKey(LINK_THIS, "secret", -1));
         llSay(0, "key-missing " + (string)osGetLinkInventoryKey(LINK_THIS, "nope", -1));
         llSay(0, "key-root " + (string)osGetLinkInventoryKey(LINK_ROOT, "rootnote", -1));
@@ -47,6 +49,7 @@ default
         llSay(0, "itemkey-missing " + (string)osGetLinkInventoryItemKey(LINK_THIS, "nope"));
         llSay(0, "itemkey-root " + (string)osGetLinkInventoryItemKey(LINK_ROOT, "rootnote"));
         llSay(0, "itemkey-script " + (string)osGetLinkInventoryItemKey(LINK_THIS, "script1"));
+        llSay(0, "itemkey-gesture " + (string)osGetLinkInventoryItemKey(LINK_THIS, "gesture1"));
         // osGetLinkInventoryNames: no permission filter
         list namesAny = osGetLinkInventoryNames(LINK_THIS, -1);
         llSay(0, "names-any " + (string)llGetListLength(namesAny) + " " + llDumpList2String(namesAny, ","));
@@ -54,6 +57,10 @@ default
         llSay(0, "names-nc " + (string)llGetListLength(namesNc) + " " + llDumpList2String(namesNc, ","));
         list namesTexture = osGetLinkInventoryNames(LINK_THIS, INVENTORY_TEXTURE);
         llSay(0, "names-textype " + (string)llGetListLength(namesTexture) + " " + llDumpList2String(namesTexture, ","));
+        list namesGesture = osGetLinkInventoryNames(LINK_THIS, INVENTORY_GESTURE);
+        llSay(0, "names-gesture " + (string)llGetListLength(namesGesture) + " " + llDumpList2String(namesGesture, ","));
+        list namesAnimation = osGetLinkInventoryNames(LINK_THIS, INVENTORY_ANIMATION);
+        llSay(0, "names-animation " + (string)llGetListLength(namesAnimation) + " " + llDumpList2String(namesAnimation, ","));
         list namesRoot = osGetLinkInventoryNames(LINK_ROOT, -1);
         llSay(0, "names-root " + (string)llGetListLength(namesRoot) + " " + llDumpList2String(namesRoot, ","));
         list namesThree = osGetLinkInventoryNames(3, -1);
@@ -69,6 +76,10 @@ default
         llSay(0, "keys-nc " + (string)llGetListLength(keysNc) + " " + llDumpList2String(keysNc, ","));
         list keysTexture = osGetLinkInventoryKeys(LINK_THIS, INVENTORY_TEXTURE);
         llSay(0, "keys-textype " + (string)llGetListLength(keysTexture) + " " + llDumpList2String(keysTexture, ","));
+        list keysGesture = osGetLinkInventoryKeys(LINK_THIS, INVENTORY_GESTURE);
+        llSay(0, "keys-gesture " + (string)llGetListLength(keysGesture) + " " + llDumpList2String(keysGesture, ","));
+        list keysAnimation = osGetLinkInventoryKeys(LINK_THIS, INVENTORY_ANIMATION);
+        llSay(0, "keys-animation " + (string)llGetListLength(keysAnimation) + " " + llDumpList2String(keysAnimation, ","));
         list keysRoot = osGetLinkInventoryKeys(LINK_ROOT, -1);
         llSay(0, "keys-root " + (string)llGetListLength(keysRoot) + " " + llDumpList2String(keysRoot, ","));
         list keysSet = osGetLinkInventoryKeys(LINK_SET, -1);
@@ -77,6 +88,10 @@ default
         llSay(0, "itemkeys-any " + (string)llGetListLength(itemKeysAny) + " " + llDumpList2String(itemKeysAny, ","));
         list itemKeysNc = osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_NOTECARD);
         llSay(0, "itemkeys-nc " + (string)llGetListLength(itemKeysNc) + " " + llDumpList2String(itemKeysNc, ","));
+        list itemKeysGesture = osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_GESTURE);
+        llSay(0, "itemkeys-gesture " + (string)llGetListLength(itemKeysGesture) + " " + llDumpList2String(itemKeysGesture, ","));
+        list itemKeysAnimation = osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_ANIMATION);
+        llSay(0, "itemkeys-animation " + (string)llGetListLength(itemKeysAnimation) + " " + llDumpList2String(itemKeysAnimation, ","));
         list itemKeysRoot = osGetLinkInventoryItemKeys(LINK_ROOT, -1);
         llSay(0, "itemkeys-root " + (string)llGetListLength(itemKeysRoot) + " " + llDumpList2String(itemKeysRoot, ","));
         llSay(0, "keytype " + (string)llGetListEntryType(keysAny, 0));

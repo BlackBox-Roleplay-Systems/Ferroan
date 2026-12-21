@@ -64,6 +64,28 @@ impl Scene {
     // Ferroan keeps [`crate::objects::ObjectPart::items`] in the order its
     // store and its rezzes put them, and the recording fixes what the pin's
     // enumeration answers for the recorded set.
+    //
+    // The type filter reads the item's **asset** type, `asset_type`, and not the
+    // inventory type stored beside it. The pin's four bodies compare
+    // `item.Type` — `LSLSystemAPI.cs` 14281, 14291, 14307 and 14317 at Pin10 —
+    // and `TaskInventoryItem.Type` and `InvType` are two fields
+    // (`TaskInventoryItem.cs` 105-106 at Pin10), not one number seen twice:
+    // `SLUtil.cs` 127 maps `AssetType.Gesture` onto `InventoryType.Gesture`,
+    // 126 maps `AssetType.Animation` onto `InventoryType.Animation` and 119 maps
+    // `AssetType.Clothing` onto `InventoryType.Wearable`, and the three mappings
+    // are onto different numbers (21 and 20, 20 and 19, 5 and 18 — the last two
+    // pairs read off the pin's own `CofWearableRemovalTests.cs` 29, which names
+    // `InvWearable` 18 and `InvGesture` 20, and off the enum the harness builds
+    // against). A script's `INVENTORY_*` constants are the **asset**-type
+    // numbers (`DefaultConstants.cs` 191-202 and `LSL_Constants.cs` 212-223,
+    // where `INVENTORY_GESTURE` is 21 and `INVENTORY_ANIMATION` is 20), so a
+    // script asking with the constant of its item's asset type matches on the
+    // pin and a comparison reading the inventory type column matches a different
+    // item — or none. The recording holds that item: its gesture carries
+    // `type 21 invtype 20`, and the read section asks all four filters with both
+    // `INVENTORY_GESTURE` and `INVENTORY_ANIMATION`, the pin answering the first
+    // with a hit and the second with a miss, and a comparison reading the
+    // inventory type column answering the reverse of both.
 
     /// One integer slot of a scene call's arguments.
     ///
@@ -243,8 +265,10 @@ impl Scene {
     /// `osGetLinkInventoryKey` (`LSLSystemAPI.cs` 14277-14283 at Pin10): the
     /// **asset** id of the item of that name and type when the item carries
     /// full permission, and the nil id otherwise. The lookup is by name only —
-    /// an id-shaped name is not parsed here — a type of -1 means any type, and
-    /// a gone part takes the miss branch as `part?.Inventory` does.
+    /// an id-shaped name is not parsed here — a type of -1 means any type and
+    /// any other type is the item's **asset** type (14281), not the inventory
+    /// type stored beside it, and a gone part takes the miss branch as
+    /// `part?.Inventory` does.
     pub(super) fn scene_os_get_link_inventory_key(&self, call: &SceneCall) -> SceneAnswer {
         let Some(link) = Self::scene_int_arg(call, 0) else {
             return Self::scene_arg_mismatch("its link number");
@@ -257,7 +281,8 @@ impl Scene {
         };
         let key = self.scene_inventory_host(call, link).and_then(|part| {
             let item = Self::scene_item_by_name(&part, name)?;
-            if kind != -1 && item.inv_type != kind {
+            // `(type != -1 && item.Type != type)` (14281): the asset type.
+            if kind != -1 && item.asset_type != kind {
                 return None;
             }
             if !Self::scene_item_full_perm(item) {
@@ -299,7 +324,9 @@ impl Scene {
             part.items
                 .iter()
                 .filter(|item| {
-                    (item.inv_type == kind || kind == -1) && Self::scene_item_full_perm(item)
+                    // `(item.Type == type || type == -1)` (14291): the asset type,
+                    // beside the permission test the pin pairs it with.
+                    (item.asset_type == kind || kind == -1) && Self::scene_item_full_perm(item)
                 })
                 .map(|item| ListValue::Key(item.asset_id.to_string().into_bytes()))
                 .collect()
@@ -349,7 +376,9 @@ impl Scene {
             part.items
                 .iter()
                 .filter(|item| {
-                    (item.inv_type == kind || kind == -1) && Self::scene_item_full_perm(item)
+                    // `(item.Type == type || type == -1)` (14307): the asset type,
+                    // beside the permission test the pin pairs it with.
+                    (item.asset_type == kind || kind == -1) && Self::scene_item_full_perm(item)
                 })
                 .map(|item| ListValue::Key(item.item_id.to_string().into_bytes()))
                 .collect()
@@ -360,8 +389,8 @@ impl Scene {
     /// `osGetLinkInventoryNames` (`LSLSystemAPI.cs` 14311-14319 at Pin10): the
     /// name of every item of that type (-1 = any), in the inventory's order,
     /// and an empty list for a gone part. **No permission filter**: the pin's
-    /// body tests the type alone (14317), unlike the row's two key lists, so a
-    /// locked item's name is handed out while its key is not.
+    /// body tests the asset type alone (14317), unlike the row's two key lists,
+    /// so a locked item's name is handed out while its key is not.
     ///
     /// The elements stay [`ListValue::Text`]. A name is a name: the pin appends
     /// `item.Name` (14317) to the same `LSLList` it appends ids to, and the two
@@ -380,7 +409,11 @@ impl Scene {
         let names = self.scene_inventory_host(call, link).map(|part| {
             part.items
                 .iter()
-                .filter(|item| item.inv_type == kind || kind == -1)
+                .filter(|item| {
+                    // `(item.Type == type || type == -1)` (14317): the asset type,
+                    // and no permission test beside it.
+                    item.asset_type == kind || kind == -1
+                })
                 .map(|item| ListValue::Text(item.name.as_bytes().to_vec()))
                 .collect()
         });
@@ -395,7 +428,7 @@ impl Scene {
     /// that test for this marker and dies on its denial; the handler sees only
     /// the calls that passed. Then the prim the link
     /// number selects, then the item of that name, and the removal
-    /// (`SceneObjectPartInventory.cs` 1472-1502). A gone part or a missing
+    /// (`SceneObjectPartInventory.cs` 1472-1501). A gone part or a missing
     /// name removes nothing and answers nothing, as the pin's two `return`s
     /// do.
     ///
@@ -441,7 +474,7 @@ impl Scene {
         let item_id = item.item_id;
         if self.objects.remove_inventory_item(part, item_id) {
             // The pin's `ScheduleFullUpdate` on the part whose inventory
-            // changed (1493), which `offer_edit` hands the viewers in frame
+            // changed (1494), which `offer_edit` hands the viewers in frame
             // order.
             self.offer_edit(&[Offer::Full(part)]);
         }

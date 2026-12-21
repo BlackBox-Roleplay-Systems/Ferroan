@@ -9748,12 +9748,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -11525,12 +11526,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
@@ -16694,12 +16696,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 

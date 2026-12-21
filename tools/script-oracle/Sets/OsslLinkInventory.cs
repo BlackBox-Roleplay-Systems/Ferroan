@@ -9,10 +9,11 @@
 // child at link 2, the numbers the region's own link path gives them
 // (SceneObjectGroup.LinkPartsToGroup), with the script in the child. The child
 // carries two notecards — "cfg", full permission and described, and "secret",
-// Copy only, so its key must not be handed out while its name still is — and the
-// root carries one of its own, so a getter aimed at LINK_ROOT reads a different
-// inventory from the one aimed at LINK_THIS. Every id is fixed: the recording
-// prints the ids the lists answer and the replay builds the same items, so a
+// Copy only, so its key must not be handed out while its name still is — plus a
+// gesture whose two type columns differ, and the root carries one of its own, so
+// a getter aimed at LINK_ROOT reads a different inventory from the one aimed at
+// LINK_THIS. Every id is fixed: the recording prints the ids the lists answer and
+// the replay builds the same items, so a
 // random one would make the recording differ on every run. A fixed id collides
 // in the two stores the pin's engine keeps beyond one section — the compiled
 // script, keyed by the asset id, and the saved state, keyed by the item id — so
@@ -22,9 +23,10 @@
 // "read" asks all seven getters of every link number the resolver answers —
 // LINK_THIS, LINK_ROOT, 0, 1, 2, a number past PrimCount, the three multi-prim
 // selectors and an unknown negative — of both a name and an id form, of a
-// matching and a mismatching type, of a full-permission and a locked item, and
-// of a name that is not there. osGetLinkInventoryNames is asked beside the key
-// getters on purpose: the pin's body filters the type alone (LSLSystemAPI.cs
+// matching and a mismatching type, of the gesture under both of its type
+// numbers, of a full-permission and a locked item, and of a name that is not
+// there. osGetLinkInventoryNames is asked beside the key getters on purpose: the
+// pin's body filters the type alone (LSLSystemAPI.cs
 // 14317), so a locked item's name is recorded while its key is not, and a
 // Ferroan that filtered all four the same way fails here. The key getters' miss
 // is compared to NULL_KEY as well as printed, because the two representations of
@@ -44,12 +46,21 @@
 // before the stop because the pin gates no getter.
 //
 // The item lines record what each item carries — its id, its asset id, its name,
-// the Type and InvType numbers the pin's own filters read, its permissions and
-// its description — because the type filter's answer depends on the number the
-// harness's helper puts in Type, and the replay builds Ferroan's items to the
-// recorded numbers rather than to a guess. Each script's type filter is asked
-// with both INVENTORY_NOTECARD and the recorded number, so the filter is never
-// vacuous whichever of the two the harness's helper writes.
+// its two type numbers, its permissions and its description — because the type
+// filter reads one of the two and the replay builds Ferroan's items to the
+// recorded pair rather than to a guess. The pin's four type filters read
+// `TaskInventoryItem.Type`, the asset type (LSLSystemAPI.cs 14281, 14291, 14307
+// and 14317), and `Type` and `InvType` are two fields that differ for a real
+// item: `SLUtil.cs` 127 maps AssetType.Gesture onto InventoryType.Gesture, 126
+// maps Animation onto Animation and 119 maps Clothing onto Wearable, each onto a
+// different number. So the child carries a gesture, recorded `type 21 invtype
+// 20`, and the read section asks all four filters with both INVENTORY_GESTURE
+// (21) and INVENTORY_ANIMATION (20) — DefaultConstants.cs 201-202, the
+// asset-type numbers a script's constants carry — which the pin answers as a hit
+// and a miss and a comparison reading the inventory type column answers as
+// exactly the reverse. The set's other four items carry the same number twice
+// (the three notecards 7 and 7, the script 10 and 10), so the gesture is the
+// recording's one witness to the column and not one more case.
 //
 // The three scripts are link-inventory-read.lsl, link-inventory-remove.lsl and
 // link-inventory-disabled.lsl; linkinventory.sha256 is the SHA-256 of
@@ -123,6 +134,20 @@ internal static partial class Program
     private static readonly UUID RootNoteAssetId = new("00000000-0000-0000-0000-000000053615");
     private static readonly UUID ScriptItemId = new("00000000-0000-0000-0000-000000053616");
     private static readonly UUID ScriptAssetId = new("00000000-0000-0000-0000-000000053617");
+
+    // The gesture, the recording's one item whose two type columns differ:
+    // `SLUtil.cs` 127 maps AssetType.Gesture (21) onto InventoryType.Gesture
+    // (20), and the two numbers are the pair the read section's four type filters
+    // are asked with — INVENTORY_GESTURE is 21 and INVENTORY_ANIMATION is 20
+    // (DefaultConstants.cs 201-202, LSL_Constants.cs 222-223 the same pair). The
+    // pin's bodies compare `item.Type` (LSLSystemAPI.cs 14281, 14291, 14307,
+    // 14317), so the asset-type constant matches this item and the other number
+    // does not; a comparison reading `InvType` answers the reverse of both.
+    private const string GestureName = "gesture1";
+    private const string GestureDescription = "the gesture";
+    private const string GestureText = "Q536's fixed gesture payload, which nothing in the row reads";
+    private static readonly UUID GestureItemId = new("00000000-0000-0000-0000-000000053618");
+    private static readonly UUID GestureAssetId = new("00000000-0000-0000-0000-000000053619");
 
     private const uint LinvFullPerms =
         (uint)(OpenSim.Framework.PermissionMask.Copy
@@ -220,6 +245,12 @@ internal static partial class Program
         Say(sb, "key-nc", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", INVENTORY_NOTECARD)");
         Say(sb, "key-any", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", -1)");
         Say(sb, "key-textype", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + CfgName + "\", INVENTORY_TEXTURE)");
+        // The filter's column: the gesture carries asset type 21 and inventory
+        // type 20, and both constants are asset-type numbers, so the pin answers
+        // the first and refuses the second — and a comparison reading InvType
+        // answers the reverse of both.
+        Say(sb, "key-gesture", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + GestureName + "\", INVENTORY_GESTURE)");
+        Say(sb, "key-animation", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + GestureName + "\", INVENTORY_ANIMATION)");
         Say(sb, "key-locked", "(string)osGetLinkInventoryKey(LINK_THIS, \"" + LockedName + "\", -1)");
         Say(sb, "key-missing", "(string)osGetLinkInventoryKey(LINK_THIS, \"nope\", -1)");
         Say(sb, "key-root", "(string)osGetLinkInventoryKey(LINK_ROOT, \"" + RootNoteName + "\", -1)");
@@ -234,14 +265,17 @@ internal static partial class Program
         Say(sb, "itemkey-missing", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"nope\")");
         Say(sb, "itemkey-root", "(string)osGetLinkInventoryItemKey(LINK_ROOT, \"" + RootNoteName + "\")");
         Say(sb, "itemkey-script", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"" + ScriptName + "\")");
+        Say(sb, "itemkey-gesture", "(string)osGetLinkInventoryItemKey(LINK_THIS, \"" + GestureName + "\")");
 
         // The three lists. The names one is asked beside the key ones because it
         // carries no permission filter, and every type filter is asked with the
-        // constant and with the number the item's own line records.
+        // gesture item's two numbers, which its own item line records.
         sb.Append("        // osGetLinkInventoryNames: no permission filter\n");
         ListCase(sb, "namesAny", "names-any", "osGetLinkInventoryNames(LINK_THIS, -1)");
         ListCase(sb, "namesNc", "names-nc", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_NOTECARD)");
         ListCase(sb, "namesTexture", "names-textype", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_TEXTURE)");
+        ListCase(sb, "namesGesture", "names-gesture", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_GESTURE)");
+        ListCase(sb, "namesAnimation", "names-animation", "osGetLinkInventoryNames(LINK_THIS, INVENTORY_ANIMATION)");
         ListCase(sb, "namesRoot", "names-root", "osGetLinkInventoryNames(LINK_ROOT, -1)");
         ListCase(sb, "namesThree", "names-three", "osGetLinkInventoryNames(3, -1)");
         ListCase(sb, "namesSet", "names-set", "osGetLinkInventoryNames(LINK_SET, -1)");
@@ -250,10 +284,14 @@ internal static partial class Program
         ListCase(sb, "keysAny", "keys-any", "osGetLinkInventoryKeys(LINK_THIS, -1)");
         ListCase(sb, "keysNc", "keys-nc", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_NOTECARD)");
         ListCase(sb, "keysTexture", "keys-textype", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_TEXTURE)");
+        ListCase(sb, "keysGesture", "keys-gesture", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_GESTURE)");
+        ListCase(sb, "keysAnimation", "keys-animation", "osGetLinkInventoryKeys(LINK_THIS, INVENTORY_ANIMATION)");
         ListCase(sb, "keysRoot", "keys-root", "osGetLinkInventoryKeys(LINK_ROOT, -1)");
         ListCase(sb, "keysSet", "keys-set", "osGetLinkInventoryKeys(LINK_SET, -1)");
         ListCase(sb, "itemKeysAny", "itemkeys-any", "osGetLinkInventoryItemKeys(LINK_THIS, -1)");
         ListCase(sb, "itemKeysNc", "itemkeys-nc", "osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_NOTECARD)");
+        ListCase(sb, "itemKeysGesture", "itemkeys-gesture", "osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_GESTURE)");
+        ListCase(sb, "itemKeysAnimation", "itemkeys-animation", "osGetLinkInventoryItemKeys(LINK_THIS, INVENTORY_ANIMATION)");
         ListCase(sb, "itemKeysRoot", "itemkeys-root", "osGetLinkInventoryItemKeys(LINK_ROOT, -1)");
         // The element's type: a UUID-shaped string reports the key type on the
         // pin (LSLSystemAPI.cs 16127-16130), and the replay's list carries the
@@ -324,12 +362,13 @@ internal static partial class Program
     /// <summary>
     /// The two-prim linkset with its inventory, as all three sections share it:
     /// the root and the child added and linked the way the region links them, the
-    /// child's two notecards and the root's one added with fixed ids, and the
-    /// script rezzed into the child last, so the child's inventory order is the
-    /// two cards and then the script.
+    /// child's two notecards and its gesture, the root's one, added with fixed ids,
+    /// and the script rezzed into the child last, so the child's inventory order is
+    /// the two cards, the gesture and then the script.
     /// </summary>
     private static (SceneObjectPart Root, SceneObjectPart Child, TaskInventoryItem Cfg,
-        TaskInventoryItem Locked, TaskInventoryItem RootNote, UUID Script) BuildLinkset(
+        TaskInventoryItem Locked, TaskInventoryItem RootNote, TaskInventoryItem Gesture,
+        UUID Script) BuildLinkset(
         SchedulerHarness h, string source)
     {
         var root = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero,
@@ -376,9 +415,51 @@ internal static partial class Program
             h.Scene.AssetService, root, RootNoteName, RootNoteItemId, RootNoteAssetId, "the root card");
         rootNote.Description = RootNoteDescription;
         rootNote.CurrentPermissions = LinvFullPerms;
+        // The gesture goes in after the two cards and before the script, so the
+        // child enumerates the two cards, the gesture and then the script.
+        TaskInventoryItem gesture = AddGestureFixed(
+            h, child, GestureName, GestureItemId, GestureAssetId, GestureText);
+        gesture.Description = GestureDescription;
+        gesture.CurrentPermissions = LinvFullPerms;
 
         UUID script = RezScriptFixed(h, child, ScriptName, ScriptItemId, ScriptAssetId, source);
-        return (root, child, cfg, locked, rootNote, script);
+        return (root, child, cfg, locked, rootNote, gesture, script);
+    }
+
+    /// <summary>
+    /// Add an item whose two type columns differ, as the pin's inventory holds a
+    /// real one: a gesture asset whose inventory type is the other of the two
+    /// numbers <c>SLUtil.cs</c> 127 maps onto each other. <c>TaskInventoryHelpers</c>
+    /// has a helper for the notecard, the script and the object only, so the asset
+    /// is stored here and the item built the way its notecard helper builds it —
+    /// the same <c>AddInventoryItem(item, true)</c>, on a part already in the
+    /// scene the way <c>InventoryNames.cs</c> 360-366 seeds its rows — with the two
+    /// columns the mapping names. The guard at the end is the recording's own: the
+    /// script asks with the two constants above, so an enum that moved under
+    /// either would leave the section answering a case it does not describe.
+    /// </summary>
+    private static TaskInventoryItem AddGestureFixed(SchedulerHarness h, SceneObjectPart part,
+        string name, UUID itemId, UUID assetId, string text)
+    {
+        h.Scene.AssetService.Store(AssetHelpers.CreateAsset(
+            assetId, AssetType.Gesture, Encoding.UTF8.GetBytes(text), UUID.Zero));
+
+        TaskInventoryItem item = new TaskInventoryItem
+        {
+            Name = name,
+            AssetID = assetId,
+            ItemID = itemId,
+            Type = (int)AssetType.Gesture,
+            InvType = (int)InventoryType.Gesture,
+        };
+        part.Inventory.AddInventoryItem(item, true);
+
+        if (item.Type != 21 || item.InvType != 20)
+            throw new InvalidOperationException(
+                "the gesture item's type columns are not the pair the read section "
+                + "asks with: " + item.Type.ToString(CultureInfo.InvariantCulture) + " and "
+                + item.InvType.ToString(CultureInfo.InvariantCulture));
+        return item;
     }
 
     /// <summary>
@@ -403,8 +484,9 @@ internal static partial class Program
 
     /// <summary>
     /// One item's recorded facts: the ids the lists answer, the two type numbers
-    /// the pin's filters read, the permissions the full-permission test reads and
-    /// the description the desc getter answers.
+    /// of which the pin's four filters read the first — `TaskInventoryItem.Type`,
+    /// the asset type — and the replay reads the same pair, the permissions the
+    /// full-permission test reads and the description the desc getter answers.
     /// </summary>
     private static void ItemLine(StringBuilder sb, string tag, TaskInventoryItem item)
     {
@@ -559,11 +641,12 @@ internal static partial class Program
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "section read");
             Line(sb, "script read " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(read))));
-            var (root, child, cfg, locked, rootNote, script) = BuildLinkset(h, read);
+            var (root, child, cfg, locked, rootNote, gesture, script) = BuildLinkset(h, read);
             LinksetLines(sb, root, child);
             ItemLine(sb, "cfg", cfg);
             ItemLine(sb, "locked", locked);
             ItemLine(sb, "rootnote", rootNote);
+            ItemLine(sb, "gesture", gesture);
             ItemLine(sb, "script", RezzedScript(child, script));
 
             var tap = new EventTap(h, script);
@@ -582,11 +665,12 @@ internal static partial class Program
             RequireEngines(h, yengine);
             Line(sb, "section remove");
             Line(sb, "script remove " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(remove))));
-            var (root, child, cfg, locked, rootNote, script) = BuildLinkset(h, remove);
+            var (root, child, cfg, locked, rootNote, gesture, script) = BuildLinkset(h, remove);
             LinksetLines(sb, root, child);
             ItemLine(sb, "cfg", cfg);
             ItemLine(sb, "locked", locked);
             ItemLine(sb, "rootnote", rootNote);
+            ItemLine(sb, "gesture", gesture);
             ItemLine(sb, "script", RezzedScript(child, script));
 
             var tap = new EventTap(h, script);
@@ -612,7 +696,7 @@ internal static partial class Program
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "section disabled");
             Line(sb, "script disabled " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(disabled))));
-            var (root, child, _, _, _, script) = BuildLinkset(h, disabled);
+            var (root, child, _, _, _, _, script) = BuildLinkset(h, disabled);
             LinksetLines(sb, root, child);
             // What the harness had said before a single pump: a non-zero count
             // here means the build itself ran a script this section never rezzed.

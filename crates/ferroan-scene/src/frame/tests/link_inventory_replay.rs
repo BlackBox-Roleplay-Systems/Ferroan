@@ -13,8 +13,8 @@
 //! "read" asks all seven getters of a two-prim linkset — the root at link 1,
 //! the child at link 2, the script in the child — of every link number the
 //! resolver answers, of both a name and an id form, of a matching and a
-//! mismatching type, of a full-permission and a locked item, and of a name that
-//! is not there; "remove" removes one card and reads the lists after it; and
+//! mismatching type, of the gesture under both of its type numbers, of a
+//! full-permission and a locked item, and of a name that is not there; "remove" removes one card and reads the lists after it; and
 //! "disabled" runs the row's one gated call with the master switch off. Every
 //! case's answer is the pin's exact text, said with `llSay` on channel 0, so a
 //! wrong prim, a wrong item, a filter taken loose or tight, a key where a nil id
@@ -24,8 +24,8 @@
 //! the item ids, the asset ids, the two type numbers, the permissions and the
 //! descriptions the `prim`, `item` and `child-items` lines carry — so the replay
 //! cannot drift from what the pin answered, and the set's own constants
-//! (`tools/script-oracle/Sets/LinkInventory.cs`) are checked against it by the
-//! digest the recording carries.
+//! (`tools/script-oracle/Sets/OsslLinkInventory.cs`) are checked against it by
+//! the digest the recording carries.
 //!
 //! The three scripts are `link-inventory-read.lsl`, `link-inventory-remove.lsl`
 //! and `link-inventory-disabled.lsl`; the recording's `script` line ties each
@@ -51,8 +51,8 @@ const LINK_INV_ENGINE: &str = "InWorldz.Phlox";
 
 /// One recorded item: the facts the replay builds Ferroan's item from. `child`
 /// says which part of the linkset holds it, which the recording carries by tag
-/// and the set fixes (`tools/script-oracle/Sets/LinkInventory.cs` puts "cfg" and
-/// "locked" in the child, "rootnote" in the root and the script in the child).
+/// and the set fixes (`tools/script-oracle/Sets/OsslLinkInventory.cs` puts "cfg",
+/// "locked", "gesture" and the script in the child and "rootnote" in the root).
 #[derive(Debug, PartialEq)]
 struct RecordedItem {
     tag: String,
@@ -60,12 +60,14 @@ struct RecordedItem {
     name: String,
     item_id: Uuid,
     asset_id: Uuid,
-    /// `TaskInventoryItem.Type`, the number the pin's type filters read
-    /// (`LSLSystemAPI.cs` 14281, 14291, 14307, 14317).
+    /// `TaskInventoryItem.Type`, the asset type — the number the pin's four type
+    /// filters read (`LSLSystemAPI.cs` 14281, 14291, 14307, 14317) and the one
+    /// Ferroan's filters read, off `asset_type`.
     kind: i32,
-    /// `TaskInventoryItem.InvType`, recorded beside it: the two agree for every
-    /// item the harness's helpers add, and the replay builds Ferroan's `inv_type`
-    /// from `kind` alone.
+    /// `TaskInventoryItem.InvType`, the inventory type, recorded beside it and
+    /// built into Ferroan's `inv_type` as a column of its own: the two agree for
+    /// the four items the harness's helpers add and differ for the gesture, which
+    /// is what makes the recording a witness to the column and not to a guess.
     inv_type: i32,
     perms: u32,
     description: String,
@@ -347,7 +349,7 @@ fn link_inv_recording() -> LinkInvRecording {
                     }
                     tail
                 };
-                let child = matches!(tag.as_str(), "cfg" | "locked" | "script");
+                let child = matches!(tag.as_str(), "cfg" | "locked" | "gesture" | "script");
                 item_lines += 1;
                 let recorded = RecordedItem {
                     tag: tag.clone(),
@@ -454,28 +456,33 @@ fn link_inv_recording() -> LinkInvRecording {
     assert_eq!(root_link, Some(1), "the root is not at link 1");
     assert_eq!(child_link, Some(2), "the child is not at link 2");
     assert_ne!(root_uuid, child_uuid, "the root and the child are one uuid");
-    for item in &items {
-        // The pin's filters read `Type` (`LSLSystemAPI.cs` 14281, 14291, 14307,
-        // 14317) and Ferroan stores the object XML's `InvType`
-        // (`xml_read.rs`), which the pin's own writer spells from `InvType`
-        // (`InventoryItemBase.cs` 451). The two agree for every item this set
-        // adds, and the replay builds Ferroan's `inv_type` from `Type` on that
-        // reading; an item whose two numbers differ would answer the type filter
-        // differently on the two sides, so the recording carries both and this
-        // assert is where the reading is tested.
-        assert_eq!(
-            item.kind, item.inv_type,
-            "item {}: the pin's Type {} and InvType {} differ",
-            item.tag, item.kind, item.inv_type
-        );
-    }
+    // The two columns are stored apart and the pin's filters read one of them.
+    // `TaskInventoryItem.Type` and `InvType` are two fields
+    // (`TaskInventoryItem.cs` 105-106 at Pin10), the four bodies compare `Type`
+    // (`LSLSystemAPI.cs` 14281, 14291, 14307, 14317), and Ferroan keeps both
+    // columns the object XML spells: `xml_read.rs` 508 writes `InvType` into
+    // `inv_type` and 517 writes `Type` into `asset_type`. The recording carries
+    // both numbers per item and the replay builds both, so the item whose two
+    // differ is what tells the columns apart — the gesture is that item, and the
+    // four items the harness's helpers add carry one number twice.
+    let divergent: Vec<&str> = items
+        .iter()
+        .filter(|item| item.kind != item.inv_type)
+        .map(|item| item.tag.as_str())
+        .collect();
     assert_eq!(
-        item_lines, 8,
-        "the recording holds {item_lines} item lines, not the two sections' four each"
+        divergent,
+        vec!["gesture"],
+        "the recording's items whose Type and InvType differ are {divergent:?}; \
+         the type filter's column is proved by that item and by no other"
+    );
+    assert_eq!(
+        item_lines, 10,
+        "the recording holds {item_lines} item lines, not the two sections' five each"
     );
     assert_eq!(
         items.len(),
-        4,
+        5,
         "the recording holds {} distinct items",
         items.len()
     );
@@ -501,9 +508,11 @@ fn link_inv_part(uuid: Uuid, link: i32, items: &[RecordedItem], child: bool) -> 
         row.asset_id = item.asset_id;
         row.name = item.name.clone();
         row.description = item.description.clone();
-        // The pin's filters read `Type`; Ferroan keeps one number per item, so
-        // the recorded `Type` is what its `inv_type` carries.
-        row.inv_type = item.kind;
+        // Both columns, as the object XML spells them: the pin's filters read
+        // `Type` and Ferroan's read `asset_type`, and `inv_type` carries the
+        // recording's other number.
+        row.asset_type = item.kind;
+        row.inv_type = item.inv_type;
         row.current_permissions = item.perms;
         row.running = true;
         part.items.push(row);
