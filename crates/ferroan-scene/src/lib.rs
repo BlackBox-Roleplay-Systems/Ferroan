@@ -95,6 +95,7 @@ pub mod chat;
 pub mod client_flags;
 pub mod coarse;
 mod collision_filter;
+mod collision_sounds;
 mod compress;
 mod compressed_update;
 mod controls;
@@ -182,6 +183,7 @@ pub mod terrain_formats;
 pub mod terrain_handshake;
 pub mod terrain_image;
 pub mod terrain_terragen;
+mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
