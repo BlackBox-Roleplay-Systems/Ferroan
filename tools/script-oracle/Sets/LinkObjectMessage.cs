@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// link-object-message.txt: Q371's recording (P4.F3.7), six sections.
+// link-object-message.txt: Q371's recording (P4.F3.7), seven sections.
 //
 // - root-sender: a three-prim linkset — the root at link 1 holding the sender,
 //   the child at link 2 holding two receiver scripts whose names sort against
@@ -23,9 +23,12 @@
 //   sibling hears "children" and not "others" — which is what tells the two
 //   filters apart; the cases the root sender could not. The sender's own
 //   handler lines carry link number 2, the child's: Phlox sends m_host.LinkNum
-//   as it is, and YEngine's 0 for a single-prim object (LSL_Api.cs 5815-5817)
-//   is the divergence docs/found/Q371.md records and this row does not
-//   reproduce.
+//   as it is, and this row reproduces that form. YEngine writes 0 only when
+//   the group's PrimCount == 1 (LSL_Api.cs 5815-5817), so on this three-prim
+//   linkset the child's 2 is the same on both engines: the recorded line pins
+//   Phlox's form and is not the line the two engines divide on — the
+//   divergence docs/found/Q371.md records lives in the single-prim object,
+//   and this fixture has no unlinked section.
 // - walk: a two-prim linkset and one message to the child, whose two scripts
 //   are named so the alphabetical order is the reverse of the rez order. The
 //   recording carries the two receivers' lines in the raw order the run left
@@ -36,6 +39,23 @@
 //   call order, the scheduler's pending queue FIFO, the run queue added in that
 //   order — so the pair is deterministic where the cross-prim order is not,
 //   and this section is where the walk's order is recorded.
+// - id-text: the same three-prim linkset and one receiver in the child at
+//   link 2, running the five id forms the delivery must tell apart: NULL_KEY,
+//   a raw text key ("token"), the empty text, a 32-character spelling and a
+//   capitals spelling — the four the engine's strict parse refuses and the
+//   fifth the zero key. Every case fires at the child, the sender has no
+//   handler, and the receiver says what its handler got — the id's text —
+//   beside whether the delivered id is the zero key. The equality probe is
+//   the representation's: the pin's delivery hands the handler the engine's
+//   string-to-key cast, a userdata whose NULL_KEY text compresses back to the
+//   zero key (eq=1), while a plain string in the slot would answer 0 to
+//   `id == NULL_KEY` (a key against userdata is never equal); the four
+//   uncompressed texts cross whole (eq=0), the lines a delivery that
+//   coalesced a refused spelling to the zero key, re-rendered a parsed key
+//   canonically, or pushed a plain string could not write. Q371's FIX round
+//   added this section: the earlier recording passed only canonical dashed
+//   keys and NULL_KEY, so the id-text path the pin's body coalesces only a
+//   null for (LSLSystemAPI.cs 3082) was never reached.
 // - os-shipped: the shipped stance, no `[OSSL]` key, so the gate's threat
 //   maximum is its own default VeryLow (OsslGate.cs 93-107) and
 //   osMessageObject — OsslCheck(TlLow, ...) at LSLSystemAPI.cs 13049 — is
@@ -87,6 +107,8 @@ internal static partial class Program
                 ("link-object-message-walk-sender.lsl", WalkSenderScript),
                 ("link-object-message-walk-zeta.lsl", WalkZetaScript),
                 ("link-object-message-walk-alpha.lsl", WalkAlphaScript),
+                ("link-object-message-id-sender.lsl", IdSenderScript),
+                ("link-object-message-id-recv.lsl", IdRecvScript),
                 ("link-object-message-os-gated.lsl", OsGatedScript),
                 ("link-object-message-os-body.lsl", OsBodyScript),
                 ("link-object-message-os-oa.lsl", OsOwnerAScript),
@@ -255,6 +277,70 @@ internal static partial class Program
     private static string WalkZetaScript => ReceiverScript("zeta", ChFirst);
     private static string WalkAlphaScript => ReceiverScript("alpha", ChSecond);
 
+    // The id-text section's cases (Q371's FIX round): the five id forms the
+    // delivery must tell apart. The Id column is the LSL source as it fires —
+    // `NULL_KEY` and the quoted texts are the script's own argument forms —
+    // and the four quoted ones are the texts the engine's strict parse
+    // refuses: a raw text key, the empty text, a 32-character spelling (the
+    // dashed form's length it is not) and a capitals spelling (the parse
+    // reads capitals as non-canonical). Each fires at the child at link 2,
+    // which holds the receiver alone; the numbers continue the row's blocks.
+    private static readonly (string Name, string Selector, int Num, string Str, string Id)[] IdTextCases =
+    {
+        ("nullkey", "2", 401, "p", "NULL_KEY"),
+        ("tokentext", "2", 402, "p", "\"token\""),
+        ("emptyid", "2", 403, "p", "\"\""),
+        ("nodashid", "2", 404, "p", "\"0000000000000000000000000000c001\""),
+        ("upperid", "2", 405, "p", "\"00000000-0000-0000-0000-00000371C001\""),
+    };
+
+    // The id-text section's sender: the table's five calls in order, each
+    // marker said on channel 0 before the call, and no handler — the child is
+    // the only target and the sender hears nothing.
+    private static string IdSenderScript
+    {
+        get
+        {
+            var sb = new StringBuilder();
+            sb.Append("// Q371's id-text section: the five id forms the delivery\n");
+            sb.Append("// must tell apart, in call order, to the child at link 2.\n");
+            sb.Append("default\n{\n    state_entry()\n    {\n");
+            sb.Append($"        llSay({ChSender}, \"sender entry\");\n");
+            foreach (var (name, selector, num, str, id) in IdTextCases)
+            {
+                sb.Append($"        llSay({ChSender}, \"fire {name} {selector} {num}\");\n");
+                sb.Append($"        llMessageLinked({selector}, {num}, \"{str}\", {id});\n");
+            }
+            sb.Append($"        llSay({ChSender}, \"sender fired\");\n");
+            sb.Append("    }\n}\n");
+            return sb.ToString();
+        }
+    }
+
+    // The id-text section's receiver: one script in the child at link 2,
+    // saying what its handler got — the id's text — beside whether the
+    // delivered id is the zero key. The equality probe is the
+    // representation's: the pin's delivery hands the handler the engine's
+    // string-to-key cast, a userdata, and NULL_KEY's text compresses back to
+    // the zero key (eq=1); a plain Lua string in the slot would answer 0 to
+    // `id == NULL_KEY` — a key against userdata is never equal — so the 401
+    // line is a line a string push could not write, and the four uncompressed
+    // texts crossing whole (eq=0) are the lines a delivery that coalesced a
+    // refused spelling to the zero key or re-rendered a parsed key
+    // canonically could not write.
+    private static string IdRecvScript =>
+        "// Q371's id-text section: the receiver says what its handler got and\n"
+        + "// whether the delivered id is the zero key.\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n"
+        + $"        llSay({ChFirst}, \"recv entry\");\n"
+        + "    }\n"
+        + "    link_message(integer sender_num, integer num, string str, key id)\n    {\n"
+        + "        string eq = \"0\";\n"
+        + "        if (id == NULL_KEY)\n        {\n            eq = \"1\";\n        }\n"
+        + $"        llSay({ChFirst}, \"recv got \" + (string)sender_num + \" \" + (string)num + \" \" + str + \" \" + (string)id + \" eq=\" + eq);\n"
+        + "    }\n}\n";
+
     // The os sections' scripts. The gated sender says a marker before the
     // call, so the recording carries the line that ran beside the stop; the
     // body sender runs the three cases in order and survives all of them
@@ -325,6 +411,7 @@ internal static partial class Program
         RunRootSender(sb, yengine);
         RunChildSender(sb, yengine);
         RunWalk(sb, yengine);
+        RunIdText(sb, yengine);
         RunOsShipped(sb, yengine);
         RunOsBody(sb, yengine);
         RunOsOwnerLine(sb, yengine);
@@ -744,6 +831,86 @@ internal static partial class Program
         WriteSaidGroups(sb, h);
         WriteWalk(sb, h, ChFirst, ChSecond);
         WriteTail(sb, h, ("sender", senderItem), ("zeta", zetaItem), ("alpha", alphaItem));
+    }
+
+    // ── id-text ──────────────────────────────────────────────────────────────
+
+    // Q371's FIX round's section: the id forms the earlier recording never
+    // reached. The pin's body coalesces only a null id
+    // (`id ?? UUID.Zero.ToString()`, LSLSystemAPI.cs 3082) and delivers the
+    // script's own key text; the engine's delivery cast compresses the
+    // canonical spelling and keeps every other text as the LSL-mode key. The
+    // five cases are the table's, the receiver's lines asserted whole below:
+    // the zero key's text with eq=1, and the four refused texts crossing
+    // whole with eq=0 — a delivery that coalesced, re-rendered or string-pushed
+    // any of them fails this run instead of recording a different file, and
+    // verify re-runs the assertions.
+    private static void RunIdText(StringBuilder sb, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        var (root, childA, childB) = BuildLinkset(h);
+
+        // The receiver first in the child at link 2, the sender last in the
+        // root, the way the link sections run.
+        UUID recvItem = RezSettled(h, childA, IdRecvScript, "recv");
+        UUID senderItem = RezSettled(h, root, IdSenderScript, "sender");
+
+        // The lines: the sender's entry, its five markers and its fired
+        // marker; the receiver's entry and its five got lines.
+        Settle(h, new[] { senderItem, recvItem }, 13);
+        Require(h.RunStateOf(senderItem) == "Waiting" && h.RunStateOf(recvItem) == "Waiting",
+            "a script is not Waiting after the window");
+        var said = h.SaidOn.ToArray();
+
+        // The sender's stream: the entry, the five markers in fire order and
+        // the fired marker. The sender has no handler and hears nothing — the
+        // child is the only target.
+        string[] senderLines = LinesOn(said, ChSender);
+        Require(senderLines.Length == 2 + IdTextCases.Length,
+            $"the sender said {senderLines.Length} lines, the table says {2 + IdTextCases.Length}");
+        Require(senderLines[0] == "sender entry", "the sender's first line is not its entry");
+        for (int i = 0; i < IdTextCases.Length; i++)
+        {
+            var (name, selector, num, _, _) = IdTextCases[i];
+            Require(senderLines[1 + i] == $"fire {name} {selector} {num}",
+                $"the sender's case {i} marker is {senderLines[1 + i]}, not fire {name} {selector} {num}");
+        }
+        Require(senderLines[1 + IdTextCases.Length] == "sender fired",
+            "the sender's fired marker is not where the table puts it");
+
+        // The receiver's stream: its entry, then the five cases' lines in
+        // fire order, each whole. The zero key's line is the zero key's text
+        // with the probe's 1; the four texts the engine does not compress
+        // cross as the script wrote them, each with the probe's 0.
+        string[] recvLines = LinesOn(said, ChFirst);
+        Require(recvLines.Length == 1 + IdTextCases.Length,
+            $"the receiver said {recvLines.Length} lines, the table says {1 + IdTextCases.Length}");
+        Require(recvLines[0] == "recv entry", "the receiver's first line is not its entry");
+        Require(recvLines.Skip(1).Select(NumOf).SequenceEqual(
+                new[] { "401", "402", "403", "404", "405" }),
+            "the receiver's handler lines are not the five cases in fire order: "
+                + string.Join(" | ", recvLines));
+        Require(recvLines[1] == $"recv got 1 401 p {UUID.Zero} eq=1",
+            "the zero key's line is not the zero key's text with eq=1: " + recvLines[1]);
+        Require(recvLines[2] == "recv got 1 402 p token eq=0",
+            "the token id did not cross as the script's own text: " + recvLines[2]);
+        Require(recvLines[3] == "recv got 1 403 p  eq=0",
+            "the empty id did not cross as the empty text: " + recvLines[3]);
+        Require(recvLines[4] == "recv got 1 404 p 0000000000000000000000000000c001 eq=0",
+            "the 32-character id did not cross as its own text: " + recvLines[4]);
+        Require(recvLines[5] == "recv got 1 405 p 00000000-0000-0000-0000-00000371C001 eq=0",
+            "the capitals id did not cross as its own text: " + recvLines[5]);
+
+        WriteSection(sb, h, "id-text", "(shipped)");
+        WriteScripts(sb,
+            ("sender", IdSenderScript),
+            ("recv", IdRecvScript));
+        WritePrim(sb, "root", RootPrim, Owner, LomRootAt, root.LinkNum);
+        WritePrim(sb, "childa", ChildA, Owner, ChildAAt, childA.LinkNum);
+        WritePrim(sb, "childb", ChildB, Owner, ChildBAt, childB.LinkNum);
+        WriteSaidGroups(sb, h);
+        WriteTail(sb, h, ("sender", senderItem), ("recv", recvItem));
     }
 
     // ── the os sections ──────────────────────────────────────────────────────

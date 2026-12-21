@@ -5,13 +5,13 @@
 //! `fixtures/script-oracle/link-object-message.txt`, the P4.F3.7 recording
 //! `tools/script-oracle` wrote from a real Phlox engine at Pin10, replayed
 //! here on the Ferroan frame through the production region-start path — the
-//! scripts below are the recording's own seventeen `.lsl` sources by their own
+//! scripts below are the recording's own nineteen `.lsl` sources by their own
 //! hashes, started through `TerrainFrame::start_region_script`, and every call
 //! rides the real wire: the engine's dispatch, the generated bridge, the
 //! frame's handler in `frame/scene_link_object_message.rs`, the post the
 //! handler makes and the delivery that runs the receiving handler.
 //!
-//! The recording holds six sections.
+//! The recording holds seven sections.
 //!
 //! - `root-sender`: a three-prim linkset, the sender in the root, fourteen
 //!   `llMessageLinked` cases in the row's link-number table — LINK_THIS,
@@ -27,9 +27,13 @@
 //!   child — the pin's `GetLinkParts` excludes the script's own prim from
 //!   OTHERS and the root part from CHILDREN, whatever link the sender sits at
 //!   (`LSLSystemAPI.cs` 7050-7079) — and the sender's handler lines carry the
-//!   child's link number 2: Phlox sends `m_host.LinkNum` as it is, and
-//!   YEngine's single-prim 0 (`LSL_Api.cs` 5815-5817) is the divergence
-//!   `docs/found/Q371.md` records and this row does not reproduce.
+//!   child's link number 2: Phlox sends `m_host.LinkNum` as it is, and this
+//!   row reproduces that form. YEngine writes 0 only when the group's
+//!   `PrimCount == 1` (`LSL_Api.cs` 5815-5817), so on this three-prim
+//!   linkset the child's 2 is the same on both engines: the line pins Phlox's
+//!   form and is not the line the two divide on — the divergence
+//!   `docs/found/Q371.md` records lives in the single-prim object, and this
+//!   fixture has no unlinked section.
 //! - `walk`: one message to a child whose two scripts are named so the
 //!   alphabetical order is the reverse of the rez order. The recording carries
 //!   the two receivers' lines in the raw order the run left them, on `walk`
@@ -40,6 +44,19 @@
 //!   where the cross-prim order is not, and the `said` groups (one channel per
 //!   script) keep the file byte-stable across the pool order the pin leaves
 //!   open between prims.
+//! - `id-text`: the same three-prim linkset and one receiver in the child at
+//!   link 2 — Q371's FIX round's section, the five id forms the delivery must
+//!   tell apart: NULL_KEY, a raw text key (`"token"`), the empty text, a
+//!   32-character spelling and a capitals spelling, the four the engine's
+//!   strict parse refuses. The pin's body coalesces only a null
+//!   (`id ?? UUID.Zero.ToString()`, `LSLSystemAPI.cs` 3082) and delivers the
+//!   script's own key text; the receiver says what its handler got — the id's
+//!   text — beside whether the delivered id is the zero key. The equality
+//!   probe is the representation's: the pin's delivery hands the handler the
+//!   engine's string-to-key cast (`luaSL_pushuuidlstring`), a userdata whose
+//!   NULL_KEY text compresses back to the zero key (`eq=1`), while a plain
+//!   string in the slot would answer 0 to `id == NULL_KEY`; the four
+//!   uncompressed texts cross whole (`eq=0`).
 //! - `os-shipped`: the shipped stance, no `[OSSL]` key, on which the gate's
 //!   own maximum is VeryLow (`OsslGate.cs` 93-107) and `osMessageObject` —
 //!   `OsslCheck(TlLow, …)` at `LSLSystemAPI.cs` 13049 — is refused with the
@@ -66,12 +83,15 @@
 //! channel and order included, so a wrong implementation fails rather than
 //! passing beside it: a delivery that posted to every prim or to none adds or
 //! drops handler lines; a walk sorted by name swaps the `walk` pair; a sender
-//! link number of 0 (YEngine's) rewrites the child-sender lines; a coalesced
-//! id rewrites the NULL_KEY cases' lines; a gate that passed everything
-//! leaves `os-shipped` and `os-owner-line` without their stops and their
-//! shouts; a missing self-filter empties the sender's own four lines. The stop
-//! sections also pin the asset keys the shouts name, so the replay's items
-//! carry the same keys the pin's run rezzed with.
+//! link number of 0 rewrites the child-sender lines, which carry the child's
+//! 2; an id coalesced to the zero key rewrites the canonical cases' lines and
+//! every `id-text` case but the zero key's, a lenient parse that re-renders a
+//! key canonically rewrites the section's 32-character and capitals lines, a
+//! plain string pushed in the key slot rewrites the zero key's `eq=1`; a gate
+//! that passed everything leaves `os-shipped` and `os-owner-line` without
+//! their stops and their shouts; a missing self-filter empties the sender's
+//! own four lines. The stop sections also pin the asset keys the shouts name,
+//! so the replay's items carry the same keys the pin's run rezzed with.
 //!
 //! The rules the recording cannot carry are left to the rows that own them:
 //! the 50 ms back-pressure (`LinkMessageBackPressure`, `LSLSystemAPI.cs`
@@ -153,6 +173,8 @@ const LOM_A_OA: u128 = 0x3710_0161;
 const LOM_A_OB: u128 = 0x3710_0162;
 const LOM_A_ZD: u128 = 0x3710_0163;
 const LOM_A_AD: u128 = 0x3710_0164;
+const LOM_I_SENDER: u128 = 0x3710_0171;
+const LOM_I_RECV: u128 = 0x3710_0172;
 
 /// The gate's two refusal texts, as the pin throws them and as Ferroan's
 /// handler answers them: `Test`'s bare reason (`OsslGate.cs` 208-241) inside
@@ -170,7 +192,7 @@ const LOM_INVALID_KEY_SHOUT: &str =
     "Script error: osMessageObject() cannot send messages to objects with invalid UUIDs";
 const LOM_DEBUG_CHANNEL: i32 = 2147483647;
 
-/// The recording's seventeen sources, by the section and tag the recording
+/// The recording's nineteen sources, by the section and tag the recording
 /// names them under. The same tag means different scripts in different
 /// sections (`sender` is the root's and the child's case scripts; `third` is
 /// three different receivers), so the tie is per section and not per tag;
@@ -212,6 +234,12 @@ fn section_source(section: &str, tag: &str) -> &'static str {
         }
         ("walk", "alpha") => {
             include_str!("../../../../../fixtures/script-oracle/link-object-message-walk-alpha.lsl")
+        }
+        ("id-text", "sender") => {
+            include_str!("../../../../../fixtures/script-oracle/link-object-message-id-sender.lsl")
+        }
+        ("id-text", "recv") => {
+            include_str!("../../../../../fixtures/script-oracle/link-object-message-id-recv.lsl")
         }
         ("os-shipped", "gated") => {
             include_str!("../../../../../fixtures/script-oracle/link-object-message-os-gated.lsl")
@@ -348,8 +376,8 @@ impl LomSection {
 }
 
 /// The whole recording and its ties: the digest over the file, the pin, the
-/// engine every section names, the six sections in the oracle's order, and
-/// the seventeen source hashes against the sources the replay drives. The
+/// engine every section names, the seven sections in the oracle's order, and
+/// the nineteen source hashes against the sources the replay drives. The
 /// shape the row names is `the_link_object_message_recording_is_what_the_row_names`.
 struct LomRecording {
     sections: Vec<LomSection>,
@@ -557,11 +585,12 @@ fn lom_recording() -> LomRecording {
             "root-sender",
             "child-sender",
             "walk",
+            "id-text",
             "os-shipped",
             "os-body",
             "os-owner-line"
         ],
-        "the recording's sections are not the row's six in the oracle's order"
+        "the recording's sections are not the row's seven in the oracle's order"
     );
     for section in &sections {
         assert!(
@@ -1294,8 +1323,11 @@ fn the_link_object_message_recording_is_what_the_row_names() {
             "fire set LINK_SET 304".to_owned(),
             "sender fired".to_owned(),
             // The child's link number, not 0: Phlox sends m_host.LinkNum as it
-            // is, and YEngine's single-prim 0 is the divergence docs/found/
-            // Q371.md records and this row does not reproduce.
+            // is. YEngine writes 0 only when the group's PrimCount == 1
+            // (LSL_Api.cs 5815-5817), so on this three-prim linkset the
+            // child's 2 is the same on both engines — the divergence
+            // docs/found/Q371.md records lives in the single-prim object, and
+            // this fixture has no unlinked section.
             format!("sender got 2 301 s {LOM_SENT_KEY}"),
             format!("sender got 2 303 s {LOM_SENT_KEY}"),
             format!("sender got 2 304 s {LOM_SENT_KEY}"),
@@ -1386,6 +1418,72 @@ fn the_link_object_message_recording_is_what_the_row_names() {
             (102, alpha_got.as_bytes().to_vec()),
         ],
         "the walk section's raw order is not the rez order"
+    );
+
+    // ── id-text ─────────────────────────────────────────────────────────────
+    let id_text = recording.section("id-text");
+    assert_eq!(
+        id_text
+            .scripts
+            .iter()
+            .map(|(tag, _)| tag.as_str())
+            .collect::<Vec<_>>(),
+        ["sender", "recv"],
+        "the id-text section's script tags moved"
+    );
+    check_prims(
+        id_text,
+        &[
+            ("root", LOM_ROOT, LOM_HARNESS_OWNER, 1),
+            ("childa", LOM_CHILD_A, LOM_HARNESS_OWNER, 2),
+            ("childb", LOM_CHILD_B, LOM_HARNESS_OWNER, 3),
+        ],
+    );
+    assert_eq!(id_text.ossl, ["(shipped)".to_owned()]);
+    assert_eq!(
+        id_text.says.len(),
+        13,
+        "the id-text section's said count moved"
+    );
+    assert!(
+        id_text.walks.is_empty(),
+        "the id-text section carries walk lines"
+    );
+    assert_eq!(channels_of(&id_text.says), [0, 101]);
+    check_tail_order(id_text, &["sender", "recv"]);
+    for tag in ["sender", "recv"] {
+        check_waiting(id_text, tag);
+    }
+    assert_eq!(
+        texts(id_text.says_on(0)),
+        [
+            "sender entry".to_owned(),
+            "fire nullkey 2 401".to_owned(),
+            "fire tokentext 2 402".to_owned(),
+            "fire emptyid 2 403".to_owned(),
+            "fire nodashid 2 404".to_owned(),
+            "fire upperid 2 405".to_owned(),
+            "sender fired".to_owned(),
+        ],
+        "the id-text sender's stream is not the table's"
+    );
+    // The receiver's five lines, whole: the zero key's text with the probe's
+    // 1 — a plain string in the key slot would answer 0 to `id == NULL_KEY`
+    // and could not write this line — and the four texts the engine's strict
+    // parse refuses crossing as the script wrote them, each with the probe's
+    // 0. A delivery that coalesced a refused spelling to the zero key, or
+    // re-rendered a parsed key canonically, rewrites these lines.
+    assert_eq!(
+        texts(id_text.says_on(101)),
+        [
+            "recv entry".to_owned(),
+            format!("recv got 1 401 p {LOM_ZERO_KEY} eq=1"),
+            "recv got 1 402 p token eq=0".to_owned(),
+            "recv got 1 403 p  eq=0".to_owned(),
+            "recv got 1 404 p 0000000000000000000000000000c001 eq=0".to_owned(),
+            "recv got 1 405 p 00000000-0000-0000-0000-00000371C001 eq=0".to_owned(),
+        ],
+        "the id-text receiver's stream is not the table's"
     );
 
     // ── os-shipped ──────────────────────────────────────────────────────────
@@ -1709,8 +1807,11 @@ fn the_root_sender_section_matches_the_recording() {
 /// link 2. From a child sender the two "all" filters select different prim
 /// sets — the root hears "others" and not "children", the sibling the reverse
 /// — and the sender's own handler lines carry the child's link number: the
-/// line a binding that sent YEngine's single-prim 0, or a resolver that
-/// read the sender's link as the root's, could not write.
+/// line a resolver that read the sender's link as the root's could not write.
+/// It is not the line the two engines divide on — YEngine writes 0 only for a
+/// single-prim object (`LSL_Api.cs` 5815-5817), and this three-prim linkset
+/// is not one — so what the lines pin is Phlox's own form, `m_host.LinkNum`
+/// as it is.
 #[test]
 fn the_child_sender_section_matches_the_recording() {
     let recording = lom_recording();
@@ -1885,6 +1986,75 @@ fn the_walk_section_matches_the_recording() {
             ("zeta", LOM_W_ZETA),
             ("alpha", LOM_W_ALPHA),
         ],
+        &[],
+    );
+}
+
+/// The id-text section (Q371's FIX round): the five id forms through the real
+/// call and the real delivery — the engine's dispatch, the generated bridge,
+/// the frame's handler, the post and the push that is the engine's
+/// string-to-key cast. Every said line is the recording's: the sender's
+/// markers, and the receiver's five got lines with the id's text and the
+/// zero-key probe whole. An id coalesced to the zero key, a lenient parse
+/// that re-renders a key canonically or a plain string pushed in the key slot
+/// rewrites them, and the compare fails on the rewritten line.
+#[test]
+fn the_id_text_section_matches_the_recording() {
+    let recording = lom_recording();
+    let section = recording.section("id-text");
+    let root = section.prim("root");
+    let child_a = section.prim("childa");
+    let child_b = section.prim("childb");
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![lom_group(vec![
+            lom_part(root.uuid, root.owner, root.link, &[LOM_I_SENDER]),
+            lom_part(child_a.uuid, child_a.owner, child_a.link, &[LOM_I_RECV]),
+            lom_part(child_b.uuid, child_b.owner, child_b.link, &[]),
+        ])]),
+        None,
+    )
+    .expect("the frame opens");
+
+    let (tx, rx) = mpsc::channel();
+    // The receiver first in the child at link 2 and the sender last in the
+    // root, the order the oracle rezzed them: every receiver exists and has
+    // settled when the sender's state_entry fires its five calls.
+    let outcomes = [
+        (
+            "recv",
+            start_lom_script(
+                &frame,
+                child_a.uuid,
+                LOM_I_RECV,
+                LOM_ZERO_KEY,
+                section_source("id-text", "recv"),
+                tx.clone(),
+            ),
+        ),
+        (
+            "sender",
+            start_lom_script(
+                &frame,
+                root.uuid,
+                LOM_I_SENDER,
+                LOM_ZERO_KEY,
+                section_source("id-text", "sender"),
+                tx.clone(),
+            ),
+        ),
+    ];
+    drop(tx);
+    for (tag, outcome) in &outcomes {
+        assert_started(tag, outcome, None);
+    }
+    let notes = pump_and_drain(&frame, &rx);
+    assert_no_stops("id-text", &notes);
+    assert_said_groups("id-text", &notes, section);
+    assert_sessions_read_back(
+        &frame,
+        section,
+        &[("sender", LOM_I_SENDER), ("recv", LOM_I_RECV)],
         &[],
     );
 }
