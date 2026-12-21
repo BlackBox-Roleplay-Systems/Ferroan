@@ -36,7 +36,7 @@
 
 use super::*;
 
-use crate::health::{DamageDone, DamageEntry, DamagePosted, Door, HEALTH_DEFAULT, TYPE_GENERIC};
+use crate::health::{DamageDone, DamageEntry, DamagePosted, Door, TYPE_GENERIC};
 use ferroan_scripting::{
     DamageAdjust, DamageEventKind, DamageLaneFactory, DamagePost, LaneAnswer, LaneArg, LaneFault,
     LaneKind, LaneOutcome, LaneRegistration, ServiceHost,
@@ -63,6 +63,22 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
         value
     }
 }
+
+/// The pin's damage ceiling: the `100f` both of this row's clamps name as a
+/// literal — `Math.Clamp(damage, 0f, 100f)` writing `SceneObjectGroup.Damage`
+/// in `PrimSetDamage` (`LSLSystemAPI.cs` 6712), and
+/// `Math.Clamp(health, 0f, 100f)` in `llSetHealth` (20168) before it turns the
+/// health into the difference the door lands.
+///
+/// This is **not** [`crate::health::HEALTH_DEFAULT`], which is a fresh
+/// presence's `m_health` (`ScenePresence.cs` 391): a different fact that
+/// happens to carry the same number. Nothing in the pin ties the two together,
+/// so binding the damage bound to the presence default would move the clamp if
+/// that default ever moved. The replay's clamp-high section compares the
+/// recorded line against `100.0` written out rather than against a scene
+/// constant, so the recording is bound to the pin's literal and not to
+/// whatever constant the code happens to use.
+const DAMAGE_CLAMP_MAX: f32 = 100.0;
 
 /// The batch as the `on_damage` adjust hook: `PhloxEngine.DamageDetectParams`
 /// puts `AdjustDamage = adjustable ? (v => entry.Amount = v) : null` on an
@@ -265,7 +281,7 @@ impl Scene {
         // A part whose group is gone refuses, as the pin's `group == null`
         // return does, and `set_part_damage` answers false for one.
         self.objects
-            .set_part_damage(local_id, math_clamp(damage, 0.0, HEALTH_DEFAULT));
+            .set_part_damage(local_id, math_clamp(damage, 0.0, DAMAGE_CLAMP_MAX));
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -543,7 +559,7 @@ impl Scene {
             return None;
         }
         let local_id = self.objects.local_id_of_uuid(host.0)?;
-        let wanted = math_clamp(health, 0.0, HEALTH_DEFAULT);
+        let wanted = math_clamp(health, 0.0, DAMAGE_CLAMP_MAX);
         let batch = DamageBatch::new(vec![DamageEntry::new(
             host.0,
             host.1,
