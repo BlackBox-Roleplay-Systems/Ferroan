@@ -359,6 +359,54 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// `MoveItems` (`XInventoryServicesConnector.cs` 487–514): the principal
+    /// and two parallel lists, `IDLIST` and `DESTLIST`, which
+    /// `ServerUtils.BuildQueryString` encodes as repeated `KEY[]=` pairs the
+    /// way `DeleteItems` encodes `ITEMS`. The pin pairs them by slot inside
+    /// its own loop and the service re-pairs them the same way
+    /// (`inventory/http.rs` `move_items`); one item per call is what the
+    /// module's arms make (370, 324), so the lists hold one pair each here.
+    /// The answer is the service's `RESULT`, which the pin discards.
+    pub async fn move_items(
+        &self,
+        principal: Uuid,
+        moves: &[(Uuid, Uuid)],
+    ) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("MOVEITEMS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "IDLIST".to_owned(),
+            Field::List(moves.iter().map(|(id, _)| id.to_string()).collect()),
+        );
+        fields.insert(
+            "DESTLIST".to_owned(),
+            Field::List(moves.iter().map(|(_, folder)| folder.to_string()).collect()),
+        );
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–375): the parent the
+    /// folder moves under, the folder's id, and the principal as its owner.
+    /// The pin writes this one by string interpolation rather than the
+    /// dictionary form, which for a uuid's hex and hyphens encodes to the same
+    /// bytes; the answer is the service's `RESULT`, which the pin discards.
+    pub async fn move_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        let mut put = |key: &str, value: String| {
+            fields.insert(key.to_owned(), Field::Str(value));
+        };
+        put("METHOD", "MOVEFOLDER".to_owned());
+        put("ParentID", folder.parent_id.to_string());
+        put("ID", folder.id.to_string());
+        put("PRINCIPAL", folder.owner.to_string());
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         let response = self
             .http

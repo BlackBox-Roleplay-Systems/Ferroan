@@ -506,10 +506,12 @@ fn to_display(field: &Field) -> String {
     }
 }
 
-/// What the `/estate` route needs at request time: the scene, the teleport
-/// hub, the configured token and the estate store the reload reads. Built
-/// once at startup beside [`crate::currency::attach`]'s call and shared by
-/// every request through the router's state.
+/// What the `/estate` route needs at request time, and what the estate
+/// message's raise delivers through (Q664): the scene, the teleport hub, the
+/// configured token and the estate store the reload reads. Built once at
+/// startup beside [`crate::currency::attach`]'s call and shared by every
+/// request through the router's state, by [`crate::estate_messages`]' raise
+/// helper and by the dispatch harness beside them.
 #[derive(Clone)]
 pub struct EstateHandler {
     /// The region's scene, when it loaded one. `None` is the pin's empty
@@ -531,26 +533,59 @@ pub struct EstateHandler {
     region_id: Uuid,
 }
 
+/// The handler when the estate module is on, and `None` when `[Estates]`
+/// names another handler. The `None` is the pin's inert module:
+/// `EstateModule.Initialise` returns at 77 before the registration at 94–95
+/// and `m_enabled` stays false (52), so `AddRegion` (108) and `RegionLoaded`
+/// (117) both return and the `OnEstateMessage` subscription (127) never
+/// happens — the pin's `instantmessage` raise then meets an event with no
+/// listener, and [`crate::estate_messages`]' raise helper answers the same
+/// `None` with the pin's silence. The route and the raise share the one
+/// instance [`attach`] returns.
+pub fn handler(
+    config: &RegionConfig,
+    frame: Option<&Arc<TerrainFrame>>,
+    hub: &ServerTeleportHub,
+) -> Option<Arc<EstateHandler>> {
+    if !config.estates.enabled {
+        // A disabled module is not validated and its keys are not logged (the
+        // resolver gives it port 0 and no token): `Initialise` returns at 77
+        // before the `Port` and `Token` reads.
+        return None;
+    }
+    Some(Arc::new(EstateHandler {
+        frame: frame.cloned(),
+        hub: hub.clone(),
+        token: config.estates.token.clone(),
+        estate_store: config.estate_store.clone(),
+        estate_kind: config.estate_kind,
+        region_id: config.id,
+    }))
+}
+
 /// The startup wiring `serve` calls once, beside the currency routes
-/// (`crates/ferroan-region/src/main.rs`): the `/estate` route when the module
-/// is on, or nothing when `[Estates]` names another handler
+/// (`crates/ferroan-region/src/startup.rs`): the `/estate` route when the
+/// module is on, or nothing when `[Estates]` names another handler
 /// (`EstateModule.cs` 74–77 returns before the registration at 94–95, and a
 /// request to the path then reaches whatever else the server has — in
 /// Ferroan the capability fallback's 404, as
-/// [`crate::currency::routes`] documents for the money paths).
+/// [`crate::currency::routes`] documents for the money paths). The answer
+/// carries the handler beside the router (Q664): the circuit dispatch's
+/// `instantmessage` raise delivers through the same instance the route reads,
+/// and `None` is the module off — no route and no subscriber.
 pub fn attach(
     app: Router,
     config: &RegionConfig,
     frame: Option<&Arc<TerrainFrame>>,
     hub: &ServerTeleportHub,
-) -> Router {
-    if !config.estates.enabled {
+) -> (Router, Option<Arc<EstateHandler>>) {
+    let Some(handler) = handler(config, frame, hub) else {
         // A disabled module registers no route: `Initialise` returns at 77
         // before the registration at 94–95, and the `Port` and `Token` reads
         // sit behind that return, so a disabled section is not validated and
         // its keys are not logged (the resolver gives it port 0 and no token).
-        return app;
-    }
+        return (app, None);
+    };
     if config.estates.port != 0 {
         // The pin binds the handler on the port the key names
         // (`MainServer.GetHttpServer(port)`, 94); Ferroan serves `/estate` on
@@ -573,19 +608,12 @@ pub fn attach(
              request is refused until one is set"
         );
     }
-    let handler = Arc::new(EstateHandler {
-        frame: frame.cloned(),
-        hub: hub.clone(),
-        token: config.estates.token.clone(),
-        estate_store: config.estate_store.clone(),
-        estate_kind: config.estate_kind,
-        region_id: config.id,
-    });
-    app.merge(
+    let merged = app.merge(
         Router::new()
             .route(ESTATE_PATH, any(handle))
-            .with_state(handler),
-    )
+            .with_state(Arc::clone(&handler)),
+    );
+    (merged, Some(handler))
 }
 
 /// One request: the method check, the bounded body, the decision, the action,
@@ -819,11 +847,14 @@ impl EstateHandler {
     /// `EstateModule.OnEstateMessage` (`EstateModule.cs` 216–237 at Pin10
     /// `7dbaf74dd6`), the local half (Q663): the estate message event's
     /// delivery to every scene of that estate in this process. The producer
-    /// is Q664's — `TriggerEstateMessage` (2407–2410) fires the event from
-    /// the viewer's `instantmessage`, and nothing raises it in Ferroan until
-    /// that row lands — and the connector's post to the estate's other
-    /// regions (235–236) is P5.17c's, with the dead `m_InInfoUpdate` guard
-    /// around it recorded in the found doc.
+    /// landed with Q664: the region's `instantmessage` raise
+    /// (`crate::estate_messages`) calls this method the way
+    /// `TriggerEstateMessage` (2407–2410) fires the event off the viewer's
+    /// `instantmessage`, and a region whose `[Estates]` section names another
+    /// handler holds no subscriber — `RegionLoaded` (117–127) never ran the
+    /// subscription — so its raise is the pin's silence. The connector's post
+    /// to the estate's other regions (235–236) is P5.17c's, with the dead
+    /// `m_InInfoUpdate` guard around it recorded in the found doc.
     ///
     /// The answer says whether the notification ran, the pin's method being
     /// void: `false` is `FindScene`'s null leg (218–220) — the event's region
@@ -1369,12 +1400,15 @@ mod tests {
     }
 
     /// The wiring `serve` calls, driven over a real listener: `attach`'s
-    /// route plus the estate router, and the base URL to post to.
+    /// route plus the estate router, and the base URL to post to. The
+    /// handler `attach` answers beside the router (Q664) is the route's own
+    /// state here; the raise's use of it is `estate_messages`' and the
+    /// dispatch harness's.
     async fn serving(config: &RegionConfig, frame: Option<Arc<TerrainFrame>>) -> (String, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hub = ServerTeleportHub::new();
-        let app = attach(Router::new(), config, frame.as_ref(), &hub);
+        let (app, _raise) = attach(Router::new(), config, frame.as_ref(), &hub);
         let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, Server(handle))
     }
