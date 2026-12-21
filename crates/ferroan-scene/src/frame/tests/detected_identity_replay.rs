@@ -66,7 +66,6 @@ const IDENTITY_READS: usize = 8;
 const IDENTITY_TOUCHER: &str = "00000000-0000-0000-0000-000000007777";
 const IDENTITY_HOST_TOUCH: &str = "00000000-0000-0000-0000-000000004931";
 const IDENTITY_HOST_COLLIDE: &str = "00000000-0000-0000-0000-000000004932";
-const IDENTITY_COLLIDER_ROOT: &str = "00000000-0000-0000-0000-000000004933";
 const IDENTITY_COLLIDER_CHILD: &str = "00000000-0000-0000-0000-000000004934";
 const IDENTITY_HOST_OWNER: &str = "00000000-0000-0000-0000-000000002222";
 const IDENTITY_OTHER_ROOT: &str = "00000000-0000-0000-0000-000000004935";
@@ -85,6 +84,14 @@ const IDENTITY_NIL: &str = "00000000-0000-0000-0000-000000000000";
 /// and not the linkset's, and the two readings cannot both match. It is not a
 /// line of the file, because no recorded field carries a part's own rezzer.
 const IDENTITY_COLLIDER_CHILD_REZZER: &str = "00000000-0000-0000-0000-000000009997";
+
+/// The collider linkset's root part. The recording never names it: its two
+/// collider lines carry the child and the other box, and no getter reads a
+/// root's uuid. But `parts_of` answers the child's linkset's rezzer from the
+/// root part, so the replay's scene must hold one. The value is the replay's
+/// own, numbered to continue the recording's series; it is not a line of the
+/// file.
+const IDENTITY_COLLIDER_ROOT: &str = "00000000-0000-0000-0000-000000004933";
 
 /// The replay's own part and item uuids, which are not the recording's: the
 /// replay builds its own scene and the recording's prim uuid is the harness's.
@@ -130,13 +137,14 @@ struct IdentityCollider {
 }
 
 /// One recorded section: its says in order, its records in order, the prim it
-/// ran on with the group `llDetectedGroup` compares against, the colliders
-/// the scene's half of the row reads, and the two counts the harness reports
-/// beside them — the events it ran and the detect array each posted.
+/// ran on with its owner and the group `llDetectedGroup` compares against, the
+/// colliders the scene's half of the row reads, and the two counts the harness
+/// reports beside them — the events it ran and the detect array each posted.
 #[derive(Debug)]
 struct IdentitySection {
     name: String,
     host: String,
+    host_owner: String,
     host_group: String,
     colliders: Vec<IdentityCollider>,
     says: Vec<Vec<u8>>,
@@ -210,6 +218,7 @@ fn identity_recording() -> IdentityRecording {
                 current = Some(IdentitySection {
                     name: words[1].to_owned(),
                     host: String::new(),
+                    host_owner: String::new(),
                     host_group: String::new(),
                     colliders: Vec::new(),
                     says: Vec::new(),
@@ -232,6 +241,9 @@ fn identity_recording() -> IdentityRecording {
                     section.name
                 );
                 // prim <uuid> owner <id> at <x> <y> <z> host-group <uuid>
+                // The position words are shape-checked and not carried: none of
+                // the row's eight getters reads a position, and the recording's
+                // says are the oracle for every answer.
                 assert_eq!(words.len(), 10, "a prim line has extra words: {line}");
                 assert_eq!(words[2], "owner", "a prim line's owner is missing: {line}");
                 assert_eq!(words[4], "at", "a prim line's position is missing: {line}");
@@ -240,6 +252,7 @@ fn identity_recording() -> IdentityRecording {
                     "a prim line's group is missing: {line}"
                 );
                 section.host = words[1].to_owned();
+                section.host_owner = words[3].to_owned();
                 section.host_group = words[9].to_owned();
             }
             "collider" => {
@@ -842,10 +855,13 @@ fn the_detected_identity_recording_carries_the_rows_two_sections() {
     assert_eq!(collide.name, "collision");
     assert_eq!(touch.queue, Some(0));
     assert_eq!(collide.queue, Some(0));
-    // Each section ran on the prim the replay builds, so the replay's scene is
-    // the recording's and not a second one beside it.
+    // Each section ran on the prim the replay builds, under the owner both
+    // prim lines name, so the replay's scene is the recording's and not a
+    // second one beside it.
     assert_eq!(touch.host, IDENTITY_HOST_TOUCH);
     assert_eq!(collide.host, IDENTITY_HOST_COLLIDE);
+    assert_eq!(touch.host_owner, IDENTITY_HOST_OWNER);
+    assert_eq!(collide.host_owner, IDENTITY_HOST_OWNER);
 
     // ── The two counts the harness reports beside the says ─────────────────
     // Each section ran its region start and then the event the post delivers,
