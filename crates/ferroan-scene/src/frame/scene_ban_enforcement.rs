@@ -33,7 +33,7 @@
 //       EventManagerOnClientMovement 536-554)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs
 //     (CenterPoint 164-170, GetNearestPoint 179-182,
-//       GetNearestPointAlongDirection 185-320, ContainsPoint 399-409,
+//       GetNearestPointAlongDirection 185-318, ContainsPoint 399-409,
 //       IsEitherBannedOrRestricted 786-808, HasGroupAccess 832-871,
 //       IsBannedFromLand 873-888, IsBannedFromLand_inner 890-902,
 //       IsRestrictedFromLand 904-919, IsRestrictedFromLand_inner 921-975,
@@ -127,7 +127,7 @@
 //! point of it along the reverse velocity when that is over 1 m and toward its
 //! centre otherwise, at avatar height or ground height (6289-6302), and the
 //! region edge when no parcel is allowed (6259-6287). The march is
-//! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-320) over the
+//! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-318) over the
 //! cell grid, and the centre it walks toward is [`Scene::centre_point`], the
 //! same running average `UpdateGeometryValues` (1203-1331) stores.
 //!
@@ -160,7 +160,7 @@
 //!   parcel, 548-551 — answers here with no entry, as the pin's null check at
 //!   456 would.
 //! - The march's direction is guarded and the march is capped. The pin's
-//!   `GetNearestPointAlongDirection` (185-320) normalises by dividing only
+//!   `GetNearestPointAlongDirection` (185-318) normalises by dividing only
 //!   when the length is over zero and then marches until the parcel holds the
 //!   cell or a step leaves the box; a direction that is not finite, or whose
 //!   squares underflow to a zero pair, leaves the loop with no exit — the pin
@@ -389,15 +389,15 @@ pub(super) fn is_either_banned_or_restricted(
 
 impl Scene {
     /// `LandObject.HasGroupAccess` (832-871) as the enforcement reads it: the
-    /// parcel's group set and the `UseAccessGroup` flag (833), then the
+    /// parcel's group set and the `UseAccessGroup` flag (834), then the
     /// agent's membership. The pin asks the presence's client
     /// (`IsGroupMember`, 841) and falls back to the groups module for an id
     /// with no presence (851-866), caching the answer for
     /// `GROUPMEMBERCACHETIMEOUT` (836, 842). Ferroan's viewer carries the
     /// login membership map the region installs at attach
-    /// ([`DeleteRights::groups`], frame.rs 1758-1759), which is that
+    /// ([`DeleteRights::groups`], frame.rs 1751-1752), which is that
     /// client's own list; an agent with no viewer — an NPC — has no map here
-    /// and answers false, the module-null answer the pin gives at 854.
+    /// and answers false, the module-null answer the pin gives at 848-849.
     /// docs/found/Q653.md records the leg.
     fn has_group_access(&self, parcel: &Parcel, agent: Uuid) -> bool {
         if parcel.group.is_nil() || parcel.flags & USE_ACCESS_GROUP == 0 {
@@ -440,7 +440,7 @@ impl Scene {
     /// writes it (459-464).
     ///
     /// The child and `NeedInitialData` gates are `note_parcel_crossings`'
-    /// (frame.rs 29179-29188): the pin's `Update` returns for a child and
+    /// (frame.rs 30854-30863): the pin's `Update` returns for a child and
     /// before the movement check while the initial data is still waiting. The
     /// NPC gate is the second leg's own (525); the first leg runs for an
     /// NPC, as `EventManagerOnClientMovement` (538-539) checks the child flag
@@ -1099,14 +1099,14 @@ impl Scene {
         )
     }
 
-    /// `LandObject.GetNearestPointAlongDirection` (185-320), the march: the
+    /// `LandObject.GetNearestPointAlongDirection` (185-318), the march: the
     /// cell under the position answers itself when the parcel holds it
-    /// (193-194), a zero direction answers null (196-197), the direction
-    /// normalises (199) and Ferroan re-tests it, refusing a direction that
-    /// cannot move, the AABB's cells bound the walk (201-250),
+    /// (197-198), a zero direction answers null (200-201), the direction
+    /// normalises (203) and Ferroan re-tests it, refusing a direction that
+    /// cannot move, the AABB's cells bound the walk (205-254),
     /// [`march_to_held_cell`] steps until the parcel holds the cell or the
-    /// walk leaves the box, under the iteration cap (252-263), and the answer
-    /// is snapped inside the found cell on the dominant axis (265-319).
+    /// walk leaves the box, under the iteration cap (256-268), and the answer
+    /// is snapped inside the found cell on the dominant axis (270-317).
     ///
     /// The pin reads `LandBitmap[(int)cell]`, the parcel's own grid over the
     /// region; Ferroan's cell grid holds the parcel's local id per cell, so
@@ -1128,14 +1128,14 @@ impl Scene {
         let mut test_x = position[0] / LAND_UNIT;
         let mut test_y = position[1] / LAND_UNIT;
         if cell_holds(parcels, test_x, test_y, parcel.local_id) {
-            // 193-194: already here.
+            // 197-198: already here.
             return Some([position[0], position[1]]);
         }
         if direction[0] == 0.0 && direction[1] == 0.0 {
-            // 196-197: nowhere to look.
+            // 200-201: nowhere to look.
             return None;
         }
-        // 199: `direction.Normalize()`, the XY plane (187-188's overload).
+        // 203: `direction.Normalize()`, the XY plane the 185-188 overload projects onto.
         let length = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
         if length > 0.0 {
             direction[0] /= length;
@@ -1167,7 +1167,7 @@ impl Scene {
         let max_x = (parcel.aabb_max[0] / LAND_UNIT) as i32;
         let min_y = (parcel.aabb_min[1] / LAND_UNIT) as i32;
         let max_y = (parcel.aabb_max[1] / LAND_UNIT) as i32;
-        // 203-250: the AABB clip, per axis and per direction sign.
+        // 205-254: the AABB clip, per axis and per direction sign.
         if direction[0] > 0.0 {
             if test_x >= max_x as f32 {
                 return None;
@@ -1202,7 +1202,7 @@ impl Scene {
         } else if test_y < min_y as f32 || test_y >= max_y as f32 {
             return None;
         }
-        // 252-263: the march, under Ferroan's iteration cap. The bounds
+        // 256-268: the march, under Ferroan's iteration cap. The bounds
         // tests run after the step, as they do in the pin, and every test
         // answers null.
         let [test_x, test_y] = march_to_held_cell(
@@ -1212,7 +1212,7 @@ impl Scene {
             test_y,
             [direction[0], direction[1]],
         )?;
-        // 265-319: the snap inside the found cell.
+        // 270-317: the snap inside the found cell.
         let mut test = [test_x * LAND_UNIT, test_y * LAND_UNIT];
         if direction[0].abs() > direction[1].abs() {
             if direction[0] < 0.0 {
@@ -1259,7 +1259,7 @@ impl Scene {
     }
 }
 
-/// The march itself (`LandObject.cs` 252-263) under Ferroan's iteration cap:
+/// The march itself (`LandObject.cs` 256-268) under Ferroan's iteration cap:
 /// step the test point along `direction` until the parcel holds the cell or
 /// the walk leaves the box, the bounds tests running after the step as they
 /// do in the pin, and every test answering null. The pin's loop carries no

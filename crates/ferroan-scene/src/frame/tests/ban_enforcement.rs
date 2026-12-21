@@ -17,7 +17,7 @@
 //!
 //! Every case lands its avatar the way a login does — [`arrive_in`], the
 //! `CompleteMovement` port, which stamps `currentParcelUUID` (frame.rs
-//! 15640-15671) — because the pin's entry leg compares against that stamp
+//! 16711-16742) — because the pin's entry leg compares against that stamp
 //! (459-464) and a case that never set it would fire the leg on a move the
 //! pin answers with one enforcement. The two anchors are then written by
 //! hand: `posLastMove` five metres back opens the 0.25 m squared leg
@@ -52,7 +52,7 @@ const NPC_OWNER: Uuid = Uuid::from_u128(0x0006_5304);
 const NPC: Uuid = Uuid::from_u128(0x0006_5305);
 
 /// The wall seam's second, the instant Q510's seam carries and `unix_seconds`
-/// reduces to the i32 every expiry comparison reads (398-402).
+/// reduces to the i32 every expiry comparison reads (431-433).
 const REF: i64 = 1_700_000_000;
 
 /// One parcel covering a 256 m region with `flags`, the estate owner installed
@@ -115,7 +115,7 @@ fn two_bands(west_flags: u32, access: Vec<LandAccess>) -> Arc<crate::parcels::Pa
 /// does not, and a banned parcel sitting in that corner at x 30..33,
 /// y 30..33. The avatar lands at cell (31, 31): on the banned parcel,
 /// inside the allowed parcel's box and unheld by it — the one position from
-/// which the clip (203-250) lets a degenerate direction through to the march
+/// which the clip (205-254) lets a degenerate direction through to the march
 /// on rectangular tiles as well, a neighbour's box never holding the
 /// avatar's own cell. `update_geometry` samples both parcels' boxes the way
 /// region open does, as [`two_bands`] records.
@@ -597,7 +597,7 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
 /// The NPC lands below the safe height over a parcel that bans it, so the
 /// first leg lifts it (400-406, 446) and the second sends nothing. Its alert
 /// reaches no feed: an NPC has no viewer and `Scene::send` drops for one
-/// (frame.rs 12976-12980). The pin's NPC does alert — the fixture's
+/// (frame.rs 13831-13835). The pin's NPC does alert — the fixture's
 /// `an-npc-is-enforced-but-gets-no-line` records `You are banned from
 /// parcel` with `npcClientNull: false` — so this is a Ferroan-side gap and
 /// not a match on the pin; `docs/found/Q653.md` records it.
@@ -1096,7 +1096,7 @@ fn an_infinite_velocity_refuses_the_march_and_the_centre_leg_answers() {
 /// The guard on the layout that spins (Q653's first-pass review, the
 /// review's own example): the avatar at cell (31, 31) stands on the banned
 /// corner parcel inside the L's bounding box and unheld by it, so the clip's
-/// zero-direction arm — the only arm a NaN direction takes (201-250) — lets
+/// zero-direction arm — the only arm a NaN direction takes (223-229, 248-254) — lets
 /// the march start, and without the guard the NaN step changes neither the
 /// test point nor any bounds test, the loop's only exits, and the region
 /// thread spins. The pre-fix port — no guard and no cap — hangs on this
@@ -1108,12 +1108,13 @@ fn an_infinite_velocity_refuses_the_march_and_the_centre_leg_answers() {
 ///
 /// The centre leg's march runs the diagonal from (31, 31) down-left, five
 /// steps through the corner's unheld cells to the bar's (27, 27), and the
-/// snap (273-294) adds 3.5 m to the found point — 113.36 m, the fixture's
-/// corner hole at cell (28, 28), the cell a real region's parcel would hold
-/// there. The pin's snap does the same in this geometry; the
-/// entry leg's null answer (548-551's crash leg, which Ferroan answers with
-/// no entry as the handler's null test at 459 would) therefore leaves the
-/// forced set taken.
+/// snap's Y-dominant arm (295-316) — the centre direction is exactly
+/// diagonal, the L's centroid symmetric about it — adds 3.5 m to the found
+/// point: 113.36 m, the fixture's corner hole at cell (28, 28), the cell a
+/// real region's parcel would hold there. The pin's snap does the same in
+/// this geometry; the entry leg's null answer (548-551's crash leg, which
+/// Ferroan answers with no entry as the handler's null test at 459 would)
+/// therefore leaves the forced set taken.
 #[test]
 fn the_march_refuses_a_direction_that_would_spin_the_loop() {
     let _limits = crate::parcels::limits_lock();
@@ -1226,12 +1227,12 @@ fn the_march_cap_refuses_a_direction_that_never_arrives() {
 
     let held = march_to_held_cell(&map, parcel, 1.5, 1.5, [0.0, 0.0]);
     let mid = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_STEPS, "refuse");
-    assert_eq!(held, Some([1.5, 1.5]), "193-194: already here");
+    assert_eq!(held, Some([1.5, 1.5]), "197-198: already here");
     assert_eq!(mid, before, "a march that starts held takes no step");
 
     let refused = march_to_held_cell(&map, &ghost, 1.5, 1.5, [0.0, 0.0]);
     let after = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_STEPS, "refuse");
-    assert_eq!(refused, None, "252-263's exits, none of them fired");
+    assert_eq!(refused, None, "256-268's exits, none of them fired");
     assert_eq!(
         after,
         before + 1,
