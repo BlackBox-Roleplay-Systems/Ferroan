@@ -46,9 +46,11 @@
 
 pub mod access;
 pub mod buy;
+pub mod buy_pass;
 pub mod cap_body;
 pub mod divide;
 pub mod edit;
+pub mod god;
 pub mod info;
 pub mod join;
 pub mod oar;
@@ -242,9 +244,19 @@ struct StoredParcel {
     bitmap: Vec<u8>,
 }
 
-/// `PermissionsModule.IsAdministrator`, supplied by the region. The default
-/// answers false. The region installs `StaffGate`'s god rule.
+/// `PermissionsModule.IsAdministrator`, supplied by the region: the force
+/// owner's gate (`LandManagementModule.cs` 1731). The default answers false.
+/// The region installs `StaffGate`'s god rule.
 pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
+
+/// `ScenePresence.IsGod`, supplied by the region from the same gate
+/// (`StaffGate::is_god_mode`): the god mark's gate (2398), which is not the
+/// rule above — the pin reads the two through different objects and they
+/// disagree for a grid god who has not turned god mode on. The default
+/// answers false, which is the pin's starting `IsGod` on the shipped
+/// `[Permissions]` section, where neither mode key is on and the viewer's
+/// god-mode toggle is not ported.
+pub type GodMode = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
 /// The three estate flags a parcel edit reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -274,6 +286,9 @@ struct EstateBan {
     /// onto the parcel's flags at 694-699.
     deny_anonymous: bool,
     administrator: Administrator,
+    /// `ScenePresence.IsGod`, the god mark's gate (2398), and not the rule
+    /// above: see [`GodMode`].
+    god_mode: GodMode,
 }
 
 impl EstateBan {
@@ -285,6 +300,7 @@ impl EstateBan {
             deny_minors: false,
             deny_anonymous: false,
             administrator: Arc::new(|_| false),
+            god_mode: Arc::new(|_| false),
         }
     }
 }
@@ -487,6 +503,25 @@ impl ParcelMap {
             Arc::clone(&ban.administrator)
         };
         administrator(agent)
+    }
+
+    /// `ScenePresence.IsGod` (`GodController.cs` 128), the god mark's gate
+    /// (`LandManagementModule.cs` 2398). The region passes
+    /// `StaffGate::is_god_mode`; the default answers false.
+    pub fn set_god_mode(&self, god_mode: GodMode) {
+        self.ban
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .god_mode = god_mode;
+    }
+
+    /// The installed `IsGod` rule. The lock is released before the call.
+    pub fn is_god_mode(&self, agent: Uuid) -> bool {
+        let god_mode = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::clone(&ban.god_mode)
+        };
+        god_mode(agent)
     }
 
     #[cfg(test)]
