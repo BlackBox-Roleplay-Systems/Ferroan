@@ -31,11 +31,13 @@
 //! the wrong group or refused a session that published none, fails here by
 //! name.
 //!
-//! Two things this replay does not carry, both recorded in docs/found/Q493.md:
-//! no Ferroan code builds a detect record from a presence or a physics body
-//! yet, so the records posted are the pin's, read off the file, and the record
-//! line names the eight fields this row reads and leaves the pose and touch
-//! fields at [`DetectRecord::default`] — none of the eight reads them; and
+//! Two things this replay does not carry, both recorded in docs/found/Q493.md;
+//! the first is recorded in docs/decisions/ as
+//! D-Q493-live-compare-awaits-the-production-detect-record-builder: no Ferroan
+//! code builds a detect record from a presence or a physics body yet, so the
+//! records posted are the pin's, read off the file, and the record line names
+//! the eight fields this row reads and leaves the pose and touch fields at
+//! [`DetectRecord::default`] — none of the eight reads them; and
 //! `llDetectedDamage` answers the empty list because Ferroan posts neither
 //! `on_damage` nor `final_damage`, which the recording's own damage triple of
 //! zeroes shows is the gate and not the data.
