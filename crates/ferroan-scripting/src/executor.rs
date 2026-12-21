@@ -10874,11 +10874,11 @@ seen = 1
             matches!(outcome, crate::executor::Outcome::Kill(_)),
             "a bad output codec on a hash name answers the null the VM refuses, not another outcome"
         );
+        let mut buf = vec![0i8; cap];
         // SAFETY: the buffer is this test's own, on this test's thread, and
         // writable for `cap` bytes; `ferroan_codec_shout_take` copies at most
         // `cap - 1` text bytes and puts the NUL at or below `cap - 1`, and
         // nothing Rust-owned outlives the call.
-        let mut buf = vec![0i8; cap];
         let n = unsafe { ferroan_codec_shout_take(buf.as_mut_ptr(), cap) };
         assert!(
             n < cap,
