@@ -229,6 +229,9 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The collision-sound clock cell (Q611), the same shape for the two
+        // throttle windows the pin reads off its boot-based clocks.
+        let collision_clock = Arc::new(Mutex::new(None));
         // The attached-sound seam's record sink (Q612's first-pass review,
         // check 4), shared with the frame's handle so a test reads back the
         // six arguments the attached call site passed while the body is
@@ -276,6 +279,7 @@ impl TerrainFrame {
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
@@ -346,6 +350,8 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -422,6 +428,7 @@ impl TerrainFrame {
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            collision_clock: Arc::clone(&collision_clock),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
@@ -485,12 +492,16 @@ impl TerrainFrame {
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
+            response_tx,
+            response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
             notecard_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            collision_clock,
             #[cfg(test)]
             attached_seam,
             stats,
