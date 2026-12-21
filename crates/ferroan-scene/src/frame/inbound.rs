@@ -218,6 +218,27 @@ pub(super) enum Inbound {
         request_type: u32,
         return_ids: Vec<Uuid>,
     },
+    /// `ParcelGodForceOwner` (Q706). The frame checks
+    /// `Permissions.IsGod`, stores the new owner and sends the overlay to every
+    /// client and the properties to the god
+    /// (`LandManagementModule.cs` 1729-1747).
+    ParcelGodForceOwner {
+        agent: Uuid,
+        local_id: i32,
+        owner: Uuid,
+    },
+    /// `ParcelGodMarkAsContent` (Q706). `config` is the region's resolved
+    /// `[LandManagement]` section and the two booleans are the region's answers
+    /// to `GetUserAccount` (2417) and `GetGroupRecord` (2422), which only the
+    /// region can make: the account service is an HTTP call and the frame thread
+    /// does not block on one (`LandManagementModule.cs` 2392-2488).
+    ParcelGodMark {
+        agent: Uuid,
+        local_id: i32,
+        config: crate::parcels::god::LandManagementConfig,
+        owner_exists: bool,
+        group_exists: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -822,6 +843,18 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             request_type,
             return_ids,
         } => scene.apply_parcel_select_objects(agent, local_id, request_type, &return_ids),
+        Inbound::ParcelGodForceOwner {
+            agent,
+            local_id,
+            owner,
+        } => scene.apply_god_force_owner(agent, local_id, owner),
+        Inbound::ParcelGodMark {
+            agent,
+            local_id,
+            config,
+            owner_exists,
+            group_exists,
+        } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
