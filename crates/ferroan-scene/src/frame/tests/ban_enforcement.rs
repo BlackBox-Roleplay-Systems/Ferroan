@@ -1152,6 +1152,55 @@ fn the_march_refuses_a_direction_that_would_spin_the_loop() {
     );
 }
 
+/// The underflow path of the same guard, the zero-pair half of its test
+/// (Q653's first-pass review): a velocity of `[1e-25, 1e-25, 2]` passes
+/// 6172's `dirlen > 1.0` on its Z, the march's squared XY flushes to zero
+/// in f32, and the normalisation's else arm writes the zero pair. The
+/// re-test refuses it under `region.ban-march-direction`; a port that drops
+/// the zero-pair half of the guard spins this case to the gate's timeout,
+/// because the zero pair then takes the clip's zero arm — the test point
+/// already sits inside the corner's box — and the march stands still: a
+/// step of zero changes neither the test point nor any bounds test. The
+/// centre leg's answer is the infinite-velocity case's, the same fixture at
+/// the same position with the same refused velocity branch.
+#[test]
+fn the_march_refuses_an_underflowed_direction() {
+    let _limits = crate::parcels::limits_lock();
+    let parcels = corner_l();
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [124.0, 124.0, 50.0]);
+    first_leg(&mut scene, STRANGER, [124.0, 124.0, 50.0]);
+    {
+        let avatar = scene.presences.get_mut(&STRANGER).unwrap();
+        avatar.last_known_allowed = [124.0, 124.0, 50.0];
+        // The squared XY (1e-50) flushes to zero in f32; the Z is what
+        // carries 6172's test over 1.0.
+        avatar.pose.velocity = [1e-25, 1e-25, 2.0];
+    }
+    let before = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+
+    scene.ban_enforcement_movement(None);
+
+    let after = crate::parcels::limit_hits(ferroan_diag::REGION_BAN_MARCH_DIRECTION, "refuse");
+    assert_eq!(after, before + 1, "the underflowed pair refuses once");
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(
+        avatar.pose.velocity, [0.0; 3],
+        "443: the force zeroes the velocity"
+    );
+    assert_eq!(
+        avatar.pose.position,
+        [113.35785, 113.35785, 50.0],
+        "6176-6177 into the centre leg: the same answer the infinite \
+         velocity's case gives"
+    );
+    assert!(
+        avatar.forced,
+        "the corner hole's null answer leaves the set taken at 446"
+    );
+}
+
 /// The march's iteration cap, driven directly: the loop the guards make
 /// unreachable from `nearest_point_along_direction` is the shipped loop, and
 /// a cap whose check a future refactor deletes or inverts is invisible to
