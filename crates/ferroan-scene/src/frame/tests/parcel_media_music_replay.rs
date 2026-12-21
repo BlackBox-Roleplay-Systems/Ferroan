@@ -2736,6 +2736,91 @@ fn a_string_element_reads_the_way_cast_to_int_reads() {
     );
 }
 
+/// The one `list_code` arm no recording can carry, and the bridge's own
+/// refusal shape beside the throw: bytes no .NET `string` holds. The pin's
+/// engine cannot produce the shape — its LSL strings are .NET strings, so
+/// the recording's `s:` elements never carry it — while Ferroan's engine
+/// can: its strings are bytes, and a script's base64-decoded binary reaches
+/// the bridge as `ListValue::Text` intact (`scene.rs` 237). The arm answers
+/// the refusal the loss-on-refusal record names (docs/found/Q491.md bullet
+/// 42): a `SceneAnswer::Failed` carrying no shout and riding nothing. This
+/// test is its witness — the battery's `nottext-arm-falls-through` run
+/// turns the arm into the fall-through, and both walks then answer values
+/// the assertions below refuse.
+#[test]
+fn a_non_utf8_code_element_is_the_bridges_own_refusal() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-music");
+    let (frame, viewers) = pmm_frame(section);
+    let (on_the_band, _on_the_other) = pmm_part_receivers(section);
+    assert!(
+        !on_the_band.is_empty(),
+        "the section seats no agent on the part's band, and the sent check needs one to watch"
+    );
+    let position = section
+        .part_position
+        .expect("every section records its position");
+    let owner = section
+        .part_owner
+        .expect("every section records its part's owner");
+
+    // The command walk: the refusal answers inside the read, before the
+    // walk's send and write, so the band hears nothing and the live map
+    // still holds the section's own two media bytes. The fall-through the
+    // mutation makes answers 0 — the Stop arm, which sends one Stop to every
+    // receiver on the band — and this assertion pair is what reddens it.
+    let before = pmm_live_media(&frame, owner, position);
+    let answer = pmm_answer(
+        &frame,
+        pmm_command_call(vec![ListValue::Text(vec![0xFF, 0xC3])]),
+    );
+    match &answer {
+        SceneAnswer::Failed(reason) => assert_eq!(
+            reason.as_ref(),
+            "llParcelMediaCommandList's command element is text the engine cannot speak as a string",
+            "a non-UTF-8 command element is the bridge's own refusal, but the bridge answered {answer:?}"
+        ),
+        other => panic!(
+            "a non-UTF-8 command element answered {other:?}: the arm the pin's engine cannot reach refuses with a Failed carrying no shout"
+        ),
+    }
+    let mut sent: Vec<String> = Vec::new();
+    for viewer in &viewers {
+        sent.extend(pmm_sent_lines(viewer.agent, &viewer.feed));
+    }
+    assert!(
+        sent.is_empty(),
+        "a non-UTF-8 command element sent {:?}, and the refusal answers before the walk's Stop arm could send",
+        sent
+    );
+    let after = pmm_live_media(&frame, owner, position);
+    assert_eq!(
+        before, after,
+        "a non-UTF-8 command element wrote the land, and the refusal answers before the walk's write"
+    );
+
+    // The query walk, on both variants of the arm: the refusal names the
+    // query's own element, and the fall-through the mutation makes would
+    // read 0 — a code the query has no arm for, which shouts a name and
+    // answers empty instead of refusing.
+    for item in [
+        ListValue::Text(vec![0xFF]),
+        ListValue::Key(vec![0xC3, 0x28]),
+    ] {
+        let answer = pmm_answer(&frame, pmm_query_call(vec![item.clone()]));
+        match &answer {
+            SceneAnswer::Failed(reason) => assert_eq!(
+                reason.as_ref(),
+                "llParcelMediaQuery's query element is text the engine cannot speak as a string",
+                "a non-UTF-8 query element is the bridge's own refusal, but the bridge answered {answer:?}"
+            ),
+            other => panic!(
+                "a non-UTF-8 query element answered {other:?}: the query's read refuses with a Failed carrying no shout"
+            ),
+        }
+    }
+}
+
 // ── The command walk through the engine ──────────────────────────────────────
 
 /// One recorded case of the command script, wrapped in the one-case program
