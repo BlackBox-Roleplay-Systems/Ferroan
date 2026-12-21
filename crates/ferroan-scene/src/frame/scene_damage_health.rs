@@ -11,7 +11,7 @@
 //! `frame.rs` carries only the one `mod` line, the two `SCENE_*` import names,
 //! the `Request` variants and the dispatch arms that reach it.
 //!
-//! The pin's bodies are `LSLSystemAPI.cs` 6696-6714 (`llSetDamage` and
+//! The pin's bodies are `LSLSystemAPI.cs` 6696-6713 (`llSetDamage` and
 //! `PrimSetDamage`), 20124-20132 (`llGetHealth`), 20157-20171 (`llSetHealth`)
 //! and 21735-21750 (`llDamage`) at Pin10 `7dbaf74dd6`; the delivery is
 //! `PhloxEngine.cs` 1871-1956 (`OnAvatarDamage`, `OnAvatarDamageApplied`,
@@ -43,14 +43,14 @@ use ferroan_scripting::{
 };
 
 /// The value the pin's `llGetHealth` answers for a key it cannot parse, a
-/// presence that is not there and a child agent (`LSLSystemAPI.cs` 20125,
-/// 20127-20128): `-1f`, the one value no health can hold, so a script can tell
-/// the three apart from a presence it read.
+/// presence that is not there and a child agent (`LSLSystemAPI.cs`
+/// 20126-20127 and 20129-20130): `-1f`, the one value no health can hold, so
+/// a script can tell the three apart from a presence it read.
 const HEALTH_UNRESOLVED: f32 = -1.0;
 
 /// The clamp `llSetDamage` and `llSetHealth` both run: `Math.Clamp(value, 0f,
 /// 100f)` — `LSLSystemAPI.cs` 6712 writing `SceneObjectGroup.Damage`, and
-/// 20168 clamping the health before it takes the difference. This is .NET's
+/// 20167 clamping the health before it takes the difference. This is .NET's
 /// float overload, which compares with the operators and so keeps a signed
 /// zero (`-0.0` is neither below `0.0` nor above it and survives) and lets a
 /// NaN through both tests, because NaN compares false against everything.
@@ -67,7 +67,7 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
 /// The pin's damage ceiling: the `100f` both of this row's clamps name as a
 /// literal — `Math.Clamp(damage, 0f, 100f)` writing `SceneObjectGroup.Damage`
 /// in `PrimSetDamage` (`LSLSystemAPI.cs` 6712), and
-/// `Math.Clamp(health, 0f, 100f)` in `llSetHealth` (20168) before it turns the
+/// `Math.Clamp(health, 0f, 100f)` in `llSetHealth` (20167) before it turns the
 /// health into the difference the door lands.
 ///
 /// This is **not** [`crate::health::HEALTH_DEFAULT`], which is a fresh
@@ -90,7 +90,7 @@ const DAMAGE_CLAMP_MAX: f32 = 100.0;
 /// `Arc<Mutex<Vec>>`, so the write lands on the very entries the door lands
 /// from and not on a copy of them. `llAdjustDamage`'s own bounds stay on the
 /// scripting side, which checks the index against [`DamageAdjust::len`] before
-/// it calls in — the pin's `number >= vars.Length` test (20149) — because the
+/// it calls in — the pin's `number >= vars.Length` test (20152) — because the
 /// number crosses the C boundary as an `int32`.
 /// [`DamageBatch::adjust`] writes nothing for an index past the end anyway,
 /// the pin's null-conditional's answer.
@@ -214,7 +214,7 @@ impl DamageListener for ScriptDelivery {
 /// needs after the wait the worker owns has ended.
 ///
 /// The pin needs no such thing. `ApplyDamage` posts `on_damage` and then blocks
-/// in `CountdownEvent.Wait` on one thread (`ScenePresence.cs` 5828,
+/// in `CountdownEvent.Wait` on one thread (`ScenePresence.cs` 5827,
 /// `PhloxEngine.cs` 1888), so the batch and the delivery are locals of the frame
 /// that ran the door. Ferroan's scene state belongs to the frame thread (D39)
 /// and the thread that raised the damage is the async lane's drain worker (D6),
@@ -458,7 +458,7 @@ impl Scene {
 
     /// The `HealthMessage` the door's answer names (Q474): 5848 and 5854's
     /// `ControllingClient.SendHealth`, the `HealthMessage` on the task throttle
-    /// (`LLClientView.cs` 3439–3445), and handed the answer back so the caller
+    /// (`LLClientView.cs` 3439–3444), and handed the answer back so the caller
     /// still has it. [`Scene::apply_damage`] and [`Self::land_damage_worn`] both
     /// announce through this, so the single-threaded door and the lane's landing
     /// half cannot drift on the one packet a recording compares.

@@ -90,7 +90,7 @@
 //     (`OnDamageWaitMs` 1857, `OnAvatarDamage` 1871–1897, `OnAvatarDamageApplied`
 //      1899–1911, the `AdjustDamage` hook 1932)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (`SendHealth` 3439–3445)
+//     (`SendHealth` 3439–3444)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -272,7 +272,7 @@ impl DamageBatch {
         lock(&self.entries).len()
     }
 
-    /// Whether the batch is empty, which the door returns on (5819–5820).
+    /// Whether the batch is empty, which the door returns on (5820–5821).
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -642,7 +642,7 @@ pub struct Door<'a> {
 /// What the door did, and what its caller must show the viewer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DamageOutcome {
-    /// The health to hand `SendHealth` (`LLClientView.cs` 3439–3445), or `None`
+    /// The health to hand `SendHealth` (`LLClientView.cs` 3439–3444), or `None`
     /// when the announce rule leaves it silent.
     pub send: Option<f32>,
     /// `TriggerAvatarKill`'s killer local id, when the presence died. The ground
@@ -693,7 +693,7 @@ fn caught<T>(trigger: &str, agent: Uuid, deliver: impl FnOnce() -> T) -> Option<
 /// announce rule.
 ///
 /// The answer is `None` when the pin returns without doing anything: an empty
-/// batch (5819–5820), a batch past [`DAMAGE_BATCH`] (a Ferroan bound, reported as
+/// batch (5820–5821), a batch past [`DAMAGE_BATCH`] (a Ferroan bound, reported as
 /// `region.damage-batch`), or the guard (5822–5823), a god or an invulnerable
 /// presence taking nothing.
 ///
@@ -733,7 +733,7 @@ pub fn apply_damage(
 /// The door's first half (Q474): the three guards and the `on_damage` post.
 ///
 /// `None` is the pin's return before it raises anything — an empty batch
-/// (5819–5820), a batch past [`DAMAGE_BATCH`], reported as `region.damage-batch`,
+/// (5820–5821), a batch past [`DAMAGE_BATCH`], reported as `region.damage-batch`,
 /// or the guard (5822–5823), a god or an invulnerable presence taking nothing —
 /// and the caller lands nothing.
 pub fn raise_damage(
@@ -1597,7 +1597,7 @@ mod tests {
         assert!(apply_damage(&mut health, god, &batch, true).is_none());
         assert_eq!(health.health(), 50.0, "a god takes nothing either");
 
-        // An empty batch returns as 5819–5820 does.
+        // An empty batch returns as 5820–5821 does.
         let empty = DamageBatch::new(Vec::new());
         assert!(apply_damage(&mut health, door(Uuid::nil(), false, None), &empty, true).is_none());
         assert_eq!(health.health(), 50.0);

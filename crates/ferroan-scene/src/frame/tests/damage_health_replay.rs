@@ -19,7 +19,7 @@
 //! * `set-damage` — `llSetDamage(40.0)` from the CHILD of a two-part linkset.
 //!   The write lands on the root, because `SceneObjectGroup.Damage` is
 //!   `m_rootPart.Damage` (`SceneObjectGroup.cs` 2069-2074) and `PrimSetDamage`
-//!   clamps to 0..100 (`LSLSystemAPI.cs` 6708-6714); the child's own `m_damage`
+//!   clamps to 0..100 (`LSLSystemAPI.cs` 6708-6713); the child's own `m_damage`
 //!   stays -1.0 (`SceneObjectPart.cs` 359).
 //! * `set-damage-clamp-low` / `-high` — the clamp's two ends, -5.0 to 0 and
 //!   250.0 to 100.
