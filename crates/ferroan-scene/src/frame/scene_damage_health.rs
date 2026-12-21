@@ -355,7 +355,7 @@ impl Scene {
         let may_wait = may_wait_for(caller, script);
         let avatar = self.presences.get_mut(&agent)?;
         let posted = crate::health::raise_damage(
-            &mut avatar.health,
+            &avatar.health,
             &Door {
                 agent,
                 viewer_god,
@@ -489,16 +489,12 @@ impl Scene {
         damage_type: i32,
         caller: ThreadId,
     ) -> Option<DamageWait> {
-        let Some(local_id) = self.objects.local_id_of_uuid(host.0) else {
-            return None;
-        };
+        let local_id = self.objects.local_id_of_uuid(host.0)?;
         let child = self
             .presences
             .get(&target)
             .map(|avatar| avatar.body.child_agent());
-        let Some(child) = child else {
-            return None;
-        };
+        let child = child?;
         if child {
             return None;
         }
@@ -539,18 +535,14 @@ impl Scene {
             .presences
             .get(&target)
             .map(|avatar| (avatar.body.child_agent(), avatar.health.health()));
-        let Some((child, current)) = presence else {
-            return None;
-        };
+        let (child, current) = presence?;
         if child {
             return None;
         }
         if !self.allow_damage {
             return None;
         }
-        let Some(local_id) = self.objects.local_id_of_uuid(host.0) else {
-            return None;
-        };
+        let local_id = self.objects.local_id_of_uuid(host.0)?;
         let wanted = math_clamp(health, 0.0, HEALTH_DEFAULT);
         let batch = DamageBatch::new(vec![DamageEntry::new(
             host.0,
