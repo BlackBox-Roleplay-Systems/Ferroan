@@ -808,7 +808,7 @@ mod tests {
         let fixture = fixture();
         assert_eq!(fixture.revision, PIN, "the fixture records the row's pin");
         assert!(
-            fixture.cases.len() >= 33,
+            fixture.cases.len() >= 44,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

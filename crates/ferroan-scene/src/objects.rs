@@ -218,9 +218,10 @@ pub struct ObjectPart {
     /// `Util.ReadBoolean` at `Util.cs` 3829–3838), no database column does, and
     /// `SoundModule.LoopSound` (335–336, 357–358) reads it to set the `QUEUE`
     /// flag bit. Its only writer in the pin is `SetSoundQueueing`
-    /// (`SoundModule.cs` 456–460), which is P5.73a (Q613); until that row lands
-    /// every part answers the value its archive carried, false for one with no
-    /// element.
+    /// (`SoundModule.cs` 456–460), which Q613 ports as
+    /// `TerrainFrame::set_sound_queueing`; until a script row (`llSetSoundQueueing`,
+    /// P4.S10) calls the door every part answers the value its archive carried,
+    /// false for one with no element.
     pub sound_queueing: bool,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,
@@ -234,6 +235,14 @@ pub struct ObjectPart {
     pub sale_type: u8,
     pub material: u8,
     pub collision_sound: Uuid,
+    /// `CollisionSoundType` (SceneObjectPart.cs 1671-1691): 0 the default
+    /// sounds, 1 the selected sound, 2 the script's volume with the default
+    /// sounds, -1 disabled, and any other value the pin's default arm. The
+    /// `CollisionSound` setter derives it from the uuid (1693-1712): the
+    /// invalid uuid answers -1, the zero uuid 0, any other 1. Runtime-only,
+    /// as the pin's is: `[XmlIgnore]` with "runtime thing.. do not persist"
+    /// (1668-1670), no store column, and the field initialiser 0 (424).
+    pub collision_sound_type: i8,
     pub collision_sound_volume: f32,
     pub volume_detect: bool,
     /// Empty when the stored cell is null.
@@ -1035,6 +1044,9 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sale_type: required_u8(row, "SaleType")?,
         material: required_u8(row, "Material")?,
         collision_sound: required_uuid(row, "CollisionSound")?,
+        // Runtime-only, `[XmlIgnore]` in the pin: a restored part carries the
+        // field initialiser, 0 (SceneObjectPart.cs 424).
+        collision_sound_type: 0,
         collision_sound_volume: required_f32(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: optional_text(row, "MediaURL").unwrap_or_default(),
@@ -1947,6 +1959,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sale_type: mysql_i64(row, "SaleType").ok_or(())? as u8,
         material: mysql_i64(row, "Material").ok_or(())? as u8,
         collision_sound: mysql_uuid(row, "CollisionSound").ok_or(())?,
+        collision_sound_type: 0,
         collision_sound_volume: mysql_f32_required(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: mysql_text(row, "MediaURL").unwrap_or_default(),
@@ -2691,6 +2704,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sale_type: pg_u8_req(row, "SaleType")?,
         material: pg_u8_req(row, "Material")?,
         collision_sound: pg_uuid_required(row, "CollisionSound")?,
+        collision_sound_type: 0,
         collision_sound_volume: pg_f32_req(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: pg_text(row, "MediaURL").unwrap_or_default(),

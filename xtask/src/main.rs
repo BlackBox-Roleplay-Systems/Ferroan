@@ -356,7 +356,10 @@
 //! the pinned PGSQL plugin on the local schema-server container. `profiles
 //! service-verify` re-records the 61-step `POST /` capture from the pin,
 //! replays it through the Rust service, and compares it with the committed
-//! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
+//! fixture with the wall-clock stamps normalised; `profiles service-verify
+//! mysql` and `... postgres` do the same over a dedicated database of the run's
+//! on the shared server containers, against `fixtures/profiles/service-mysql.json`
+//! and `fixtures/profiles/service-postgres.json` (Q34f). `profiles trust-verify` does
 //! the same for `fixtures/profiles/trust.json`, the seventeen observations the
 //! 61-step capture carries none of: the five caller-state ones — the pin's
 //! answer with an empty JSON-RPC handler table and with the connector a
@@ -430,6 +433,7 @@ mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
+mod fold;
 mod form_compare;
 mod frame_split;
 mod friends_oracle;
@@ -467,6 +471,7 @@ mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
+mod profiles_compare;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -498,6 +503,7 @@ fn usage() -> String {
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask alpha-pack   (Q501's alpha-pack adjudication, re-derived: the clamped-domain and control-band alpha scans, the integer cross-check and the chain docs/found/Q501.md quotes)
+       cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
@@ -555,6 +561,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
        cargo xtask profiles service-verify
+       cargo xtask profiles service-verify mysql|postgres
        cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
@@ -564,6 +571,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask experience caps-generate|caps-verify
        cargo xtask experience preferences-generate|preferences-verify
+       cargo xtask experience write-generate|write-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -671,11 +679,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dynamic-texture generate|verify
        cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
+       cargo xtask dynamic-texture-blend generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask dwell generate|verify
        cargo xtask parcel-divide generate|verify
+       cargo xtask parcel-join generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
@@ -683,6 +693,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
+       cargo xtask god-land generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -754,6 +765,7 @@ fn main() -> ExitCode {
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
         ["alpha-pack"] => alpha_pack::run(),
+        ["fold-entries", tail @ ..] => fold::run(tail),
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
@@ -858,6 +870,12 @@ fn main() -> ExitCode {
             "vector-render",
             false,
         ),
+        ["dynamic-texture-blend", "generate"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", true)
+        }
+        ["dynamic-texture-blend", "verify"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -880,6 +898,8 @@ fn main() -> ExitCode {
         ["parcel-divide", "verify"] => {
             access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
         }
+        ["parcel-join", "generate"] => access_oracle::run("parcel-join", "ParcelJoinOracle", true),
+        ["parcel-join", "verify"] => access_oracle::run("parcel-join", "ParcelJoinOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
@@ -906,6 +926,8 @@ fn main() -> ExitCode {
         ["parcel-select", "verify"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", false)
         }
+        ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
+        ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
@@ -1189,7 +1211,8 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
-        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify(),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify("sqlite"),
+        ["profiles", "service-verify", backend] => asset_oracle::profiles_service_verify(backend),
         ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
@@ -1227,6 +1250,20 @@ fn main() -> ExitCode {
             "ExperienceCapsOracle",
             "experience",
             "preferences",
+            false,
+        ),
+        ["experience", "write-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
+            true,
+        ),
+        ["experience", "write-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
             false,
         ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
@@ -1733,6 +1770,26 @@ mod tests {
         assert!(live.contains("cargo xtask ci scope"));
         assert!(live.contains("cargo xtask ci gate"));
         assert!(ci.contains("cargo xtask ci scope"));
+        // The fold's staleness check runs when the diff touches one of the
+        // three documents `fold-entries` writes or the fold task's own
+        // source, so an item pull request that adds entry files only is not
+        // failed by a section its own diff did not touch (D-Q797). Losing
+        // the step, or its guard, drops the count and fails here instead of
+        // silently checking nothing.
+        assert!(ci.contains("cargo xtask fold-entries --check"));
+        assert_eq!(
+            ci.matches("if: steps.scope.outputs.folded == 'true'")
+                .count(),
+            1
+        );
+        // The same `folded` output also says where the workspace suite's
+        // real-tree fold test runs: the full-check step passes it as
+        // FERROAN_FOLD_REAL_TREE, so the test runs under exactly the
+        // condition the staleness step runs under, and a pull request that
+        // adds entry files only is not failed by it either. Dropping the env
+        // line would silently stop the test from running anywhere without
+        // reddening any other assertion, so it is pinned here.
+        assert!(ci.contains("FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}"));
         assert!(!live.contains("tools/ci"));
         assert!(!ci.contains("tools/ci"));
         // Standalone Ferrobot does not publish the region. The job builds it.

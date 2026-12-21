@@ -387,6 +387,17 @@ pub struct RegionConfig {
     /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
     /// `"WorldMap"` default and the module registers.
     pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
+    /// The three `[LandManagement]` keys the god mark reads (Q706):
+    /// `DefaultAdministratorOwnerUUID`, `DefaultAdministratorGroupUUID` and
+    /// `DefaultAdministratorParcelName` (`LandManagementModule.cs` 140-142).
+    /// The shipped section carries none of them
+    /// (`fixtures/config/region-shipped/resolved.txt` 286-288 lists the three
+    /// keys it does carry), so a stock region keeps the two zero ids and the
+    /// `"Admin Parcel"` name, and the mark's ini alert is its only outcome.
+    /// The section's other keys belong to rows that have not landed: the layer
+    /// update distance and view distance (138-139) are the parcel overlay's and
+    /// the three ban keys (143-148) are P5.4c's.
+    pub land_management: ferroan_scene::parcels::god::LandManagementConfig,
     /// `[BotPersistence]`: the bot persistence file, its three caps and its
     /// default TTL (Q632). The section is absent from the shipped defaults, so
     /// a region that does not name it leaves persistence off, and `Enabled`
@@ -426,9 +437,27 @@ pub struct RegionConfig {
     /// the section branch defaults the key to 100.0f at 78) and the shipped
     /// value (`RegionServerDefaults.ini` 2957–2962). A radius of 0 on a part
     /// becomes this and is written back onto the part
-    /// (`SoundModule.cs` 192–196). The section's `Module` key is not read
-    /// here: whether a disabled module registers is P5.73a.
+    /// (`SoundModule.cs` 192–196). The section's `Module` key is read beside
+    /// it, as [`Self::sound_enabled`] carries (Q613).
     pub sound_max_distance: f32,
+    /// The `[Sounds] Module` gate, the comparison `SoundModule.Initialise`
+    /// (75–78) makes: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name. A section that is absent, or present without
+    /// the key, leaves the module on — the default **is** the compared name;
+    /// another module's name turns it off while its own `MaxDistance` still
+    /// reads, and `RegionLoaded` 89–98 then never registers the module, so
+    /// the module's own doors in the frame answer the pin's null-module case
+    /// while the gain change — the pin's one exception, `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calling the part's `AdjustSoundGain` with no
+    /// module check — rides past a closed gate (docs/found/Q613.md F7). The
+    /// shipped
+    /// file sets the matching name (`RegionServerDefaults.ini` 2957–2962):
+    /// the module name and the 100 m default match, the row's own words.
+    /// The pin's answers for every shape, including the `Module` key's trim
+    /// spellings Q613 measured, are in `fixtures/sound/geometry.json`
+    /// `max_distance`, and the reader's tests replay them.
+    pub sound_enabled: bool,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
     /// Applied when true; the viewer object cache no longer turns it off
     /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
@@ -887,6 +916,7 @@ impl RegionConfig {
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             world_map_module: world_map_module(server),
+            land_management: land_management_config(server)?,
             bot_persistence: bot_persistence_config(server)?,
             object_store: object_store(server),
             udp_capture: server
@@ -911,6 +941,7 @@ impl RegionConfig {
             )?
             .max(32.0),
             sound_max_distance: sounds_max_distance(server)?,
+            sound_enabled: sounds_module_enabled(server),
             objects_culling_by_distance: boolean_or(
                 server,
                 "InterestManagement",
@@ -1495,6 +1526,47 @@ fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModu
         .or_else(|| server.get("Map", "WorldMapModule"))
         .unwrap_or("WorldMap");
     ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
+}
+
+/// The `[LandManagement]` keys `LandManagementModule.Initialise` (135-149)
+/// reads for the god mark (Q706). A missing section leaves all three at their
+/// field defaults: the two ids zero and the name `"Admin Parcel"` (141).
+///
+/// The pin's `new UUID(text)` (140, 142) answers a mangled id on text that is
+/// not one and stores it; Ferroan stops startup, as every other configuration
+/// UUID does. [docs/found/Q706.md](../../docs/found/Q706.md) records that.
+fn land_management_config(
+    server: &Config,
+) -> Result<ferroan_scene::parcels::god::LandManagementConfig, RegionConfigError> {
+    // Nini's `GetString` answers the default only for an absent key, so a key
+    // present and empty stores the empty name; `get` is the same rule and the
+    // default below is the pin's own (141). The pin bounds this text none, and
+    // Ferroan adds no bound of its own here: the two reported limits that do
+    // reach it are the ini file's `config.ini-bytes` and `config.expand-bytes`,
+    // which cap the text where it is read, and `parcel.text`, which refuses the
+    // element a stored name would push past its headroom at the send
+    // (`parcels/properties.rs` 401-411) with a readout. A new bound would
+    // refuse a region the pin starts, for a size neither limit above lets
+    // through.
+    let name = server
+        .get("LandManagement", "DefaultAdministratorParcelName")
+        .map(str::to_owned);
+    Ok(ferroan_scene::parcels::god::LandManagementConfig {
+        god_parcel_owner: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_group: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_name: name
+            .unwrap_or_else(|| ferroan_scene::parcels::god::GOD_PARCEL_NAME_DEFAULT.to_owned()),
+    })
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -2147,20 +2219,30 @@ fn interest_f32(
 /// and the frame's arithmetic is NaN- and infinity-safe the way
 /// `SoundModule`'s is.
 ///
-/// The converse is measured and not matched: the comma-grouped spellings the
-/// pin answers — `1,000` reads 1000 there — are refused here and stop startup.
-/// D243 in `docs/DECISIONS.md` records the measurement and routes the fix.
+/// D243 in `docs/decisions/D243-the-sounds-maxdistance-reader.md` measured
+/// the comma-grouped spellings the pin answers — `1,000` reads 1000 there,
+/// and only a **leading** separator throws — and routed the fix to this row,
+/// which Q613 applies and measures to completion: the fixture's
+/// `max_distance` section carries the whole table now, including the four
+/// spellings the decision left unmeasured (`1,2,3`, a bare `,`, `1,,` and a
+/// comma inside an exponent) plus the two that bound where a separator lives
+/// (`1.5,5` and `1,5e3`), and [`sounds_strip_thousands`] holds the reader to
+/// all of them. D243 routed the trim axis here as well, and the measurement
+/// answered with an asymmetric pair: the leading white set is the ASCII one
+/// ([`sounds_leading_trim`]) while the trailing set is Unicode whitespace
+/// plus NUL ([`sounds_value_trailing_trim`]) — `str::trim()`'s single Unicode
+/// set on both ends was the divergence. `sounds_max_distance_matches_the_measured_nini_answers`
+/// replays every recorded shape.
 ///
-/// The section's `Module` key is not read here. Whether a module whose name
-/// does not match registers at all is P5.73a; the fixture
-/// `fixtures/sound/geometry.json` records the pin's answer for both, and its
-/// fifteen value shapes are the table above, recorded by the oracle and
-/// replayed by `sounds_max_distance_matches_the_measured_nini_answers`.
+/// The section's `Module` key is read beside this one, as
+/// [`sounds_module_enabled`] carries (Q613): the gate leaves `MaxDistance`
+/// reading its own key whatever the module name says, which is the fixture's
+/// `other_module` answer — disabled at 25.0.
 fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
     match server.get("Sounds", "MaxDistance") {
         None => Ok(100.0),
         Some(text) => {
-            let text = text.trim();
+            let text = sounds_value_trailing_trim(sounds_leading_trim(text));
             // Rust parses the bare "inf" spellings the pin's Nini GetFloat
             // throws on (docs/found/Q610.md F8), so they are refused here as
             // the pin refuses them; everything else the parse answers, the pin
@@ -2171,11 +2253,141 @@ fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
             if bare_inf {
                 return Err(value("Sounds", "MaxDistance", "expected a number"));
             }
-            text.parse::<f32>()
+            // D243's direction with the measured domain: a comma is a
+            // thousands grouping of the integer part alone.
+            let numeric = sounds_strip_thousands(text)
+                .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))?;
+            numeric
+                .parse::<f32>()
                 .ok()
                 .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))
         }
     }
+}
+
+/// D243's comma rule with the domain the fixture measured: a comma is a
+/// thousands grouping inside the **integer part** — between the optional sign
+/// and the first `.` or exponent marker — where it may sit anywhere, including
+/// at the integer part's end (`1,` reads 1, `1,,024` reads 1024 and
+/// `10,00,000` reads 1000000, the pin validating neither a separator's
+/// position nor its group size). It may not be the integer part's first
+/// character — `,5` and a bare `,` are the pin's FormatExceptions — and it is
+/// not a digit separator anywhere else: `1.5,5` (after the decimal point) and
+/// `1e1,0` (inside the exponent) throw there while `1,5e3` reads 15000.
+/// `None` is a refused spelling.
+fn sounds_strip_thousands(text: &str) -> Option<String> {
+    let sign_len = usize::from(text.starts_with(['+', '-']));
+    let body = &text[sign_len..];
+    // The leading-separator refusal, after the sign: the pin's parser takes a
+    // sign and then a digit, so `,5` dies there exactly as a bare `,` does.
+    if body.starts_with(',') {
+        return None;
+    }
+    let split = body.find(['.', 'e', 'E']).unwrap_or(body.len());
+    let (integer, rest) = body.split_at(split);
+    // A comma past the integer part is a refused spelling, not a grouping.
+    if rest.contains(',') {
+        return None;
+    }
+    let mut numeric = String::with_capacity(text.len());
+    numeric.push_str(&text[..sign_len]);
+    numeric.extend(integer.chars().filter(|c| *c != ','));
+    numeric.push_str(rest);
+    Some(numeric)
+}
+
+/// The module name `SoundModule.Initialise` (75–78) compares the `[Sounds]
+/// Module` key against: the assembly file name plus the type name, which for
+/// the pinned build is `OpenSim.Region.CoreModules.dll:SoundModule` — the
+/// string the oracle records as `module_name` and the shipped
+/// `RegionServerDefaults.ini` 2957–2962 sets. Ferroan has no assembly of that
+/// name; the constant is the comparison's other side, and the row's
+/// "The shipped module name and the 100 m default match" is this pair plus
+/// [`sounds_max_distance`]'s 100.
+const SOUNDS_MODULE_NAME: &str = "OpenSim.Region.CoreModules.dll:SoundModule";
+
+/// The `[Sounds] Module` gate (Q613): `Initialise` 75–78 takes `Enabled` from
+/// the string comparison, not from the section's presence, so an absent
+/// section **and** an absent key both leave the module on — the key's default
+/// is the compared name — and another module's name turns it off while its
+/// own `MaxDistance` still reads. [`RegionConfig::sound_enabled`] carries the
+/// answer and the module's own doors in the frame gate on it, as
+/// `RegionLoaded` 89–98's unregistered module does; the gain change is the
+/// pin's one exception and carries no gate — `llAdjustSoundVolume`
+/// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+/// module check (docs/found/Q613.md F7).
+///
+/// The trim is the measured one and is **not** the float reader's: the
+/// comparison has no parser behind it, so the trailing set is Unicode
+/// whitespace alone ([`sounds_module_trailing_trim`]) — `module_nbsp_suffix`
+/// and `module_en_space_suffix` compare equal while `module_nul_suffix`, with
+/// the NUL only the float path's parser eats, answers disabled — and the
+/// leading set is the ASCII one both readers share ([`sounds_leading_trim`],
+/// `module_tab_prefix` against `module_nbsp_prefix`). The fixture's
+/// `other_module` shape and the five `module_*` spellings are the recorded
+/// answers, replayed by `the_sounds_module_gate_answers_as_the_pin_did`.
+fn sounds_module_enabled(server: &Config) -> bool {
+    match server.get("Sounds", "Module") {
+        None => true,
+        Some(value) => {
+            sounds_module_trailing_trim(sounds_leading_trim(value)) == SOUNDS_MODULE_NAME
+        }
+    }
+}
+
+/// The leading white set both `[Sounds]` readers trim, measured at the pin:
+/// U+0009 through U+000D and U+0020 — the set D243 recorded for the integer
+/// path and the float path's own spellings confirm (`vt_prefix`, `tab_prefix`
+/// and `leading_space` read 42.5, while `nbsp_prefix`, `nul_prefix`,
+/// `en_space_prefix` and `nel_prefix` all throw FormatException with their
+/// character still in the message). `str::trim()`'s Unicode set is **wider**
+/// than this and was the divergence D243 routed here: a leading NBSP reads
+/// 42.5 under `trim()` and throws at the pin.
+fn sounds_leading_trim(text: &str) -> &str {
+    let start = text
+        .find(|c: char| !matches!(c, '\t'..='\r' | ' '))
+        .unwrap_or(text.len());
+    // The set is ASCII, so `start` is a char boundary.
+    &text[start..]
+}
+
+/// The trailing white set the `MaxDistance` reader trims: Unicode whitespace
+/// plus NUL, both measured. Nini's own value trim answers the Unicode half —
+/// the `module_*` shapes run the `Module` key through a bare `==` with no
+/// parser behind it, and `module_nbsp_suffix` and `module_en_space_suffix`
+/// still compare equal while `module_nul_suffix` does not — and the float
+/// path's parser adds the trailing NUL (`nul_suffix` reads 42.5). The
+/// fixture's `nbsp_suffix`, `en_space_suffix`, `nel_suffix` and `tab_suffix`
+/// hold the reader to the pair.
+fn sounds_value_trailing_trim(text: &str) -> &str {
+    // The walk hands the last out-of-set char's index and its `len_utf8`
+    // together, so the end is a char boundary by construction: no slice can
+    // start mid-char, and the invariant needs no `expect` to state it.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_whitespace() || c == '\0'))
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// The trailing white set the `Module` gate trims: Unicode whitespace and
+/// **not** NUL — the comparison the pin runs has no parser behind it to eat a
+/// trailing NUL, and `module_nul_suffix` records the module off for exactly
+/// that spelling. A gate that trimmed NUL here would answer enabled where the
+/// pin answers disabled.
+fn sounds_module_trailing_trim(text: &str) -> &str {
+    // The same boundary-by-construction walk as
+    // [`sounds_value_trailing_trim`], over the narrower set: whitespace only,
+    // NUL standing.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
 }
 
 /// `UseSceneBackup` defaults true. `UpdateStorageEveryNFrames` defaults to 200.
@@ -4132,11 +4344,14 @@ mod tests {
     /// (`SoundModule.cs` 64–80) reads it: an absent section and an absent key
     /// inside it are both the code default 100.0f, a key is read as a `float`,
     /// and a value that is not a finite number stops startup. The section's
-    /// `Module` key changes nothing here — whether a module whose name does not
-    /// match registers at all is P5.73a, and
-    /// `fixtures/sound/geometry.json` records the pin's answer for both.
+    /// `Module` key changes nothing **here**: Q613 reads the gate
+    /// ([`sounds_module_enabled`], carried by `RegionConfig::sound_enabled`),
+    /// and the two keys stay independent — the fixture's `other_module` shape
+    /// records the pin disabling the module at a 25.0 distance that still
+    /// reads. `the_sounds_module_gate_answers_as_the_pin_did` replays the
+    /// gate's own recorded answers.
     #[test]
-    fn sounds_max_distance_defaults_to_a_hundred_and_reads_no_module_gate() {
+    fn sounds_max_distance_defaults_to_a_hundred_and_the_module_key_leaves_it_alone() {
         let read = |server: &Config| RegionConfig::from_configs(server, &regions());
         assert_eq!(read(&server()).unwrap().sound_max_distance, 100.0);
 
@@ -4147,8 +4362,8 @@ mod tests {
         assert_eq!(read(&keyed).unwrap().sound_max_distance, 100.0);
 
         // A section with no key is the code default, and a `Module` naming this
-        // assembly or another changes neither the default nor the read: the gate
-        // is not this reader's.
+        // assembly or another changes neither the default nor the read: the two
+        // keys are independent, as the pin's Initialise answers them.
         let mut named = server();
         named.set(
             "Sounds",
@@ -4178,16 +4393,18 @@ mod tests {
     }
 
     /// The measured table behind `sounds_max_distance`, replayed from the
-    /// fixture (`docs/found/Q610.md` F8): every `max_distance` entry that
-    /// carries a `value` was run through the pin's own
-    /// `SoundModule.Initialise` by `tools/sound-oracle`, and the reader must
-    /// answer exactly what the pin answered — the non-finite float it gave,
-    /// down to the bits, or the refusal for a shape the pin threw on. The one
-    /// difference in kind: the pin answers NaN as the negative quiet NaN
-    /// `ffc00000` and Rust's parser as the positive `7fc00000`, and the sign
-    /// is not observable in the distance arithmetic, where every comparison
-    /// is false against either, so a NaN answer is asserted by kind and not
-    /// by bits.
+    /// fixture (`docs/found/Q610.md` F8 for the fifteen non-finite and junk
+    /// shapes; D243's comma family and trim axis, routed to P5.73a and
+    /// measured to completion by Q613 for the other twenty-six): every
+    /// `max_distance` entry that carries a `value` was run through the pin's
+    /// own `SoundModule.Initialise` by `tools/sound-oracle`, and the reader
+    /// must answer exactly what the pin answered — the non-finite float it
+    /// gave, down to the bits, or the refusal for a shape the pin threw on.
+    /// The one difference in kind: the pin answers NaN as the negative quiet
+    /// NaN `ffc00000` and Rust's parser as the positive `7fc00000`, and the
+    /// sign is not observable in the distance arithmetic, where every
+    /// comparison is false against either, so a NaN answer is asserted by
+    /// kind and not by bits.
     #[test]
     fn sounds_max_distance_matches_the_measured_nini_answers() {
         let document: serde_json::Value =
@@ -4230,7 +4447,48 @@ mod tests {
                 assert_eq!(distance.to_bits(), bits, "{name}: the pin's answer");
             }
         }
-        assert_eq!(seen, 15, "every recorded value shape was replayed");
+        assert_eq!(seen, 41, "every recorded value shape was replayed");
+    }
+
+    /// The `[Sounds] Module` gate (Q613), replayed from the fixture: every
+    /// `max_distance` entry carrying an `enabled` answer also records the
+    /// `Module` key exactly as the ini carried it (`null` where the key is
+    /// absent), and [`sounds_module_enabled`] must answer what the pin's
+    /// `Initialise` 75–78 answered — an absent section and an absent key both
+    /// on, another module's name off with its own `MaxDistance` still reading,
+    /// and the five `module_*` trim spellings holding the reader to the
+    /// measured pair of trim sets: the ASCII leading set against a trailing
+    /// set that strips NBSP and EN SPACE but **not** NUL, because the
+    /// comparison has no float parser behind it to eat one.
+    #[test]
+    fn the_sounds_module_gate_answers_as_the_pin_did() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+                .expect("sound geometry fixture");
+        let sounds = &document["max_distance"];
+        let mut seen = 0;
+        for (name, case) in sounds.as_object().expect("the recorded shapes") {
+            let Some(enabled) = case.get("enabled").and_then(|entry| entry.as_bool()) else {
+                continue;
+            };
+            seen += 1;
+            let mut server = server();
+            match case.get("module_value") {
+                Some(value) if !value.is_null() => server.set(
+                    "Sounds",
+                    "Module",
+                    value.as_str().expect("the recorded module value"),
+                ),
+                _ => {}
+            }
+            let region = RegionConfig::from_configs(&server, &regions())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                region.sound_enabled, enabled,
+                "{name}: the pin's gate answer for the recorded Module key"
+            );
+        }
+        assert_eq!(seen, 36, "every recorded gate shape was replayed");
     }
 
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
@@ -5635,6 +5893,79 @@ mod tests {
             Err(RegionConfigError::XmlRegions)
         ));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The `[LandManagement]` keys the god mark reads (Q706): both ids zero and
+    /// the name `"Admin Parcel"` with no section at all, which is what the
+    /// shipped region ships — `fixtures/config/region-shipped/resolved.txt`
+    /// 286-288 carries neither key — then each key when present, a name key
+    /// present and empty storing the empty name Nini's `GetString` stores (141),
+    /// and a mangled id stopping startup rather than reaching the mark, where
+    /// the pin's `new UUID(text)` (140, 142) would not.
+    #[test]
+    fn land_management_reads_the_three_god_parcel_keys() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::nil());
+        assert_eq!(land.god_parcel_group, Uuid::nil());
+        assert_eq!(land.god_parcel_name, "Admin Parcel");
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            "00000000-0000-0000-0000-0000000000f0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorParcelName",
+            "Governor Land",
+        );
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::from_u128(0xc0));
+        assert_eq!(land.god_parcel_group, Uuid::from_u128(0xf0));
+        assert_eq!(land.god_parcel_name, "Governor Land");
+
+        // The keys live in `[LandManagement]` and nowhere else: a read that
+        // also picked them up from an unrelated section would pass every case
+        // above and fail here.
+        server.set(
+            "Startup",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c1",
+        );
+        assert_eq!(
+            read(&server).unwrap().land_management.god_parcel_owner,
+            Uuid::from_u128(0xc0),
+            "the section is the pin's own (135)"
+        );
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "not-a-uuid",
+        );
+        assert!(read(&server).is_err());
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+
+        server.set("LandManagement", "DefaultAdministratorParcelName", "");
+        assert!(
+            read(&server)
+                .unwrap()
+                .land_management
+                .god_parcel_name
+                .is_empty(),
+            "an empty key stores the empty name, not the default (141)"
+        );
     }
 
     /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own

@@ -1,23 +1,29 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// Ferroan (Q481): the `ll*` names the pin's Phlox compiler declares and the
-// pinned engine's `builtins.txt` does not, appended to it by `build.rs` the
-// way `ossl-builtins.txt` is (D167). OpenSim-Tranquillity
-// 7dbaf74dd6d4c520d31875b7e37a31fade29323a. One line per signature, in the
-// order the row binds them.
+// Ferroan (Q481, Q472): the `ll*` names the pin's Phlox compiler declares and
+// the pinned engine's `builtins.txt` does not, appended to it by `build.rs`
+// the way `ossl-builtins.txt` is (D167). OpenSim-Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a. One line per signature, each
+// row's own names in the order it binds them.
 //
 // The pinned engine (secondlife/slua
 // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1) declares 529 `ll*` names and not
 // `llCloseFloater`, so an LSL script calling it does not compile here while
 // the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
 // pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
-// The declaration restores the pin's compile surface for the one name Q481
-// binds; the fifteen other names `docs/found/Q481.md` lists (`llGetAgentRot`,
-// `llSetHealth` and the rest) stay undeclared until their own rows bind them.
+// Q481's line restores the pin's compile surface for that one name.
+// `llGetVehicleFlags` is Q472's read and the same shape: the pin declares it
+// at ISystemAPI.cs 1105 and its table at Defaults.cs 4702-4708 (an integer
+// and no parameters), while the engine declares the row's six writes and not
+// the read (its `builtins.txt` 358 and 468-472), so a script calling it does
+// not compile here alone. The fifteen other names `docs/found/Q481.md` lists
+// (`llGetAgentRot`, `llSetHealth` and the rest) stay undeclared until their
+// own rows bind them.
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
+integer llGetVehicleFlags(  )
 // Q367 (P4.F3.4): the agent form of `llMapBeacon`, which the pinned engine
 // does not declare — its table carries only the list form
 // (`string region_name, vector pos, list options`, the engine's builtins.txt
@@ -30,3 +36,26 @@ void llCloseFloater( string name )
 // src/bindings/map_beacon.cpp tells them apart at run time as the compiler
 // does.
 void llMapBeacon( string agent, string text, vector color )
+
+// Q376: the engine's own table declares the list form of
+// `llFindNotecardTextSync` alone (`builtins.txt` 82 in the pinned tree, five
+// parameters), while the pin's Phlox compiler table declares both forms: the
+// integer one at Source/InWorldz.Phlox/Types/Defaults.cs 3924-3930
+// (TableIndex 556, `ReturnType = VarType.Integer`, the parameters `name`,
+// `text`, `line` and `caseSensitive`) and the list one as
+// `llFindNotecardTextSync__5` at 6916-6922 (TableIndex 973). This row's
+// trampoline
+// (crates/ferroan-scripting/src/bindings/find_notecard_text_sync.cpp)
+// dispatches on `lua_gettop` of 4 or 5, so the compile surface needs both
+// forms, or a script calling the integer form (the recording's `find-int`
+// section does) does not compile here while the pin compiles it. The append
+// coexists with the engine's own form: the symbol table is an
+// `unordered_multimap` whose `define` inserts without replacing (D167), and
+// the overload rule scores only forms of the call's arity, so a
+// four-argument call resolves to this line and a five-argument call to the
+// engine's. What caught the gap is the witness no frame test could be: a
+// started script calling all seven bindings
+// (crates/ferroan-scene/src/frame/tests/notecard_sync_replay.rs), whose
+// parse the engine refused at the four-argument call before any binding ran,
+// `scene_call_send` driving the dispatch id past the compiler.
+integer llFindNotecardTextSync( string name, string text, integer line, integer caseSensitive )

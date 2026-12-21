@@ -94,6 +94,7 @@ mod cast_ray;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_sounds;
 mod compress;
 mod compressed_update;
 mod controls;
@@ -110,14 +111,17 @@ mod environment_module;
 mod error;
 mod estate;
 pub mod estate_console;
+pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
 pub mod features;
+pub mod fixed6;
 mod frame;
 mod gltf;
 pub mod grid_info;
 pub mod health;
 mod height;
+pub mod http_request;
 pub mod iar;
 mod initial;
 pub mod instant_message;
@@ -178,6 +182,7 @@ pub mod terrain_formats;
 pub mod terrain_handshake;
 pub mod terrain_image;
 pub mod terrain_terragen;
+mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -227,7 +232,8 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    ESTATE_CODE_MANAGERS, EstateAccess, EstateDeltaSend, EstateError, EstateManagersReply,
+    ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_MANAGERS, EstateAccess,
+    EstateBanSends, EstateBansDelta, EstateDeltaSend, EstateError, EstateManagersReply,
     MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_create_pool, open_estate,
     open_estate_on, open_stored_estate_on,
 };

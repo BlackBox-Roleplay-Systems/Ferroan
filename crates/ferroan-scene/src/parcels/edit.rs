@@ -82,10 +82,15 @@ pub mod flags {
     pub const ALLOW_TERRAFORM: u32 = 16;
     pub const ALLOW_DAMAGE: u32 = 32;
     pub const CREATE_OBJECTS: u32 = 64;
-    /// `ForSaleObjects`, named by `UpdateLandSold`'s cleared mask
-    /// (LandObject.cs 761) and the god force-owner's (1744, 1766, 1794): the
-    /// buy row validates against `ForSale` alone (1845), and the transfer
-    /// clears both bits.
+    /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
+    /// `UpdateLandSold`'s cleared mask names it (LandObject.cs 761), the buy row
+    /// validates against `ForSale` alone (1845) and the transfer clears both
+    /// bits. `ClientOnParcelGodForceOwner` clears it (1744, 1766, 1794) although
+    /// no edit can put it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`]
+    /// carries it. The number is the package's, read out of the assembly by
+    /// `tools/god-land-oracle` (`fixtures/god-land`), not inferred from the bit's
+    /// place in the table: an earlier draft put it at 1 << 24 and the oracle
+    /// answered 128.
     pub const FOR_SALE_OBJECTS: u32 = 128;
     pub const USE_ACCESS_GROUP: u32 = 256;
     pub const USE_ACCESS_LIST: u32 = 512;

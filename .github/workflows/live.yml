@@ -132,11 +132,13 @@ jobs:
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask parcel-divide verify
+          cargo xtask parcel-join verify
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
+          cargo xtask god-land verify
           cargo xtask land-buy verify
           cargo xtask access-list verify
           cargo xtask oar-assets verify
