@@ -243,6 +243,7 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             },
         )),
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
+        SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -251,6 +252,24 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         }
         SceneCall::ParcelPropertiesUpdate { local_id, args } => {
             queued(frame.parcel_properties_update(agent, local_id, args))
+        }
+        SceneCall::ParcelGodForceOwner { local_id, owner } => {
+            queued(frame.parcel_god_force_owner(agent, local_id, owner))
+        }
+        SceneCall::ParcelGodMark { local_id } => {
+            // The login-scene closure routes this call to [`god_mark_post`],
+            // which resolves the two existence tests before the frame; the arm
+            // keeps the match exhaustive and answers the shipped region's —
+            // neither id configured, so the ini alert — if it is reached
+            // directly, as [`SceneCall::AgentDataUpdateRequest`] does for the
+            // groups bridge.
+            queued(frame.parcel_god_mark(
+                agent,
+                local_id,
+                ferroan_scene::parcels::god::LandManagementConfig::default(),
+                false,
+                false,
+            ))
         }
         SceneCall::ParcelBuy(args) => queued(frame.parcel_buy(args)),
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
