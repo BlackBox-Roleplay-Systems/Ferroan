@@ -1,0 +1,1081 @@
+{
+  "registration": [
+    {
+      "label": "shipped-defaults",
+      "config": "data/RegionServerDefaults.ini [ClientStack.LindenCaps]",
+      "setting_read": "localhost",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": true,
+      "module_enabled_after_region_loaded": true,
+      "scene_attached": true,
+      "estate_module": true,
+      "granted": [
+        {
+          "name": "EstateAccess",
+          "path_is_uuid": true,
+          "listener_has_path": true
+        }
+      ]
+    },
+    {
+      "label": "localhost",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022localhost\u0022",
+      "setting_read": "localhost",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": true,
+      "module_enabled_after_region_loaded": true,
+      "scene_attached": true,
+      "estate_module": true,
+      "granted": [
+        {
+          "name": "EstateAccess",
+          "path_is_uuid": true,
+          "listener_has_path": true
+        }
+      ]
+    },
+    {
+      "label": "missing-key",
+      "config": "[ClientStack.LindenCaps] without Cap_EstateAccess",
+      "setting_read": "",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "missing-section",
+      "config": "no [ClientStack.LindenCaps] section",
+      "setting_read": null,
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "empty",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022\u0022",
+      "setting_read": "",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "false",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022false\u0022",
+      "setting_read": "false",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "FALSE",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022FALSE\u0022",
+      "setting_read": "FALSE",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "zero",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u00220\u0022",
+      "setting_read": "0",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": false,
+      "estate_module": true,
+      "granted": []
+    },
+    {
+      "label": "true",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022true\u0022",
+      "setting_read": "true",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": true,
+      "module_enabled_after_region_loaded": true,
+      "scene_attached": true,
+      "estate_module": true,
+      "granted": [
+        {
+          "name": "EstateAccess",
+          "path_is_uuid": true,
+          "listener_has_path": true
+        }
+      ]
+    },
+    {
+      "label": "external",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022http://grid.example/estateaccess\u0022",
+      "setting_read": "http://grid.example/estateaccess",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": true,
+      "module_enabled_after_region_loaded": true,
+      "scene_attached": true,
+      "estate_module": true,
+      "granted": [
+        {
+          "name": "EstateAccess",
+          "path_is_uuid": true,
+          "listener_has_path": true
+        }
+      ]
+    },
+    {
+      "label": "padded-localhost",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022 localhost\u0022",
+      "setting_read": " localhost",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": true,
+      "module_enabled_after_region_loaded": true,
+      "scene_attached": true,
+      "estate_module": true,
+      "granted": [
+        {
+          "name": "EstateAccess",
+          "path_is_uuid": true,
+          "listener_has_path": true
+        }
+      ]
+    },
+    {
+      "label": "no-estate-module",
+      "config": "[ClientStack.LindenCaps] Cap_EstateAccess = \u0022localhost\u0022",
+      "setting_read": "localhost",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
+      "module_enabled": false,
+      "module_enabled_after_region_loaded": false,
+      "scene_attached": true,
+      "estate_module": false,
+      "granted": []
+    }
+  ],
+  "requests": [
+    {
+      "label": "full",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301",
+        "00000000-0000-0000-0000-000000000302"
+      ],
+      "groups": [
+        "00000000-0000-0000-0000-000000000401"
+      ],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1734528000
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1734528000
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1734528000
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1734528000
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1734528000
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1734528000
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000302\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000401\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000501\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E2024-12-18 13:20\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 712,
+      "body_sha256": "4802e61d8a025fe226ab7e7f4bb455654e9252da29ac4d16e445afc0f1e75209"
+    },
+    {
+      "label": "empty-lists",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 150,
+      "body_sha256": "fc8f74d09524386de4295a4ca4a66898ed27c161ee26dd2ffb4970369002b2c5"
+    },
+    {
+      "label": "zero-ids",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000000",
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000000",
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [
+        "00000000-0000-0000-0000-000000000000",
+        "00000000-0000-0000-0000-000000000000"
+      ],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000000",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000502",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "ban_rows_count": 2,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000502",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000000",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000502",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "bans_kept_count": 2,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000502",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000502\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000602\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1970-01-01 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid /\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 604,
+      "body_sha256": "bb6407ecce68a0cdd49a64779ec19f9da8cc612e9379ebea0e18e49c58a7f012"
+    },
+    {
+      "label": "zero-only-allowed",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000000"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 156,
+      "body_sha256": "2a3608079e9d72ee1acbaca8c1d88dbc1728cf396261ba88975a772dc4c76b0b"
+    },
+    {
+      "label": "duplicate-entries",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211",
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301",
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [
+        "00000000-0000-0000-0000-000000000401",
+        "00000000-0000-0000-0000-000000000401"
+      ],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000401\u003C/uuid\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000401\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 618,
+      "body_sha256": "0af1a2e9147434adff59f5f2e22780e89c431696d83711a181124786eea8aac2"
+    },
+    {
+      "label": "ban-time-zero",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 0
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 0
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 0
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 0
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 0
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 0
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000501\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E0000-00-00 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 396,
+      "body_sha256": "6249f649c1d37873432fb9b859a4951c6145b11c749030313d7c919427682058"
+    },
+    {
+      "label": "ban-time-negative",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": -1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000502",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": -86400
+        }
+      ],
+      "ban_rows_count": 2,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": -1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000502",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": -86400
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": -1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000502",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": -86400
+        }
+      ],
+      "bans_kept_count": 2,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": -1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000502",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": -86400
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000501\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1969-12-31 23:59\u003C/string\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000502\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000602\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1969-12-31 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 636,
+      "body_sha256": "2fbce9ba64aec11b1a6da592c8c1b8bdddcf0bdfb23a7157349a82803978a184"
+    },
+    {
+      "label": "ban-time-max",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 2147483647
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 2147483647
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 2147483647
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 2147483647
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 2147483647
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 2147483647
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000501\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E2038-01-19 03:14\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 396,
+      "body_sha256": "565af3b4720fc9a524b6b52525c2bfda56db1499c628efa7db9360036cc19e13"
+    },
+    {
+      "label": "ban-banned-nil-banning-nil",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000000",
+          "banning": "00000000-0000-0000-0000-000000000000",
+          "time": 1734528000
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000000",
+        "time": 1734528000
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000000",
+        "time": 1734528000
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000000",
+          "banning": "00000000-0000-0000-0000-000000000000",
+          "time": 1734528000
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000000",
+        "time": 1734528000
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000000",
+        "time": 1734528000
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 156,
+      "body_sha256": "adf5b70afb78a457f10a09c3029a690f2d50cfde89038557e23351945007624c"
+    },
+    {
+      "label": "manager-acts",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000211",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 314,
+      "body_sha256": "39e97896c214f53903e787cbda314097104cf5b7e8e07aade91c65d8a68a5e0c"
+    },
+    {
+      "label": "stranger",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000212",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 401,
+      "content_type": "text/html;charset=UTF-8",
+      "body": null,
+      "body_length": null,
+      "body_sha256": null
+    },
+    {
+      "label": "absent-agent",
+      "method": "GET",
+      "acting": "99999999-8888-7777-6666-555555555555",
+      "present": false,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 410,
+      "content_type": "text/html;charset=UTF-8",
+      "body": null,
+      "body_length": null,
+      "body_sha256": null
+    },
+    {
+      "label": "post",
+      "method": "POST",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 404,
+      "content_type": "text/html;charset=UTF-8",
+      "body": null,
+      "body_length": null,
+      "body_sha256": null
+    },
+    {
+      "label": "head",
+      "method": "HEAD",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 0,
+      "ban_rows_first": null,
+      "ban_rows_last": null,
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 404,
+      "content_type": "text/html;charset=UTF-8",
+      "body": null,
+      "body_length": null,
+      "body_sha256": null
+    },
+    {
+      "label": "addban-dedup",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "ban_rows_count": 2,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000501\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1970-01-01 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 396,
+      "body_sha256": "da036b8deb51b2761bce2045d962926d0464ab874ed4eed7ef971dafd5acfc06"
+    },
+    {
+      "label": "addban-owner-short-circuit",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": true,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000210",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000210",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "ban_rows_count": 2,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000210",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000210",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000210",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000210",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "bans_kept_count": 2,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000210",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000210",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000210\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1970-01-01 00:00\u003C/string\u003E\u003C/map\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000210\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000602\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1970-01-01 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 636,
+      "body_sha256": "5ee4522adac167dad21c0e4d66d4975bff8d189c4d8b0c119bb982e247412948"
+    },
+    {
+      "label": "addban-anonymous-skips-others",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [
+        "00000000-0000-0000-0000-000000000301"
+      ],
+      "groups": [],
+      "deny_anonymous": true,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000501",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        },
+        {
+          "banned": "00000000-0000-0000-0000-000000000301",
+          "banning": "00000000-0000-0000-0000-000000000602",
+          "time": 2
+        }
+      ],
+      "ban_rows_count": 2,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000501",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000301",
+        "banning": "00000000-0000-0000-0000-000000000602",
+        "time": 2
+      },
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000301\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray /\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 229,
+      "body_sha256": "345b3d7840c0f39694181984f4ff394a08858809fcc5ccd54498be4909c17a52"
+    },
+    {
+      "label": "addban-manager-skipped-under-anon",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": true,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000211",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept": [],
+      "bans_kept_count": 0,
+      "bans_kept_first": null,
+      "bans_kept_last": null,
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 235,
+      "body_sha256": "7693d75e3a9980ef74c98c6f5ee6df70f12f266f4943e0a7ba91821609efda17"
+    },
+    {
+      "label": "addban-manager-kept-without-anon",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [
+        "00000000-0000-0000-0000-000000000211"
+      ],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000211",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        }
+      ],
+      "ban_rows_count": 1,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept": [
+        {
+          "banned": "00000000-0000-0000-0000-000000000211",
+          "banning": "00000000-0000-0000-0000-000000000601",
+          "time": 1
+        }
+      ],
+      "bans_kept_count": 1,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-000000000211",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAllowedAgents\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EAllowedGroups\u003C/key\u003E\u003Carray /\u003E\u003Ckey\u003EBannedAgents\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eid\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003Ckey\u003Ebanning_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000601\u003C/uuid\u003E\u003Ckey\u003Elast_login_date\u003C/key\u003E\u003Cstring\u003Ena\u003C/string\u003E\u003Ckey\u003Eban_date\u003C/key\u003E\u003Cstring\u003E1970-01-01 00:00\u003C/string\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EManagers\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000211\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_length": 481,
+      "body_sha256": "15216e7918285e45158ef4103f4b678902a4a6ac4dfd68d1e3466d0f5646e554"
+    },
+    {
+      "label": "addban-cap",
+      "method": "GET",
+      "acting": "00000000-0000-0000-0000-000000000210",
+      "present": true,
+      "owner": "00000000-0000-0000-0000-000000000210",
+      "managers": [],
+      "allowed": [],
+      "groups": [],
+      "deny_anonymous": false,
+      "ban_rows": [],
+      "ban_rows_count": 501,
+      "ban_rows_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "ban_rows_last": {
+        "banned": "00000000-0000-0000-0000-0000000001f4",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 501
+      },
+      "bans_kept": [],
+      "bans_kept_count": 500,
+      "bans_kept_first": {
+        "banned": "00000000-0000-0000-0000-000000000000",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 1
+      },
+      "bans_kept_last": {
+        "banned": "00000000-0000-0000-0000-0000000001f3",
+        "banning": "00000000-0000-0000-0000-000000000601",
+        "time": 500
+      },
+      "module_enabled": true,
+      "status": 200,
+      "content_type": "text/html;charset=UTF-8",
+      "body": null,
+      "body_length": 119916,
+      "body_sha256": "87a340b45aeced178735350eba2e01e73192c10257f58b2472d98569033ad3dd"
+    }
+  ]
+}

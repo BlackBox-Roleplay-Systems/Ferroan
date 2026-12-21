@@ -6,6 +6,16 @@
 // uninitialized and carry no body the backend created. IsBodyAwake is the
 // only backend call. Script events are not subscribed.
 //
+// Q611 (P5.72a) adds the `collision-sound` case: the pinned
+// PhysicsCollision -> CollisionSounds.PartCollisionSound -> SendCollisionSound
+// chain run per probe with a recording ISoundModule, so the sound id the
+// material pair selects, the volume scaling and clamp, the 200 ms part window
+// and the 300/200 ms group windows are recorded as the pin's own arguments to
+// TriggerCollisionSound. The two sound tables are read off the compiled
+// CollisionSounds. The three cited files carry the cited regions byte-identical
+// between Pin9 and Pin10 (docs/found/Q611.md), so this recording is the pin's
+// code at either revision.
+//
 // Q144 (P3.18b) adds the delivery block at JoltScene.cs 3325-3362: the struck
 // part on each side is the report's child user data, the other side is named by
 // its body (the root of a physical linkset), and a volume detector's contacts
@@ -57,6 +67,20 @@ static class CollisionOracle
         text.Append("sound_play CollisionSounds.cs 219-228\n");
         text.Append("header CollisionFrameTracker.cs 1-6\n");
         text.Append("header_sound SceneObjectPart.cs 1-26\n");
+        // Q152 (P3.18c). The avatar block of DispatchContacts, the threshold it
+        // reads, the frame map it resolves through, the plane the scene builds
+        // from what it delivered, the protected-avatar branch that runs before
+        // the damage walk, and the top-collider query.
+        text.Append("source_avatar JoltScene.cs 3351-3362\n");
+        text.Append("feet JoltScene.cs 3424 3353 3361\n");
+        text.Append("frame_avatars JoltScene.cs 3285-3293\n");
+        text.Append("avatar_gate JoltScene.cs 3385-3407\n");
+        text.Append("avatar_report JoltPhysicsBackend.cs 3195-3216 3718-3739\n");
+        text.Append("contact_point PhysicsActor.cs 73-98 137-155\n");
+        text.Append("plane ScenePresence.cs 5708-5733\n");
+        text.Append("protected ScenePresence.cs 5738-5739\n");
+        text.Append("damage_walk ScenePresence.cs 5744-5786\n");
+        text.Append("topcolliders JoltScene.cs 3705-3718 CollisionFrameTracker.cs 123-130\n");
         text.Append("native not_called\n");
         text.Append("scripts not_called\n");
         text.Append("min_repeat ").Append(DoubleBits(MinRepeat())).Append('\n');
@@ -240,7 +264,281 @@ static class CollisionOracle
                 Contact.Make(ContactPhase.Persist, 3, 1, 5, 5, 1f, 2f, 3f, 0f, 0f, 1f, 0.6f)),
         });
 
+        text.Append(AvatarText());
+        text.Append(TopColliderText());
         text.Append(SoundText());
+        text.Append(CollisionSoundText());
+        return text.ToString();
+    }
+
+    // ---- Q152 (P3.18c): avatar feet and avatar pairs ----
+    //
+    // The report shapes are the backend's, not invented. PushCharacterBodyContact
+    // (JoltPhysicsBackend.cs 3195-3216) reports an avatar-vs-body contact with
+    // the avatar as side A and BodyId.Invalid - "the avatar is not a rigid
+    // body" - UserDataA and ChildUserDataA both carrying the avatar id because
+    // an avatar has no sub-shapes, side B as the touched body, and UserDataB 0
+    // for terrain. PushCharacterCharacterContact (3718-3739) reports
+    // avatar-vs-avatar with both sides body-less. The normal points from the
+    // character into the body on both, which is the direction JoltScene.cs
+    // 3344-3346 says ScenePresence turns over.
+
+    /// An avatar touching a body: side A is the avatar with no body, side B the
+    /// touched one, and `body` is the UserDataB the avatar names (0 is land).
+    static Contact AvatarBody(uint avatar, uint body, uint struck, float px, float py, float pz,
+        float nx, float ny, float nz, float speed)
+        => Contact.Make(ContactPhase.Persist, avatar, avatar, struck, body, px, py, pz, nx, ny, nz,
+            speed, bodyA: false, bodyB: true);
+
+    /// Two avatars meeting: neither side has a body, and each side's UserData is
+    /// its own LocalID.
+    static Contact AvatarAvatar(uint a, uint b, float px, float py, float pz,
+        float nx, float ny, float nz, float speed)
+        => Contact.Make(ContactPhase.Persist, a, a, b, b, px, py, pz, nx, ny, nz, speed,
+            bodyA: false, bodyB: false);
+
+    static Actor Avatar(uint id, bool subscribed = true)
+        => Actor.Make(id, subscribed, false, true, avatar: true);
+
+    static Actor Prim(uint id)
+        => Actor.Make(id, true, true, true);
+
+    static string AvatarText()
+    {
+        var text = new StringBuilder();
+
+        // Two recipients, and the reversed normal. JoltScene.cs 3351-3353 tells
+        // the avatar named on side A, naming land 0 and an object by its root;
+        // 3355-3362 tells the *other* avatar the same contact with the normal
+        // turned over, because the engine reports it in only one character's
+        // update and the first to update may have moved away. Avatar 1 sees the
+        // contact pointing down, so it is at the feet and its plane is the
+        // reversed normal dotted with the point. Avatar 2 sees the same contact
+        // from the other side, normal (0,0,1), which is not the feet, so its set
+        // is non-empty and its plane is still unit W (ScenePresence.cs
+        // 5731-5732). Both are told: that is the pair.
+        Run(text, "avatar-pair", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Avatar(2) },
+                AvatarAvatar(1, 2, 1f, 2f, 3f, 0f, 0f, -1f, 0.5f)),
+        });
+
+        // The same contact when only one of the two resolves. _frameAvatars
+        // holds subscribed characters only (JoltScene.cs 3287-3292), and the
+        // pair branch at 3359 asks for both ids in it, so an unsubscribed avatar
+        // is told nothing and the subscribed one is still told on side A. A
+        // recording that dropped the both-sides test would name a second
+        // recipient here.
+        Run(text, "avatar-pair-one-sided", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Avatar(2, subscribed: false) },
+                AvatarAvatar(1, 2, 1f, 2f, 3f, 0f, 0f, -1f, 0.5f)),
+        });
+
+        // The feet threshold, strictly. JoltScene.cs 3424 names
+        // AvatarFeetNormalZ = 0.5 and 3353 tests `c.Normal.Z <
+        // -AvatarFeetNormalZ`, so -0.49 is not the feet, exactly -0.5 is not
+        // either, and only -0.51 is. The three contacts name three colliders, so
+        // none merges. What binds the threshold here is the recorded feet bit,
+        // not the plane: a <= reading, or 0.49, adds the Z 9 contact as a second
+        // qualifying one and the lowest qualifying Z is 8 either way, so the
+        // plane does not move. Measured with the Rust side read as <=: sent 3
+        // and held 3 change from feet 0 to feet 1, and
+        // `plane 1 80000000 80000000 3F028F5C 40828F5C` is unchanged.
+        Run(text, "avatar-feet-threshold", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(2), Prim(3), Prim(4) },
+                AvatarBody(1, 2, 2, 1f, 0f, 10f, 0f, 0f, -0.49f, 0.1f),
+                AvatarBody(1, 3, 3, 2f, 0f, 9f, 0f, 0f, -0.5f, 0.1f),
+                AvatarBody(1, 4, 4, 3f, 0f, 8f, 0f, 0f, -0.51f, 0.1f)),
+        });
+
+        // Two qualifying points. ScenePresence.cs 5717-5724 keeps the contact
+        // whose Position.Z is lowest against a running maximum that starts at
+        // float.MaxValue on a strict `<`, so the selection reads the position and
+        // not the normal, and the plane's W is that contact's own position
+        // dotted with its own reversed normal (5729). The two are deliberately
+        // crossed: the land contact is the lower and the flatter one, at Z 3
+        // with a normal of -0.9, and the prim above the avatar's head is the
+        // higher and the steeper one, at Z 10 with a normal of -1.0. A reading
+        // that selected on the normal would take the prim and record a different
+        // plane; only the position gives the land.
+        Run(text, "avatar-two-points", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(2) },
+                AvatarBody(1, 0, 0, 4f, 5f, 3f, 0f, 0f, -0.9f, 0.1f),
+                AvatarBody(1, 2, 2, 6f, 7f, 10f, 0f, 0f, -1f, 0.1f)),
+        });
+
+        // The avatar's update goes every heartbeat, and this is the case that
+        // shows it. JoltScene.cs 3385-3395 gives a part the collision event's
+        // documented repeat rate through ShouldDeliverToPart and an avatar
+        // ShouldDeliver alone, because the scene reads an avatar's update for
+        // the collision plane under the feet and for impact damage, which
+        // CollisionFrameTracker.cs 55-58 says "must not lag". The same contact
+        // two heartbeats apart, 0.05 s inside the 0.13 s window and naming the
+        // same collider: the prim is held back and the avatar is not. A
+        // dispatcher that put both sides on one gate records no send for the
+        // avatar in the second frame.
+        Run(text, "avatar-repeat-window", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(2) },
+                AvatarBody(1, 2, 2, 1f, 0f, 1f, 0f, 0f, -1f, 0.1f)),
+            Frame.Make(0.05, false, false,
+                new[] { Avatar(1), Prim(2) },
+                AvatarBody(1, 2, 2, 1f, 0f, 1f, 0f, 0f, -1f, 0.1f)),
+        });
+
+        // No eligible contact. A wall's normal is horizontal, so its Z is 0 and
+        // 0 < -0.5 is false: the avatar's set names a collider and is not empty,
+        // and the plane is unit W from 5731-5732 rather than from the empty-set
+        // branch at 5708-5709. The second frame takes the contact away, and the
+        // empty update an ended avatar gets is unit W from the other branch.
+        Run(text, "avatar-no-feet", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(2) },
+                AvatarBody(1, 2, 2, 1f, 0f, 2f, 1f, 0f, 0f, 0.1f)),
+            Frame.Make(1, false, false,
+                new[] { Avatar(1), Prim(2) }),
+        });
+
+        // Land and root naming. An avatar names an object by its root, not by
+        // the part it touched (JoltScene.cs 3347-3350: UserDataB is the body's
+        // own id, as ubODE names every collider by its root), so an avatar
+        // touching two parts of one linkset has ONE collision with it and
+        // carries the harder strike - CollisionEventUpdate.AddCollider
+        // (PhysicsActor.cs 137-155) keeps the faster relative speed and not the
+        // later point, normal or position. The touched parts still name the
+        // avatar back.
+        Run(text, "avatar-root-naming", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(5), Prim(6) },
+                AvatarBody(1, 5, 6, 1f, 0f, 1f, 0f, 0f, -1f, 0.25f),
+                AvatarBody(1, 5, 5, 2f, 0f, 2f, 0f, 0f, -1f, 0.75f)),
+        });
+
+        // An avatar the engine did not report is still an avatar. JoltScene.cs
+        // 3370-3382 holds last frame's set only for a prim in _framePrims, and
+        // StillTouchingAsleep (3538-3550) refuses a collider that is not one -
+        // "An avatar, or a prim that has gone, ends it" - so a sleeping prim
+        // resting on a sleeping character does NOT keep its contact, and both
+        // get the empty update. A reading that let the character stand in for a
+        // prim would hold the set and record no end.
+        Run(text, "avatar-sleeps", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Actor.Make(1, true, false, false, avatar: true), Actor.Make(2, true, true, false) },
+                AvatarBody(1, 2, 2, 1f, 0f, 1f, 0f, 0f, -1f, 0.1f)),
+            Frame.Make(1, false, false,
+                new[] { Actor.Make(1, true, false, false, avatar: true), Actor.Make(2, true, true, false) }),
+        });
+
+        // The protected-avatar branch runs before damage. ScenePresence.cs
+        // 5738-5739 returns for a god or an invulnerable presence before the
+        // walk at 5744-5786, and that walk is what deletes a damage-bearing
+        // group (5765-5771). The plane is written at 5726-5733, before the
+        // branch, so a protected avatar still carries one. The oracle refuses to
+        // write the case when the struck part was deleted, which is what running
+        // the walk first would do.
+        Run(text, "avatar-protected", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1) },
+                AvatarBody(1, 7, 7, 1f, 0f, 2f, 0f, 0f, -1f, -10f)),
+        }, new[] { StruckPart.Make(7, 0.5f) });
+
+        // The control, and the reason the case above proves an ordering rather
+        // than the absence of a walk: the same contact on a presence that is
+        // neither protected runs the walk and deletes the group.
+        Run(text, "avatar-unprotected", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Actor.Make(1, true, false, true, avatar: true, invulnerable: false) },
+                AvatarBody(1, 7, 7, 1f, 0f, 2f, 0f, 0f, -1f, -10f)),
+        }, new[] { StruckPart.Make(7, 0.5f) });
+
+        // The other half of that branch, IsViewerUIGod (ScenePresence.cs 125).
+        // A presence that is not invulnerable but is a UI god is protected the
+        // same way, and the struck part survives.
+        Run(text, "avatar-viewer-god", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Actor.Make(1, true, false, true, avatar: true, invulnerable: false, viewerGod: true) },
+                AvatarBody(1, 7, 7, 1f, 0f, 2f, 0f, 0f, -1f, -10f)),
+        }, new[] { StruckPart.Make(7, 0.5f) });
+
+        return text.ToString();
+    }
+
+    // ---- Q152: top-collider ordering (JoltScene.cs 3705-3718) ----
+
+    static string TopColliderText()
+    {
+        var text = new StringBuilder();
+
+        // A tie. CollisionFrameTracker.TopColliders (CollisionFrameTracker.cs
+        // 123-130) sorts highest first and GetTopColliders refills its
+        // dictionary in that order, so the list is not id order: 1 and 4 both
+        // score 2 and come before 2 and 3, which each score 1. Within a tie the
+        // order is the one _prims enumerated, which is the order the case created
+        // them, because four entries are under the sort's insertion-sort threshold.
+        // Above it the pin's List.Sort is an introsort and D238 records why the
+        // order is not reproduced here.
+        Run(text, "topcollider-tie", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Prim(1), Prim(2), Prim(3), Prim(4) },
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 0f, 0f, 0f, 0f, 1f, 0.1f),
+                Contact.Make(ContactPhase.Persist, 3, 3, 4, 4, 2f, 0f, 0f, 0f, 0f, 1f, 0.1f),
+                Contact.Make(ContactPhase.Persist, 1, 1, 4, 4, 3f, 0f, 0f, 0f, 0f, 1f, 0.1f)),
+        });
+
+        // An overflow, and the partial set it leaves. JoltScene.cs 3401-3407
+        // ends nobody on a frame whose contact buffer overflowed, and
+        // 3409-3415 still publishes the scores it did see, so the top list names
+        // a prim whose set the truncation left partial and that is still
+        // reported. Frame 1 is a normal frame and scores 1 and 2; frame 2
+        // overflows and carries only the report that names 1 and 3.
+        Run(text, "topcollider-overflow", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Prim(1), Prim(2), Prim(3) },
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 0f, 0f, 0f, 0f, 1f, 0.1f)),
+            Frame.Make(1, false, true,
+                new[] { Prim(1), Prim(2), Prim(3) },
+                Contact.Make(ContactPhase.Persist, 1, 1, 3, 3, 2f, 0f, 0f, 0f, 0f, 1f, 0.1f)),
+        });
+
+        // The cap is NOT recorded, and the omission is the finding.
+        // GetTopColliders passes the literal 25 (JoltScene.cs 3716) and
+        // TopColliders drops everything past it (CollisionFrameTracker.cs
+        // 127-128), so a chain of twenty-seven prims cuts to twenty-five. But
+        // TopColliders sorts with List.Sort, which above sixteen entries is an
+        // introsort and not a stable sort, and the twenty-five kept prims all
+        // score two. A probe run through this pin returned them in the order
+        // 14, 23, 22, 21, 20, 19, 18, 17, 16, 15, 26, 24, 13, 11, 10, 9, 8, 7,
+        // 6, 5, 4, 3, 2, 12, 25. That probe is not committed and no case here
+        // builds twenty-seven prims, so the permutation is an observation and
+        // not a recorded value; docs/found/Q152.md says so and gives the probe's
+        // shape. It is .NET's partition order, not a rule the row or the pin
+        // states, and Ferroan's stable sort does not and should not reproduce
+        // it. Recording it would bind the fixture to one runtime's quicksort
+        // pivots. topcollider-tie above carries the tie
+        // where the list is four entries, under the threshold, where the sort is
+        // an insertion sort and the order is the input order; the cap itself is
+        // covered by top_colliders_sort_descending_and_stop_at_the_cap in
+        // collision.rs, which asserts the count and the two ids out without
+        // claiming an order among the tied. D238 in docs/DECISIONS.md records the
+        // divergence as accepted, and docs/found/Q152.md the measurement and the
+        // probe's shape.
+
         return text.ToString();
     }
 
@@ -262,11 +560,15 @@ static class CollisionOracle
         => Contact.Make(ContactPhase.Persist, a, a, b, b, px, py, pz, nx, ny, nz, speed);
 
     static void Run(StringBuilder text, string name, Frame[] frames)
+        => Run(text, name, frames, Array.Empty<StruckPart>());
+
+    static void Run(StringBuilder text, string name, Frame[] frames, StruckPart[] struck)
     {
         text.Append('\n').Append("case ").Append(name).Append('\n');
         var backend = new RecordingBackend();
         var scene = new JoltScene();
         IDictionary prims = Prims(scene);
+        IDictionary avatars = Avatars(scene);
         var actors = new SortedDictionary<uint, object>();
         var described = new Dictionary<uint, Actor>();
         foreach (Frame frame in frames)
@@ -275,28 +577,88 @@ static class CollisionOracle
             {
                 if (actors.ContainsKey(actor.Id))
                     continue;
-                object prim = NewPrim(backend, actor.Id);
-                // Set at creation as well as per frame, so WireLinkRoots reads
-                // the flag the dispatcher will resolve before it wires anything.
-                Set(prim, "_isVolumeDetect", actor.VolumeDetect);
-                actors.Add(actor.Id, prim);
+                // Q152: an avatar actor is a JoltCharacter the scene holds in
+                // _avatars, keyed by a backend handle. _frameAvatars is rebuilt
+                // from it every frame by LocalID, and only for a subscribed
+                // character (JoltScene.cs 3287-3292). DispatchContacts reads
+                // nothing off the character but SubscribedEvents and
+                // SendCollisionUpdate, so the handle value is never consulted
+                // and the LocalID serves as the key. A prim actor stays a
+                // JoltPrim in _prims, which is what _framePrims and
+                // IsSubscribedPrim resolve through.
+                object made = actor.Avatar
+                    ? NewCharacter(backend, actor.Id)
+                    : NewPrim(backend, actor.Id);
+                if (actor.Avatar)
+                {
+                    avatars[actor.Id] = made;
+                }
+                else
+                {
+                    // Set at creation as well as per frame, so WireLinkRoots reads
+                    // the flag the dispatcher will resolve before it wires anything.
+                    Set(made, "_isVolumeDetect", actor.VolumeDetect);
+                    prims[actor.Id] = made;
+                }
+                actors.Add(actor.Id, made);
                 described.Add(actor.Id, actor);
-                prims[actor.Id] = prim;
             }
         }
         WireLinkRoots(actors, described);
 
+        // Q152: the struck parts the damage walk looks up. A JoltScene is a
+        // PhysicsScene region module and not a Scene, and PhysicsCollisionUpdate's
+        // damage walk reads Scene.GetSceneObjectPart off the presence's own
+        // m_scene (ScenePresence.cs 5770), so the parts are registered in a world
+        // of their own, exactly as the sound probes register theirs, and kept so
+        // the case can read IsDeleted back after the last frame. The two need not
+        // be connected: the dispatch reads only the JoltScene and the presence
+        // reads only this world.
+        var world = new Scene(new OpenSim.Framework.RegionInfo());
+        var groups = new SortedDictionary<uint, SceneObjectGroup>();
+        IDictionary parts = Parts(world);
+        foreach (StruckPart entry in struck)
+        {
+            var part = new SceneObjectPart();
+            part.LocalId = entry.LocalId;
+            part.Flags = PrimFlags.Physics;
+            part.Damage = entry.Damage;
+            var group = new SceneObjectGroup(part);
+            Set(group, "m_scene", world);
+            groups.Add(entry.LocalId, group);
+            parts[entry.LocalId] = part;
+        }
+
         var sends = new List<Sent>();
+        var presences = new SortedDictionary<uint, ScenePresence>();
+        var fired = new List<uint>();
         foreach (KeyValuePair<uint, object> kv in actors)
         {
             uint id = kv.Key;
+            Actor actor = described[id];
             EventInfo collision = kv.Value.GetType().GetEvent("OnCollisionUpdate");
             if (collision == null)
                 throw new InvalidOperationException("OnCollisionUpdate is missing");
             collision.AddEventHandler(kv.Value, new PhysicsActor.CollisionUpdate(args =>
             {
-                sends.Add(Sent.Copy(id, (CollisionEventUpdate)args));
+                sends.Add(Sent.Copy(id, actor.Avatar, (CollisionEventUpdate)args));
             }));
+            if (!actor.Avatar)
+                continue;
+            // Q152: the collision plane is the scene's, not the dispatcher's, so
+            // the recording reads it off a real ScenePresence wired to the
+            // character's own collision event. PhysicsCollisionUpdate sets
+            // CollisionPlane (ScenePresence.cs 5726-5733) before it raises the
+            // script events (5735) and before the protected-avatar branch
+            // (5738-5739), so the plane a frame leaves behind is the plane this
+            // case records, and a protected avatar still gets one.
+            ScenePresence presence = NewPresence(world, actor);
+            collision.AddEventHandler(kv.Value, new PhysicsActor.CollisionUpdate(args =>
+            {
+                fired.Add(id);
+                presence.PhysicsCollisionUpdate(args);
+            }));
+            presences.Add(id, presence);
         }
 
         for (int i = 0; i < frames.Length; i++)
@@ -304,44 +666,97 @@ static class CollisionOracle
             Frame frame = frames[i];
             foreach (Actor actor in frame.Actors)
             {
-                object prim = actors[actor.Id];
-                Set(prim, "_isPhysical", actor.Physical);
-                Set(prim, "_subscribedMs", actor.Subscribed ? 50 : 0);
-                Set(prim, "_isVolumeDetect", actor.VolumeDetect);
+                object made = actors[actor.Id];
+                Set(made, "_subscribedMs", actor.Subscribed ? 50 : 0);
+                if (!actor.Avatar)
+                {
+                    Set(made, "_isPhysical", actor.Physical);
+                    Set(made, "_isVolumeDetect", actor.VolumeDetect);
+                }
                 backend.AwakeBodies[actor.Id] = actor.Awake;
             }
             Set(scene, "SimTime", frame.Time);
             sends.Clear();
+            fired.Clear();
             ContactReport[] reports = new ContactReport[frame.Contacts.Length];
             for (int c = 0; c < reports.Length; c++)
                 reports[c] = frame.Contacts[c].Report();
             InvokeDispatch(scene, reports, frame.Overflow, frame.Merge);
-            WriteFrame(text, i + 1, frame, sends, actors, scene);
+            WriteFrame(text, i + 1, frame, sends, actors, scene, presences, fired);
+        }
+
+        // Q152: the protected-avatar branch (ScenePresence.cs 5738-5739) runs
+        // before the damage walk (5744-5786), and the walk is what deletes a
+        // damage-bearing group (5765-5771). A case whose every presence is
+        // protected therefore leaves every struck part alone, and a case with an
+        // unprotected presence deletes it. IsDeleted is the only observable that
+        // separates the two orders here, because the plane is written at
+        // 5726-5733 before the branch either way.
+        // The guard reads the case's description, not the live presence. Asking
+        // the presence whether it is protected asks the wiring to grade its own
+        // answer: a property that went missing takes no assignment, reads false,
+        // lets the walk run, and a guard built on that same property then asks
+        // for exactly the deletion that just happened, so the case stays green
+        // while testing nothing. The description cannot agree with a silent
+        // failure, which is what makes it a guard rather than an echo.
+        bool anyUnprotected = false;
+        foreach (KeyValuePair<uint, ScenePresence> presence in presences)
+        {
+            Actor actor = described[presence.Key];
+            if (!actor.Invulnerable && !actor.ViewerGod)
+                anyUnprotected = true;
+        }
+        foreach (KeyValuePair<uint, SceneObjectGroup> kv in groups)
+        {
+            if (anyUnprotected && !kv.Value.IsDeleted)
+                throw new InvalidOperationException(
+                    $"struck part {kv.Key.ToString(CultureInfo.InvariantCulture)} survived an unprotected avatar's frame, so the damage walk did not run");
+            if (!anyUnprotected && kv.Value.IsDeleted)
+                throw new InvalidOperationException(
+                    $"struck part {kv.Key.ToString(CultureInfo.InvariantCulture)} was deleted although every presence in the case is protected, so the damage walk ran before the protected-avatar branch");
         }
     }
 
-    static void WriteFrame(StringBuilder text, int index, Frame frame, List<Sent> sends, SortedDictionary<uint, object> actors, JoltScene scene)
+    static void WriteFrame(StringBuilder text, int index, Frame frame, List<Sent> sends, SortedDictionary<uint, object> actors, JoltScene scene,
+        SortedDictionary<uint, ScenePresence> presences, List<uint> fired)
     {
         text.Append("frame ").Append(index.ToString(CultureInfo.InvariantCulture)).Append('\n');
         text.Append("time ").Append(DoubleBits(frame.Time)).Append('\n');
         text.Append("merge ").Append(frame.Merge ? "1" : "0").Append('\n');
         text.Append("overflow ").Append(frame.Overflow ? "1" : "0").Append('\n');
         Actor[] ordered = frame.Actors.OrderBy(actor => actor.Id).ToArray();
+        // Q152: the recorded avatar column is what the dispatcher resolved, not
+        // what the case asked for. _frameAvatars is rebuilt at the top of every
+        // DispatchContacts call from the subscribed characters only
+        // (JoltScene.cs 3287-3292), so reading it back after the call proves
+        // both halves of the rule: an avatar the case described but did not
+        // subscribe resolves to nothing, and a prim the case described as an
+        // avatar is not there.
+        IDictionary frameAvatars = FrameAvatars(scene);
         foreach (Actor actor in ordered)
         {
+            bool resolved = frameAvatars.Contains(actor.Id);
+            if (resolved != (actor.Avatar && actor.Subscribed))
+                throw new InvalidOperationException(
+                    $"actor {actor.Id.ToString(CultureInfo.InvariantCulture)} reads _frameAvatars membership {resolved}, not the {actor.Avatar && actor.Subscribed} the case described");
             // The last column is the flag the dispatcher consulted, read back
             // off the prim: IsVolumeDetectPart, which for a welded child is its
             // root's (JoltPrim.cs 2271). An actor the case did not wire must
-            // read the flag it was given.
-            bool detector = DetectorOf(actors[actor.Id]);
-            if (detector != actor.VolumeDetect && actor.LinkRoot == 0)
+            // read the flag it was given. A character is not in _framePrims, so
+            // IsVolumeDetectPrim never resolves one and there is no flag to read.
+            bool detector = actor.Avatar ? false : DetectorOf(actors[actor.Id]);
+            if (!actor.Avatar && detector != actor.VolumeDetect && actor.LinkRoot == 0)
                 throw new InvalidOperationException(
                     $"actor {actor.Id.ToString(CultureInfo.InvariantCulture)} reads detector flag {detector}, not the {actor.VolumeDetect} it was given");
+            if (actor.Avatar && actor.VolumeDetect)
+                throw new InvalidOperationException(
+                    $"actor {actor.Id.ToString(CultureInfo.InvariantCulture)} is described as a volume detector, which IsVolumeDetectPrim cannot resolve for a character");
             text.Append("actor ").Append(actor.Id.ToString(CultureInfo.InvariantCulture));
             text.Append(actor.Subscribed ? " 1" : " 0");
             text.Append(actor.Physical ? " 1" : " 0");
             text.Append(actor.Awake ? " 1" : " 0");
-            text.Append(detector ? " 1\n" : " 0\n");
+            text.Append(detector ? " 1" : " 0");
+            text.Append(actor.Avatar ? " 1\n" : " 0\n");
         }
         foreach (Contact contact in frame.Contacts)
             contact.Write(text);
@@ -365,8 +780,27 @@ static class CollisionOracle
 
         foreach (Actor actor in ordered)
         {
-            object prim = actors[actor.Id];
-            float score = (float)prim.GetType().GetProperty("CollisionScore").GetValue(prim);
+            object made = actors[actor.Id];
+            if (actor.Avatar)
+            {
+                // JoltScene.cs 3409-3415 publishes CollisionScore on _framePrims
+                // only. A character does carry the property - JoltCharacter.cs
+                // 446 overrides PhysicsActor's abstract one (PhysicsActor.cs 512)
+                // - but DispatchContacts never writes it, so the count the
+                // tracker holds for an avatar stays at the field's own 0 and
+                // GetTopColliders (3705-3718), which reads _prims, never names
+                // one. Reading it back is what proves the publication stopped at
+                // _framePrims rather than the property being absent.
+                PropertyInfo characterScore = made.GetType().GetProperty("CollisionScore");
+                if (characterScore == null)
+                    throw new InvalidOperationException("JoltCharacter has no CollisionScore");
+                float published = (float)characterScore.GetValue(made);
+                if (published != 0f)
+                    throw new InvalidOperationException(
+                        $"a character's CollisionScore was published as {published.ToString(CultureInfo.InvariantCulture)}, which JoltScene.cs 3409-3415 does not do");
+                continue;
+            }
+            float score = (float)made.GetType().GetProperty("CollisionScore").GetValue(made);
             if (score != (int)score)
                 throw new InvalidOperationException("collision score is not an integer");
             text.Append("score ").Append(actor.Id.ToString(CultureInfo.InvariantCulture)).Append(' ');
@@ -378,6 +812,25 @@ static class CollisionOracle
         foreach (uint id in tracked.OrderBy(id => id))
             text.Append(' ').Append(id.ToString(CultureInfo.InvariantCulture));
         text.Append('\n');
+
+        // Q152: GetTopColliders (JoltScene.cs 3705-3718) through
+        // CollisionFrameTracker.TopColliders (CollisionFrameTracker.cs 123-130).
+        // The pin builds the list in _prims order, sorts it highest first and
+        // drops everything past the cap, then refills a dictionary in that
+        // order; nothing is removed, so the enumeration order below is the
+        // sorted order the recording names.
+        Dictionary<uint, float> top = scene.GetTopColliders();
+        foreach (KeyValuePair<uint, float> kv in top)
+        {
+            if (kv.Value != (int)kv.Value)
+                throw new InvalidOperationException("top collider score is not an integer");
+            if (kv.Value <= 0f)
+                throw new InvalidOperationException("top collider list carries a non-positive score");
+            if (kv.Value > TopColliderCap)
+                throw new InvalidOperationException("top collider list passed the cap");
+            text.Append("top ").Append(kv.Key.ToString(CultureInfo.InvariantCulture)).Append(' ');
+            text.Append(((int)kv.Value).ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
 
         IDictionary current = Current(scene);
         var ids = new List<uint>();
@@ -393,6 +846,22 @@ static class CollisionOracle
                 colliders.Add(Collider.From(kv.Key, kv.Value));
             foreach (Collider collider in colliders.OrderBy(collider => collider.Id))
                 collider.Write(text, "held");
+        }
+
+        // Q152: the plane each avatar this frame told now carries, read off the
+        // real ScenePresence its own collision event raised
+        // (ScenePresence.cs 5708-5733). An avatar the frame did not tell is not
+        // listed and keeps the plane it already had, which is why the list is
+        // the fired ids and not every presence the case built.
+        foreach (uint id in fired.Distinct().OrderBy(fired => fired))
+        {
+            OpenMetaverse.Vector4 plane = presences[id].CollisionPlane;
+            text.Append("plane ").Append(id.ToString(CultureInfo.InvariantCulture));
+            text.Append(' ').Append(FloatBits(plane.X));
+            text.Append(' ').Append(FloatBits(plane.Y));
+            text.Append(' ').Append(FloatBits(plane.Z));
+            text.Append(' ').Append(FloatBits(plane.W));
+            text.Append('\n');
         }
         text.Append("endframe\n");
     }
@@ -410,7 +879,19 @@ static class CollisionOracle
             text.Append('\n');
             foreach (Collider collider in sent.Colliders.OrderBy(collider => collider.Id))
             {
-                if (collider.Penetration != 0f || !collider.Feet)
+                // Penetration is 0 on both paths: DispatchContacts takes the
+                // three- and four-argument ContactPoint constructors, which pass
+                // 0f (JoltScene.cs 3334-3336 and 3352-3354). CharacterFeet is
+                // always true on a prim's contact, which takes the
+                // three-argument constructor that sets it (PhysicsActor.cs 87),
+                // and is the report's own strict test on an avatar's
+                // (JoltScene.cs 3353 and 3361). Q152 relaxed the old blanket
+                // "not the dispatcher shape" refusal to that split: an avatar
+                // contact that is not at the feet is a legal recording, and the
+                // one that must never appear is a penetration depth.
+                if (collider.Penetration != 0f)
+                    throw new InvalidOperationException("contact carried a penetration depth");
+                if (!sent.Avatar && !collider.Feet)
                     throw new InvalidOperationException("prim contact was not the dispatcher shape");
                 collider.Write(text, "sent");
             }
@@ -484,6 +965,859 @@ static class CollisionOracle
         return heard.Plays;
     }
 
+    // ---- Q611 (P5.72a): collision sound selection, volume and throttles ----
+    //
+    // The row names four behaviours at Pin10 7dbaf74dd6: the material pair
+    // selects the pin's sound id (CollisionSounds.cs 50-113 tables, 115-252
+    // selection), a repeat inside 200 ms is dropped (SceneObjectPart.cs
+    // 3137-3139), volume is clamped to 0..1 (3145-3148), and a presence with
+    // mute collisions receives nothing (SoundModule.cs 248-249 — the module
+    // half, which the recording stub stands in for; the skip itself is
+    // Ferroan's to prove). The group windows are 300 ms for the default and
+    // script volumes and 200 ms for the selected sound (SceneObjectGroup.cs
+    // 6948-6971), and the other part's group has a window of its own
+    // (CollisionSounds.cs 207).
+    //
+    // Each probe runs the pinned PhysicsCollision (2982-3129) through
+    // CollisionSounds.PartCollisionSound (115-252) and SendCollisionSound
+    // (3132-3157) with a recording ISoundModule, and records every argument
+    // the pin hands to TriggerCollisionSound (211-258's entry), the plays
+    // count, and the probe's inputs and end state.
+    //
+    // The recording is one `csound` line per probe (name, plays, strike count,
+    // part count), one `part` line per part (struck first, then the others in
+    // registration order: material, sound type, selected sound, volume bits,
+    // flag column, and for an other the two stamp ages), one `strike` line per
+    // strike (the part tick age and the group age applied before it, whether
+    // the pin wrote a new stamp — own group, own part tick, then per partner
+    // other group and partner part tick — and the collider list in insertion
+    // order), then one `send` line per recorded TriggerCollisionSound call.
+    // The stamp columns are booleans, not ages: a millisecond of host jitter
+    // between the age set and the pin's own clock read cannot flip a
+    // recorded decision, because the drop witnesses sit two counts inside
+    // their window (198 against 200, 298 against 300) and the play witnesses
+    // sit on or past it.
+    //
+    // An age column reads `keep` when the strike applied nothing: the field
+    // holds whatever the previous strike left, which for the two-strike
+    // probes is the point — `tick-second-send-dropped`'s second strike must
+    // find the first strike's part stamp in place, and
+    // `group-stamp-persists`' second strike must find the first strike's
+    // group stamp in place. `-` is the pin's default: the group field's 0.0,
+    // which the boot-based clock reads as long past every window.
+    //
+    // The ages also pin what the two-strike probes need. C# stamps
+    // LastColSoundSentTime in every part constructor (SceneObjectPart.cs 465)
+    // and the group constructors stamp a second of grace
+    // (SceneObjectGroup.cs 2240-2243, chained by the part constructor at
+    // 2251), so a probe that wants the first send to play ages both stamps
+    // back; `keep` then carries a strike's own stamps into the next strike,
+    // which is what the two stamp-persistence witnesses measure.
+
+    internal static readonly UUID SoundOwner = new("61111111-1111-1111-1111-111111111111");
+    internal static readonly UUID SoundPart = new("61111111-1111-1111-1111-111111111112");
+    internal static readonly UUID SoundPartner = new("61111111-1111-1111-1111-111111111113");
+    internal static readonly UUID SoundSelected = new("61111111-1111-1111-1111-111111111114");
+    internal static readonly UUID SoundPartnerThree = new("61111111-1111-1111-1111-111111111115");
+    internal static readonly UUID SoundInvalid = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    static string CollisionSoundText()
+    {
+        var text = new StringBuilder();
+        text.Append("\ncase collision-sound\n");
+        text.Append("source CollisionSounds.cs 50-252\n");
+        text.Append("source soundinfolist SceneObjectPart.cs 3021-3072\n");
+        text.Append("source SendCollisionSound SceneObjectPart.cs 3132-3157\n");
+        text.Append("source Throttled SceneObjectGroup.cs 6948-6971\n");
+        text.Append("source TriggerCollisionSound SoundModule.cs 211-258\n");
+
+        // The pin's own tables, read off the compiled CollisionSounds: the
+        // flat 49-entry part-part array (row-major, this material times 7 plus
+        // the other) and the seven terrain entries.
+        UUID[] partPart = (UUID[])typeof(CollisionSounds)
+            .GetField("m_PartPart", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        UUID[] terrain = (UUID[])typeof(CollisionSounds)
+            .GetField("m_TerrainPart", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        if (partPart.Length != 49 || terrain.Length != 7)
+            throw new InvalidOperationException("the collision sound tables changed shape");
+        text.Append("table part_part");
+        foreach (UUID uuid in partPart)
+            text.Append(' ').Append(uuid.ToString());
+        text.Append('\n');
+        text.Append("table terrain");
+        foreach (UUID uuid in terrain)
+            text.Append(' ').Append(uuid.ToString());
+        text.Append('\n');
+
+        (float, float, float) terrainPos = (1f, 2f, 3f);
+        (float, float, float) objectPos = (4f, 5f, 6f);
+
+        // One probe: configure, age the stamps, strike, record.
+        void Run(string name, Action<CSoundCase> configure,
+            (uint id, float speed, (float, float, float) pos)[] colliders,
+            int tickAge = 10000, int ownGroupAge = -1, int partnerTickAge = 10000, int otherGroupAge = -1)
+        {
+            var c = new CSoundCase();
+            configure(c);
+            c.Age(tickAge, ownGroupAge, partnerTickAge, otherGroupAge);
+            c.Strike(colliders);
+            c.Record(text, name);
+        }
+
+        void Pair(int struck, int other) => Run(
+            $"pair-{struck}-{other}",
+            c =>
+            {
+                c.SetStruckMaterial(struck);
+                c.AddPartner();
+                c.SetPartnerMaterial(other);
+            },
+            new[] { (2u, 4f, objectPos) });
+
+        // ---- the material pair selects the pin's sound id ----
+        // Type 0 forces volume 1.0 and 4 m/s scales to exactly 1.0, so every
+        // pair probe's gain is 1.0 and its sound id is the table's entry.
+        Pair(0, 0);
+        Pair(0, 1);
+        Pair(1, 0);
+        Pair(1, 1);
+        Pair(2, 5);
+        Pair(5, 2);
+        Pair(3, 3);
+        Pair(4, 6);
+        Pair(6, 4);
+        Pair(6, 6);
+        // The out-of-range material falls back to wood (3): Light (7) through
+        // the property the setter still accepts, and 200 through the field.
+        Pair(7, 2);
+        Pair(200, 0);
+        Pair(1, 200);
+        // Terrain: every material reads the one terrain id, at the same capped
+        // scale and volume 1.0.
+        Run("terrain-stone", c => c.SetStruckMaterial(0), new[] { (0u, 4f, terrainPos) });
+        Run("terrain-rubber", c => c.SetStruckMaterial(6), new[] { (0u, 4f, terrainPos) });
+
+        // ---- the play gate and the scaling, both sides of 0.2 ----
+        // 0.2f exactly passes the dispatcher's double compare ((double)0.2f is
+        // above 0.2) and the play gate's float compare (0.2f < 0.2f is false),
+        // so it plays at 0.2*(0.2*0.0625); one ulp below plays nothing and
+        // stamps nothing, which also pins that the dispatcher's gate runs
+        // before the group throttle.
+        void SpeedProbe(string name, float speed) => Run(
+            name,
+            c =>
+            {
+                c.SetStruckMaterial(0);
+                c.AddPartner();
+                c.SetPartnerMaterial(0);
+            },
+            new[] { (2u, speed, objectPos) });
+        SpeedProbe("speed-boundary", 0.2f);
+        SpeedProbe("speed-below", BitConverter.Int32BitsToSingle(0x3E4CCCCC));
+        SpeedProbe("speed-above", BitConverter.Int32BitsToSingle(0x3E4CCDCE));
+        SpeedProbe("speed-one", 1f);
+        SpeedProbe("speed-two", 2f);
+        SpeedProbe("speed-eight-caps", 8f);
+        SpeedProbe("speed-negative-four", -4f);
+        // The two odd speeds pin the multiplication order: the pin evaluates
+        // `vol *= vol * .0625f`, which is `vol * (vol * 0.0625f)`, and a port
+        // that squares first lands on different bits at one of them.
+        SpeedProbe("speed-odd-13", 1.3f);
+        SpeedProbe("speed-odd-27", 2.7f);
+
+        // ---- the sound type ----
+        // Type 0 forces the volume: the field's 0.5 loses to 1.0.
+        Run("type-zero-volume-forced", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(0);
+            c.SetVolume(0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Type 1: the selected sound at the part's own volume, with no speed
+        // scaling. Against terrain at 0.2 m/s the float gate and the scaling
+        // are both skipped — the dispatcher's double gate let it in.
+        Run("type-one-selected", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("type-one-terrain", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+        }, new[] { (0u, 0.2f, terrainPos) });
+        // Type 1 at volume 0 answers the 153 return, after the group throttle
+        // has already stamped; the invalid uuid makes the type -1, which the
+        // dispatcher's gate turns away before PartCollisionSound runs at all.
+        Run("type-one-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("type-minus-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetInvalidSound();
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Type 2: the script's volume scaled by the speed (0.5 at 2 m/s is
+        // 0.125), and volume 0 answers the 153 return before any collider.
+        Run("type-two-half", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 2f, objectPos) });
+        Run("type-two-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(0f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Any other type reads the script volume and passes the group throttle
+        // with no window at all (the switch's default arm).
+        Run("type-five-default", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(5);
+            c.SetVolume(0.4f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // The other part's type: its selected sound at its own volume (no
+        // scaling), its script volume scaled, volume 0 and type -1 and volume
+        // detect and an in-transit group each skipping the collider. The
+        // volume-zero skips run after the other group's throttle has stamped.
+        Run("other-type-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerSelectedSound();
+            c.SetPartnerVolume(0.8f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-one-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerSelectedSound();
+            c.SetPartnerVolume(0f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-two", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0.5f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-two-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-minus-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerInvalidSound();
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-volume-detect", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(volumeDetect: true);
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-in-transit", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(inTransit: true);
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // A collider id the scene does not know resolves to no part, and the
+        // pin skips it (CollisionSounds.cs 194's `if (otherPart != null)`).
+        Run("other-missing", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (77u, 4f, objectPos) });
+        // The struck part's own guards: an in-transit group answers at the
+        // dispatcher (SceneObjectPart.cs 2984), a volume detector turns the
+        // dispatcher's sound gate off, and a part without the physics flag
+        // answers at PartCollisionSound's own guard (123). None of the three
+        // reaches the group throttle.
+        Run("struck-in-transit", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckInTransit = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("struck-volume-detect", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckVolumeDetect = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("struck-no-physics", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckNoPhysics = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+
+        // ---- the dispatcher's started and land-start gates (3036, 3056) ----
+        // A contact the last delivered update already named did not start, and
+        // the land start reads m_lastLandCollide: the gate answers before
+        // PartCollisionSound runs, so a held repeat touches no field. The
+        // struck group's window is reset between the strikes, so what the
+        // recording sees is the dispatcher's answer and not the throttle's —
+        // with the gate in place the second strike stamps nothing, and a port
+        // that drops the started or the land-start read lets the repeat reach
+        // the window, which stamps the group it passed.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "land-start-repeat");
+        }
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.Record(text, "collider-start-repeat");
+        }
+
+        // ---- the clamp ----
+        // Type 2 at 2.5 with the capped scale clamps to 1.0 at 3145. The
+        // property refuses a negative volume, so the field carries -0.5 and
+        // the 3147 clamp answers 0: the module is called with gain 0, which a
+        // `volume <= 0` return would never reach.
+        Run("clamp-above-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(2.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("clamp-negative", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolumeField(-0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+
+        // ---- the 200 ms part window (SendCollisionSound 3137-3139) ----
+        Run("tick-198", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 198);
+        Run("tick-200", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 200);
+        Run("tick-201", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 201);
+        // A second send to the same part inside the window: the first strike
+        // plays and stamps, the group stamp is cleared so the second strike's
+        // drop is the part window's, and the terrain send is dropped.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "tick-second-send-dropped");
+        }
+
+        // ---- the group windows (SceneObjectGroup.cs 6948-6971) ----
+        // Type 0 and 2 wait 300 ms; type 1 waits 200. A throttled check does
+        // not stamp.
+        Run("group-298", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 298);
+        Run("group-300", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 300);
+        Run("group-301", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 301);
+        Run("group-type-one-198", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 198);
+        Run("group-type-one-200", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 200);
+        // The other group's window gates the collider at 207, only while the
+        // struck part has no selected sound of its own, and a throttled other
+        // group does not stamp.
+        Run("group-other-298", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 298);
+        Run("group-other-300", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 300);
+        // With a selected sound of its own the struck part skips 207 entirely:
+        // a throttled other-group age cannot reach it.
+        Run("group-other-skipped-when-have-sound", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0.9f);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 298);
+        // The stamp persists: the first strike plays and stamps the group, the
+        // part tick is cleared so the second strike's throttle is the group's,
+        // and the terrain send inside the window is dropped.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetPartTick();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "group-stamp-persists");
+        }
+
+        // ---- doneownsound: the first send is the struck part's, the rest the
+        // other part's, and a terrain collider after the own sound is out does
+        // nothing (CollisionSounds.cs 173, 243-250). The two speeds also pin
+        // the carried volume: the pin never resets `volume` for an other of
+        // type 0, so the terrain scaling carries into the pair scaling and
+        // the second gain is 0.0625 * 0.25, not 0.25. ----
+        Run("doneown-terrain-first", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(1);
+        }, new[] { (0u, 1f, terrainPos), (2u, 2f, objectPos) });
+        Run("doneown-object-first", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos), (0u, 4f, terrainPos) });
+        // The same carry across two other parts: the second collider's gain is
+        // the first scaled volume times the second scale.
+        Run("carry-two-objects", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(2u, SoundPartner);
+            c.SetPartnerMaterial(0);
+            c.AddPartner(3u, SoundPartnerThree);
+            c.SetPartnerMaterial(1, 1);
+        }, new[] { (2u, 1f, objectPos), (3u, 2f, objectPos) });
+
+        return text.ToString();
+    }
+
+    /// One recorded `PhysicsCollision` strike and the stamps it wrote.
+    sealed class StrikeRec
+    {
+        internal int TickAge;
+        internal int OwnGroupAge;
+        /// The sentinel the age columns carry when the strike applied nothing
+        /// and the field holds whatever the previous strike left: a replay
+        /// that re-applied a stale age would set a stamp the probe never
+        /// set, and the recorded drop would not be the recorded one.
+        internal const int Keep = -1_000_000;
+        internal bool OwnStamp;
+        internal bool PartStamp;
+        internal readonly List<bool> OtherGroupStamp = new();
+        internal readonly List<bool> PartnerStamp = new();
+        internal (uint id, float speed, (float, float, float) pos)[] Colliders =
+            Array.Empty<(uint, float, (float, float, float))>();
+    }
+
+    /// One recorded `PhysicsCollision` strike. The parts carry fixed uuids,
+    /// owner and region handle so every argument the pin passes to
+    /// TriggerCollisionSound is observable and reproducible; the material,
+    /// type, volume, flag and stamp columns are read back off the parts the
+    /// probe configured, so the recording cannot drift from the state the pin
+    /// ran on.
+    sealed class CSoundCase
+    {
+        internal Scene scene;
+        internal SceneObjectPart part;
+        internal SceneObjectGroup group;
+        internal RecordingSound heard;
+        internal readonly List<(SceneObjectPart part, SceneObjectGroup group)> partners = new();
+        internal readonly List<StrikeRec> Strikes = new();
+        internal bool StruckInTransit;
+        internal bool StruckVolumeDetect;
+        internal bool StruckNoPhysics;
+        int pendingTickAge = StrikeRec.Keep;
+        int pendingOwnGroupAge = StrikeRec.Keep;
+        int recordedPartnerTickAge = 10000;
+        int recordedOtherGroupAge = -1;
+
+        internal CSoundCase()
+        {
+            // The region handle the pin records on every send:
+            // RegionInfo.RegionHandle is Util.UIntsToLong(WorldLocX, WorldLocY)
+            // (RegionInfo.cs 427-430).
+            var region = new OpenSim.Framework.RegionInfo { WorldLocX = 1024, WorldLocY = 2048 };
+            scene = new Scene(region);
+            heard = new RecordingSound();
+            scene.RegisterModuleInterface<ISoundModule>(heard);
+            part = NewPart(1u, SoundPart);
+            group = new SceneObjectGroup(part);
+            Set(group, "m_scene", scene);
+        }
+
+        internal static SceneObjectPart NewPart(uint localId, UUID uuid)
+        {
+            var created = new SceneObjectPart();
+            created.LocalId = localId;
+            created.Flags = PrimFlags.Physics;
+            created.OwnerID = SoundOwner;
+            created.UUID = uuid;
+            return created;
+        }
+
+        internal void AddPartner(uint localId = 2, UUID? uuid = null, bool volumeDetect = false, bool inTransit = false)
+        {
+            var added = NewPart(localId, uuid ?? SoundPartner);
+            if (volumeDetect)
+                added.Flags |= PrimFlags.JointLP2P;
+            var addedGroup = new SceneObjectGroup(added);
+            Set(addedGroup, "m_scene", scene);
+            Set(addedGroup, "m_lastCollisionSoundMS", 0d);
+            if (inTransit)
+                addedGroup.inTransit = true;
+            Parts(scene)[localId] = added;
+            partners.Add((added, addedGroup));
+        }
+
+        internal void SetStruckMaterial(int material) => SetMaterial(part, material);
+
+        internal void SetPartnerMaterial(int material, int which = 0) => SetMaterial(partners[which].part, material);
+
+        internal static void SetMaterial(SceneObjectPart target, int material)
+        {
+            // The property accepts 0 through MaxMaterial (Light, 7); beyond it
+            // only the field carries the value, which is how a stored or
+            // corrupted material reads at the pin.
+            if (material >= 0 && material <= 7)
+                target.Material = (byte)material;
+            else
+                Set(target, "m_material", (Material)material);
+        }
+
+        internal void SelectSound() => part.CollisionSound = SoundSelected;
+
+        internal void SetInvalidSound() => part.CollisionSound = SoundInvalid;
+
+        internal void SetPartnerSelectedSound() => partners[0].part.CollisionSound = SoundSelected;
+
+        internal void SetPartnerInvalidSound() => partners[0].part.CollisionSound = SoundInvalid;
+
+        internal void SetPartnerType(int soundType) => partners[0].part.CollisionSoundType = (sbyte)soundType;
+
+        internal void SetType(int soundType) => part.CollisionSoundType = (sbyte)soundType;
+
+        internal void SetVolume(float volume) => part.CollisionSoundVolume = volume;
+
+        internal void SetVolumeField(float volume) => Set(part, "m_collisionSoundVolume", volume);
+
+        internal void SetPartnerVolume(float volume) => partners[0].part.CollisionSoundVolume = volume;
+
+        /// Age every stamp the probe controls. A negative age leaves the pin's
+        /// default (0: the part tick is always stamped by its constructors, so
+        /// only the group fields can hold it) and records `-`.
+        internal void Age(int tickAge, int ownGroupAge, int partnerTickAge, int otherGroupAge)
+        {
+            int tick = Util.EnvironmentTickCount();
+            double now = Util.GetTimeStampMS();
+            Set(part, "LastColSoundSentTime", tick - tickAge);
+            Set(group, "m_lastCollisionSoundMS", ownGroupAge < 0 ? 0d : now - ownGroupAge);
+            foreach (var (pp, pg) in partners)
+            {
+                Set(pp, "LastColSoundSentTime", tick - partnerTickAge);
+                Set(pg, "m_lastCollisionSoundMS", otherGroupAge < 0 ? 0d : now - otherGroupAge);
+            }
+            pendingTickAge = tickAge;
+            pendingOwnGroupAge = ownGroupAge;
+            recordedPartnerTickAge = partnerTickAge;
+            recordedOtherGroupAge = otherGroupAge;
+        }
+
+        /// Clear the struck group's stamp between strikes, so the next strike
+        /// passes the group gate and whatever drops is the part window's.
+        internal void ResetOwnGroupStamp()
+        {
+            Set(group, "m_lastCollisionSoundMS", 0d);
+            pendingOwnGroupAge = -1;
+        }
+
+        /// Clear the struck part's tick between strikes, so the next strike's
+        /// send passes the part window and whatever drops is the group's.
+        internal void ResetPartTick()
+        {
+            Set(part, "LastColSoundSentTime", Util.EnvironmentTickCount() - 10000);
+            pendingTickAge = 10000;
+        }
+
+        internal void Strike((uint id, float speed, (float, float, float) pos)[] colliders)
+        {
+            if (StruckVolumeDetect)
+                part.Flags |= PrimFlags.JointLP2P;
+            if (StruckNoPhysics)
+                part.Flags &= ~PrimFlags.Physics;
+            if (StruckInTransit)
+                group.inTransit = true;
+
+            int preTick = (int)Get(part, "LastColSoundSentTime");
+            double preGroup = (double)Get(group, "m_lastCollisionSoundMS");
+            int[] prePartnerTicks = new int[partners.Count];
+            double[] prePartnerGroups = new double[partners.Count];
+            for (int i = 0; i < partners.Count; i++)
+            {
+                prePartnerTicks[i] = (int)Get(partners[i].part, "LastColSoundSentTime");
+                prePartnerGroups[i] = (double)Get(partners[i].group, "m_lastCollisionSoundMS");
+            }
+
+            var update = new CollisionEventUpdate();
+            foreach (var collider in colliders)
+            {
+                update.AddCollider(collider.id, new ContactPoint(
+                    new OpenMetaverse.Vector3(collider.pos.Item1, collider.pos.Item2, collider.pos.Item3),
+                    new OpenMetaverse.Vector3(0f, 0f, 1f),
+                    0f)
+                { RelativeSpeed = collider.speed });
+            }
+            part.PhysicsCollision(update);
+
+            var rec = new StrikeRec
+            {
+                TickAge = pendingTickAge,
+                OwnGroupAge = pendingOwnGroupAge,
+                OwnStamp = (double)Get(group, "m_lastCollisionSoundMS") != preGroup,
+                PartStamp = (int)Get(part, "LastColSoundSentTime") != preTick,
+                Colliders = colliders,
+            };
+            // The ages are applied once. A later strike that was not reset
+            // between carries the previous strike's stamps, and the column
+            // says so.
+            pendingTickAge = StrikeRec.Keep;
+            pendingOwnGroupAge = StrikeRec.Keep;
+            for (int i = 0; i < partners.Count; i++)
+            {
+                rec.OtherGroupStamp.Add((double)Get(partners[i].group, "m_lastCollisionSoundMS") != prePartnerGroups[i]);
+                rec.PartnerStamp.Add((int)Get(partners[i].part, "LastColSoundSentTime") != prePartnerTicks[i]);
+            }
+            Strikes.Add(rec);
+        }
+
+        internal void Record(StringBuilder text, string name)
+        {
+            text.Append("csound ").Append(name).Append(' ')
+                .Append(heard.Plays.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(Strikes.Count.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append((partners.Count + 1).ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            text.Append("part struck ")
+                .Append(((int)part.Material).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(part.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(part.CollisionSound.IsZero() ? "-" : part.CollisionSound.ToString()).Append(' ')
+                .Append(FloatBits(part.CollisionSoundVolume)).Append(' ')
+                .Append(FlagBits(part, group.inTransit).ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            foreach (var (pp, pg) in partners)
+            {
+                text.Append("part other ")
+                    .Append(pp.LocalId.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(((int)pp.Material).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSound.IsZero() ? "-" : pp.CollisionSound.ToString()).Append(' ')
+                    .Append(FloatBits(pp.CollisionSoundVolume)).Append(' ')
+                    .Append(FlagBits(pp, pg.inTransit).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(AgeText(recordedPartnerTickAge)).Append(' ')
+                    .Append(AgeText(recordedOtherGroupAge)).Append('\n');
+            }
+
+            foreach (StrikeRec rec in Strikes)
+            {
+                text.Append("strike ")
+                    .Append(rec.TickAge == StrikeRec.Keep
+                        ? "keep"
+                        : rec.TickAge.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ')
+                    .Append(rec.OwnGroupAge == StrikeRec.Keep
+                        ? "keep"
+                        : AgeText(rec.OwnGroupAge))
+                    .Append(' ')
+                    .Append(Flag(rec.OwnStamp)).Append(' ')
+                    .Append(Flag(rec.PartStamp));
+                for (int i = 0; i < partners.Count; i++)
+                {
+                    text.Append(' ').Append(Flag(rec.OtherGroupStamp[i]));
+                    text.Append(' ').Append(Flag(rec.PartnerStamp[i]));
+                }
+                text.Append(' ').Append(rec.Colliders.Length.ToString(CultureInfo.InvariantCulture));
+                foreach (var collider in rec.Colliders)
+                {
+                    text.Append(' ').Append(collider.id.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(FloatBits(collider.speed))
+                        .Append(' ').Append(FloatBits(collider.pos.Item1))
+                        .Append(' ').Append(FloatBits(collider.pos.Item2))
+                        .Append(' ').Append(FloatBits(collider.pos.Item3));
+                }
+                text.Append('\n');
+            }
+
+            foreach (SoundCall call in heard.Calls)
+            {
+                text.Append("send ").Append(call.SoundId).Append(' ')
+                    .Append(call.OwnerID).Append(' ')
+                    .Append(call.ObjectID).Append(' ')
+                    .Append(call.ParentID).Append(' ')
+                    .Append(call.Handle.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(DoubleBits(call.Gain)).Append(' ')
+                    .Append(FloatBits(call.Position.X))
+                    .Append(' ').Append(FloatBits(call.Position.Y))
+                    .Append(' ').Append(FloatBits(call.Position.Z)).Append('\n');
+            }
+        }
+
+        internal static string AgeText(int age) => age < 0 ? "-" : age.ToString(CultureInfo.InvariantCulture);
+
+        internal static string Flag(bool stamped) => stamped ? "1" : "0";
+
+        /// The flag column: bit 0 the physics flag, bit 1 volume detect (the
+        /// JointLP2P bit the pin reads), bit 2 the group in transit.
+        internal static int FlagBits(SceneObjectPart target, bool inTransit)
+        {
+            int bits = 0;
+            if ((target.Flags & PrimFlags.Physics) != 0)
+                bits |= 1;
+            if ((target.Flags & PrimFlags.JointLP2P) != 0)
+                bits |= 2;
+            if (inTransit)
+                bits |= 4;
+            return bits;
+        }
+    }
+
+    /// One recorded `TriggerCollisionSound` call: every argument the pin hands
+    /// the module, kept whole so the recording proves the arguments and not
+    /// only the count.
+    sealed class SoundCall
+    {
+        internal readonly UUID soundId;
+        internal readonly UUID ownerID;
+        internal readonly UUID objectID;
+        internal readonly UUID parentID;
+        internal readonly double gain;
+        internal readonly OpenMetaverse.Vector3 position;
+        internal readonly ulong handle;
+
+        internal SoundCall(UUID soundId, UUID ownerID, UUID objectID, UUID parentID,
+            double gain, OpenMetaverse.Vector3 position, ulong handle)
+        {
+            this.soundId = soundId;
+            this.ownerID = ownerID;
+            this.objectID = objectID;
+            this.parentID = parentID;
+            this.gain = gain;
+            this.position = position;
+            this.handle = handle;
+        }
+
+        internal UUID SoundId => soundId;
+        internal UUID OwnerID => ownerID;
+        internal UUID ObjectID => objectID;
+        internal UUID ParentID => parentID;
+        internal double Gain => gain;
+        internal OpenMetaverse.Vector3 Position => position;
+        internal ulong Handle => handle;
+    }
+
+    /// The reflection read half of `Set` below: the stamp fields are private,
+    /// and a recording that cannot read them back cannot prove what the pin
+    /// wrote.
+    static object Get(object target, string name)
+    {
+        for (Type type = target.GetType(); type != null; type = type.BaseType)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (field == null)
+                continue;
+            return field.GetValue(target);
+        }
+        throw new InvalidOperationException(name + " is missing");
+    }
+
     static object NewPrim(RecordingBackend backend, uint id)
     {
         Type primType = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltPrim");
@@ -498,6 +1832,103 @@ static class CollisionOracle
         primType.GetProperty("LocalID").SetValue(prim, id);
         return prim;
     }
+
+    // Q152: an avatar actor is a JoltCharacter, uninitialized for the same
+    // reason the prim is. DispatchContacts reads nothing off it but
+    // SubscribedEvents (JoltCharacter.cs 438, `_subscribedMs > 0`) and
+    // SendCollisionUpdate (PhysicsActor.cs 358-361, the event invoke), and
+    // _frameAvatars is keyed by LocalID off it (JoltScene.cs 3292). Its body,
+    // backend and capsule fields stay null: no path in the dispatch touches
+    // them, and IsBodyAwake is the only backend call the frame makes.
+    static object NewCharacter(RecordingBackend backend, uint id)
+    {
+        Type characterType = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltCharacter");
+        if (characterType == null)
+            throw new InvalidOperationException("JoltCharacter is missing");
+        object character = RuntimeHelpers.GetUninitializedObject(characterType);
+        Set(character, "_backend", backend);
+        Set(character, "_subscribedMs", 0);
+        // PhysicsActor.m_baseLocalID, which the inherited LocalID property reads
+        // (PhysicsActor.cs 262-266). JoltCharacter does not override it.
+        Set(character, "m_baseLocalID", id);
+        return character;
+    }
+
+    // Q152: the plane is ScenePresence's, not the dispatcher's, so the recording
+    // runs the pin's own PhysicsCollisionUpdate on a presence wired to the
+    // character's collision event. The presence is uninitialized like the rest,
+    // and every field the method reads is set here. The two helpers it calls
+    // before the plane are inert on a bare scene: UpdateSoftLink returns unless
+    // EnableStandingRiderCrossing is on (Scene.cs 249, default false), and
+    // RaiseCollisionScriptEvents' whole body sits in a try/catch { }
+    // (ScenePresence.cs 7216-7357), so neither can undo the plane already
+    // written at 5726-5733.
+    static ScenePresence NewPresence(Scene scene, Actor actor)
+    {
+        var presence = (ScenePresence)RuntimeHelpers.GetUninitializedObject(typeof(ScenePresence));
+        // EntityBase.m_scene (EntityBase.cs 43), which the damage walk reads
+        // through Scene.GetSceneObjectPart (5770).
+        Set(presence, "m_scene", scene);
+        // The two collections the script-event half touches, both starting empty
+        // as their initializers do (300 and 345).
+        Set(presence, "m_attachments", new List<SceneObjectGroup>());
+        Set(presence, "m_lastColliders", new List<uint>());
+        // UpdateSoftLink(coldata, RideOnClock()) evaluates its argument before
+        // the call, and the property's initializer did not run (5564).
+        SetProperty(presence, "RideOnClock", (Func<double>)(() => 0.0));
+        // The field initializer at 311 did not run either, so an uninitialized
+        // presence would read (0,0,0,0) rather than unit W before the first call.
+        Set(presence, "CollisionPlane", OpenMetaverse.Vector4.UnitW);
+        // The early return at 5697-5702. m_inTransit defaults to false and the
+        // property's setter would touch the agent-control flags, so the field is
+        // set and the setter is not called.
+        SetProperty(presence, "IsChildAgent", false);
+        Set(presence, "m_inTransit", false);
+        // The protected-avatar branch (5738-5739). m_invulnerable's initializer
+        // is true (598) and did not run, so the case says which it wants; its
+        // setter would heal the presence, which the damage walk then reads.
+        Set(presence, "m_invulnerable", actor.Invulnerable);
+        SetProperty(presence, "IsViewerUIGod", actor.ViewerGod);
+        // Read the branch back off the presence and compare it with what the case
+        // asked for. IsViewerUIGod is a plain settable property (125), so this is
+        // the one member of the branch whose absence would not throw anywhere
+        // else: unset, it reads false, the pin falls through to the damage walk,
+        // and avatar-viewer-god records the same frame as avatar-unprotected.
+        if (presence.IsViewerUIGod != actor.ViewerGod)
+            throw new InvalidOperationException(
+                $"IsViewerUIGod reads {presence.IsViewerUIGod} after being set to {actor.ViewerGod}");
+        // ApplyDamage reads Health (5823) and writes it (5829). Its initializer
+        // did not run, so a bare presence would start at 0 and the first entry
+        // would kill it and reach ControllingClient, which this case does not
+        // build. 100 is the field's own default (health.rs records 148).
+        Set(presence, "m_health", 100.0f);
+        return presence;
+    }
+
+    /// `JoltScene._avatars`, the dictionary `_frameAvatars` is rebuilt from
+    /// (3285-3293), keyed by the backend handle.
+    static IDictionary Avatars(JoltScene scene)
+    {
+        FieldInfo field = typeof(JoltScene).GetField("_avatars", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field == null)
+            throw new InvalidOperationException("_avatars is missing");
+        return (IDictionary)field.GetValue(scene);
+    }
+
+    /// `JoltScene._frameAvatars` (318), by LocalID, which DispatchContacts
+    /// rebuilds at the top of every call from the subscribed characters.
+    static IDictionary FrameAvatars(JoltScene scene)
+    {
+        FieldInfo field = typeof(JoltScene).GetField("_frameAvatars", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field == null)
+            throw new InvalidOperationException("_frameAvatars is missing");
+        return (IDictionary)field.GetValue(scene);
+    }
+
+    /// JoltScene.cs 3716 passes the literal 25 to `TopColliders`. There is no
+    /// named constant to read, so the guard carries the literal and names the
+    /// line; `GetTopColliders` refuses to write a list that passed it.
+    const int TopColliderCap = 25;
 
     // Q144: IsVolumeDetectPart is (_linkRoot ?? this)._isVolumeDetect
     // (JoltPrim.cs 2271), so a welded child's detector flag is its root's.
@@ -610,6 +2041,19 @@ static class CollisionOracle
         throw new InvalidOperationException(name + " is missing");
     }
 
+    // Q152: the property form of Set, and deliberately not a `?.` chain. Every
+    // other member this oracle reaches for throws when it is gone; a null-
+    // conditional assignment swallows the miss and the case runs on without the
+    // thing it was meant to set, which is a green recording of the wrong case.
+    static void SetProperty(object target, string name, object value)
+    {
+        PropertyInfo property = target.GetType().GetProperty(
+            name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        if (property == null)
+            throw new InvalidOperationException(name + " is missing");
+        property.SetValue(target, value);
+    }
+
     static string FloatBits(float value)
         => unchecked((uint)BitConverter.SingleToInt32Bits(value)).ToString("X8", CultureInfo.InvariantCulture);
 
@@ -627,10 +2071,22 @@ static class CollisionOracle
         /// The LocalID whose `_isVolumeDetect` this prim resolves through
         /// (`IsVolumeDetectPart`, JoltPrim.cs 2271), or 0 for a prim of its own.
         internal uint LinkRoot;
+        /// Q152: the id resolves through `JoltScene._frameAvatars`
+        /// (3287-3292), a subscribed `JoltCharacter`, and therefore not through
+        /// `_prims` or `_framePrims`.
+        internal bool Avatar;
+        /// Q152: `ScenePresence.Invulnerable`'s backing field, whose initializer
+        /// is true (598) and which an uninitialized presence does not run. The
+        /// protected-avatar branch is 5738-5739.
+        internal bool Invulnerable = true;
+        /// Q152: the other half of that branch, `ScenePresence.IsViewerUIGod`
+        /// (125), which defaults to false.
+        internal bool ViewerGod;
 
         internal static Actor Make(
             uint id, bool subscribed, bool physical, bool awake,
-            bool volumeDetect = false, uint linkRoot = 0)
+            bool volumeDetect = false, uint linkRoot = 0, bool avatar = false,
+            bool invulnerable = true, bool viewerGod = false)
             => new Actor
             {
                 Id = id,
@@ -639,7 +2095,25 @@ static class CollisionOracle
                 Awake = awake,
                 VolumeDetect = volumeDetect,
                 LinkRoot = linkRoot,
+                Avatar = avatar,
+                Invulnerable = invulnerable,
+                ViewerGod = viewerGod,
             };
+    }
+
+    /// Q152: a prim the case registers in the scene so the damage walk's part
+    /// lookup (ScenePresence.cs 5761-5763) resolves it. `Damage` above zero is
+    /// the branch that deletes the whole group on contact, whatever the relative
+    /// speed is, which is what makes the protected-avatar branch observable: it
+    /// returns at 5738-5739 before that walk, so a protected avatar leaves the
+    /// group alone and an unprotected one deletes it.
+    internal struct StruckPart
+    {
+        internal uint LocalId;
+        internal float Damage;
+
+        internal static StruckPart Make(uint localId, float damage)
+            => new StruckPart { LocalId = localId, Damage = damage };
     }
 
     sealed class Contact
@@ -649,10 +2123,17 @@ static class CollisionOracle
         internal uint UserA;
         internal uint ChildB;
         internal uint UserB;
+        /// Q152: `ContactReport.BodyA.IsValid` and `BodyB.IsValid`
+        /// (`IPhysicsBackend.cs` 53). The backend reports an avatar's own
+        /// contact with the avatar as side A and no body, so an avatar side is
+        /// the side whose body is invalid (`JoltScene.cs` 3351, 3359).
+        internal bool BodyA = true;
+        internal bool BodyB = true;
         internal float Px, Py, Pz, Nx, Ny, Nz, Speed;
 
         internal static Contact Make(ContactPhase phase, uint childA, uint userA, uint childB, uint userB,
-            float px, float py, float pz, float nx, float ny, float nz, float speed)
+            float px, float py, float pz, float nx, float ny, float nz, float speed,
+            bool bodyA = true, bool bodyB = true)
             => new Contact
             {
                 Phase = phase,
@@ -660,6 +2141,8 @@ static class CollisionOracle
                 UserA = userA,
                 ChildB = childB,
                 UserB = userB,
+                BodyA = bodyA,
+                BodyB = bodyB,
                 Px = px,
                 Py = py,
                 Pz = pz,
@@ -672,8 +2155,8 @@ static class CollisionOracle
         internal ContactReport Report()
             => new ContactReport
             {
-                BodyA = new BodyId(1),
-                BodyB = new BodyId(1),
+                BodyA = BodyA ? new BodyId(1) : BodyId.Invalid,
+                BodyB = BodyB ? new BodyId(1) : BodyId.Invalid,
                 ChildUserDataA = ChildA,
                 UserDataA = UserA,
                 ChildUserDataB = ChildB,
@@ -691,6 +2174,7 @@ static class CollisionOracle
             text.Append(UserA.ToString(CultureInfo.InvariantCulture)).Append(' ');
             text.Append(ChildB.ToString(CultureInfo.InvariantCulture)).Append(' ');
             text.Append(UserB.ToString(CultureInfo.InvariantCulture)).Append(' ');
+            text.Append(BodyA ? "1" : "0").Append(' ').Append(BodyB ? "1" : "0").Append(' ');
             text.Append(FloatBits(Px)).Append(' ').Append(FloatBits(Py)).Append(' ').Append(FloatBits(Pz)).Append(' ');
             text.Append(FloatBits(Nx)).Append(' ').Append(FloatBits(Ny)).Append(' ').Append(FloatBits(Nz)).Append(' ');
             text.Append(FloatBits(Speed)).Append('\n');
@@ -746,18 +2230,21 @@ static class CollisionOracle
             text.Append(label).Append(' ').Append(Id.ToString(CultureInfo.InvariantCulture)).Append(' ');
             text.Append(FloatBits(Px)).Append(' ').Append(FloatBits(Py)).Append(' ').Append(FloatBits(Pz)).Append(' ');
             text.Append(FloatBits(Nx)).Append(' ').Append(FloatBits(Ny)).Append(' ').Append(FloatBits(Nz)).Append(' ');
-            text.Append(FloatBits(Speed)).Append('\n');
+            text.Append(FloatBits(Speed)).Append(' ').Append(Feet ? "1" : "0").Append('\n');
         }
     }
 
     sealed class Sent
     {
         internal uint Prim;
+        /// Q152: the recipient resolved as a character, so its contacts carry
+        /// the report's feet flag rather than the prim constructor's true.
+        internal bool Avatar;
         internal List<Collider> Colliders;
 
-        internal static Sent Copy(uint prim, CollisionEventUpdate update)
+        internal static Sent Copy(uint prim, bool avatar, CollisionEventUpdate update)
         {
-            var sent = new Sent { Prim = prim, Colliders = new List<Collider>() };
+            var sent = new Sent { Prim = prim, Avatar = avatar, Colliders = new List<Collider>() };
             foreach (KeyValuePair<uint, ContactPoint> kv in update.m_objCollisionList)
                 sent.Colliders.Add(Collider.From(kv.Key, kv.Value));
             return sent;
@@ -767,11 +2254,17 @@ static class CollisionOracle
     sealed class RecordingSound : ISoundModule
     {
         internal int Plays;
+        /// Q611: every `TriggerCollisionSound` call with its full argument
+        /// list, in call order. `Plays` counts the same calls; the list keeps
+        /// the arguments so a recording proves what was sent, not only that
+        /// something was.
+        internal readonly List<SoundCall> Calls = new();
         public float MaxDistance => 0f;
         public void PlayAttachedSound(UUID soundID, UUID ownerID, UUID objectID, double gain, OpenMetaverse.Vector3 position, byte flags) { }
         public void TriggerSound(UUID soundId, UUID ownerID, UUID objectID, UUID parentID, double gain, OpenMetaverse.Vector3 position, ulong handle) { }
         public void TriggerCollisionSound(UUID soundId, UUID ownerID, UUID objectID, UUID parentID, double gain, OpenMetaverse.Vector3 position, ulong handle)
         {
+            Calls.Add(new SoundCall(soundId, ownerID, objectID, parentID, gain, position, handle));
             Plays++;
         }
         public void StopSound(UUID objectID) { }

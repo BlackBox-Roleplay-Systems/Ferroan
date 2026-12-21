@@ -474,10 +474,14 @@ pub fn attractor_push(
 
 /// The share of the roll and pitch angular velocity InWorldz's vertical
 /// attractor takes away each step: e^(efficiency / e) - 1, held between 0 and 1.
+/// The pin casts the power to single precision before it subtracts one
+/// (`(float)Math.Pow(...) - 1.0f`, HalcyonVehicleLaws.cs); subtracting in double
+/// and casting once rounds a ulp differently, which a step's product with the
+/// rate can carry into the written velocity.
 #[must_use]
 pub fn attractor_damping_share(efficiency: f32) -> f32 {
     om::clamp(
-        (f64::powf(std::f64::consts::E, efficiency as f64 / std::f64::consts::E) - 1.0) as f32,
+        f64::powf(std::f64::consts::E, efficiency as f64 / std::f64::consts::E) as f32 - 1.0,
         0.0,
         1.0,
     )
@@ -929,6 +933,41 @@ pub const DEFAULT_SLED_ASSIST: f32 = 0.045;
 pub const DEFAULT_REST_SPEED: f32 = 0.1;
 
 impl VehicleSettings {
+    /// `JoltConfig.ToVehicleSettings` (`JoltConfig.cs` 330-353, Pin9): the
+    /// settings every vehicle controller in a region with this configuration
+    /// shares. The preset set is the effective one (`VehiclePresets` where the
+    /// configuration set it, else the legacy set under InWorldz's behaviour and
+    /// the documented set under Second Life's, `JoltConfig.cs` 305-308). The
+    /// enablement and debug switches keep their defaults: the configuration
+    /// carries none of them.
+    #[must_use]
+    pub fn from_config(config: &crate::jolt_config::JoltConfig) -> Self {
+        Self {
+            presets: config.effective_presets(),
+            behaviour: config.vehicle_behaviour,
+            max_linear_speed: config.vehicle_max_linear_speed,
+            reference_speed: config.vehicle_reference_speed,
+            max_angular_speed: config.vehicle_max_angular_speed,
+            angular_limiter_floor: config.vehicle_angular_limiter_floor,
+            min_timescale: config.vehicle_min_timescale,
+            max_timescale: config.vehicle_max_timescale,
+            max_decay_timescale: config.vehicle_max_decay_timescale,
+            max_decay_timescale_set: config.vehicle_max_decay_timescale_set,
+            max_hover_timescale: config.vehicle_max_hover_timescale,
+            max_attract_timescale: config.vehicle_max_attract_timescale,
+            max_motor_offset: config.vehicle_max_motor_offset,
+            min_hover_height: config.vehicle_min_hover_height,
+            max_hover_height: config.vehicle_max_hover_height,
+            sled_assist: config.vehicle_sled_assist,
+            contact_friction: config.vehicle_contact_friction,
+            sled_contact_friction: config.sled_contact_friction,
+            rest_speed: config.vehicle_rest_speed,
+            motor_target_on_undriven_axes: config.vehicle_motor_target_on_undriven_axes,
+            spike_mitigation: config.vehicle_spike_mitigation,
+            ..Self::default()
+        }
+    }
+
     /// The longest motor decay timescale a script can set under this region's
     /// behaviour: `max_decay_timescale` where the configuration set it, else
     /// 120 s under Second Life's behaviour and 1000 s under InWorldz's.
@@ -1073,5 +1112,76 @@ mod tests {
             ..VehicleSettings::default()
         };
         assert_eq!(iw_set.effective_max_decay_timescale(), 120.0);
+    }
+
+    /// The self-review of the CI-fix round found that six of the twenty-one
+    /// fields `from_config` maps were observed by no test: dropping
+    /// `max_decay_timescale` and its set flag, `contact_friction`,
+    /// `sled_contact_friction`, `motor_target_on_undriven_axes` or
+    /// `spike_mitigation`, or swapping two of their keys, reddened nothing.
+    /// `boat_configure` builds its settings from `JoltConfig::default()`,
+    /// whose value for each of the six is the settings' own default, and
+    /// asserts only the two mode words; the thread test's differing ini
+    /// covers behaviour, presets, the ground fudge and rest speed; and the
+    /// first two of the six have no reader in this crate at all yet. This ini
+    /// sets every mapped key to a value distinct from the settings' default
+    /// and from every other key's value, so each mapping line has exactly one
+    /// value that can satisfy its assert. Every value is inside its key's
+    /// parse range, so no warning stands in for a missing mapping.
+    #[test]
+    fn the_settings_map_every_vehicle_key_to_its_own_value() {
+        use ferroan_config::Config;
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\n\
+             VehicleBehaviour = InWorldz\n\
+             VehiclePresets = Legacy\n\
+             VehicleMaxLinearSpeed = 210\n\
+             VehicleReferenceSpeed = 31\n\
+             VehicleMaxAngularSpeed = 13\n\
+             VehicleAngularLimiterFloor = 0.2\n\
+             VehicleMinTimescale = 0.02\n\
+             VehicleMaxTimescale = 900\n\
+             VehicleMaxDecayTimescale = 130\n\
+             VehicleMaxHoverTimescale = 310\n\
+             VehicleMaxAttractTimescale = 510\n\
+             VehicleMaxMotorOffset = 110\n\
+             VehicleMinHoverHeight = -100\n\
+             VehicleMaxHoverHeight = 9000\n\
+             VehicleSledAssist = 0.055\n\
+             VehicleSpikeMitigation = false\n\
+             VehicleMotorTargetOnUndrivenAxes = true\n\
+             VehicleContactFriction = 0.65\n\
+             SledContactFriction = 0.75\n\
+             VehicleRestSpeed = 0.2\n",
+        )
+        .expect("ini");
+        let load = crate::jolt_config::load(&config, 1.0 / 11.0);
+        assert!(
+            load.warnings.is_empty(),
+            "every value is in its key's range: {:?}",
+            load.warnings
+        );
+        let s = VehicleSettings::from_config(&load.config);
+        assert_eq!(s.behaviour, VehicleBehaviour::InWorldz);
+        assert_eq!(s.presets, VehiclePresetSet::Legacy);
+        assert_eq!(s.max_linear_speed, 210.0);
+        assert_eq!(s.reference_speed, 31.0);
+        assert_eq!(s.max_angular_speed, 13.0);
+        assert_eq!(s.angular_limiter_floor, 0.2);
+        assert_eq!(s.min_timescale, 0.02);
+        assert_eq!(s.max_timescale, 900.0);
+        assert_eq!(s.max_decay_timescale, 130.0);
+        assert!(s.max_decay_timescale_set, "the key is present");
+        assert_eq!(s.max_hover_timescale, 310.0);
+        assert_eq!(s.max_attract_timescale, 510.0);
+        assert_eq!(s.max_motor_offset, 110.0);
+        assert_eq!(s.min_hover_height, -100.0);
+        assert_eq!(s.max_hover_height, 9000.0);
+        assert_eq!(s.sled_assist, 0.055);
+        assert_eq!(s.contact_friction, Some(0.65));
+        assert_eq!(s.sled_contact_friction, 0.75);
+        assert_eq!(s.rest_speed, 0.2);
+        assert!(s.motor_target_on_undriven_axes);
+        assert_eq!(s.spike_mitigation, Some(false));
     }
 }

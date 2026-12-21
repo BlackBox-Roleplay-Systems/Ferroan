@@ -20,10 +20,15 @@
 //!   text and *then* cast, and never throw on an integer column. The bare
 //!   `(string)reader[...]` casts at 348, 353 to 357 and 360 to 365 do throw on a
 //!   value that is not text.
-//! * `UUID.TryParse` and `new UUID(string)` are not the same grammar. TryParse
-//!   trims leading whitespace, drops the hyphens and needs exactly 32 hex
-//!   digits; the constructor needs 32 or more and keeps the first 32. Neither
-//!   accepts the `urn:uuid:` or `{...}` forms that Rust's own parser does.
+//! * `UUID.TryParse` and `new UUID(string)` are not the same grammar, and both
+//!   differ from Rust's own parser: the two fixed bodies, hyphens only at
+//!   indexes 8, 13, 18 and 23, the leading ASCII spaces, the trailing spaces
+//!   `TryParse` allows and nothing else, and the constructor's unread tail.
+//!   Neither accepts the `urn:uuid:` or `{...}` forms Rust's parser does. Both
+//!   answers are `crate::dotnet`'s, measured; the reading this module carried
+//!   for them was the pin's in none of the three places
+//!   `fixtures/profiles/scalars.json` measures, and `conv.json` carries no case
+//!   that tells them apart.
 
 use std::fmt;
 use uuid::Uuid;
@@ -266,51 +271,32 @@ pub(super) fn dotnet_int_try_parse(text: &str) -> Option<i32> {
     dotnet_number(text).and_then(|value| i32::try_from(value).ok())
 }
 
-/// `UUID.TryParse`: leading whitespace is trimmed, the hyphens are dropped, and
-/// exactly 32 hex digits must remain. The result is the canonical lowercase
-/// spelling, which is what `UUID.ToString()` gives.
+/// `UUID.TryParse`: the two fixed bodies, the leading ASCII spaces and the
+/// trailing spaces, and nothing else. The answer is
+/// `crate::dotnet::parse_uuid`'s, measured against
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 — the assembly `UUID` is in.
+///
+/// This module carried its own reading of the rule until
+/// `fixtures/profiles/scalars.json` measured it, and that reading was the
+/// pin's in none of the three places they differ: it dropped every hyphen, so
+/// it took a 36-character body whose hyphens are not at indexes 8, 13, 18
+/// and 23; it trimmed every leading whitespace character, so it took a
+/// leading tab and a leading newline the pin refuses; and it trimmed only the
+/// front, so it refused the trailing space the pin accepts. `conv.json`
+/// carries no case that tells those apart, which is why the wrong reading
+/// stood.
 pub(super) fn dotnet_uuid_try_parse(text: &str) -> Option<Uuid> {
-    let hex = hex_only(text);
-    if hex.len() != 32 {
-        return None;
-    }
-    uuid_from_hex(&hex)
+    crate::dotnet::parse_uuid(text)
 }
 
-/// `new UUID(string)`: the same trim and hyphen removal, but 32 *or more* hex
-/// digits are accepted and the first 32 are kept. Anything else throws.
+/// `new UUID(string)` and the static `UUID.Parse`: the same two bodies, and the
+/// tail after them is not read at all, so a trailing non-hex character, a
+/// trailing tab, a trailing newline and a trailing NUL all construct.
+/// `crate::dotnet::parse_uuid_ctor` is that rule, probed on .NET 10; this
+/// module's own reading refused a tail that is not hex, which
+/// `fixtures/profiles/scalars.json` records the pin accepting.
 pub(super) fn dotnet_new_uuid(text: &str) -> Result<Uuid, Cast> {
-    let hex = hex_only(text);
-    if hex.len() < 32 {
-        return Err(Cast::InvalidCast);
-    }
-    uuid_from_hex(hex.get(..32).ok_or(Cast::InvalidCast)?).ok_or(Cast::InvalidCast)
-}
-
-/// Trim leading whitespace, drop every hyphen, and require the remainder to be
-/// ASCII hex.
-fn hex_only(text: &str) -> String {
-    let trimmed = text.trim_start_matches(|c: char| c.is_whitespace());
-    let mut hex = String::with_capacity(trimmed.len());
-    for c in trimmed.chars() {
-        if c == '-' {
-            continue;
-        }
-        if !c.is_ascii_hexdigit() {
-            return String::new();
-        }
-        hex.push(c);
-    }
-    hex
-}
-
-fn uuid_from_hex(hex: &str) -> Option<Uuid> {
-    let mut bytes = [0u8; 16];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let pair = hex.get(index * 2..index * 2 + 2)?;
-        *byte = u8::from_str_radix(pair, 16).ok()?;
-    }
-    Some(Uuid::from_bytes(bytes))
+    crate::dotnet::parse_uuid_ctor(text).ok_or(Cast::InvalidCast)
 }
 
 #[cfg(test)]
@@ -503,7 +489,9 @@ mod tests {
     }
 
     /// The UUID grammars differ from Rust's own parser, which also takes the
-    /// `urn:uuid:` and brace forms.
+    /// `urn:uuid:` and brace forms, and from the reading this module carried
+    /// until `fixtures/profiles/scalars.json` measured the three places they
+    /// part: the hyphens, the leading whitespace class and the trailing one.
     #[test]
     fn the_uuid_grammars_are_the_pinned_ones() {
         let canonical = "11111111-1111-4111-8111-111111111111";
@@ -523,8 +511,119 @@ mod tests {
             Some(canonical)
         );
         assert!(dotnet_new_uuid("1111111111114111811111111111111").is_err());
-        // A trailing space is not whitespace-trimmed on the right.
-        assert!(dotnet_uuid_try_parse(&format!("{canonical} ")).is_none());
+        // The spaces at both ends and nothing else. `conv.json`'s refused
+        // trailing-space case is a 36-character string whose last character
+        // *is* the space, so 31 hex digits remain and it says nothing about a
+        // space appended to a whole UUID; `fixtures/profiles/scalars.json`
+        // measures that one, and the tab, newline and NUL forms at either end
+        // these refuse where a Rust `trim` reading would not.
+        assert_eq!(
+            dotnet_uuid_try_parse(&format!("{canonical} ")).map(|id| id.to_string()),
+            Some(canonical.to_string())
+        );
         assert!(dotnet_uuid_try_parse(&format!(" {canonical}")).is_some());
+        assert!(dotnet_uuid_try_parse(&format!("\t{canonical}")).is_none());
+        assert!(dotnet_uuid_try_parse(&format!("{canonical}\n")).is_none());
+        assert!(dotnet_uuid_try_parse(&format!("\u{0}{canonical}")).is_none());
+        assert!(dotnet_uuid_try_parse(&format!("{canonical}\u{0}")).is_none());
+        // Thirty-two hex digits in a 36-character body whose hyphens are not at
+        // indexes 8, 13, 18 and 23. The pin refuses all three, which is what
+        // tells the two fixed bodies apart from a reading that drops every
+        // hyphen; the fourth, a trailing hyphen, is refused by `TryParse` and
+        // taken by the constructor, because the constructor does not read the
+        // tail at all.
+        for misplaced in [
+            "1-11111111-1114-1118-111111111111111",
+            "111111111-1114-1118-1111-11111111111",
+            "1111111-1111-1411-1811-1111111111111",
+        ] {
+            assert!(dotnet_uuid_try_parse(misplaced).is_none(), "{misplaced}");
+            assert!(dotnet_new_uuid(misplaced).is_err(), "{misplaced}");
+        }
+        assert!(dotnet_uuid_try_parse(&format!("{canonical}-")).is_none());
+        assert_eq!(
+            dotnet_new_uuid(&format!("{canonical}-"))
+                .map(|id| id.to_string())
+                .ok()
+                .as_deref(),
+            Some(canonical)
+        );
+        // The tails: `TryParse` reads what follows the body and refuses anything
+        // that is not a space, the constructor does not read it at all.
+        for tail in ["x", "\t", "\n", "\u{0}"] {
+            let text = format!("{canonical}{tail}");
+            assert!(dotnet_uuid_try_parse(&text).is_none(), "TryParse {tail:?}");
+            assert_eq!(
+                dotnet_new_uuid(&text)
+                    .map(|id| id.to_string())
+                    .ok()
+                    .as_deref(),
+                Some(canonical),
+                "constructor {tail:?}"
+            );
+        }
+        // Two trailing spaces are spaces, so both readers take them.
+        let padded = format!("{canonical}  ");
+        assert_eq!(
+            dotnet_uuid_try_parse(&padded)
+                .map(|id| id.to_string())
+                .as_deref(),
+            Some(canonical)
+        );
+        assert_eq!(
+            dotnet_new_uuid(&padded)
+                .map(|id| id.to_string())
+                .ok()
+                .as_deref(),
+            Some(canonical)
+        );
+    }
+
+    /// Both readers against the record rather than against literals: every text
+    /// `fixtures/profiles/scalars.json` carries, its `UUID.TryParse` answer and
+    /// its `new UUID(string)` answer, both recorded by running the pinned
+    /// `UtopiaSkye.OpenMetaverse.Types` 1.2.9. The test above says why each
+    /// case matters; this one says the answer is the pin's.
+    #[test]
+    fn the_uuid_readers_answer_what_the_record_says() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../fixtures/profiles/scalars.json"))
+                .expect("scalars.json parses");
+        let rows = fixture["uuid_text"]
+            .as_array()
+            .expect("uuid_text is an array");
+        let mut checked = 0;
+        for row in rows {
+            let input = row["input"].as_str().expect("input");
+            let context = format!("{input:?}: ");
+            // One column's answer: `None` where the pin refused it, which is
+            // what a throw in the oracle became.
+            let answer = |column: &str| -> Option<String> {
+                let cell = &row[column];
+                match cell["ok"].as_bool() {
+                    Some(true) => Some(cell["value"].as_str().expect("value").to_owned()),
+                    Some(false) => None,
+                    None => panic!("{context}{column} carries no ok: {cell}"),
+                }
+            };
+            assert_eq!(
+                dotnet_uuid_try_parse(input).map(|id| id.to_string()),
+                answer("try_parse"),
+                "{context}UUID.TryParse"
+            );
+            assert_eq!(
+                dotnet_new_uuid(input).ok().map(|id| id.to_string()),
+                answer("new_uuid"),
+                "{context}new UUID(string)"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len(), "every recorded text is read");
+        assert!(
+            rows.len() >= 28,
+            "the record carries the two fixed bodies, the braced and urn \
+             spellings, the padded, tab, newline and NUL forms, the misplaced \
+             hyphens and the tails after a whole body"
+        );
     }
 }

@@ -38,14 +38,13 @@
 //     753-771 (UPDATEMEMBERSHIP), 773-820 (INVITE), 822-859 (ADDNOTICE)
 //   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs 133-193
 //     (GroupRecord(Dictionary), the request-side parse PUTGROUP runs)
-//   Two parts of ProcessRequest 141-189 are not ported, and
-//     docs/found/Q33d.md records both: the SecretKey gate at 143-149, which no
-//     P1.10 row names and which Q33f's key-conditional notifier sits beside,
-//     and the change-notifier branch at 168-179, whose nine methods the
-//     writes of P1.10e (Q33e) now answer but whose notifier — the
-//     `GroupsChangeNotifier` over the region servers — is Q33f's, and the
-//     branch stays as the pin's `m_changes != null` guard leaves it: nothing
-//     told, as the oracle's own no-notifier handler tells nothing.
+//   The two parts of ProcessRequest 141-189 Q33d left are ported now (P1.10f,
+//     Q33f): the SecretKey gate at 143-149 answers a 403 with an empty body
+//     when a key is set and the request does not carry the key header, and
+//     the change-notifier branch at 173-179 tells `change_notice.rs`'s
+//     notifier of each change to a group one of the nine write methods made.
+//     The gate's refusal warning drops the pin's remote endpoint, which this
+//     router does not carry; docs/found/Q33f.md records that and the rest.
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Source/OpenSim.Server.Base/ServerUtils.cs 293-353 (ParseQueryString)
 //   and 417-458 (BuildXmlResponse) are a reference, not a ported source:
@@ -89,18 +88,27 @@ pub const QUERY_BYTES: usize = 8192;
 /// bounds report one more than their cap.
 pub const BAN_ENTRIES: usize = 4096;
 
-/// The content type of every reply this file sends.
-/// `GroupsServicePostHandler` does not override `ContentType`, so the server's
-/// default stands: `BaseRequestHandler.cs` 36-39 answers `application/xml`, and
-/// `BaseHttpServer.cs` 729 sets it on the response before `Handle` runs. The
-/// pin's own 403 for a missing `[Groups] SecretKey` (143-149) keeps it for the
-/// same reason; there is no 403 here, because that gate is not implemented and
-/// `docs/found/Q33d.md` records the divergence.
+/// The content type of every reply this file sends, the key gate's 403
+/// included: `GroupsServicePostHandler` does not override `ContentType`, so
+/// the server's default stands — `BaseRequestHandler.cs` 36-39 answers
+/// `application/xml`, and `BaseHttpServer.cs` 729 sets it on the response
+/// before `Handle` runs.
 const CONTENT_TYPE: &str = "application/xml";
 
 #[derive(Clone)]
 pub struct GroupsHttp {
     service: std::sync::Arc<GroupsService>,
+    /// `[Groups] SecretKey` (`GroupsServiceRobustConnector.cs` 60), empty
+    /// when the key is absent or empty, which is when the gate at 143-149
+    /// never runs (`m_secretKey.Length > 0`).
+    secret_key: String,
+    /// The change notifier the key selects (84-111), when one could be built:
+    /// a key is set and a grid service answered for the region servers' list.
+    notifier: Option<std::sync::Arc<dyn super::change_notice::ChangeNotifier>>,
+    /// The grid pool the notifier's server list opened, closed with the
+    /// service's own pools. The pin's connector never disposes its notifier
+    /// either, and neither does this.
+    grid_closer: Option<ferroan_db::PoolCloser>,
 }
 
 /// The handler threw, or the store refused: `Dispatch` catches the exception
@@ -120,6 +128,26 @@ impl GroupsHttp {
     pub fn new(service: GroupsService) -> Self {
         Self {
             service: std::sync::Arc::new(service),
+            secret_key: String::new(),
+            notifier: None,
+            grid_closer: None,
+        }
+    }
+
+    /// The connector as `[Groups] SecretKey` leaves it: the key the gate at
+    /// 143-149 compares, the notifier the key selects (84-111), and the grid
+    /// pool the notifier's server list opened.
+    pub fn with_key(
+        service: GroupsService,
+        secret_key: String,
+        notifier: Option<std::sync::Arc<dyn super::change_notice::ChangeNotifier>>,
+        grid_closer: Option<ferroan_db::PoolCloser>,
+    ) -> Self {
+        Self {
+            service: std::sync::Arc::new(service),
+            secret_key,
+            notifier,
+            grid_closer,
         }
     }
 
@@ -127,13 +155,31 @@ impl GroupsHttp {
         &self.service
     }
 
+    /// The key the gate at 143-149 compares, empty when none is set.
+    #[cfg(test)]
+    pub(crate) fn secret_key(&self) -> &str {
+        &self.secret_key
+    }
+
+    /// The notifier the key selected (84-111), when one was built.
+    #[cfg(test)]
+    pub(crate) fn notifier(
+        &self,
+    ) -> Option<&std::sync::Arc<dyn super::change_notice::ChangeNotifier>> {
+        self.notifier.as_ref()
+    }
+
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.service.pool_occupancy()
     }
 
-    /// Close both pools the service opened (see [`GroupsService::close`]).
+    /// Close both pools the service opened (see [`GroupsService::close`]),
+    /// and the notifier's grid pool when the key opened one.
     pub async fn close(&self) {
         self.service.close().await;
+        if let Some(closer) = &self.grid_closer {
+            closer.clone().close().await;
+        }
     }
 
     pub fn into_router(self) -> Router {
@@ -143,7 +189,35 @@ impl GroupsHttp {
     }
 }
 
-async fn post_groups(State(http): State<GroupsHttp>, body: Body) -> axum::response::Response {
+async fn post_groups(
+    State(http): State<GroupsHttp>,
+    headers: axum::http::HeaderMap,
+    body: Body,
+) -> axum::response::Response {
+    // `ProcessRequest` 143-149: the gate answers before the body is read,
+    // and its 403 keeps the content type every reply here carries
+    // (`BaseHttpServer.cs` 729 sets it before `Handle` runs). The pin's
+    // warning names the remote endpoint with the refusal, and this router
+    // does not carry connect info, so the line names neither
+    // (`docs/found/Q33f.md`).
+    if !http.secret_key.is_empty()
+        && !super::change_notice::key_matches(
+            &http.secret_key,
+            headers
+                .get(super::change_notice::KEY_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        )
+    {
+        tracing::warn!(
+            "[Groups.Handler]: refused a request: it did not carry the groups SecretKey"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, CONTENT_TYPE)],
+            Vec::new(),
+        )
+            .into_response();
+    }
     // The bound gates the copy: `to_bytes` stops at the cap, so an oversized
     // body never becomes a String.
     let Ok(bytes) = axum::body::to_bytes(body, REQUEST_BYTES).await else {
@@ -159,7 +233,15 @@ async fn post_groups(State(http): State<GroupsHttp>, body: Body) -> axum::respon
     // `StreamReader` drops a UTF-8 byte order mark, and the body is trimmed.
     let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes));
     let reply = match parse_query_string(text.trim()) {
-        Ok(request) => dispatch(&http.service, &request).await,
+        Ok(request) => {
+            let reply = dispatch(&http.service, &request).await;
+            // The pin tells the notifier of a change after its dispatch
+            // answered and returns that reply (173-179), a refusal included.
+            if let Some(notifier) = &http.notifier {
+                tell_of_change(notifier, &request);
+            }
+            reply
+        }
         Err(_) => Err(Thrown),
     };
     let bytes = match reply {
@@ -174,6 +256,37 @@ async fn post_groups(State(http): State<GroupsHttp>, body: Body) -> axum::respon
         bytes,
     )
         .into_response()
+}
+
+/// The pin's change branch (173-179): a method that changes what a region
+/// caches about a group, with a `GroupID` that parses, tells the notifier
+/// after the dispatch answered. The id parses with `UUID.TryParse`'s
+/// acceptance (174), not the constructor's the handlers use, so a tailed or a
+/// hypergrid-spelled `GroupID` tells nothing; the zero id tells nothing (174);
+/// and the agent is the `AgentID` text as the form stored it, `null` when the
+/// key is absent (`aid?.ToString()`, 178), which [`ChangeNotifier::changed`]
+/// drops when empty (`GroupsChangeNotice.cs` 228-229).
+fn tell_of_change(
+    notifier: &std::sync::Arc<dyn super::change_notice::ChangeNotifier>,
+    request: &FieldMap,
+) {
+    let Some(method) = request.get("METHOD").map(form_text) else {
+        return;
+    };
+    if !super::change_notice::changes_a_group(&method) {
+        return;
+    }
+    let Some(group) = request.get("GroupID").map(form_text) else {
+        return;
+    };
+    let Some(changed) = super::model::omv_uuid_parsed(&group) else {
+        return;
+    };
+    if changed.is_nil() {
+        return;
+    }
+    let agent = request.get("AgentID").map(form_text);
+    notifier.changed(changed, agent.as_deref());
 }
 
 /// `FailureResult()` (937-943): the failure document, built once.

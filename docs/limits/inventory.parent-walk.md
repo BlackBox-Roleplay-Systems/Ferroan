@@ -1,0 +1,5 @@
+# `inventory.parent-walk`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `inventory.parent-walk` | 1,024 parent reads | `crates/ferroan-services/src/inventory/service.rs` | hard | no | No matching cap; the pin's `ParentIsTrashOrLost` (`XInventoryService.cs` 925–950) walks the parent chain with no iteration bound, and `MoveFolder` and `MoveItems` do no checks, so a folder moved under one of its own descendants leaves a cycle the next `DELETEFOLDERS` or `PurgeFolder` walks forever (TB284). Ferroan counts the parent reads of one walk and past 1,024 answers the walk's root answer, false — the delete skips that id and still answers true, the purge answers false — and reports this limit. This bound covers the walk only: the purge's own recursion is a separate shape, bounded by `inventory.purge-depth`, because a Trash-headed cycle passes the walk's Trash leg and `ONLYIFTRASH=false` skips the walk entirely (TB286). A tree a viewer builds is tens of levels deep, so the bound is reached only by a cycle. The readout's observed value is the read count at the refusal. |

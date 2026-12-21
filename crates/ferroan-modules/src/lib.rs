@@ -47,12 +47,48 @@
 pub mod bitmap;
 pub mod colour;
 pub mod draw;
+pub mod dynamic_texture;
+pub mod map_assets;
 pub mod map_tile;
 pub mod noise;
+pub mod prim_pass;
 pub mod shaded;
 pub mod textured;
+pub mod url_image;
 
 pub use bitmap::Bitmap;
 pub use colour::{Hsv, Rgba, html_to_rgba};
+pub use map_assets::{
+    AssetDelete, AssetFailure, AssetOperation, AssetStore, GeneratedTiles, MapTileFailure,
+    OverlayFailure, StoredAsset, StoredTileIds, TerrainFailure, TileRegion, encode_jpeg,
+    generate_map_tile, generate_overlay,
+};
 pub use map_tile::{Fetch, MapColours, Terrain, TileFailure, create_map_tile};
+pub use prim_pass::Prim;
 pub use textured::Renderer as TexturedRenderer;
+
+/// Take the serial guard for the two probes of `modules.image-url-bytes` in this
+/// crate's test binary.
+///
+/// `draw::image::from_url` and `url_image::fetch` both report that one id — the
+/// same 8 KiB at the same value, which is why Q605 reuses the id rather than
+/// registering a second one for one quantity — and neither observable carries a
+/// route that tells them apart: `ferroan_diag`'s counter is keyed
+/// `{limit, action}` (`crates/ferroan-diag/src/lib.rs` 334–337) and its ring's
+/// minute slot is keyed on the id alone (442–451, through `take_log` at 479).
+/// So a `before + 1` assertion in either probe is a claim about whichever test
+/// happened to report last unless the two hold this guard, which is the pattern
+/// `crates/ferroan-region/src/region_info_write.rs` 1396–1407 records for the
+/// same reason and `draw/codestream.rs` 315–327 and `textured.rs` 788 take for
+/// their own. `std`'s mutex and not `tokio`'s because neither probe awaits while
+/// holding it.
+#[cfg(test)]
+pub(crate) fn serialise_url_byte_probes() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Recover one a panic in the test that held it left poisoned, so a failing
+    // assertion cannot wedge the other, as `draw/codestream.rs` 320–327 does.
+    match SERIAL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}

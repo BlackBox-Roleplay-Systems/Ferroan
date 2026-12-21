@@ -1,0 +1,5 @@
+# `physics.vehicle-status-prims`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `physics.vehicle-status-prims` | 8,388,606 prims in one `jolt vehiclestatus` report | `crates/ferroan-physics/src/vehicle_status.rs` | hard | no | `VehicleStatus` copies every value of `_prims` under the lock and caps nothing (`JoltScene.cs` 215, 856-858), so the cap is Ferroan's: it is the depth of the scene's own prim admission, which `physics.scene-bodies` refuses past the configured `[Jolt] MaxBodies` less the terrain body, and the pin's own parse caps `MaxBodies` at 8,388,607 (`JoltConfig.cs` 212, Jolt's BodyID index limit), so no scene can hand the diagnostic more. A caller past the cap is refused with this id and answers no line, as `physics.metrics-regions` refuses a report past its region cap; the missing backend answers before the bound (`JoltScene.cs` 674-675), and the pin would have reported every prim. Nothing in the region path reaches the refusal, and the report's one line per vehicle is bounded by the same cap. |

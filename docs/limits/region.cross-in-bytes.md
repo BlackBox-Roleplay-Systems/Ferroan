@@ -1,0 +1,5 @@
+# `region.cross-in-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.cross-in-bytes` | 50,000,000 bytes | `crates/ferroan-region/src/object_in.rs` | hard | no | The inbound side of `region.cross-post-bytes`: one arriving `CreateObject` POST (`ObjectHandlers.DoObjectPost`, `ObjectHandlers.cs` 102 at Pin10). C# caps no inbound object body; `Utils.DeserializeJSONOSMap` (`Utils.cs` 78–101) reads the whole body, inflated or not. Same ceiling as `region.cross-post-bytes` and `object.xml-bytes`, so the two ends of one crossing agree on the largest body either sends. Ferroan refuses a larger POST body before it is read past the cap, answers 413 with the body `false` as the `/agent` route answers an oversized one, reports this limit, and the object stays on the source region — the sender reads any HTTP error as a failed create (`WebUtil.CanonicalizeResults`, `EntityTransferModule.cs` 2978–2988). The reader's own ceilings (`object.xml-bytes`, `region.linkset-prims`) sit behind this one and decide the parsed `sog`. |

@@ -1,0 +1,5 @@
+# `udp.map-name-queue`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `udp.map-name-queue` | 64 queued map name searches for the region | `crates/ferroan-client/src/world_map.rs` | hard | no | `MapSearchModule.OnMapNameRequestHandler` runs on the client's own thread and its `GetRegionsByName` call blocks that thread (`MapSearchModule.cs` 96-163), so no region structure holds a search and none bounds one. Ferroan's grid call must not run on the circuit task, so a search waits on the region's one name worker instead and this bound keeps a slow grid from growing the queue without end; a 65th queued search is refused and reports here at 65. The refusal is a Ferroan bound, not the pin's: the pin answers every search its client's thread reaches. |

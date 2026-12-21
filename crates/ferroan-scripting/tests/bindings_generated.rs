@@ -66,6 +66,9 @@ fn marker(
                 .chars()
                 .map(|c| match c {
                     's' => Arg::Str,
+                    'f' => Arg::Float,
+                    'v' => Arg::Vector,
+                    'l' => Arg::List,
                     _ => Arg::Int,
                 })
                 .collect(),
@@ -263,8 +266,16 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=99999999999999 name=X rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=x rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=Function args=s result=int lsl=L cfn=c tables=ll",
-        "// ferroan-binding id=0 name=X rust=f args=ssss result=int lsl=L cfn=c tables=ll",
-        "// ferroan-binding id=0 name=X rust=f args=ssiii result=int lsl=L cfn=c tables=ll",
+        // The argument lists past the widened pure block: five strings,
+        // five integers, three floats, two vectors, three lists. Q344
+        // raised the string bound to four for `llVerifyRSA`, so four
+        // strings is a valid list now — the shipped marker's — and one
+        // over each remaining bound is refused here.
+        "// ferroan-binding id=0 name=X rust=f args=sssss result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=ssiiiii result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=sfff result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=svv result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=slll result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=x result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=string lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=",
@@ -300,11 +311,11 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         "// ferroan-binding id=43200 name=X args= result=outcome lsl=L cfn=c tables=ll scene=read",
         // An argument letter outside the scene alphabet.
         "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
-        // Argument counts past FerroanSceneArgs: five vectors, five
+        // Argument counts past FerroanSceneArgs: five vectors, six
         // integers, four floats, five texts (`s` and `k` between them),
         // three rotations, three lists.
         "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
-        "// ferroan-binding id=43200 name=X args=iiiii result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=iiiiii result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=ffff result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
@@ -331,18 +342,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",          // no arguments
-        "s",         // one text
-        "k",         // one key
-        "sk",        // text and key share the text budget
-        "ssss",      // four texts
-        "skks",      // four text and key between them
-        "iiii",      // four integers
-        "fff",       // three floats
-        "vv",        // two vectors
-        "rr",        // two rotations
-        "ll",        // two lists
-        "fffvvrrll", // three floats and two of each of the rest
+        "",              // no arguments
+        "s",             // one text
+        "k",             // one key
+        "sk",            // text and key share the text budget
+        "ssss",          // four texts
+        "skks",          // four text and key between them
+        "iiiii",         // five integers
+        "fff",           // three floats
+        "vv",            // two vectors
+        "rr",            // two rotations
+        "ll",            // two lists
+        "iiiifffvvrrll", // five integers, three floats and two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(
@@ -477,11 +488,11 @@ fn two_ids_sharing_a_trampoline_register_once() {
     );
     let dispatch = bindings_gen::generate_dispatch(&files);
     assert!(
-        dispatch.contains("PURE_SUB_STRING_INDEX => checked(2, 0)"),
+        dispatch.contains("PURE_SUB_STRING_INDEX => checked(2, 0, 0, 0, 0)"),
         "{dispatch}"
     );
     assert!(
-        dispatch.contains("PURE_IW_SUB_STRING_INDEX => checked(2, 2)"),
+        dispatch.contains("PURE_IW_SUB_STRING_INDEX => checked(2, 2, 0, 0, 0)"),
         "{dispatch}"
     );
     assert!(
@@ -524,18 +535,18 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
     assert!(!inc.contains("FERROAN_PURE_ONE"), "no invented enumerator");
     let dispatch = bindings_gen::generate_dispatch(&files);
     assert!(
-        dispatch.contains("PURE_FOUR => checked(2, 1).map(|()| Outcome::Str(crate::functions::f4(str_at(0), int_at(0), str_at(1))))"),
+        dispatch.contains("PURE_FOUR => checked(2, 1, 0, 0, 0).map(|()| Outcome::Str(crate::functions::f4(str_at(0), int_at(0), str_at(1))))"),
         "the interleaved slots follow the args order:\n{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "PURE_ZERO => checked(1, 0).map(|()| Outcome::Int(crate::functions::f0(str_at(0))))"
+            "PURE_ZERO => checked(1, 0, 0, 0, 0).map(|()| Outcome::Int(crate::functions::f0(str_at(0))))"
         ),
         "{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "PURE_TWO => checked(0, 1).map(|()| Outcome::Str(crate::functions::f2(int_at(0))))"
+            "PURE_TWO => checked(0, 1, 0, 0, 0).map(|()| Outcome::Str(crate::functions::f2(int_at(0))))"
         ),
         "{dispatch}"
     );
@@ -548,6 +559,44 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
         ids.contains("pub(crate) const PURE_FOUR: std::ffi::c_int = 4;"),
         "{ids}"
     );
+}
+
+#[test]
+fn the_pure_grammar_reads_the_widened_kinds() {
+    // Q432d's widened pure alphabet: one marker taking the float, vector
+    // and list kinds at the caps the block holds, and the arm the generator
+    // writes for it — the five counts the `checked` closure takes in kind
+    // order, the slots `render_call` fills in the signature's order, and
+    // the decoded-list bindings a list arm makes before its call.
+    let files = vec![file(
+        "draw.cpp",
+        vec![marker(
+            43203,
+            "DRAW_LINE",
+            "draw_line",
+            "siiiiffvll",
+            ResultKind::Str,
+            "DrawLine",
+            "c_draw",
+        )],
+    )];
+    bindings_gen::validate(&files).expect("the widened grammar validates");
+    let dispatch = bindings_gen::generate_dispatch(&files);
+    assert!(
+        dispatch.contains("PURE_DRAW_LINE => checked(1, 4, 2, 1, 2).and_then(|()| {\n        let l0 = list_at(0)?;\n        let l1 = list_at(1)?;\n        Ok(Outcome::Str(crate::functions::draw_line(str_at(0), int_at(0), int_at(1), int_at(2), int_at(3), float_at(0), float_at(1), vector_at(0), &l0, &l1)))\n    }),"),
+        "the widened arm is not the shape the grammar names:\n{dispatch}"
+    );
+    // One over each of the widened caps is refused, beside the malformed
+    // list above's five-string and five-integer cases.
+    for args in ["iiiii", "sfff", "vv", "lll"] {
+        let line = format!(
+            "// ferroan-binding id=0 name=X rust=f args={args} result=int lsl=L cfn=c tables=ll"
+        );
+        assert!(
+            bindings_gen::parse_marker_line(&line, 1).is_err(),
+            "the parser accepted an argument list past the pure block: {line}"
+        );
+    }
 }
 
 #[test]
@@ -903,13 +952,16 @@ fn call_sites(lines: &[&str], needle: &str) -> Vec<Site> {
     out
 }
 
-// The `pure_set(L, "Name", trampoline);` entries `register_iw` writes, in the
-// order the function writes them. The body ends at the first column-0 `}`,
-// the function's own closing brace in the shim's layout: an indented one
-// closes the `lua_istable` guard inside it, and stopping there read no entry
-// at all. A `pure_set` of any other shape inside the function fails the test
-// instead of being skipped, so an entry the scan did not read cannot pass
-// unnoticed.
+// The `pure_set(L, "Name", trampoline);` and `scene_set(L, "Name",
+// trampoline);` entries `register_iw` writes, in the order the function
+// writes them — Q432d's need 4 places the two `iwGetLinkInventory*` scene
+// reads beside the pure entries as `scene_set` lines, and the tie below
+// reads both shapes alike: the pair is what matters, not the installer. The
+// body ends at the first column-0 `}`, the function's own closing brace in
+// the shim's layout: an indented one closes the `lua_istable` guard inside
+// it, and stopping there read no entry at all. An entry-shaped call of any
+// other shape inside the function fails the test instead of being skipped,
+// so an entry the scan did not read cannot pass unnoticed.
 fn register_iw_entries(lines: &[&str]) -> Vec<(String, String)> {
     let start = lines
         .iter()
@@ -921,15 +973,22 @@ fn register_iw_entries(lines: &[&str]) -> Vec<(String, String)> {
             break;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || !trimmed.contains("pure_set(L,") {
+        if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         }
+        let prefix = if trimmed.contains("pure_set(L,") {
+            "pure_set(L, \""
+        } else if trimmed.contains("scene_set(L,") {
+            "scene_set(L, \""
+        } else {
+            continue;
+        };
         let line_no = start + offset + 2;
         let rest = trimmed
-            .strip_prefix("pure_set(L, \"")
+            .strip_prefix(prefix)
             .and_then(|rest| rest.strip_suffix(");"))
             .unwrap_or_else(|| {
-                panic!("executor.cpp line {line_no}: a register_iw entry that is not `pure_set(L, \"Name\", trampoline);`")
+                panic!("executor.cpp line {line_no}: a register_iw entry that is not `pure_set(L, \"Name\", trampoline);` or `scene_set(L, \"Name\", trampoline);`")
             });
         let (name, cfn) = rest.split_once("\", ").unwrap_or_else(|| {
             panic!("executor.cpp line {line_no}: a register_iw entry with no name and trampoline")
@@ -975,7 +1034,7 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
         found, expected,
         "the register_pure call sites are not the environments the shim makes: \
          parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
-         register_pure leaves its scripts without the fifteen functions, with \
+         register_pure leaves its scripts without the seventeen pure functions, with \
          no build error and nothing else to catch it."
     );
 
@@ -1127,13 +1186,19 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     // follow, and the only field that says an entry belongs on the second
     // namespace — the (lsl, cfn) pair and the pair whose name prefixes the
     // cut name with `iw`, the full name the compiler imports, and the table
-    // installs where the pure bindings do.
+    // installs where the pure bindings do. The scene entries come in the
+    // two conventions the merge carries: Q432d's two `iwGetLinkInventory*`
+    // reads are the IW_ convention's first scene entries — `scene_set`
+    // lines beside the pure ones, tied over the same pair — and Q375's four
+    // notecard reads name the table outright instead (`tables=iw`, the lsl
+    // already carrying the prefix, no `IW_` name), each written as the
+    // single `scene_set` line of the stripped name.
     let cpp = executor_cpp();
     let lines: Vec<&str> = cpp.lines().collect();
     let entries = register_iw_entries(&lines);
     assert!(
         !entries.is_empty(),
-        "no pure_set entry parsed from register_iw; the needle is stale"
+        "no entry parsed from register_iw; the needle is stale"
     );
     let files = shipped_bindings();
     let mut expected: Vec<(String, String)> = Vec::new();
@@ -1148,6 +1213,21 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
                 // imports is the cut name prefixed with `iw`, and
                 // register_iw binds the same trampoline under it.
                 expected.push((format!("iw{}", marker.lsl), marker.cfn.clone()));
+            } else if marker.tables.iter().any(|table| table == "iw") {
+                // Q375's convention: the marker names the `iw` table
+                // outright and its lsl already carries the prefix, so
+                // register_iw writes the single scene_set line of the
+                // stripped name — one entry, no compiler-import twin. A
+                // marker on that table whose lsl lacks the prefix follows
+                // neither convention, and the tie refuses to guess.
+                let Some(stripped) = marker.lsl.strip_prefix("iw") else {
+                    panic!(
+                        "marker {} names the iw table without an iw-prefixed lsl; neither iw convention covers it",
+                        marker.name
+                    );
+                };
+                iw_names.push(marker.name.as_str());
+                expected.push((stripped.to_string(), marker.cfn.clone()));
             }
         }
     }

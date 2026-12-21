@@ -34,10 +34,14 @@ use super::{BodyLayer, Live, ResizeReply, StepOwner};
 
 // The constants of the repeated-set mechanism, `JoltPrim.Kinematic.cs` 52–71 and
 // 214–217. `fixtures/jolt-record/keyframed.txt` reads every one of them back.
-// `KinematicSetSlack` is not here: it widens the jump limit only while keyframed
-// motion moves the prim, and Ferroan has no producer of that hint.
-const JUMP_DISTANCE: f32 = 4.0;
-const JUMP_SPEED: f32 = 40.0;
+// `KinematicSetSlack` widens the jump limit only while keyframed motion moves
+// the prim: Q195 (P3.75) gave the hint its producer on the region scene, and
+// the scene's step reads it there (`JoltPrim.Kinematic.cs` 391). The step
+// owner's series arm does not: its sets are plain position sets, judged over
+// the bare heartbeat.
+pub(crate) const JUMP_DISTANCE: f32 = 4.0;
+pub(crate) const JUMP_SPEED: f32 = 40.0;
+pub(crate) const SET_SLACK: f32 = 0.1;
 const SPEED_WINDOW: usize = 4;
 const FOLLOW_BAND: f32 = 0.04;
 const COAST_BEATS: u32 = 1;
@@ -49,17 +53,23 @@ const FIRST_SET_SPEED: f32 = 3.0;
 /// One moving support: the pose its prim last took, and the state
 /// `StepKinematic` (`JoltPrim.Kinematic.cs` 360–434) keeps between heartbeats.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SupportMove {
+pub(crate) struct SupportMove {
     /// The pose the prim last took (`_kinTarget`).
-    pub(super) target: [f32; 3],
+    pub(crate) target: [f32; 3],
     /// Its orientation in body space (`_kinRotation`).
-    pub(super) rotation: [f32; 4],
+    pub(crate) rotation: [f32; 4],
     /// A pose waits for the next heartbeat (`_kinPending`).
-    pending: bool,
+    pub(crate) pending: bool,
     /// The body was moved towards a pose, and not put at one (`_kinMoving`).
-    moving: bool,
+    pub(crate) moving: bool,
     /// A series of plain sets is moving the prim (`_moveKinematic`).
-    pub(super) series: bool,
+    pub(crate) series: bool,
+    /// The hint went off while a pose was waiting for the heartbeat's move
+    /// (`_hintEnding`, `JoltPrim.Kinematic.cs` 92–94): the body stays kinematic
+    /// for that heartbeat, which carries the waiting pose out, and is made a
+    /// fixed one at the start of the next (`EndHint`, 438–446). Only the region
+    /// scene's hint path sets it; the step owner has no producer of the hint.
+    pub(crate) ending: bool,
     /// The running mean of the time between the sets (`_moveGap`).
     gap: f32,
     /// The speeds the last heartbeats asked for (`_speedWindow`).
@@ -102,6 +112,38 @@ impl SupportMove {
         self
     }
 
+    /// The body keyframed motion just made kinematic, at the pose the object
+    /// holds: the `MovedByKeyframedMotion` setter (101–126) into
+    /// `SyncKinematicBody` (147–169) and `CreateBodyInternal`'s reset
+    /// (556–567) — the object's pose is the target, nothing waits, and the
+    /// speed window starts empty, as `EndHint` (438–446) left it on the way
+    /// out. Q195 (P3.75), the region scene's hint path; the step owner's
+    /// series arm begins with [`Self::waiting`] instead.
+    pub(crate) fn hinted(target: [f32; 3], rotation: [f32; 4]) -> Self {
+        Self {
+            target,
+            rotation,
+            pending: false,
+            moving: false,
+            series: false,
+            ending: false,
+            gap: 0.0,
+            speeds: [[0.0; 3]; SPEED_WINDOW],
+            speed_count: 0,
+            speed_next: 0,
+            coasted: 0,
+            segment: Segment {
+                from: [0.0; 3],
+                to: [0.0; 3],
+                from_rotation: [0.0, 0.0, 0.0, 1.0],
+                to_rotation: [0.0, 0.0, 0.0, 1.0],
+                seconds: 0.0,
+                elapsed: 0.0,
+                active: false,
+            },
+        }
+    }
+
     /// A body that a series of plain sets just made kinematic, left at the pose
     /// it was created at and waiting for the first covered time (`NoteMoveSet`
     /// 230–258 with `SyncKinematicBody` 147–169).
@@ -112,6 +154,7 @@ impl SupportMove {
             pending: true,
             moving: false,
             series: true,
+            ending: false,
             gap,
             speeds: [[0.0; 3]; SPEED_WINDOW],
             speed_count: 0,
@@ -165,7 +208,7 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
@@ -193,7 +236,7 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i].mul_add(rest, b[i] * t))
 }
 
-fn length(a: [f32; 3]) -> f32 {
+pub(crate) fn length(a: [f32; 3]) -> f32 {
     a.iter().map(|n| n * n).sum::<f32>().sqrt()
 }
 
@@ -201,8 +244,40 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// The native world a support's body is moved in. The step owner's
+/// [`crate::native::FlagWorld`] and the region scene's
+/// [`crate::native::RegionScene`] are separate Jolt systems, and the two ports
+/// of `StepKinematic` share the arithmetic below through this trait (Q195,
+/// P3.75): the scene gained the hint producer Q130 deferred, and the two
+/// worlds' moves must round identically or the two recordings disagree.
+///
+/// The methods are the backend calls `JoltPrim.Kinematic.cs` makes:
+/// `MoveKinematicBody` (`JoltPhysicsBackend.cs` 2354–2366), refused unless the
+/// body is kinematic, the pose is finite and `seconds` is finite and
+/// positive; and `SetBodyPoseAndVelocity` at zero velocity (2369–2380) split
+/// into the transform and the two velocity writes, each refusing an id this
+/// system did not issue or a component that is not a number.
+pub(crate) trait SupportWorld {
+    fn move_kinematic(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        seconds: f32,
+    ) -> bool;
+    fn set_transform(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        wake: bool,
+    ) -> bool;
+    fn set_linear_velocity(&mut self, id: u32, velocity: [f32; 3]) -> bool;
+    fn set_angular_velocity(&mut self, id: u32, angular: [f32; 3]) -> bool;
+}
+
 /// `ForgetSpeeds` (301–306).
-fn forget_speeds(support: &mut SupportMove) {
+pub(crate) fn forget_speeds(support: &mut SupportMove) {
     support.speed_count = 0;
     support.speed_next = 0;
     support.coasted = 0;
@@ -242,14 +317,14 @@ fn move_segment(
 
 /// `StepTracked` (319–332): move towards the last pose at the mean of the speeds
 /// the last heartbeats asked for, kept within [`FOLLOW_BAND`] of it.
-fn track(
+pub(crate) fn track<W: SupportWorld>(
     from: [f32; 3],
     to: [f32; 3],
     rotation: [f32; 4],
     seconds: f32,
     support: &mut SupportMove,
     id: u32,
-    world: &mut crate::native::FlagWorld,
+    world: &mut W,
 ) {
     support.speeds[support.speed_next] = divide(sub(to, from), seconds);
     support.speed_next = (support.speed_next + 1) % SPEED_WINDOW;
@@ -268,14 +343,14 @@ fn track(
 
 /// `CoastTracked` (336–348): no new pose this heartbeat, but the body was
 /// following a motion a heartbeat ago. `false` leaves the body to the caller.
-fn coast(
+pub(crate) fn coast<W: SupportWorld>(
     from: [f32; 3],
     to: [f32; 3],
     rotation: [f32; 4],
     seconds: f32,
     support: &mut SupportMove,
     id: u32,
-    world: &mut crate::native::FlagWorld,
+    world: &mut W,
 ) -> bool {
     if support.speed_count == 0 || support.coasted >= COAST_BEATS {
         return false;
@@ -293,7 +368,7 @@ fn coast(
 
 /// `SetBodyPoseAndVelocity(_body, ToS(target), bodyRotation, Zero, Zero)`, which
 /// the backend skips for a static body: the jump snap and the stop at the last pose.
-fn place(id: u32, world: &mut crate::native::FlagWorld, at: [f32; 3], turned: [f32; 4]) {
+pub(crate) fn place<W: SupportWorld>(id: u32, world: &mut W, at: [f32; 3], turned: [f32; 4]) {
     world.set_transform(id, at, turned, false);
     world.set_linear_velocity(id, [0.0; 3]);
     world.set_angular_velocity(id, [0.0; 3]);

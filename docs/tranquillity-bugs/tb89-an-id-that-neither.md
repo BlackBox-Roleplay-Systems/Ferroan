@@ -1,0 +1,5 @@
+# TB89
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB89 | 25 Nov 2026, Q84 | `Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs` `GetUser` (lines 1074–1081) and `HandleUUIDNameRequest` (lines 212–219) (`c401bceecd`) | An id that neither the account service nor GridUser knows is cached as tried (`HasGridUserTried`) with the names `Unknown` and the id, for 30 minutes. The lookup path does not answer it (`GetUser` returns `!IsUnknownUser`), but the cache path answers any tried entry without checking `IsUnknownUser`. So the first viewer to ask gets no `UUIDNameReply`, and Firestorm's `LLCacheName` does not ask again for 5 minutes (`PENDING_TIMEOUT_SECS`), while every later request within 30 minutes gets `Unknown` and the id. `fixtures/avatars/names.cap` records both: no reply to the first request, `Unknown` and the id to the second | Viewers on a mixed grid: the same id must be named alike whichever region they are on | Ferroan matches it (D73). The `avatars` scenario checks both requests on C# and Ferroan | Not filed yet |
