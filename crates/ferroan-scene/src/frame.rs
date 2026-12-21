@@ -124,9 +124,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
     SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
     SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
+    SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST,
+    SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
     SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
     SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
     SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
@@ -138,12 +138,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
     SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_ROTATE_TEXTURE, SCENE_SCALE_BY_FACTOR,
-    SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
-    SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
-    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_REMOVE_LINK_INVENTORY, SCENE_REMOVE_VEHICLE_FLAGS, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_ROTATE_TEXTURE,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY,
+    SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
     SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
     SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
     SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
@@ -152,9 +152,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
     SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
     SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM,
-    SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS,
-    SCENE_TARGET_OMEGA, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+    SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM,
+    SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM,
+    SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA,
+    SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
 };
 // Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
 // added to the block above: Q795c is splitting this file, and six more names in
@@ -2471,6 +2473,17 @@ pub(crate) enum Request {
         job: NotecardJob,
         fetch: NotecardFetch,
     },
+    /// `NPCModule.Say`, `Shout` and `Whisper` (`NPCModule.cs` 294–362) with
+    /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630). The
+    /// answer is the module's verdict and the line the send raised, or the
+    /// reason it raised none.
+    NpcChat {
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: String,
+        reply: oneshot::Sender<crate::npc::NpcChatVerdict>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -2614,6 +2627,15 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
     },
+    /// The vehicle parameter store one part carries, for the Q472 scene-call
+    /// replay test. Test-only. The outer `None` is a part the scene does not
+    /// hold or hides; the inner one is a part that is not a vehicle, the pin's
+    /// null `m_vehicleParams`.
+    #[cfg(test)]
+    PartVehicle {
+        local_id: u32,
+        reply: oneshot::Sender<Option<Option<crate::Vehicle>>>,
+    },
     /// `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278, Q635): the
     /// gate, the pause flag and the module's stop. The waypoints stay (the row:
     /// "pause and resume leave the waypoints in place"). The answer is whether
@@ -2657,6 +2679,20 @@ pub(crate) enum Request {
     PostLinkMessage {
         part: Uuid,
         post: LinkMessagePost,
+        reply: oneshot::Sender<usize>,
+    },
+    /// Post one `object_rez` to every LSL item of the prim `part` (Q450c):
+    /// the same walk `DrainPrimLane` makes over the prim the pin's
+    /// `PostObjectEvent` named (`PhloxEngine.cs` 2036-2044), each item offered
+    /// the rezzed root's key on the script thread. The reply is the number of
+    /// posts the walk made, and `0` when the scene holds no such part, which is
+    /// the pin's `PostObjectEvent` answering false for a part the world does not
+    /// have (`PhloxEngine.cs` 1970-1971), and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (1779).
+    PostObjectRez {
+        part: Uuid,
+        root: Uuid,
         reply: oneshot::Sender<usize>,
     },
     /// One body inserted before the next simulate. The answer is the view
@@ -3103,6 +3139,12 @@ pub(crate) enum Request {
     UseTrashOnDelete {
         use_trash: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// Every vehicle call the Q472 handlers forwarded to the worker, so the
+    /// replay can tell the store's write from the actor's. Test-only.
+    #[cfg(test)]
+    VehicleForwarded {
+        reply: oneshot::Sender<Vec<(u32, VehicleForward)>>,
     },
     /// Seat a neighbour view child at the posted start. No physics actor and
     /// no `made_child`: the first `SendInitialData` still runs.
@@ -3644,6 +3686,11 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// [`Scene::collision_clock`]: the same shape for the collision-sound
+    /// throttle windows (Q611), read on the frame thread and written by the
+    /// tests alone through [`Self::set_collision_clock_override`].
+    #[cfg(test)]
+    collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4), the same [`Arc`] [`Scene::attached_seam`] holds and
     /// [`Scene::play_attached_sound`]'s test-only write pushes into: the
@@ -5864,6 +5911,14 @@ impl TerrainFrame {
         self.push(Inbound::SoundTriggerLimited(limited))
     }
 
+    /// `SceneObjectPart.PhysicsCollision`'s delivery (Q611): one struck part
+    /// and the collider set P3.18a's dispatch named for it, terrain included
+    /// as id 0. One inbound slot, no answer: the pin's collision dispatch
+    /// replies to nothing, so a refused post is lost.
+    pub fn collision_sound(&self, delivery: ferroan_physics::Delivery) -> Result<(), TerrainError> {
+        self.push(Inbound::CollisionSound(delivery))
+    }
+
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
     /// inbound slot, no answer: the method writes the part and sends a full
     /// update, so a refused post is lost. Nothing calls it yet — the rows that
@@ -6225,6 +6280,121 @@ impl TerrainFrame {
     pub fn npc_stand(&self, agent: Uuid) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::NpcStand { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// `NPCModule.Say` (`NPCModule.cs` 294–297) for one NPC (Q630): the
+    /// three-argument overload, which passes channel 0 to the four-argument one
+    /// at 299–312. See [`Self::npc_say_channel`] for what runs.
+    pub fn npc_say(
+        &self,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Say, 0, agent, text)
+    }
+
+    /// `NPCModule.Say` (`NPCModule.cs` 299–312) for one NPC (Q630).
+    ///
+    /// The answer is `true` when `m_avatars` holds the id (303–308) and the
+    /// module called `NPCAvatar.Say(channel, text)` (305), and `false` for an
+    /// id it does not know (311). Unlike the move, the sit and the stand, the
+    /// three chat methods read the module's dictionary alone and never the
+    /// scene — there is no `TryGetScenePresence` here, as 299–312, 314–327 and
+    /// 348–362 have none — so a record whose presence is gone still answers
+    /// `true`. The fixture's `say-record-without-presence` records that
+    /// asymmetry, and [`crate::npc::NpcChatRaised::NoEntity`] is what Ferroan
+    /// raises for it.
+    ///
+    /// What runs is `NPCAvatar.SendOnChatFromClient` (`NPCAvatar.cs` 255–278):
+    /// the trim (260), the empty channel-0 drop (261–262) and the line the
+    /// `OSChatMessage` carries (264–277) — the channel, the NPC's name, the
+    /// trimmed text, its agent id and its position. The delivery that line
+    /// would raise is the caller's step, `ferroan_client::deliver_npc_chat`, as
+    /// the pin's is `ChatModule`'s subscription.
+    pub fn npc_say_channel(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Say, channel, agent, text)
+    }
+
+    /// `NPCModule.Shout` (`NPCModule.cs` 314–327) for one NPC (Q630), which
+    /// calls `NPCAvatar.Shout(channel, text)` (320) and so raises
+    /// `ChatTypeEnum.Shout`. The same dictionary-only gate as the say, and the
+    /// same send.
+    pub fn npc_shout(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Shout, channel, agent, text)
+    }
+
+    /// `NPCModule.Whisper` (`NPCModule.cs` 348–362) for one NPC (Q630), which
+    /// calls `NPCAvatar.Whisper(channel, text)` (355) and so raises
+    /// `ChatTypeEnum.Whisper`. The same dictionary-only gate as the say, and the
+    /// same send.
+    pub fn npc_whisper(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Whisper, channel, agent, text)
+    }
+
+    /// `NPCAvatar.Broadcast` (`NPCAvatar.cs` 158–161) for one NPC (Q630):
+    /// channel 0 and `ChatTypeEnum.Broadcast` (0xFF), through the same
+    /// `SendOnChatFromClient`.
+    ///
+    /// The pin's `NPCModule` has no `Broadcast` entry point — `INPCModule`
+    /// declares only the two `Say` overloads, `Shout`, `Whisper` and `Touch` —
+    /// and nothing in the tree calls `NPCAvatar.Broadcast`, so this door is the
+    /// avatar's own method and not a module route. `BotManager.BotChat`
+    /// (`BotManager.cs` 1419–1446) dispatches Whisper, Say, Shout and the two
+    /// typing indicators, and never Broadcast either.
+    pub fn npc_broadcast(
+        &self,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        self.npc_chat(crate::npc::NpcChatKind::Broadcast, 0, agent, text)
+    }
+
+    /// The one request the five chat doors send (Q630). The bound is charged
+    /// here, on the caller's thread, before the text is copied into the request
+    /// (`region.npc-chat-bytes`, [`crate::npc::chat_within_bound`]): a line past
+    /// it is refused without the frame thread running. That is stricter than the
+    /// pin, which reads no cap, and it happens before the record is read, so the
+    /// answer is [`crate::npc::NpcChatRaised::PastBound`] and not the module's
+    /// `true`: the door cannot tell whether the id it was handed is one the
+    /// record holds.
+    fn npc_chat(
+        &self,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        agent: Uuid,
+        text: &str,
+    ) -> Result<Pending<crate::npc::NpcChatVerdict>, TerrainError> {
+        if !crate::npc::chat_within_bound(text, crate::npc::CHAT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::NpcChatVerdict::Raised(
+                crate::npc::NpcChatRaised::PastBound,
+            ));
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::NpcChat {
+            agent,
+            kind,
+            channel,
+            text: text.to_owned(),
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -7075,6 +7245,31 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Post one `object_rez` to every script of the prim `part` (Q450c): the
+    /// region's half of the pin's `PostObjectRez`, which posts the rezzed
+    /// object's root key to the calling prim and lets the engine's lane offer
+    /// it to every LSL item of that prim
+    /// (`LSLSystemAPI.cs` 6418-6423 and `PhloxEngine.cs` 1968-2059 at Pin10).
+    /// The walk is `Scene::offer_object_rez`'s, and its second half —
+    /// `OfferToOtherEngines` — has no counterpart here, a Ferroan region
+    /// starting no script of another engine (D125).
+    ///
+    /// The reply is the number of posts the walk made, and `0` when the scene
+    /// holds no such part, which is the pin's `PostObjectEvent` answering false
+    /// for a part the world does not have, and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (`PhloxEngine.cs` 1779).
+    ///
+    /// The production caller is the script-rez flow's own placement
+    /// (`Scene::script_rez_place`), which runs on this thread and calls the
+    /// walk directly; this door is the same walk behind a request, for a caller
+    /// outside the frame thread and for the row's replay.
+    pub fn post_object_rez(&self, part: Uuid, root: Uuid) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PostObjectRez { part, root, reply })?;
+        Ok(answer)
+    }
+
     /// Block the frame thread. The next heartbeat measures the gap this leaves.
     #[cfg(test)]
     pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
@@ -7498,6 +7693,23 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The vehicle parameter store one part carries, for the Q472 scene-call
+    /// replay: the stored scene's own read, on the frame thread, after the
+    /// write the script made landed in frame order. The outer `None` is a part
+    /// the scene does not hold or hides; the inner one is a part that is not a
+    /// vehicle, the pin's null `m_vehicleParams`
+    /// (`SceneObjectPart.cs` 3847-3859), which is what a `TYPE_NONE` or an
+    /// unset part answers.
+    #[cfg(test)]
+    pub(crate) fn part_vehicle(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<Option<crate::Vehicle>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartVehicle { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// One part's render-material state, read the way the recording's state
     /// lines carry it (Q505). Tests only: the scene-call replay drives the
     /// script through the real path and reads the part's materials back
@@ -7572,6 +7784,21 @@ impl TerrainFrame {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
     }
 
+    /// Injects the fixed millisecond instant the collision-sound clock cell
+    /// holds, or lifts it with `None`, which reads the scene clock (Q611).
+    /// The pin reads its two throttle windows off boot-based clocks
+    /// (`Util.GetTimeStampMS`, `Util.EnvironmentTickCount`); the cell freezes
+    /// both to one value so a window boundary is a recorded number and not a
+    /// race with the host. Tests only, on the handle side the same way
+    /// [`Self::set_wallclock_override`] is.
+    #[cfg(test)]
+    pub(crate) fn set_collision_clock_override(&self, now_ms: Option<i64>) {
+        *self
+            .collision_clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = now_ms;
+    }
+
     /// The `PlayAttachedSound` arguments the frame's attached-sound seam has
     /// received so far, in arrival order — the six the `SendSound` attached
     /// call site passed (`SoundModule.cs` 396, 423), each as the seam's own
@@ -7644,6 +7871,21 @@ impl TerrainFrame {
     ) -> Result<Pending<Vec<(u32, bool)>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::FloatOnWaterForwarded { reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, call)` pair the Q472 vehicle handlers forwarded to the
+    /// worker, in call order. Tests only, the [`Request::VehicleForwarded`]
+    /// shape [`TerrainFrame::float_on_water_forwarded`] rides: the worker's
+    /// controller keeps the record and nothing in a scene reads it back, so
+    /// this is the handler's forward made readable on the frame thread after
+    /// the run.
+    #[cfg(test)]
+    pub(crate) fn vehicle_forwarded(
+        &self,
+    ) -> Result<Pending<Vec<(u32, VehicleForward)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::VehicleForwarded { reply })?;
         Ok(answer)
     }
 
@@ -8500,6 +8742,18 @@ fn answer(
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
         }
+        Request::NpcChat {
+            agent,
+            kind,
+            channel,
+            text,
+            reply,
+        } => {
+            // `NPCModule.Say`/`Shout`/`Whisper` (`NPCModule.cs` 294–362) and
+            // `NPCAvatar.SendOnChatFromClient` (255–278) (Q630).
+            let answer = scene.npc_chat(agent, kind, channel, &text);
+            let _ = reply.send(answer);
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
@@ -8644,6 +8898,11 @@ fn answer(
             let state = scene.objects.part_state(local_id);
             let _ = reply.send(state);
         }
+        #[cfg(test)]
+        Request::PartVehicle { local_id, reply } => {
+            let store = scene.objects.part_vehicle(local_id);
+            let _ = reply.send(store);
+        }
         Request::PauseBotMovement { bot, owner, reply } => {
             // `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278) (Q635).
             let answer = scene.pause_bot_movement(bot, owner);
@@ -8753,6 +9012,26 @@ fn answer(
                     }
                 }
             }
+            let _ = reply.send(offered);
+        }
+        Request::PostObjectRez { part, root, reply } => {
+            // `PostObjectRez` posts the rezzed root's key to the calling prim's
+            // local id (`LSLSystemAPI.cs` 6420 at Pin10), and the engine's lane
+            // walks that prim's task inventory to offer it to every LSL item
+            // (`PhloxEngine.cs` 2036-2044). The walk is
+            // `Scene::offer_object_rez`, the one the rez's own call
+            // runs; this door names the prim by uuid and resolves it through
+            // the live layers, the way a scene call's owner does, so a prim
+            // rezzed in this session answers as an admitted one does
+            // (`local_of_uuid`: the stored map first, the runtime layer
+            // second). A part the scene does not hold answers the pin's
+            // `PostObjectEvent` false, which is the walk's zero, and so does a
+            // region with no script thread open, which is the pin's
+            // `PostScriptEvent` false for a gone engine (1779).
+            let offered = match scene.objects.local_of_uuid(part) {
+                Some(local_id) => scene.offer_object_rez(local_id, root),
+                None => 0,
+            };
             let _ = reply.send(offered);
         }
         Request::QueueBody { placed, reply } => {
@@ -9340,9 +9619,14 @@ fn answer(
                 flags,
             });
         }
+
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::VehicleForwarded { reply } => {
+            let _ = reply.send(scene.vehicle_forwarded.clone());
         }
         Request::ViewChild {
             agent,
@@ -10233,6 +10517,26 @@ fn submit_inertia(physics: &Physics, scene: &mut Scene) {
     }
 }
 
+/// One vehicle call a script made, in the form the pin hands
+/// `PhysActor` (`SceneObjectPart.cs` 3880-3884, 3917-3921, 3929-3933,
+/// 3942-3946 and 3955-3959) and [`Scene::forward_vehicle`] hands the worker's
+/// vehicle controller. `pub(crate)` because the two test seams that carry it
+/// — [`Request::VehicleForwarded`] and [`TerrainFrame::vehicle_forwarded`] —
+/// are reachable that wide. Q472.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VehicleForward {
+    /// `PhysActor.VehicleType`, the script's type code.
+    Type(i32),
+    /// `PhysActor.VehicleFloatParam`.
+    Float(i32, f32),
+    /// `PhysActor.VehicleVectorParam`.
+    Vector(i32, [f32; 3]),
+    /// `PhysActor.VehicleRotationParam`, the rotation the body normalized.
+    Rotation(i32, [f32; 4]),
+    /// `PhysActor.VehicleFlags`, with the `remove` the two bodies differ in.
+    Flags(i32, bool),
+}
+
 /// Tests only: one root's stored override and every pair the hand-offs have
 /// forwarded to the worker — the observation behind [`Request::InertiaState`],
 /// shared by the frame loop's arm and `answer`'s fallback arm.
@@ -11068,6 +11372,293 @@ impl Scene {
                     handle: self.region_handle,
                     position: target.position,
                     gain: crate::sound::limited_gain(volume, dis, max_distance),
+                }),
+            );
+        }
+    }
+
+    /// The collision-sound clock (Q611): the cell a test injects through
+    /// [`TerrainFrame::set_collision_clock_override`], else the scene clock
+    /// in milliseconds. Both of the pin's windows read one boot-based
+    /// millisecond clock (`Util.GetTimeStampMS` 3685-3688 for the group,
+    /// `Util.EnvironmentTickCount` 3620-3623 for the part), and the tick mask
+    /// and subtract rule reproduce the part window's arithmetic on this one.
+    fn collision_now_ms(&self) -> i64 {
+        let cell = *self
+            .collision_clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cell {
+            Some(now_ms) => now_ms,
+            None => scene_now_ms(),
+        }
+    }
+
+    /// `SceneObjectPart.PhysicsCollision` (2982-3129) on one P3.18a delivery:
+    /// the guard, the empty-update state clear, the started and land-start
+    /// reads that gate the sound list, and the state the next delivery reads.
+    /// The script events the method also fires — collision start/end, the
+    /// land events (3001-3005, 3088-3117) — belong to the rows that wire the
+    /// script side and are not built; the state they read is, because the
+    /// sound gate reads it too.
+    fn collision_sound(&self, delivery: &ferroan_physics::Delivery) {
+        // 2984-2986: the group must exist, be alive and not be crossing. A
+        // removed or hidden part resolves to nothing, which is the pin's
+        // `Scene == null || IsDeleted`.
+        let Some((part, _root)) = self.objects.parts_of(delivery.prim) else {
+            return;
+        };
+        let Some(facts) = self.objects.describe(delivery.prim) else {
+            return;
+        };
+        if self.objects.in_transit(facts.root_local_id) {
+            return;
+        }
+
+        let mut state = self.objects.part_sound_state(delivery.prim);
+
+        if delivery.colliders.is_empty() {
+            // 2993-3009: nothing to do when the state is already empty;
+            // otherwise the end events would fire here and the state clears
+            // (3007-3008).
+            if state.last_colliders.is_empty() && !state.last_land_collide {
+                return;
+            }
+            state.last_colliders.clear();
+            state.last_land_collide = false;
+            self.objects.set_part_sound_state(delivery.prim, state);
+            return;
+        }
+
+        // 3021: the sound gate. The per-contact gate is
+        // `ferroan_physics::collision_sound` — the started flag plus the two
+        // compares of 3036 (land-start) and 3056 (new object collider) — so
+        // the list holds exactly what the pin's `soundinfolist` would.
+        let sound_gate =
+            part.collision_sound_type >= 0 && part.flags & crate::stored_scene::VOLUME_DETECT == 0;
+        let mut this_hit_land = false;
+        let mut this_hit_colliders: Vec<u32> = Vec::new();
+        let mut sound_infos: Vec<crate::collision_sounds::SoundInfo> = Vec::new();
+        for (id, contact) in &delivery.colliders {
+            if *id == 0 {
+                this_hit_land = true;
+                let start_land = !state.last_land_collide;
+                if sound_gate
+                    && ferroan_physics::collision_sound(
+                        contact.relative_speed.to_bits(),
+                        start_land,
+                    )
+                {
+                    sound_infos.push(crate::collision_sounds::SoundInfo {
+                        collider_id: 0,
+                        position: contact.position,
+                        relative_vel: contact.relative_speed,
+                    });
+                }
+            } else {
+                this_hit_colliders.push(*id);
+                let started = !state.last_colliders.contains(id);
+                if sound_gate
+                    && ferroan_physics::collision_sound(contact.relative_speed.to_bits(), started)
+                {
+                    sound_infos.push(crate::collision_sounds::SoundInfo {
+                        collider_id: *id,
+                        position: contact.position,
+                        relative_vel: contact.relative_speed,
+                    });
+                }
+            }
+        }
+
+        // 3069-3071: the sound plays on a non-empty list only, and
+        // `PartCollisionSound` re-reads the two guards of its own (117-131)
+        // inside [`crate::collision_sounds::part_collision_sound`].
+        if !sound_infos.is_empty() {
+            let struck = crate::collision_sounds::PartSoundFacts {
+                local_id: delivery.prim,
+                root_local_id: facts.root_local_id,
+                material: part.material,
+                sound_type: part.collision_sound_type,
+                sound: part.collision_sound,
+                volume: part.collision_sound_volume,
+                physics: part.flags & crate::prim_flags::PHYSICS != 0,
+                volume_detect: part.flags & crate::stored_scene::VOLUME_DETECT != 0,
+                // The 2984 guard above already refused a crossing group, so
+                // the pin's second read (127) sees what this one saw.
+                group_in_transit: false,
+            };
+            let resolve_other = |id: u32| -> Option<crate::collision_sounds::OtherSoundFacts> {
+                // 194: `sog.Scene.GetSceneObjectPart(id)`. A null part and a
+                // deleted or crossing other group all skip the collider.
+                let (other, _other_root) = self.objects.parts_of(id)?;
+                let other_facts = self.objects.describe(id)?;
+                Some(crate::collision_sounds::OtherSoundFacts {
+                    local_id: id,
+                    root_local_id: other_facts.root_local_id,
+                    material: other.material,
+                    sound_type: other.collision_sound_type,
+                    sound: other.collision_sound,
+                    volume: other.collision_sound_volume,
+                    volume_detect: other.flags & crate::stored_scene::VOLUME_DETECT != 0,
+                    group_in_transit: self.objects.in_transit(other_facts.root_local_id),
+                })
+            };
+            // 130 and 207: the group throttle, checked and stamped in one
+            // call, reading the clock per call the way the pin's does.
+            let mut group_throttled = |group_root: u32, sound_type: i8| -> bool {
+                let now_ms = self.collision_now_ms() as f64;
+                let stamp = self.objects.group_collision_stamp(group_root);
+                let throttled =
+                    crate::collision_sounds::collision_sound_throttled(sound_type, stamp, now_ms);
+                if !throttled {
+                    self.objects.set_group_collision_stamp(group_root, now_ms);
+                }
+                throttled
+            };
+            let sends = crate::collision_sounds::part_collision_sound(
+                &struck,
+                &sound_infos,
+                &resolve_other,
+                &mut group_throttled,
+            );
+            for send in sends {
+                self.send_collision_sound(send);
+            }
+        }
+
+        // 3127-3128: the state the next delivery's started and land-start
+        // reads. Both branches of the 3021 gate end here. The write re-reads
+        // the part's state: the pin mutates the part in place, and a send
+        // inside this call stamped the tick (3150) — the two dispatcher
+        // fields are all this write owns.
+        let mut final_state = self.objects.part_sound_state(delivery.prim);
+        final_state.last_colliders = this_hit_colliders;
+        final_state.last_land_collide = this_hit_land;
+        self.objects
+            .set_part_sound_state(delivery.prim, final_state);
+    }
+
+    /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
+    /// return, the 200 ms part window, the clamp, the stamp, and the module
+    /// call with the receiver's own identity arguments. The module-null
+    /// return (3141-3143) has no Ferroan case: the frame thread is the
+    /// module, and it is never null.
+    fn send_collision_sound(&self, send: crate::collision_sounds::CollisionSend) {
+        // 3134-3135.
+        if send.sound_id.is_nil() {
+            return;
+        }
+        // 3137-3139. `None` is never stamped and passes
+        // ([`crate::collision_sounds::PartSoundState`], Q611).
+        let tick = crate::collision_sounds::tick_mask(self.collision_now_ms());
+        let mut state = self.objects.part_sound_state(send.receiver);
+        if let Some(prev) = state.last_col_sound_sent_time
+            && crate::collision_sounds::tick_subtract(tick, prev) < 200
+        {
+            return;
+        }
+        // 3145-3148, then the stamp at 3150 — before the module call, so a
+        // send that played is the send that closes the window.
+        let volume = crate::collision_sounds::clamped_volume(send.volume);
+        state.last_col_sound_sent_time = Some(tick);
+        self.objects.set_part_sound_state(send.receiver, state);
+        // 3152-3157: the receiver's owner and root uuids. A part that
+        // resolved for the selection cannot be missing here — the frame
+        // thread is between the two reads — and the `let`-else keeps the
+        // path total rather than unwrapping.
+        let Some((part, root)) = self.objects.parts_of(send.receiver) else {
+            return;
+        };
+        self.trigger_collision_sound(&crate::sound::TriggerSound {
+            sound_id: send.sound_id,
+            owner_id: part.owner_id,
+            object_id: root.uuid,
+            parent_id: root.uuid,
+            gain: volume,
+            position: send.position,
+            handle: self.region_handle,
+        });
+    }
+
+    /// `SoundModule.TriggerCollisionSound` (`SoundModule.cs` 211-258):
+    /// `TriggerSound` (163-209) with one difference — the per-presence
+    /// delegate skips a presence with `MuteCollisions` (248-249), before the
+    /// distance test. The pin sets that field from the `AgentUpdate` flags
+    /// (`ScenePresence.cs` 2815, `AgentUpdateFlags.MuteCollisions` 0x80 at
+    /// 74); the frame reads the same flag off the presence's movement
+    /// ([`crate::motion`], `Motion::mute_collisions`).
+    fn trigger_collision_sound(&self, request: &crate::sound::TriggerSound) {
+        if !self.sound_gate_open() {
+            return;
+        }
+        let crate::sound::TriggerSound {
+            sound_id,
+            owner_id,
+            object_id,
+            parent_id,
+            gain,
+            position,
+            handle,
+        } = *request;
+        let max_distance = self.sound_max_distance;
+        let radius_squared = match self.objects.sound_target(object_id) {
+            None => {
+                // The owner branch (216-222), as in `trigger_sound`: an
+                // owner who is not in the region sends nothing at all, and
+                // the parcel gate runs before the radius.
+                if !self.presences.contains_key(&owner_id) {
+                    return;
+                }
+                if !self.parcel_allows_avatar_sounds(owner_id) {
+                    return;
+                }
+                max_distance * max_distance
+            }
+            Some(target) => {
+                if target.attachment {
+                    // Q610 F1: `SceneObjectGroup.AttachedAvatar` is not
+                    // modelled, so the pin's wearer lookup (230-235) finds
+                    // no presence and returns without sending. Recorded in
+                    // docs/found/Q610.md; the same guard answers here.
+                    return;
+                }
+                let (squared, written) =
+                    crate::sound::trigger_radius(target.sound_radius, max_distance);
+                if let Some(radius) = written {
+                    // 241: `part.SoundRadius = MaxDistance`, with no update
+                    // scheduled for it, as in `trigger_sound`.
+                    let _ = self
+                        .objects
+                        .set_sound_radius(target.local_id, f64::from(radius));
+                }
+                squared
+            }
+        };
+        for agent in self.root_recipients() {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            // 248-249: a presence with mute collisions receives nothing,
+            // before the distance test.
+            if avatar.body.view().mute_collisions {
+                continue;
+            }
+            if crate::sound::beyond_squared(
+                crate::sound::distance_squared(avatar.pose.position, position),
+                radius_squared,
+            ) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::TriggeredSound(TriggeredSound {
+                    sound_id,
+                    owner_id,
+                    object_id,
+                    parent_id,
+                    handle,
+                    position,
+                    gain: gain as f32,
                 }),
             );
         }
@@ -12056,6 +12647,49 @@ impl Scene {
         // `sp.StandUp()` (373) with the pin's default `addPhys` (3334).
         self.stand_up_presence(agent);
         true
+    }
+
+    /// `NPCModule.Say`/`Shout`/`Whisper` (`NPCModule.cs` 294–362) with
+    /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630).
+    ///
+    /// The gate is the module's dictionary alone (301–309, 316–324,
+    /// 351–359): `m_avatars.ContainsKey(agentID)` and then the call, with no
+    /// `TryGetScenePresence` between, unlike the move (251, 254), the sit
+    /// (333–336) and the stand (366–371). The answer is `true` for every id the
+    /// record holds.
+    ///
+    /// The line the send raises reads the name off the record — `NPCAvatar.Name`
+    /// is `FirstName + " " + LastName` (`NPCAvatar.cs` 597–600), the two strings
+    /// the module stored at the create (232–236) — and the position off the
+    /// presence, as `NPCAvatar.Position` reads
+    /// `m_scene.Entities[m_uuid].AbsolutePosition` (242–246).
+    fn npc_chat(
+        &mut self,
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: &str,
+    ) -> crate::npc::NpcChatVerdict {
+        let Some(record) = self.npcs.get(&agent) else {
+            return crate::npc::NpcChatVerdict::Unknown;
+        };
+        // The pin's `Position` reads the entity map, and a record with no
+        // presence has no entity there: the pin throws `KeyNotFoundException`
+        // and the module's `true` never comes back. Ferroan answers the `true`
+        // and raises nothing, which is the divergence
+        // [`crate::npc::NpcChatRaised::NoEntity`] records.
+        let Some(avatar) = self.presences.get(&agent) else {
+            return crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::NoEntity);
+        };
+        let name = format!("{} {}", record.first_name, record.last_name);
+        crate::npc::NpcChatVerdict::Raised(crate::npc::send_on_chat_from_client(
+            channel,
+            text,
+            kind,
+            &name,
+            agent,
+            avatar.pose.position,
+        ))
     }
 
     /// `HandleAgentRequestSit` (`ScenePresence.cs` 3569–3605): the server-side
@@ -17400,11 +18034,29 @@ impl Scene {
         if roots.is_empty() {
             return refused(script_rez::Refusal::RezFailed);
         }
-        // Two of the three seams this row leaves are logged here and named in
-        // docs/found/Q450d.md. The third is Q450c's `object_rez`: the answer's
-        // `roots` carries the rezzed root keys the pin posts to the calling
-        // prim (`LSLSystemAPI.cs` 6413-6420), and no frame log marks it because
-        // the row that owns it has not merged.
+        // `PostObjectRez` (LSLSystemAPI.cs 6418-6423 at Pin10 `7dbaf74dd6`),
+        // Q450c's: one post per rezzed group, in the order the call rezzed them
+        // and after every placement, each carrying that group's root key to the
+        // **calling** prim — `m_host.LocalId`, the prim the calling script
+        // lives in, and not the rezzed object's (`RezObjectInternal` 6439-6445
+        // posts inside the loop over the rezzed groups, after `RezChecked` has
+        // placed all of them). The prim is `local_id`, which the guard above
+        // read this same inventory through.
+        //
+        // The call's second half is `OfferToOtherEngines` (6422, the body at
+        // 3101-3127): it offers the prim's script items to the region's *other*
+        // script engines and returns without listing anything when there are
+        // none (3107, over its doc at 3099 — "With no other engine (a Phlox-only
+        // region) nothing is listed or posted"). A Ferroan region starts no
+        // script of another engine (`RegionScriptOutcome::YEngineOnly`, D125),
+        // so there is no second engine to offer to and the walk in
+        // [`Self::offer_object_rez`] is the whole of the post.
+        for root in &roots {
+            self.offer_object_rez(local_id, *root);
+        }
+        // The two seams this row leaves are logged here and named in
+        // docs/found/Q450d.md; the third it named, the `object_rez` post, is
+        // Q450c's and is made above.
         if !placed.scripts.is_empty() {
             log::debug!(
                 "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
@@ -17811,6 +18463,15 @@ impl Scene {
             SCENE_MAP_BEACON => self.scene_map_beacon(call),
             SCENE_MAP_BEACON_REGION => self.scene_map_beacon_region(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
+            SCENE_SET_VEHICLE_TYPE => self.scene_set_vehicle_type(call, physics),
+            SCENE_SET_VEHICLE_FLOAT_PARAM => self.scene_set_vehicle_float_param(call, physics),
+            SCENE_SET_VEHICLE_VECTOR_PARAM => self.scene_set_vehicle_vector_param(call, physics),
+            SCENE_SET_VEHICLE_ROTATION_PARAM => {
+                self.scene_set_vehicle_rotation_param(call, physics)
+            }
+            SCENE_SET_VEHICLE_FLAGS => self.scene_set_vehicle_flags(call, physics, false),
+            SCENE_REMOVE_VEHICLE_FLAGS => self.scene_set_vehicle_flags(call, physics, true),
+            SCENE_GET_VEHICLE_FLAGS => self.scene_get_vehicle_flags(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
             SCENE_IS_LINK_GLTF_MATERIAL => self.scene_is_link_gltf_material(call),
@@ -19151,6 +19812,79 @@ impl Scene {
             .map(|item| item.perms_granter)
             .unwrap_or_else(Uuid::nil);
         SceneAnswer::Value(SceneValue::Key(granter.to_string().into_bytes()))
+    }
+
+    /// Offers one rezzed root's key to every LSL script of the prim
+    /// `local_id` names (Q450c): the region's half of the pin's
+    /// `PostObjectRez` (`LSLSystemAPI.cs` 6418-6423 at Pin10 `7dbaf74dd6`),
+    /// whose first half posts the key to `m_host.LocalId` and whose second
+    /// half, `OfferToOtherEngines` (3101-3127), offers the prim's script items
+    /// to the region's **other** script engines and returns without listing
+    /// anything when there are none (3107, over its doc at 3099: "With no other engine
+    /// (a Phlox-only region) nothing is listed or posted"). A Ferroan region is
+    /// that region: it starts no YEngine script (`RegionScriptOutcome::
+    /// YEngineOnly`, D125), so the offer has no engine to offer to and this is
+    /// the whole of the post.
+    ///
+    /// The walk is the pin's own: `PostObjectEvent` defers the post to the
+    /// named prim's lane and `DrainPrimLane` clones that prim's task inventory
+    /// and hands the one `EventParams` to every item whose `Type` is
+    /// `AssetType.LSLText` or `10`, in the clone's order and not sorted by name
+    /// (`PhloxEngine.cs` 1968-2059, the walk at 2036-2044, the check at 2042) —
+    /// the same column the link message's walk reads, because it is the same
+    /// door. A part the scene does not hold posts nothing, as `PostObjectEvent`
+    /// answers false for a part the world has not (1970-1971), and an item the
+    /// script thread does not hold loses the post with no readout, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    ///
+    /// The answer is the number of posts the walk made, and `0` when the region
+    /// has no script thread open: the pin posts nothing at all when its engine
+    /// cannot take the event — `PostScriptEvent` answers false for a gone
+    /// scheduler (`PhloxEngine.cs` 1779) and `DrainPrimLane` ignores the answer
+    /// (2043) — so a reply that counted the prim's items there would report
+    /// posts the region never made. A script whose state has no `object_rez()`
+    /// handler does count: it drops the event at delivery, as the pin's
+    /// `FindEventHandler` null does (`PhloxExecutionScheduler.cs` 1811-1813), so
+    /// the count is the posts made and not the number that ran.
+    fn offer_object_rez(&self, local_id: u32, root: Uuid) -> usize {
+        let Some(part) = self.objects.script_part(local_id) else {
+            // The part is gone or hidden between the caller's read and this
+            // one; the pin's post would have found no part either.
+            return 0;
+        };
+        let items: Vec<Uuid> = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .map(|item| item.item_id)
+            .collect();
+        let mut offered = 0;
+        match self.script_clock.thread.as_ref() {
+            Some(thread) => {
+                let key = *root.as_bytes();
+                for item in &items {
+                    match thread.post_object_rez(*item, key) {
+                        Ok(()) => offered += 1,
+                        Err(error) => {
+                            log::warn!(
+                                "ferroan-scene: the object_rez event did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                if !items.is_empty() {
+                    log::warn!(
+                        "ferroan-scene: the region's script thread is not open, so the object_rez \
+                         event reached none of the {} scripts of {}",
+                        items.len(),
+                        part.uuid
+                    );
+                }
+            }
+        }
+        offered
     }
 
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
@@ -25159,6 +25893,458 @@ impl Scene {
         SceneAnswer::Value(SceneValue::List(names))
     }
 
+    // ── The Q472 vehicle-parameter bindings ────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 2557-2570, 2572-2587, 2589-2603,
+    // 2605-2614, 2617-2621, 2623-2627 and 22346-22353 at Pin10
+    // `7dbaf74dd6`, the three validity gates they share are 2550-2555, and the
+    // group methods they call are `SceneObjectPart.cs` 3874-3962 over the
+    // scene's `SOPVehicle` store (`SOPVehicle.cs` 77-591), which
+    // [`crate::vehicle`] ports. Four things hold for all seven.
+    //
+    // Every write lands on the group's **root** part, whatever part the script
+    // runs on: the bodies call `m_host.ParentGroup.RootPart` (2566, 2584,
+    // 2600, 2611, 2619, 2625) and the read takes `RootPart.VehicleParams`
+    // (22351), so the handlers address [`StoredScene::part_vehicle`] and
+    // [`StoredScene::set_vehicle`] with the root's local id.
+    //
+    // The store exists only once a type other than `TYPE_NONE` is set:
+    // `SetVehicleType` nulls `m_vehicleParams` and builds a fresh `SOPVehicle`
+    // for any other type (3876-3895), and the four parameter setters and both
+    // flag setters return without storing anything while it is null
+    // (3914-3915, 3927-3928, 3940-3941 and 3953-3954). So a call on a part
+    // that is not a vehicle is silent, and so is its worker forward — the pin
+    // reaches `PhysActor` only from inside those methods, past the null test.
+    //
+    // A refused call shouts and stores nothing. The pin's `LSLError` (277)
+    // runs `ScriptShoutError`, which puts the line on DEBUG_CHANNEL and lets
+    // the script run on; [`SceneAnswer::ValueDelayed`] carries it, the form
+    // Q375's notecard reads use, so the row needs no gap here.
+    //
+    // And every accepted call hands the same code and value to the worker, as
+    // `PhysActor.VehicleType`, `VehicleFloatParam`, `VehicleVectorParam`,
+    // `VehicleRotationParam` and `VehicleFlags` take them (3880-3884,
+    // 3929-3933, 3942-3946, 3955-3959 and 3917-3921). Those are the forwards
+    // Q159 and Q161 left with no production caller; [`Self::forward_vehicle`]
+    // is this row's, and the record beside it is what the replay reads.
+
+    /// The pin's `LSLError` answer for one of the row's refused calls: the
+    /// body's own words inside `LSL Runtime Error: ` (277), cut to the chat's
+    /// bytes and prefixed `Script error: ` by [`script_error_shout`] the way
+    /// the pin's `ScriptShoutError` cuts and prefixes the line it shouts
+    /// (657-662). The value is nothing, the three writes answer, and the
+    /// script runs on.
+    ///
+    /// `sleep_ms` is [`line_miss_sleep`] of this region's `ChatThrottle`, the
+    /// pin's own `ChatSleep` (258-261): `ScriptShoutError` (269-272) runs
+    /// `ShoutError` and then `ChatSleep`, and `ChatSleep` is `ScriptSleep(15)`
+    /// while `ChatThrottle` is on and nothing when it is off. The switch
+    /// defaults to true (`PhloxEngine.cs` 185) and is read from
+    /// `[InWorldz.Phlox] ChatThrottle` at 304; the frame holds it as
+    /// [`Self::chat_throttle`], the same key the notecard misses take
+    /// (`notecard.rs` 929-935, where `line_miss_sleep` is the shout's 15 ms
+    /// and nothing else).
+    ///
+    /// `PhySleep` is not this answer's, and the 15 ms is not it either. The
+    /// three bodies that carry `finally { PhySleep(); }` (2569, 2586 and
+    /// 2602) `return` before the `try` on the refusal path, so that sleep does
+    /// not run there; and on the paths that do run it, `PhySleep` (297-303)
+    /// sleeps only while `PhysicsThrottle` is on and `PhysicsFrameTimeAvg` is
+    /// above `MAX_PHYSICS_TIME_BEFORE_DILATION` (291), thirty — a scene with
+    /// no physics backend never gets past it. The rotation, flag and read
+    /// bodies carry no `finally` at all. `ChatSleep` runs on every one of the
+    /// four refusals, because `LSLError` is the shout and the shout is what
+    /// carries the pause.
+    fn vehicle_refusal(&self, body: String) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: line_miss_sleep(self.chat_throttle),
+            shout: Some(script_error_shout(&body)),
+        }
+    }
+
+    /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032, the Halcyon
+    /// `Rot2Quaternion`): the quaternion divided by its length, and the
+    /// identity for a length under `1e-6` or a NaN one. This is not
+    /// [`Self::ossl_normalised_rot`], which tests the squared length and
+    /// answers the zero quaternion where this answers the identity; the row's
+    /// rotation is the Halcyon form, and the two differ on a zero and on a NaN
+    /// component. The length is `Quaternion.LengthSquared`'s SSE order,
+    /// `(X*X + Y*Y) + (Z*Z + W*W)`, the order `ferroan_physics`'s
+    /// `vehicle_math` records for the same call.
+    fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
+        let xx = rot[0] * rot[0];
+        let yy = rot[1] * rot[1];
+        let zz = rot[2] * rot[2];
+        let ww = rot[3] * rot[3];
+        let length = ((xx + yy) + (zz + ww)).sqrt();
+        if length < 1e-6 || length.is_nan() {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            [
+                rot[0] / length,
+                rot[1] / length,
+                rot[2] / length,
+                rot[3] / length,
+            ]
+        }
+    }
+
+    /// The worker half of one accepted vehicle call. `SceneObjectPart` hands
+    /// the code and the value to the part's actor when the part is its group's
+    /// root and has one (3880-3884 and its four siblings), and the actor's
+    /// presence is the whole of that gate: **not** the group's physics flag.
+    /// A prim that is not physical still has an actor. `ApplyPhysics` reads the
+    /// flag into `isPhysical` and then admits the part on a different condition
+    /// — `(!isPhantom || isPhysical || _VolumeDetectActive) &&
+    /// !IsAttachmentCheckFull() && Shape.PathCurve != Flexible` (2350-2360) —
+    /// passing the flag through to `AddToPhysics`, which hands it to
+    /// `AddPrimShape` as the body's own `isPhysical` (5039-5060); the `else`
+    /// arm nulls the actor and only that arm does. `RemoveFromPhysics` says the
+    /// same in its own remark: "This isn't the same as turning off physical,
+    /// since even without being physical the prim has a physics representation
+    /// for collision detection" (5158-5165). And `JoltPrim.VehicleType`'s
+    /// setter calls `EnsureVehicle` with no flag test at all, so the controller
+    /// is built and registered on a static body and survives the toggle that
+    /// makes the body dynamic (`JoltPrim.cs` 2588-2614 and 2807-2823 at Pin10,
+    /// the same two members at 2303 and 2522 at Pin9, which is the pin the
+    /// physics rows' own `JoltPrim` citations name).
+    ///
+    /// Ferroan applies the pin's admission condition to placement and not to
+    /// this gate: `actor_clamps_scale` (`crates/ferroan-scene/src/stored_scene.rs`
+    /// 322-342) is `(!phantom || physical || volume) && !attachment &&
+    /// path_curve != FLEXIBLE`, the pin's 2356-2358, and `place_prim` gives a
+    /// placed non-physical part its static body
+    /// (`crates/ferroan-physics/src/native.rs` 4175-4183). "The worker holds
+    /// this local" is therefore the `PhysActor != null` test, and only the
+    /// worker knows it: `set_prim_vehicle_type` refuses a local the scene does
+    /// not hold (native.rs 14324-14330) and the four parameter setters go
+    /// through `with_vehicle`, which answers false for a local with no
+    /// controller. A second rule here would be a flag test the pin does not
+    /// have, and it is the one that kept a script's controller from existing
+    /// until the physics flag was already on — at which point the re-place the
+    /// flag change makes takes the body with it.
+    ///
+    /// A worker that refuses is logged, as the water and inertia pushes log
+    /// one, and the record the replay reads takes the pair either way, as
+    /// [`submit_inertia`]'s does.
+    fn forward_vehicle(&mut self, root: u32, physics: Option<&Physics>, forward: VehicleForward) {
+        let Some(physics) = physics else {
+            // The direct-call path has no worker to ask (Q432c), as the
+            // actor-less group has no actor.
+            return;
+        };
+        let sent = match &forward {
+            VehicleForward::Type(code) => physics.scene_vehicle_type(root, *code),
+            VehicleForward::Float(code, value) => physics.scene_vehicle_float(root, *code, *value),
+            VehicleForward::Vector(code, value) => {
+                physics.scene_vehicle_vector(root, *code, *value)
+            }
+            VehicleForward::Rotation(code, value) => {
+                physics.scene_vehicle_rotation(root, *code, *value)
+            }
+            VehicleForward::Flags(script, remove) => {
+                physics.scene_vehicle_flags(root, *script, *remove)
+            }
+        };
+        if let Err(error) = sent {
+            log::error!("ferroan-scene: the vehicle call did not reach the worker: {error}");
+        }
+        #[cfg(test)]
+        self.vehicle_forwarded.push((root, forward));
+    }
+
+    /// `llSetVehicleType` (Q472): the guard, then the store the type's row
+    /// builds. A part with no group or a hidden one answers the pin's null
+    /// host with nothing run, and never reaches the guard: the guard's own
+    /// first condition is the group test (2559) and the try block returns at
+    /// 2566. A type outside 0 to 5 and
+    /// InWorldz's 10001 and 10002 (`VehicleTypeValid`, 2550) shouts
+    /// `llSetVehicleType(<type>) is not valid.` and stores nothing. `TYPE_NONE`
+    /// nulls the store and returns, as `SetVehicleType` does at 3876 and
+    /// 3878-3886, and every other type builds a fresh record and runs that
+    /// type's row over it (3887-3888) — the pin nulls `m_vehicleParams` before
+    /// either path and then assigns a new `SOPVehicle`, whose constructor runs
+    /// the none row (`SOPVehicle.cs` 90-94), so a record a previous type left
+    /// is not carried over, and
+    /// `a_type_change_over_a_store_discards_it` is the test that holds it.
+    /// The worker takes the code on a root with physics, and the none code with
+    /// it: the branch at 3878-3886 carries its own hand-off at 3880-3884,
+    /// `PhysActor.VehicleType = TYPE_NONE` and `StopTargetsForVehicleType`,
+    /// before it returns at 3885. So [`Self::forward_vehicle`]'s 3880-3884 and
+    /// this paragraph's 3878-3886 are one block read two ways and not two
+    /// ranges in conflict. Every one of the eighty-five scripts
+    /// `fixtures/script-oracle/vehicle-scripts.lsl` holds opens with
+    /// `llSetVehicleType(0);`, so the physical replay drives the none code on a
+    /// physical part eight times over and asks only that the section's forward
+    /// list is not empty, because no recording carries a worker forward and no
+    /// expectation exists for which code went;
+    /// `a_none_type_reaches_the_worker_and_stores_nothing` is the test that
+    /// says it.
+    ///
+    /// One thing the pin does here and this handler does not: `SetVehicleType`
+    /// calls `StopTargetsForVehicleType()` on every accepted set (3883 and
+    /// 3893), which ends the parent group's move-to and look-at targets while
+    /// the physics actor reports `VehicleTypeStopsTargets` — true under Jolt
+    /// exactly for `VehicleBehaviour.InWorldz` (`JoltPrim.cs` 2067), the value
+    /// `JoltConfig`'s default selects (`jolt_config.rs` 182 and 213). Ferroan
+    /// stores, forwards and stops nothing; the divergence, its measurements and
+    /// the routing still open on it are
+    /// `docs/decisions/D-Q472-vehicle-type-stops-targets-diverges.md`.
+    fn scene_set_vehicle_type(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its type is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llSetVehicleType arrived without its type".into());
+        };
+        if !crate::vehicle::type_valid(code) {
+            return self.vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleType({code}) is not valid."
+            ));
+        }
+        let root = facts.root_local_id;
+        let store = if code == crate::vehicle::TYPE_NONE {
+            None
+        } else {
+            Some(crate::vehicle::fresh(code))
+        };
+        self.objects.set_vehicle(root, store);
+        self.forward_vehicle(root, physics, VehicleForward::Type(code));
+        done
+    }
+
+    /// `llSetVehicleFloatParam` (Q472): the guard, then the store. The guard
+    /// (2575-2580) carries the group-present test as its first condition, so it
+    /// refuses a call whose group is present and not deleted and whose value is
+    /// not a number or whose code is neither a float parameter nor a vector one
+    /// — a vector parameter also takes one float for all three of its axes, the
+    /// comment at 2573 — with `llSetVehicleFloatParam(<param>, <value>) is not
+    /// valid.`, the value in .NET's en-US general spelling (`float.ToString()`,
+    /// which [`crate::xml::format_f32`] gives and writes an infinity as
+    /// U+221E). A call whose part is gone therefore never reaches the guard and
+    /// answers the pin's null host silently, which is what the handler's owner
+    /// lookup and describe give and what the pin's own try block gives at 2583;
+    /// `a_gone_part_answers_the_null_host_on_all_seven` holds that order on both
+    /// surfaces. A part that is not a vehicle stores nothing (3927-3928) and
+    /// reaches no actor. Otherwise `ProcessFloatVehicleParam` clamps and stores
+    /// (SOPVehicle.cs 96-238) and the worker takes the same pair.
+    fn scene_set_vehicle_float_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleFloatParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&value) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetVehicleFloatParam arrived without its value".into());
+        };
+        if value.is_nan()
+            || !(crate::vehicle::float_param_valid(code)
+                || crate::vehicle::vector_param_valid(code))
+        {
+            return self.vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleFloatParam({code}, {}) is not valid.",
+                crate::xml::format_f32(value)
+            ));
+        }
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            // `m_vehicleParams == null` (3927-3928): nothing stored, no actor.
+            return done;
+        };
+        crate::vehicle::process_float(&mut store, code, value);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Float(code, value));
+        done
+    }
+
+    /// `llSetVehicleVectorParam` (Q472): the guard, then the store. The guard
+    /// (2591-2596) carries the group-present test as its first condition, as
+    /// the float's does, and refuses a component that is not a number or a code
+    /// that is not a vector parameter, with `llSetVehicleVectorParam(<param>,
+    /// <value>) is not valid.` and the value in OpenMetaverse's `<x, y, z>`,
+    /// each component in .NET's en-US general spelling. A call whose part is
+    /// gone answers the pin's null host silently at 2599 instead, and never
+    /// reaches the guard. The store is this row's motor direction, per-axis
+    /// timescales and wind efficiencies (`SOPVehicle.cs` 241-305); a part that
+    /// is not a vehicle stores nothing (3940-3941) and reaches no actor.
+    fn scene_set_vehicle_vector_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleVectorParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&value) = call.args.vectors.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleVectorParam arrived without its vector".into(),
+            );
+        };
+        if value.iter().any(|axis| axis.is_nan()) || !crate::vehicle::vector_param_valid(code) {
+            return self.vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleVectorParam({code}, <{}, {}, {}>) is not valid.",
+                crate::xml::format_f32(value[0]),
+                crate::xml::format_f32(value[1]),
+                crate::xml::format_f32(value[2]),
+            ));
+        }
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_vector(&mut store, code, value);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Vector(code, value));
+        done
+    }
+
+    /// `llSetVehicleRotationParam` (Q472): the null host first and the guard
+    /// after it (2607, then 2608-2612), then the store. That is the reverse of
+    /// the order the row's other two parameter calls are written in, and it is
+    /// not an observable difference: the float and vector guards carry the same
+    /// group-present test as their first condition, so all three answer a gone
+    /// part silently and shout only for a call the scene holds. A component
+    /// that is not a number or a code that is not the reference frame, 44
+    /// (`VehicleRotationParamValid`, 2555), refuses with
+    /// `llSetVehicleRotationParam(<param>, <value>) is not valid.` and the
+    /// rotation in OpenMetaverse's `<x, y, z, w>`. What is stored is
+    /// [`Self::normalized_rot`] of the argument (2613), and the worker takes
+    /// that same normalized rotation, as 3958's `rotation` parameter is.
+    fn scene_set_vehicle_rotation_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleRotationParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&rotation) = call.args.rotations.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleRotationParam arrived without its rotation".into(),
+            );
+        };
+        if rotation.iter().any(|word| word.is_nan()) || !crate::vehicle::rotation_param_valid(code)
+        {
+            return self.vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleRotationParam({code}, <{}, {}, {}, {}>) is not valid.",
+                crate::xml::format_f32(rotation[0]),
+                crate::xml::format_f32(rotation[1]),
+                crate::xml::format_f32(rotation[2]),
+                crate::xml::format_f32(rotation[3]),
+            ));
+        }
+        let rotation = Self::normalized_rot(rotation);
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_rotation(&mut store, code, rotation);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Rotation(code, rotation));
+        done
+    }
+
+    /// `llSetVehicleFlags` and `llRemoveVehicleFlags` (Q472), the pin's two
+    /// bodies differing only in the `remove` they hand
+    /// `SetVehicleFlags` (2619 and 2625): the null host answers nothing, a part
+    /// that is not a vehicle stores nothing and reaches no actor
+    /// (3914-3915), and otherwise the word is OR-ed in or its bits cleared
+    /// (`SOPVehicle.ProcessVehicleFlags`, 340-350). No bit is tested on either
+    /// side, so `-1` clears every bit and an unknown word is stored as it
+    /// comes. The worker takes the same pair with the same `remove`.
+    fn scene_set_vehicle_flags(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+        remove: bool,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&word) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its word is the shape that check cannot
+            // produce. The two bodies differ in the name only.
+            let name = if remove {
+                "llRemoveVehicleFlags"
+            } else {
+                "llSetVehicleFlags"
+            };
+            return SceneAnswer::Failed(format!("{name} arrived without its word").into());
+        };
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_flags(&mut store, word, remove);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Flags(word, remove));
+        done
+    }
+
+    /// `llGetVehicleFlags` (Q472): the word the group's root part carries, or 0
+    /// when the part has no group, the group is deleted, or the part is not a
+    /// vehicle at all (22346-22353). The read consults no physics flag, so it
+    /// answers on a physical prim as on any other, and it takes no `PhySleep`.
+    fn scene_get_vehicle_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        match self.objects.part_vehicle(facts.root_local_id).flatten() {
+            Some(store) => SceneAnswer::Value(SceneValue::Int(store.flags)),
+            None => zero,
+        }
+    }
+
     /// The local id a scene call's owner names: a region-start session's
     /// part by UUID, a rezzed script's part by the local id the pin's
     /// `TriggerRezScript` posts (`SceneObjectPartInventory.cs` 557-558).
@@ -29741,6 +30927,8 @@ mod tests {
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
+    mod collision_sound_behaviors;
+    mod collision_sound_replay;
     mod colour_replay;
     mod controls_replay;
     mod controls_state;
@@ -29783,6 +30971,7 @@ mod tests {
     mod notecard_sync_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
     mod parcel_experience_entries;
@@ -29805,6 +30994,7 @@ mod tests {
     mod texture_animation_replay;
     mod texture_replay;
     mod time_replay;
+    mod vehicle_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 
@@ -29924,6 +31114,8 @@ mod tests {
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -29958,6 +31150,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
             backup: crate::persist::BackupPolicy {
@@ -47821,6 +49014,927 @@ mod tests {
         done.blocking_wait().unwrap()
     }
 
+    /// One NPC chat through `answer` on the frame's own scene, as [`npc_sit`]
+    /// and [`npc_stand`] run theirs (Q630).
+    fn npc_chat(
+        scene: &mut Scene,
+        agent: Uuid,
+        kind: crate::npc::NpcChatKind,
+        channel: i32,
+        text: &str,
+    ) -> crate::npc::NpcChatVerdict {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::NpcChat {
+                agent,
+                kind,
+                channel,
+                text: text.to_owned(),
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The say/shout/whisper oracle's fixture, parsed into one row map per
+    /// scenario, as [`move_sit_stand_fixture`] reads the move one's.
+    fn say_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/say.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "say-default-channel",
+            "say-chosen-channel",
+            "say-negative-channel",
+            "say-max-channel",
+            "say-text-verbatim",
+            "say-empty-text",
+            "say-empty-text-nonzero-channel",
+            "say-unknown",
+            "say-viewer",
+            "say-record-without-presence",
+            "say-after-delete",
+            "say-two-npcs",
+            "shout-chosen-channel",
+            "shout-unknown",
+            "whisper-chosen-channel",
+            "whisper-unknown",
+            "shout-whisper-say-distinct",
+            "broadcast-no-module-route",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The module's answer, and the line it raised when one came of it.
+    ///
+    /// The fixture's `call_calls` counts the calls the pinned module handed the
+    /// avatar (`NPCModule.cs` 305, 320, 355), which is one for every id the
+    /// record holds — `say-record-without-presence` included, where the pin's
+    /// avatar would then throw on `Position`'s entity read (`NPCAvatar.cs`
+    /// 242–246) and Ferroan's [`crate::npc::NpcChatRaised::NoEntity`] carries no
+    /// line. So the count reads the answer, and the line's own keys are compared
+    /// only where Ferroan raised one.
+    fn say_answer(verdict: &crate::npc::NpcChatVerdict) -> (bool, Option<crate::npc::NpcChat>) {
+        match verdict {
+            crate::npc::NpcChatVerdict::Unknown => (false, None),
+            crate::npc::NpcChatVerdict::Raised(raised) => (
+                true,
+                match raised {
+                    crate::npc::NpcChatRaised::Line(line) => Some(line.clone()),
+                    crate::npc::NpcChatRaised::EmptyChannelZero
+                    | crate::npc::NpcChatRaised::NoEntity
+                    | crate::npc::NpcChatRaised::PastBound => None,
+                },
+            ),
+        }
+    }
+
+    /// Q630: the say, shout and whisper fixture, compared. The oracle compiles
+    /// the pinned `NPCModule.cs` and `INPCModule.cs` as single files over
+    /// doubled `Scene`, `ScenePresence`, `NPCAvatar`, `AuthenticateHandler` and
+    /// `AvatarAppearance` — the fixture's own `doubles` and `sender` rows — and
+    /// records what the *module* decided: the dictionary test alone (303, 318,
+    /// 353), the channel and the text it handed the avatar (305, 320, 355), and
+    /// the answers (307, 322, 357, 311, 326, 361).
+    ///
+    /// `NPCAvatar.cs` is not compiled here, as it is not in the Q628 and Q629
+    /// fixtures either: the trim (260), the empty channel-0 drop (261–262) and
+    /// the null-handler return (257–258) are cited lines, not recordings, and
+    /// `the_line_is_trimmed_at_both_ends` and
+    /// `an_empty_channel_zero_message_is_dropped_and_no_other_channel_is` in
+    /// `npc.rs` pin the first two against Ferroan's own port. The delivery the
+    /// line would raise is the caller's step, pinned in `ferroan-client`'s chat
+    /// tests.
+    #[test]
+    fn say_verdicts_match_the_say_oracle() {
+        let rows = say_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+        // The oracle's scenario position (`Program.cs` 344) and the name its
+        // create stores; the fixture records neither, and the name is what the
+        // line carries.
+        let start = [128.0, 128.0, 25.0];
+
+        /// One recorded call against the line Ferroan raised, each key its own
+        /// assertion so a wrong channel, a swapped type, a trimmed text or a
+        /// miscounted byte fails on its own line.
+        ///
+        /// `input` is the text the door was called with. The fixture records
+        /// what the pinned module handed the avatar (305, 320, 355), which is
+        /// that text untrimmed; Ferroan's line carries it after
+        /// `SendOnChatFromClient`'s trim (`NPCAvatar.cs` 260). The two therefore
+        /// agree on every scenario whose input needed no trim, and on
+        /// `say-text-verbatim` they differ by exactly the padding — which the
+        /// pair of assertions below checks rather than one value, so a port that
+        /// trimmed at the module, or that never trimmed at all, fails.
+        fn check_calls(
+            rows: &HashMap<String, HashMap<String, String>>,
+            scenario: &str,
+            prefix: &str,
+            verdict: &crate::npc::NpcChatVerdict,
+            input: &str,
+        ) {
+            let (returned, line) = say_answer(verdict);
+            let flag = |scenario: &str, key: &str| fixture_flag(rows, scenario, key);
+            let text = |scenario: &str, key: &str| fixture_text(rows, scenario, key);
+            let number = |scenario: &str, key: &str| fixture_number(rows, scenario, key);
+            assert_eq!(
+                flag(scenario, &format!("{prefix}_returned")),
+                returned,
+                "{scenario}: {prefix}_returned"
+            );
+            // The module's own answer counts the call, as the paragraph above
+            // records: one for every id the record holds.
+            assert_eq!(
+                number(scenario, &format!("{prefix}_calls")),
+                i64::from(returned),
+                "{scenario}: {prefix}_calls"
+            );
+            let Some(line) = &line else { return };
+            let index = 0usize;
+            assert_eq!(
+                number(scenario, &format!("{prefix}{index}_channel")),
+                i64::from(line.channel),
+                "{scenario}: {prefix}{index}_channel"
+            );
+            assert_eq!(
+                text(scenario, &format!("{prefix}{index}_kind")),
+                format!("{:?}", line.kind),
+                "{scenario}: {prefix}{index}_kind"
+            );
+            let trimmed = input.trim();
+            let untrimmed = input != trimmed;
+            // The fixture's text is the module's pass-through: the input when a
+            // trim is owed, and the line's text when it is not.
+            assert_eq!(
+                text(scenario, &format!("{prefix}{index}_text")),
+                if untrimmed {
+                    input
+                } else {
+                    line.message.as_str()
+                },
+                "{scenario}: {prefix}{index}_text"
+            );
+            assert_eq!(
+                number(scenario, &format!("{prefix}{index}_text_bytes")),
+                i64::try_from(if untrimmed {
+                    input.len()
+                } else {
+                    line.message.len()
+                })
+                .expect("the length fits"),
+                "{scenario}: {prefix}{index}_text_bytes"
+            );
+            if untrimmed {
+                // The padding the fixture recorded is what Ferroan's trim
+                // removed, and the line carries the rest.
+                assert_eq!(
+                    line.message, trimmed,
+                    "{scenario}: the line carries the trimmed text"
+                );
+                assert!(
+                    line.message.len() < input.len(),
+                    "{scenario}: the trim removed the padding"
+                );
+            }
+        }
+
+        // The admitted lines (299–312, 314–327, 348–362): the record holds, the
+        // module answers true and hands the avatar the channel and the text.
+        for (scenario, kind, channel, say) in [
+            (
+                "say-default-channel",
+                crate::npc::NpcChatKind::Say,
+                0i32,
+                "hello",
+            ),
+            (
+                "say-chosen-channel",
+                crate::npc::NpcChatKind::Say,
+                5,
+                "hello",
+            ),
+            (
+                "say-negative-channel",
+                crate::npc::NpcChatKind::Say,
+                -3,
+                "hello",
+            ),
+            (
+                "say-max-channel",
+                crate::npc::NpcChatKind::Say,
+                i32::MAX,
+                "hello",
+            ),
+            (
+                "say-text-verbatim",
+                crate::npc::NpcChatKind::Say,
+                0,
+                "  padded  ",
+            ),
+            (
+                "say-empty-text-nonzero-channel",
+                crate::npc::NpcChatKind::Say,
+                4,
+                "",
+            ),
+            (
+                "shout-chosen-channel",
+                crate::npc::NpcChatKind::Shout,
+                7,
+                "hello",
+            ),
+            (
+                "whisper-chosen-channel",
+                crate::npc::NpcChatKind::Whisper,
+                3,
+                "hello",
+            ),
+        ] {
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63001)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            check_calls(
+                &rows,
+                scenario,
+                "call",
+                &npc_chat(&mut scene, npc, kind, channel, say),
+                say,
+            );
+        }
+
+        // `say-default-channel` is the three-argument overload (294–297), which
+        // delegates with channel 0: the recorded channel is the proof.
+        {
+            let scenario = "say-default-channel";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63002)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "hello");
+            check_calls(&rows, scenario, "call", &verdict, "hello");
+            let (_, line) = say_answer(&verdict);
+            assert_eq!(line.expect("the line").channel, 0, "{scenario}: channel");
+        }
+
+        // `say-text-verbatim` is the row's trim evidence from the other side:
+        // the module passes the text through exactly, so the padding the
+        // fixture records is what Ferroan's port must then trim (260).
+        {
+            let scenario = "say-text-verbatim";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63003)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(
+                &mut scene,
+                npc,
+                crate::npc::NpcChatKind::Say,
+                0,
+                "  padded  ",
+            );
+            check_calls(&rows, scenario, "call", &verdict, "  padded  ");
+            let (_, line) = say_answer(&verdict);
+            let line = line.expect("the line");
+            // The fixture recorded the module's pass-through: ten bytes, padding
+            // included (`Program.cs` 305, which trims nothing). Ferroan's line
+            // is the avatar's answer after `NPCAvatar.cs` 260, so the two differ
+            // by exactly the four spaces the padding carries.
+            assert_eq!(
+                text(scenario, "call0_text"),
+                "  padded  ",
+                "{scenario}: the fixture's text is the module's pass-through"
+            );
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                10,
+                "{scenario}: the padding reached the avatar"
+            );
+            assert_eq!(line.message, "padded", "{scenario}: the line is trimmed");
+            assert_eq!(line.message.len(), 6, "{scenario}: the trim removed four");
+        }
+
+        // `say-empty-text` is the channel-0 drop, and the only scenario where
+        // the module's answer and Ferroan's line disagree by design: the fixture
+        // records the call the module made (305) with an empty text, and
+        // Ferroan raises [`crate::npc::NpcChatRaised::EmptyChannelZero`]
+        // instead. Both facts are asserted, so a port that dropped every empty
+        // message, or that delivered this one, fails.
+        {
+            let scenario = "say-empty-text";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63004)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "");
+            let (returned, line) = say_answer(&verdict);
+            assert!(
+                flag(scenario, "call_returned"),
+                "{scenario}: the module answers true"
+            );
+            assert!(returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 1, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: the channel-0 line is dropped");
+            assert!(
+                matches!(
+                    verdict,
+                    crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::EmptyChannelZero)
+                ),
+                "{scenario}: the drop is the empty channel-0 one"
+            );
+            // The fixture's own text keys agree with the drop: an empty text.
+            assert_eq!(text(scenario, "call0_text"), "", "{scenario}: call0_text");
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                0,
+                "{scenario}: call0_text_bytes"
+            );
+            assert_eq!(
+                number(scenario, "call0_channel"),
+                0,
+                "{scenario}: call0_channel"
+            );
+            assert_eq!(
+                text(scenario, "call0_kind"),
+                "Say",
+                "{scenario}: call0_kind"
+            );
+        }
+
+        // The refusals that answer false from a record the module does not hold:
+        // an id nothing holds, once for each of the three methods (303, 318,
+        // 353), and a record the delete dropped. The kind rides along because
+        // the fixture records the three methods separately, and the comparison
+        // is what pins that all three doors share the dictionary-only gate.
+        for (scenario, kind, deleted) in [
+            ("say-unknown", crate::npc::NpcChatKind::Say, false),
+            ("shout-unknown", crate::npc::NpcChatKind::Shout, false),
+            ("whisper-unknown", crate::npc::NpcChatKind::Whisper, false),
+            ("say-after-delete", crate::npc::NpcChatKind::Say, true),
+        ] {
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63005)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            // An unknown id is asked for one the module never stored; a deleted
+            // record is asked for after the delete dropped it.
+            let asked = if deleted {
+                assert!(delete_npc(&mut scene, npc), "{scenario}: the delete ran");
+                assert!(flag(scenario, "deleted"), "{scenario}: the delete ran");
+                npc
+            } else {
+                Uuid::from_u128(63006)
+            };
+            let verdict = npc_chat(&mut scene, asked, kind, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(!flag(scenario, "call_returned"), "{scenario}: false");
+            assert!(!returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 0, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: no line");
+            assert!(
+                matches!(verdict, crate::npc::NpcChatVerdict::Unknown),
+                "{scenario}: unknown"
+            );
+        }
+
+        // `say-viewer`: a viewer's presence is seated through `AddNewAgent` and
+        // `m_avatars` holds nothing for it (303), so the chat answers false and
+        // calls nothing.
+        {
+            let scenario = "say-viewer";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(63007);
+            seat_viewer_root(&mut scene, viewer, start);
+            let verdict = npc_chat(&mut scene, viewer, crate::npc::NpcChatKind::Say, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(!flag(scenario, "call_returned"), "{scenario}: false");
+            assert!(!returned, "{scenario}: returned");
+            assert_eq!(number(scenario, "call_calls"), 0, "{scenario}: call_calls");
+            assert!(line.is_none(), "{scenario}: no line");
+        }
+
+        // `say-record-without-presence`: the asymmetry the row's three methods
+        // carry and the move, the sit and the stand do not. The record survives,
+        // the presence is gone, and the module answers true (307) having called
+        // the avatar (305) — which at the pin throws on `Position`'s entity read
+        // (`NPCAvatar.cs` 242–246). Ferroan answers the true and records
+        // [`crate::npc::NpcChatRaised::NoEntity`].
+        {
+            let scenario = "say-record-without-presence";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63008)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            scene.presences.remove(&npc);
+            let verdict = npc_chat(&mut scene, npc, crate::npc::NpcChatKind::Say, 0, "hello");
+            let (returned, line) = say_answer(&verdict);
+            assert!(
+                flag(scenario, "call_returned"),
+                "{scenario}: the module answers true"
+            );
+            assert!(returned, "{scenario}: returned");
+            assert_eq!(
+                number(scenario, "call_calls"),
+                1,
+                "{scenario}: the call was handed the avatar"
+            );
+            assert!(line.is_none(), "{scenario}: no line without an entity");
+            assert!(
+                matches!(
+                    verdict,
+                    crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::NoEntity)
+                ),
+                "{scenario}: the divergence is recorded"
+            );
+            // The fixture's call keys are the module's, and Ferroan's port of
+            // them is the cited line: channel 0, type Say, the text untrimmed.
+            assert_eq!(
+                number(scenario, "call0_channel"),
+                0,
+                "{scenario}: call0_channel"
+            );
+            assert_eq!(
+                text(scenario, "call0_kind"),
+                "Say",
+                "{scenario}: call0_kind"
+            );
+            assert_eq!(
+                text(scenario, "call0_text"),
+                "hello",
+                "{scenario}: call0_text"
+            );
+            assert_eq!(
+                number(scenario, "call0_text_bytes"),
+                5,
+                "{scenario}: call0_text_bytes"
+            );
+        }
+
+        // `say-two-npcs`: two records, two calls, each to its own avatar.
+        {
+            let scenario = "say-two-npcs";
+            let mut scene = bare_scene();
+            let first = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63009)), "Speaker", "Npc", start),
+            )
+            .expect("the first npc");
+            let second = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63010)), "Second", "Npc", start),
+            )
+            .expect("the second npc");
+            assert!(flag(scenario, "ids_differ"), "{scenario}: the ids differ");
+            check_calls(
+                &rows,
+                scenario,
+                "first",
+                &npc_chat(&mut scene, first, crate::npc::NpcChatKind::Say, 0, "one"),
+                "one",
+            );
+            check_calls(
+                &rows,
+                scenario,
+                "second",
+                &npc_chat(&mut scene, second, crate::npc::NpcChatKind::Say, 0, "two"),
+                "two",
+            );
+        }
+
+        // `shout-whisper-say-distinct`: the three types on one record and one
+        // channel, in one order. A port that swapped `Shout` and `Whisper`, or
+        // that routed all three through `Say`, records a different kind.
+        {
+            let scenario = "shout-whisper-say-distinct";
+            let mut scene = bare_scene();
+            let npc = create_npc(
+                &mut scene,
+                npc_input(Some(Uuid::from_u128(63011)), "Speaker", "Npc", start),
+            )
+            .expect("the npc");
+            assert!(
+                flag(scenario, "shouted"),
+                "{scenario}: the shout answered true"
+            );
+            assert!(
+                flag(scenario, "whispered"),
+                "{scenario}: the whisper answered true"
+            );
+            assert!(flag(scenario, "said"), "{scenario}: the say answered true");
+            let mut seen = Vec::new();
+            for (kind, say) in [
+                (crate::npc::NpcChatKind::Shout, "loud"),
+                (crate::npc::NpcChatKind::Whisper, "quiet"),
+                (crate::npc::NpcChatKind::Say, "plain"),
+            ] {
+                let verdict = npc_chat(&mut scene, npc, kind, 7, say);
+                let (_, line) = say_answer(&verdict);
+                seen.push(line.expect("the line"));
+            }
+            assert_eq!(number(scenario, "call_calls"), 3, "{scenario}: call_calls");
+            // The kind is read off the fixture rather than hardcoded here. This
+            // is the one scenario whose stated purpose is to catch a swapped or
+            // mis-routed type, so the recorded `call{index}_kind` has to be the
+            // expected value and not a restatement of what Ferroan produced: a
+            // hardcoded vector agrees with a wrong port as soon as the port is
+            // wrong in the same direction the vector was written.
+            for (index, (line, say)) in seen.iter().zip(["loud", "quiet", "plain"]).enumerate() {
+                assert_eq!(
+                    text(scenario, &format!("call{index}_kind")),
+                    format!("{:?}", line.kind),
+                    "{scenario}: call{index}_kind"
+                );
+                assert_eq!(
+                    text(scenario, &format!("call{index}_channel")),
+                    line.channel.to_string(),
+                    "{scenario}: call{index}_channel"
+                );
+                assert_eq!(
+                    text(scenario, &format!("call{index}_text")),
+                    *say,
+                    "{scenario}: call{index}_text"
+                );
+                assert_eq!(
+                    number(scenario, &format!("call{index}_text_bytes")),
+                    i64::try_from(say.len()).expect("the length fits"),
+                    "{scenario}: call{index}_text_bytes"
+                );
+            }
+        }
+
+        // `broadcast-no-module-route`: neither compiled pin type declares a
+        // `Broadcast`, so the row's broadcast is `NPCAvatar.Broadcast`
+        // (`NPCAvatar.cs` 158–161) and not a module route. The fixture records
+        // the pin's two types; Ferroan's counterpart is the type byte, which
+        // `an_npc_chat_kind_is_the_chat_enum_byte` reads.
+        {
+            let scenario = "broadcast-no-module-route";
+            assert!(
+                !flag(scenario, "module_has_broadcast"),
+                "{scenario}: NPCModule declares no Broadcast"
+            );
+            assert!(
+                !flag(scenario, "interface_has_broadcast"),
+                "{scenario}: INPCModule declares no Broadcast"
+            );
+        }
+    }
+
+    /// Q630: the line the door raises carries the three facts the row names for
+    /// the script listen — the NPC's name, its agent id and its position — and
+    /// the module's own record is where the name comes from
+    /// (`NPCAvatar.Name`, `NPCAvatar.cs` 597–600, the two strings the create
+    /// stored at `NPCModule.cs` 232–236).
+    #[test]
+    fn an_npc_chat_line_carries_the_npc_name_and_agent_id() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(63012);
+        let start = [128.0, 128.0, 25.0];
+        let npc = create_npc(&mut scene, npc_input(Some(agent), "Speaker", "Npc", start))
+            .expect("the npc");
+        assert_eq!(npc, agent, "the create seats the chosen id");
+
+        // Move the NPC after its create, so the assertion below cannot be
+        // satisfied by a door that answered with the pose the seat was built
+        // with. `Avatar` keeps that build pose a second time as `last_move`
+        // (`ScenePresence.posLastMove`, "Starts at the pose this avatar was
+        // built with", 2573–2574, written from the pose at 8356 and updated
+        // only on a significant move at 21871), so for an NPC that never moves
+        // the two are the same number and a port reading either one passes.
+        // The pin reads the entity's live position (`NPCAvatar.Position`
+        // 242–246), so the test has to make them differ. All three are exact
+        // in `f32` — halves and quarters — so the assertion is an equality and
+        // not a tolerance.
+        let moved = [131.5, 129.25, 26.75];
+        scene
+            .presences
+            .get_mut(&agent)
+            .expect("the presence")
+            .pose
+            .position = moved;
+
+        let verdict = npc_chat(
+            &mut scene,
+            npc,
+            crate::npc::NpcChatKind::Shout,
+            9,
+            "  hello  ",
+        );
+        let line = match verdict {
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(line)) => line,
+            other => panic!("the line was not raised: {other:?}"),
+        };
+
+        // `NPCAvatar.Name` is `FirstName + " " + LastName`.
+        assert_eq!(line.name, "Speaker Npc", "the name is the avatar's");
+        // `OSChatMessage.SenderUUID` is `NPCAvatar.AgentId` (273).
+        assert_eq!(line.agent, agent, "the agent id is the sender");
+        // `OSChatMessage.Position` is `NPCAvatar.Position` (242–246), the
+        // presence's absolute position read live: the pose set above, not the
+        // one the seat was built with, which `last_move` still holds.
+        assert_eq!(
+            line.position, moved,
+            "the position is the presence's live pose"
+        );
+        // The channel and the type the module was called with.
+        assert_eq!(line.channel, 9, "the channel");
+        assert_eq!(line.kind, crate::npc::NpcChatKind::Shout, "the type");
+        // The text is the avatar's trim's input, not its answer: the module
+        // passes it through (305) and `SendOnChatFromClient` trims (260).
+        assert_eq!(line.message, "hello", "the port trims");
+    }
+
+    /// Q630: the four chat kinds are the `ChatTypeEnum` bytes the viewer packet
+    /// and the listen manager read
+    /// (`ChatTypeEnum.cs` 32–34, 42), `Broadcast` included at 0xFF.
+    #[test]
+    fn an_npc_chat_kind_is_the_chat_enum_byte() {
+        use crate::npc::NpcChatKind;
+        assert_eq!(
+            NpcChatKind::Whisper.chat_type(),
+            ferroan_scripting::CHAT_WHISPER
+        );
+        assert_eq!(NpcChatKind::Say.chat_type(), ferroan_scripting::CHAT_SAY);
+        assert_eq!(
+            NpcChatKind::Shout.chat_type(),
+            ferroan_scripting::CHAT_SHOUT
+        );
+        // `ChatTypeEnum.Broadcast` (`ChatTypeEnum.cs` 42). No listen hears it
+        // and no distance test applies to it, which the listener's own
+        // `default: return` and `range_limit`'s `None` carry.
+        assert_eq!(NpcChatKind::Broadcast.chat_type(), 0xFF);
+        assert_eq!(NpcChatKind::Broadcast.chat_type(), 255);
+    }
+
+    /// Q630: the chat door refuses a line past its bound on the caller's thread,
+    /// before the text is copied into the request and the frame thread runs. The
+    /// pin reads no cap and would cut the line to its first 1000 UTF-16 code
+    /// units (`ChatModule.cs` 260–261) and deliver that, so refusing is a
+    /// divergence; and the refusal happens before the record is read, so the
+    /// answer is `PastBound` and carries neither the module's `true` nor its
+    /// `false`. This drives the public door over a real frame, because the bound
+    /// lives in the door and not in the frame-thread handler: a handler charge
+    /// would run after the copy it is meant to precede.
+    #[test]
+    fn the_chat_door_refuses_a_line_past_its_bound() {
+        // `region.npc-chat-bytes` is process-global and libtest runs this
+        // crate's tests in one process together, so this test's refusals are
+        // visible to every other test that reads that id. The bound test in
+        // `npc.rs` asserts exact deltas of it across its own refusals and takes
+        // `limits_lock()` for them; this one drives the same id through the same
+        // five doors without the lock, so a refusal landing inside those deltas
+        // would break them. Both hold the lock now, and the lock excludes only
+        // tests that take it: no production path does, and a frame thread never
+        // needs it, so holding it across a `blocking_wait` cannot deadlock.
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = frame
+            .create_npc(crate::npc::NpcCreate {
+                agent_id: Some(Uuid::from_u128(63013)),
+                first_name: "Speaker".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: Uuid::from_u128(63014),
+                sense_as_agent: true,
+                group_title: "- NPC -".to_owned(),
+                group_id: Uuid::from_u128(63015),
+                appearance: crate::npc::NpcAppearance {
+                    visual_params: vec![9, 8, 7],
+                    texture: vec![6, 5],
+                    height: 1.85,
+                    hover: 0.25,
+                },
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc");
+
+        // One byte under the bound is admitted, so the refusal is the bound and
+        // not an off-by-one beside it.
+        let at_bound = "a".repeat(crate::npc::CHAT_BYTES - 1);
+        assert!(
+            matches!(
+                frame
+                    .npc_say(npc, &at_bound)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(_))
+            ),
+            "a line of {} bytes is admitted",
+            at_bound.len()
+        );
+
+        let over = "a".repeat(crate::npc::CHAT_BYTES + 1);
+        assert_eq!(
+            frame.npc_say(npc, &over).unwrap().blocking_wait().unwrap(),
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+            "a line of {} bytes is refused",
+            over.len()
+        );
+
+        // A multibyte line is charged in bytes, the unit the bound counts: 4096
+        // two-byte characters are 8192 bytes and refuse, while 2048 of them are
+        // exactly the bound and are admitted.
+        let wide = "é".repeat(2049);
+        assert_eq!(
+            frame.npc_say(npc, &wide).unwrap().blocking_wait().unwrap(),
+            crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+            "a multibyte line is charged in bytes"
+        );
+        let wide_ok = "é".repeat(2048);
+        assert!(
+            matches!(
+                frame
+                    .npc_say(npc, &wide_ok)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(_))
+            ),
+            "a line of exactly the bound is admitted"
+        );
+
+        // Every one of the five doors charges the same bound, so a broadcast or
+        // a whisper cannot slip past it.
+        for (name, verdict) in [
+            (
+                "npc_say_channel",
+                frame
+                    .npc_say_channel(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_shout",
+                frame
+                    .npc_shout(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_whisper",
+                frame
+                    .npc_whisper(npc, 3, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+            (
+                "npc_broadcast",
+                frame
+                    .npc_broadcast(npc, &over)
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+            ),
+        ] {
+            assert_eq!(
+                verdict,
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::PastBound),
+                "{name} refuses the same bound"
+            );
+        }
+    }
+
+    /// Q630: each of the five public doors hands the frame the kind and the
+    /// channel its pin method names, over a real frame. The fixture comparison
+    /// drives the frame's own request handler and so pins what the handler
+    /// raises for a kind it is handed; this pins the hand-off, which is the only
+    /// place a door can name the wrong type or the wrong channel. Two of those
+    /// channels are the pin's and not a Ferroan choice: `NPCModule.Say`'s
+    /// three-argument overload passes 0 (294–297), and `NPCAvatar.Broadcast`
+    /// passes 0 with `ChatTypeEnum.Broadcast` (158–161).
+    #[test]
+    fn the_five_chat_doors_carry_their_kind_and_channel() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = frame
+            .create_npc(crate::npc::NpcCreate {
+                agent_id: Some(Uuid::from_u128(63016)),
+                first_name: "Speaker".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: Uuid::from_u128(63017),
+                sense_as_agent: true,
+                group_title: "- NPC -".to_owned(),
+                group_id: Uuid::from_u128(63018),
+                appearance: crate::npc::NpcAppearance {
+                    visual_params: vec![9, 8, 7],
+                    texture: vec![6, 5],
+                    height: 1.85,
+                    hover: 0.25,
+                },
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc");
+
+        for (name, verdict, kind, channel) in [
+            (
+                "npc_say",
+                frame
+                    .npc_say(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                0i32,
+            ),
+            (
+                "npc_say_channel",
+                frame
+                    .npc_say_channel(npc, 5, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                5,
+            ),
+            (
+                "npc_shout",
+                frame
+                    .npc_shout(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Shout,
+                7,
+            ),
+            (
+                "npc_whisper",
+                frame
+                    .npc_whisper(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Whisper,
+                7,
+            ),
+            (
+                "npc_broadcast",
+                frame
+                    .npc_broadcast(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Broadcast,
+                0,
+            ),
+        ] {
+            let crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(line)) = verdict
+            else {
+                panic!("{name}: the door raised no line, got {verdict:?}")
+            };
+            assert_eq!(line.kind, kind, "{name}: the type the pin method names");
+            assert_eq!(line.channel, channel, "{name}: the channel");
+            assert_eq!(line.message, "hello", "{name}: the text");
+            assert_eq!(line.name, "Speaker Npc", "{name}: the speaker's name");
+            assert_eq!(line.agent, npc, "{name}: the speaker's agent id");
+        }
+    }
+
     /// The full avatar blocks a feed carries for one agent, in order — the
     /// broadcasts `SendAvatarDataToAllAgents` (`ScenePresence.cs`
     /// 4455–4472) ends the sit and the stand with, read off a viewer's feed.
@@ -52769,6 +54883,8 @@ mod tests {
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -52803,6 +54919,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
             backup: crate::persist::BackupPolicy {

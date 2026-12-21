@@ -377,6 +377,14 @@ pub(super) enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// P3.18a's dispatch delivery for one struck part (Q611): the collision
+    /// event `SceneObjectPart.PhysicsCollision` (2982-3129) runs on, with the
+    /// dispatcher's own collider set and contact data. One inbound slot, no
+    /// answer: the pin's dispatch to a part replies to nothing, so a refused
+    /// post is lost. The production producer is the region's physics
+    /// hand-off, which no row has wired yet; the tests drive the real
+    /// `ActorSets::dispatch` output through this post.
+    CollisionSound(ferroan_physics::Delivery),
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -873,6 +881,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::CollisionSound(delivery) => scene.collision_sound(&delivery),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
