@@ -94,7 +94,8 @@ fn group_parcel(flags: u32, group: Uuid) -> Arc<crate::parcels::ParcelMap> {
 /// 841's client list, Ferroan's fold of it. Powers stay zero; the read is a
 /// membership test, not a powers one.
 fn member(scene: &mut Scene, agent: Uuid, group: Uuid) {
-    scene.viewers
+    scene
+        .viewers
         .get_mut(&agent)
         .unwrap()
         .link
