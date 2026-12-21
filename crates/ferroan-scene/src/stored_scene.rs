@@ -76,7 +76,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity};
+use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -810,6 +810,16 @@ struct RuntimeObjects {
     /// over the stored blob; a runtime part carries its motion on its own live
     /// part and has no entry. Retired with its owner, beside `text` and `sale`.
     keyframe: HashMap<u32, Option<KeyframeMotion>>,
+    /// A part's vehicle parameter store, written by its own script (Q472): the
+    /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
+    /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (`SceneObjectPart.cs` 3874-3897) and is `null` — `None` here — before
+    /// that and after a `TYPE_NONE`. Keyed by the part's local id: the pin
+    /// holds it on the group's root and every script call addresses
+    /// `RootPart`, so the writers key it by the root. Retired with the part at
+    /// every site that drops a part's runtime state, as `keyframe` is, because
+    /// local ids come from one region-wide allocator.
+    vehicle: HashMap<u32, Option<Vehicle>>,
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
     /// the readers read, by root local id, with the attachment point the
     /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
@@ -3355,6 +3365,60 @@ impl StoredScene {
         })
     }
 
+    /// The vehicle parameter store the addressed part carries right now (Q472's
+    /// `llGetVehicleFlags`). The pin holds it on `SceneObjectPart.VehicleParams`
+    /// (`SceneObjectPart.cs` 3847-3859, a plain property over `m_vehicleParams`),
+    /// `null` until `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (3874-3897), and the region store persists it as the `Vehicle` column.
+    /// A runtime part reports its live store; an admitted part reports the store
+    /// its own script wrote (`runtime.vehicle`), over the record the region load
+    /// read. The posed overlay is not consulted: a vehicle store is not a viewer
+    /// edit, so no `apply_change` writes one. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_vehicle(&self, local_id: u32) -> Option<Option<Vehicle>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.vehicle.clone());
+            }
+            if let Some(store) = runtime.vehicle.get(&local_id) {
+                return Some(store.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        Some(entry.snapshot.vehicle.clone())
+    }
+
+    /// One part's vehicle parameter store, as a script's vehicle call leaves it
+    /// (Q472). The pin assigns `SceneObjectPart.m_vehicleParams` and marks no
+    /// group changed — `SetVehicleType`, `SetVehicleFlags` and the three
+    /// parameter setters (3874-3962) stamp nothing — so this stamps nothing
+    /// either and the write reaches a backup with the next edit that does dirty
+    /// the root, as in C#. A runtime part takes the store on its live part; an
+    /// admitted part takes it on the runtime overlay [`Self::part_vehicle`]
+    /// reads back, the admitted group staying immutable. A hidden or unknown
+    /// part changes nothing and answers false, the pin's null host.
+    pub(crate) fn set_vehicle(&self, local_id: u32, store: Option<Vehicle>) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.vehicle = store;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.vehicle.insert(local_id, store);
+        true
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505), and the live part Q506's sit-flag, UUID and part-state reads
     /// see: the live runtime part, the posed overlay over the admitted
@@ -3890,6 +3954,7 @@ impl StoredScene {
             runtime.text.remove(id);
             runtime.sale.remove(id);
             runtime.keyframe.remove(id);
+            runtime.vehicle.remove(id);
             runtime.sound_radius.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
@@ -3949,6 +4014,7 @@ impl StoredScene {
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
+        runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
@@ -6860,6 +6926,7 @@ impl StoredScene {
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
+                    runtime.vehicle.remove(id);
                     runtime.sound_radius.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);

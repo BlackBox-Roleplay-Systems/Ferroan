@@ -349,6 +349,8 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,

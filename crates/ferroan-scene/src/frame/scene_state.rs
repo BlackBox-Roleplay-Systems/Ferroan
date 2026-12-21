@@ -404,6 +404,14 @@ pub(super) struct Scene {
     /// (`PhysicsActor.cs` 541), leaves nothing to read.
     #[cfg(test)]
     pub(super) float_on_water_forwarded: Vec<(u32, bool)>,
+    /// Tests only: every `(root, call)` pair the Q472 vehicle handlers
+    /// forwarded to the worker through [`Scene::forward_vehicle`], in call
+    /// order, refusals included. The worker's controller keeps the record the
+    /// pin's `PhysActor` keeps and nothing in a scene reads it back, so like
+    /// [`submit_inertia`]'s and [`Scene::float_on_water_forwarded`]'s records
+    /// this is the only observation that the forward ran.
+    #[cfg(test)]
+    pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
