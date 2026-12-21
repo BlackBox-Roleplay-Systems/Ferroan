@@ -60,6 +60,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_inbox,
         region_info_gate,
         estate_access_context,
+        estate_change_info_caps,
         media,
         experience_caps,
     ) = stage_caps(&config, &terrain).await?;
@@ -77,6 +78,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut script_rez_drive,
         mut give_drive,
         mut remote_load_drive,
+        mut response_drive,
         mut notecard_drive,
         region_write_drive,
         teleport_hub,
@@ -104,6 +106,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &caps,
         &region_info_gate,
         &estate_access_context,
+        &estate_change_info_caps,
         &experience_caps,
         region_info_inbox,
         region_write_drive,
@@ -116,6 +119,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         stop_metrics,
         mut remote_admin_task,
         stop_remote_admin,
+        estate_handler,
     ) = stage_http(
         &config,
         &terrain,
@@ -147,6 +151,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
+        &mut response_drive,
         &mut notecard_drive,
         &mut http,
         stop_http,
@@ -168,6 +173,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &region_info_jobs,
         &mut shutdown,
         &mut http,
+        estate_handler,
     )
     .await?;
     stage_shutdown(
@@ -531,6 +537,7 @@ async fn stage_caps(
         mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
         Arc<OnceLock<StaffGate>>,
         Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
+        Arc<ferroan_region::estate_change_info::EstateChangeInfoCaps>,
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
     ),
@@ -586,6 +593,21 @@ async fn stage_caps(
         terrain.clone(),
         Arc::clone(&estate_access_context),
     ));
+    // EstateChangeInfoCapModule.RegisterCaps (EstateChangeInfo.cs 123-130)
+    // registers one local handler per agent of a region whose Initialise
+    // (55-64) found Cap_EstateChangeInfo exactly "localhost". The shipped
+    // defaults carry that key **commented out** —
+    // `;Cap_EstateChangeInfo = "localhost"  broken on viewers`
+    // (RegionServerDefaults.ini 925) — so a stock region grants no URL for it
+    // and caps_policy registers nothing; the cap exists for an operator who
+    // sets the key. Its gate binds in `stage_estate` beside the estate row's,
+    // and until it does the cap answers 501 and serves no write.
+    let mut estate_change_info_caps =
+        ferroan_region::estate_change_info::EstateChangeInfoCaps::new();
+    if let Some(frame) = &terrain {
+        estate_change_info_caps.set_frame(Arc::clone(frame));
+    }
+    let estate_change_info_caps = Arc::new(estate_change_info_caps);
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // ExperienceModule's ten read caps (Q643). They read the experience
     // connector and the groups client, neither of which is the scene, and their
@@ -608,12 +630,15 @@ async fn stage_caps(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
                             ferroan_region::viewer_bakes::compose(
-                                parcel_props_caps.service(),
-                                parcel_caps.service(),
+                                ferroan_region::viewer_bakes::compose(
+                                    parcel_props_caps.service(),
+                                    parcel_caps.service(),
+                                ),
+                                region_info_caps.service(),
                             ),
-                            region_info_caps.service(),
+                            estate_access_caps.service(),
                         ),
-                        estate_access_caps.service(),
+                        estate_change_info_caps.service(),
                     ),
                     inventory_caps,
                 ),
@@ -635,6 +660,7 @@ async fn stage_caps(
         region_info_inbox,
         region_info_gate,
         estate_access_context,
+        estate_change_info_caps,
         media,
         experience_caps,
     ))
@@ -675,6 +701,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -699,6 +726,7 @@ async fn stage_workers(
     let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
+    let mut response_drive = None;
     let mut notecard_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -1072,6 +1100,40 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the remote-load queue was already taken");
             }
         }
+        // The response worker (Q665). An admitted decline or task accept waits
+        // here for the inventory service's trash read and move; the frame holds
+        // the acceptor and the worker is the queue's one receiver. A closed
+        // queue — no response worker holds the receiver, a missing inventory
+        // URI, or an inbox already taken — is not the bound: the job drops with
+        // its own log line instead, and nothing moves or is sent. Only a full
+        // queue reports `region.response-jobs` (docs/LIMITS.md).
+        match frame.response_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        response_drive = Some(ferroan_region::response_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory accepts and declines will not move; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the response queue was already taken");
+            }
+        }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
         // their misses here, as the pin queues every miss on the thread pool
         // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
@@ -1182,6 +1244,7 @@ async fn stage_workers(
         script_rez_drive,
         give_drive,
         remote_load_drive,
+        response_drive,
         notecard_drive,
         region_write_drive,
         teleport_hub,
@@ -1202,6 +1265,7 @@ async fn stage_estate(
     caps: &CapsRegistry,
     region_info_gate: &Arc<OnceLock<StaffGate>>,
     estate_access_context: &Arc<OnceLock<ferroan_region::estate_access::EstateContext>>,
+    estate_change_info_caps: &Arc<ferroan_region::estate_change_info::EstateChangeInfoCaps>,
     experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
@@ -1291,13 +1355,24 @@ async fn stage_estate(
         gate: simulation.staff_gate(),
         lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
     });
+    // The EstateChangeInfo cap's gate (Q716): the same staff gate, bound at the
+    // same point, so the cap's 401 at EstateChangeInfo.cs 140-144 reads the
+    // estate owner and managers the row loaded above. Until it is bound the cap
+    // answers 501 and serves no write, as the listener does not serve until
+    // after this.
+    estate_change_info_caps.bind_gate(simulation.staff_gate());
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
                 map.set_estate(access.owner, access.managers.clone(), access.tax_free);
             }
-            let staff = simulation.staff_gate();
-            map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
+            // Two rules, one gate: 1731's `Permissions.IsGod` for the force
+            // owner and 2398's `sp.IsGod` for the mark, which are different
+            // predicates in the pin and disagree for a grid god who has not
+            // turned god mode on (`StaffGate::is_god_mode`). The mark's
+            // pre-check reads the second one, so what this installs and
+            // what it refuses are the same answer.
+            install_agent_rules(map, &simulation.staff_gate());
         }
         install_region_values(
             frame,
@@ -1400,7 +1475,8 @@ async fn stage_estate(
 }
 
 /// The status and console mounts, the currency attach, the estate
-/// handler's attach and the three HTTP servers' tasks.
+/// handler's attach — which answers the handler beside the router for the
+/// (260) `instantmessage` raise (Q664) — and the three HTTP servers' tasks.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_http(
@@ -1427,6 +1503,7 @@ async fn stage_http(
         Option<oneshot::Sender<()>>,
         Option<tokio::task::JoinHandle<std::io::Result<()>>>,
         Option<oneshot::Sender<()>>,
+        Option<Arc<ferroan_region::estate::EstateHandler>>,
     ),
     RunError,
 > {
@@ -1490,8 +1567,13 @@ async fn stage_http(
     // carrying no such section — and a section naming another handler turns
     // it off (74–77). The one call takes the scene the region loaded and the
     // teleport hub the Q482c wiring above installed: the two home methods'
-    // pre-start packet rides the same seats the door does (Q663).
-    app = ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
+    // pre-start packet rides the same seats the door does (Q663). The answer
+    // carries the handler beside the router: the circuit dispatch's
+    // `instantmessage` raise delivers through the same instance the route
+    // reads, and `None` is the module off, its event without a subscriber
+    // (Q664).
+    let (mut app, estate_handler) =
+        ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -1539,6 +1621,7 @@ async fn stage_http(
         stop_metrics,
         remote_admin_task,
         stop_remote_admin,
+        estate_handler,
     ))
 }
 
@@ -1562,6 +1645,7 @@ async fn stage_register(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -1645,6 +1729,12 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The response worker goes with it (Q665): a decline or task accept in
+        // flight is abandoned the way the give worker's is.
+        if let Some(task) = response_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
@@ -1696,6 +1786,7 @@ async fn stage_circuits(
     region_info_jobs: &mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>), RunError> {
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
@@ -1711,6 +1802,7 @@ async fn stage_circuits(
         simulation.staff_gate(),
         region_info_jobs.clone(),
         caps.clone(),
+        estate_handler,
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {

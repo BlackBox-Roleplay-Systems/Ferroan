@@ -160,6 +160,13 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 3232–3243) stamps the viewer's own agent id and
     /// prepends the "/" when the circuit builds the packet.
     AgentAlert(String),
+    /// `SendAgentAlertMessage` with the pin's own modal flag (Q712): the two
+    /// money-path alerts of `ClientParcelBuyPass`
+    /// (`LandManagementModule.cs` 644, 652) pass `true`, and a modal message
+    /// keeps its text without the "/" the circuit's non-modal rule prepends.
+    /// The flag rides with the text to the circuit, which builds the packet
+    /// the same way [`AgentAlert`] does.
+    AgentAlertModal(String, bool),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built

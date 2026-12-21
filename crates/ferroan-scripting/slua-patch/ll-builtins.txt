@@ -1,23 +1,29 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// Ferroan (Q481): the `ll*` names the pin's Phlox compiler declares and the
-// pinned engine's `builtins.txt` does not, appended to it by `build.rs` the
-// way `ossl-builtins.txt` is (D167). OpenSim-Tranquillity
-// 7dbaf74dd6d4c520d31875b7e37a31fade29323a. One line per signature, in the
-// order the row binds them.
+// Ferroan (Q481, Q472): the `ll*` names the pin's Phlox compiler declares and
+// the pinned engine's `builtins.txt` does not, appended to it by `build.rs`
+// the way `ossl-builtins.txt` is (D167). OpenSim-Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a. One line per signature, each
+// row's own names in the order it binds them.
 //
 // The pinned engine (secondlife/slua
 // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1) declares 529 `ll*` names and not
 // `llCloseFloater`, so an LSL script calling it does not compile here while
 // the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
 // pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
-// The declaration restores the pin's compile surface for the one name Q481
-// binds; the fifteen other names `docs/found/Q481.md` lists (`llGetAgentRot`,
-// `llSetHealth` and the rest) stay undeclared until their own rows bind them.
+// Q481's line restores the pin's compile surface for that one name.
+// `llGetVehicleFlags` is Q472's read and the same shape: the pin declares it
+// at ISystemAPI.cs 1105 and its table at Defaults.cs 4702-4708 (an integer
+// and no parameters), while the engine declares the row's six writes and not
+// the read (its `builtins.txt` 358 and 468-472), so a script calling it does
+// not compile here alone. The fifteen other names `docs/found/Q481.md` lists
+// (`llGetAgentRot`, `llSetHealth` and the rest) stay undeclared until their
+// own rows bind them.
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
+integer llGetVehicleFlags(  )
 //
 // Q370 (P4.F3.6): the four-argument `llTargetedEmail`, which the pin's Phlox
 // compiler declares and the pinned engine's `builtins.txt` does not. The engine
