@@ -88,6 +88,10 @@ push-scale
 angular-lock
 avatar-marker
 avatar-size
+avatar-position
 boat
 script-force
 carturn
+attract-roll
+attract-pitch
+cast-ray-terrain

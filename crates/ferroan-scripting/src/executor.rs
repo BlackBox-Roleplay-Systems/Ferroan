@@ -191,11 +191,15 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 pub const START_SAYS: usize = 128;
 pub const START_SAY_BYTES: usize = 131_072;
 
-/// Slices one drive of a held region-start session runs, each a 2.5 ms
-/// engine window, before the rest of the start goes back to the run queue.
-/// The pin's scheduler gives each script `SCRIPT_TIMESLICE` (8) interpreter
-/// ticks a pass (`PhloxExecutionScheduler.cs` 66-68, `DoTimeslices`); the
-/// SLua engine's windows are timed instead. A drive that stops here is
+/// Slices one drive of a held region-start session runs, each a window of
+/// interpreter work on the engine's work clock, before the rest of the
+/// start goes back to the run queue. The pin's scheduler gives each script
+/// `SCRIPT_TIMESLICE` (8) interpreter ticks a pass
+/// (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices`), and since Q630a
+/// the SLua engine's windows are bounded the same way — by safepoint reads
+/// of a clock that advances per read (`kRegionStartWorkQuanta` in
+/// `executor.cpp`) — instead of by charged wall time, so a drive's answer
+/// no longer depends on how slow the host is. A drive that stops here is
 /// reported as the `script.region-start-slices` delay. The same count is
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
@@ -347,6 +351,15 @@ pub enum RanEvent {
     /// A posted `link_message` event ran to completion (Q243): one of the
     /// targeted prim's scripts took the message the region posted to it.
     LinkMessage,
+    /// A posted `http_response` event ran to completion (Q372): the
+    /// completed request the frame's pump posted from the module's drained
+    /// queue, the script's handler reading the request id, the status, the
+    /// metadata list and the body it carries
+    /// (`AsyncCommand/Plugins/HttpRequest.cs` 58-115 at Pin10). The pin runs
+    /// it through the same posted-event pipeline as the dataserver and email
+    /// events, and the engine reports its completion with the ran code this
+    /// row's shim writes for it (`executor.cpp` 9753-9755).
+    HttpResponse,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -383,12 +396,13 @@ impl RanEvent {
             | Self::Control
             | Self::Email
             | Self::OnRez
-            | Self::LinkMessage => return None,
+            | Self::LinkMessage
+            | Self::HttpResponse => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty). The
+    /// (the drive's own completion list only carries these twenty-one). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -412,6 +426,7 @@ impl RanEvent {
             18 => Some(Self::OnRez),
             19 => Some(Self::LinkMessage),
             20 => Some(Self::Control),
+            21 => Some(Self::HttpResponse),
             _ => None,
         }
     }
@@ -453,6 +468,7 @@ impl fmt::Display for RanEvent {
             Self::Email => "EMAIL",
             Self::OnRez => "ON_REZ",
             Self::LinkMessage => "LINK_MESSAGE",
+            Self::HttpResponse => "HTTP_RESPONSE",
         })
     }
 }
@@ -1645,7 +1661,8 @@ thread_local! {
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
-    /// over-limit shout's `ChatSleep`.
+    /// over-limit shout's and the codec shout's `ChatSleep`
+    /// ([`chat_throttle`]).
     static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// The `iwFormatString` walk's clock on this thread: `None` runs the real
     /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
@@ -1702,6 +1719,19 @@ fn engine_throttles() -> (bool, bool) {
     let format_string_throttle = FORMAT_THROTTLE.with(|value| value.get());
     let chat_throttle = CHAT_THROTTLE.with(|value| value.get());
     (format_string_throttle, chat_throttle)
+}
+
+/// The region's `[InWorldz.Phlox] ChatThrottle` on this thread (Q349).
+///
+/// The pin's `ChatSleep` tests this switch before it calls `ScriptSleep(15)`
+/// (`LSLSystemAPI.cs` 258-261 at Pin10 `7dbaf74dd6`), and `ChatSleep` is what
+/// `ScriptShoutError` (269-272) reaches after its shout — so every shout that
+/// pauses reads the cell here: the format walk's over-limit shout
+/// (`functions/formatstrings.rs` 321-336) and the codec's (`halcyon.rs`'s
+/// `EngineHost`). A thread that never got them runs both on, the pin's defaults
+/// (`PhloxEngine.cs` 185 and 203-204).
+pub(crate) fn chat_throttle() -> bool {
+    CHAT_THROTTLE.with(|value| value.get())
 }
 
 /// Install (or clear, with `None`) the `iwFormatString` walk's clock on this
@@ -2012,7 +2042,10 @@ pub(crate) struct DocumentRestore {
 /// applied (P4.13a, Q247).
 ///
 /// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
-/// the index its plan resolved and `running` the document's flag; everything
+/// the index its plan resolved, `running` the document's flag and
+/// `granter`/`perms_mask` the grant the document's `<Permissions>` case
+/// left the reader holding (P4.13d, Q250) — the granter its canonical text,
+/// which the shim bounds at [`PERMS_KEY_BYTES`] as contract hygiene; everything
 /// else is [`region_open`]'s. The blob parse's budget and depth crossings
 /// report through their snapshot limit ids, as the snapshot path's do, and
 /// the script thread answers them with the fresh default start the pin's
@@ -2030,6 +2063,8 @@ pub(crate) fn region_open_document(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2037,7 +2072,9 @@ pub(crate) fn region_open_document(
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, DocumentRestore), RegionFault> {
     set_drive_facts(facts);
-    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    let result = region_open_document_inner(
+        source, blob, state, running, granter, perms_mask, change, run, clock, url,
+    );
     set_drive_facts(None);
     result
 }
@@ -2048,6 +2085,8 @@ fn region_open_document_inner(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2127,21 +2166,23 @@ fn region_open_document_inner(
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
     // nothing else frees it. The bridge box belongs to the returned
     // `RegionSession`, which frees it after the handle closes; a refused
-    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
-    // for the call: the shim compiles and copies what it reads.
+    // open frees it here. `source`, `blob`, `granter`, `says` and `err` are
+    // borrowed for the call: the shim compiles and copies what it reads.
     // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
     // `parse_fault`, `parse_observed` and the integer outs for the call
-    // only, and the record keeps a copy of the bridge struct; the struct's
-    // `user` points at the box, which outlives the handle. The record's
-    // host context points into the session itself, never into anything the
-    // caller owns.
+    // only, and the record keeps copies of the bridge struct and the grant
+    // text; the struct's `user` points at the box, which outlives the
+    // handle. The record's host context points into the session itself,
+    // never into anything the caller owns.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
     // A say callback and the bridge entries run on this same thread, and
     // the shim flags a say from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `blob.len()` is at most
-    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // `SNAPSHOT_BYTES`, checked above. `granter` is the plan's canonical key
+    // text and its length the shim bounds at `PERMS_KEY_BYTES`, refusing the
+    // open past it. `says.len()` is `SAYS_BUFFER`, the
     // outbox cap the shim packs into. `err.len()` is the capacity the shim
     // writes. `ran_codes` is the ran-event array, and its length crosses
     // the boundary as the fill capacity (`ran_count`), the way `says_cap`
@@ -2158,6 +2199,9 @@ fn region_open_document_inner(
             blob.len(),
             c_int::from(state),
             c_int::from(running),
+            granter.as_ptr().cast::<c_char>(),
+            granter.len(),
+            perms_mask,
             change,
             c_int::from(run),
             clock.sim_fps,
@@ -2414,6 +2458,11 @@ fn region_continue_inner(
         head_ctrl_agent,
         head_ctrl_held,
         head_ctrl_change,
+        head_hr_key,
+        head_hr_key_len,
+        head_hr_status,
+        head_hr_body,
+        head_hr_body_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -2449,6 +2498,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -2483,6 +2537,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -2517,6 +2576,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         // The touch and collision events carry the engine event index, the
         // integer argument (`num_detected`, the detect record count) and the
@@ -2554,6 +2618,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         Some(crate::events::PostRef::Dataserver(ds)) => {
             head_kind = 5;
@@ -2588,6 +2657,11 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         // A link-message head (Q243) carries the sender's link number, the
         // message number, the text and the key. Its kind is 7: the rows were
@@ -2628,6 +2702,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         Some(crate::events::PostRef::Changed(change)) => {
             // The part's changed mask (Q507): one integer, no payload. Code
@@ -2661,6 +2740,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
             head_lm_sender = 0;
             head_lm_num = 0;
             head_lm_text = core::ptr::null();
@@ -2703,6 +2787,60 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+        }
+        // The http_response event (Q372): the request id's text, the status
+        // and the body the module's pump posted to the prim's scripts. The
+        // metadata list the pin's post builds is always empty
+        // (HttpRequest.cs 94-100 at Pin10), so the arm carries no slot for
+        // it and the shim's push writes the empty table. Kind 10 — Q243's
+        // link-message head took 7 as main's published kind by the time the
+        // row's first merge landed, and then origin/main's Q432d published 8
+        // and 9 for the changed and control kinds on this one, so this row
+        // moved to the next free kind (FERROAN_HEAD_HTTP_RESPONSE in
+        // `ferroan_executor.h`).
+        Some(crate::events::PostRef::HttpResponse(http)) => {
+            head_kind = 10;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_hr_key = http.request_id.as_ptr();
+            head_hr_key_len = http.request_id.len();
+            head_hr_status = http.status;
+            head_hr_body = http.body.as_ptr();
+            head_hr_body_len = http.body.len();
         }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
@@ -2747,6 +2885,11 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
         None => {
             head_kind = 0;
@@ -2781,6 +2924,11 @@ fn region_continue_inner(
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
             head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
         }
     }
     // The `email` head's packed mail (Q273a). The four texts are not one
@@ -2831,10 +2979,11 @@ fn region_continue_inner(
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
-    // `POST_DATASERVER_BYTES` for a dataserver, Q375,
-    // `POST_LINK_TEXT_BYTES` for a link message's text, Q243), checked when
-    // the event was posted, and at `EMAIL_POST_BYTES` plus its twenty bytes
-    // of headers for an email, Q273a, checked when the event was posted and
+    // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
+    // for a link message's text, Q243, `POST_KEY_BYTES` and
+    // `POST_HTTP_BODY_BYTES` for an http_response, Q372), checked when the
+    // event was posted, and at `EMAIL_POST_BYTES` plus its twenty bytes of
+    // headers for an email, Q273a, checked when the event was posted and
     // again at the boundary. An object head's `head_count` is the detect
     // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
@@ -2889,6 +3038,11 @@ fn region_continue_inner(
             head_lm_text,
             head_lm_text_len,
             head_lm_key,
+            head_hr_key,
+            head_hr_key_len,
+            head_hr_status,
+            head_hr_body,
+            head_hr_body_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -3166,6 +3320,52 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
         _ => Err(ExecError::Engine(
             "the shim refused the posted-event handler query".to_owned(),
         )),
+    }
+}
+
+/// Test-only injection seam (Q630a): write `seconds` as the session's
+/// engine sleep without the host-glue mark, the shape the engine's
+/// slowness punishment has at the engine's `getSleep()`. Under the drive's
+/// work clock nothing natural writes an unmarked sleep
+/// (`docs/found/Q630a.md`), so this is the only surface that can feed the
+/// drive's discrimination a sleep it must drop: the committed test sets it
+/// between drives, and the next drive that does not clear the sleep first
+/// (the posted-event entry) meets it at the top of its first slice and must
+/// drop it there, never reporting or serving it as the script's own park.
+/// Production never calls this; the script thread is the caller and the
+/// command loop runs only between execute calls, which the shim's own
+/// executing guard backs. A refusal (a null handle, a duration that is not
+/// finite and positive, a session that holds no script, or a session inside
+/// an execute call) changes nothing.
+pub(crate) fn region_inject_unmarked_sleep(
+    session: &RegionSession,
+    seconds: f32,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. `seconds` crosses
+    // by value and `err` is ours and lives past the call.
+    // Lifetime: the shim writes the sleep into the session's script and the
+    // refusal text for the call only; nothing it writes outlives the call.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and no drive runs while this command is taken up, so the
+    // write lands between drives.
+    // Bounds: the call reads no buffer; `err.len()` is the capacity the
+    // shim writes, and the duration is one float the shim bounds to finite
+    // and positive before it writes it.
+    let code = unsafe {
+        ferroan_executor_region_inject_unmarked_sleep(
+            session.raw,
+            seconds,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
     }
 }
 
@@ -5259,6 +5459,9 @@ unsafe extern "C" {
         blob_len: usize,
         state: c_int,
         running: c_int,
+        granter: *const c_char,
+        granter_len: usize,
+        perms_mask: i32,
         change: i32,
         run: c_int,
         sim_fps: f32,
@@ -5338,6 +5541,11 @@ unsafe extern "C" {
         head_lm_text: *const u8,
         head_lm_text_len: usize,
         head_lm_key: *const u8,
+        head_hr_key: *const u8,
+        head_hr_key_len: usize,
+        head_hr_status: i32,
+        head_hr_body: *const u8,
+        head_hr_body_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -5414,6 +5622,12 @@ unsafe extern "C" {
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
     fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
+    fn ferroan_executor_region_inject_unmarked_sleep(
+        region: *mut FerroanRegion,
+        seconds: f32,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
@@ -5793,6 +6007,39 @@ fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
+/// The milliseconds the last `iwStringCodec` call wrote, or -1 for none, and
+/// clear the channel for the next call.
+///
+/// The pure path's status codes carry a result, a shout and a kill and no
+/// sleep, and no binding adds one, so Q349's codec sleep travels the way
+/// `llXorBase64Strings`'s 300 ms travels — onto the run's record — with the
+/// number itself coming from Rust instead of being a constant the trampoline
+/// knows. The codec computes it from the input's length and from whether it
+/// shouted, and the trampoline in `bindings/string_codec.cpp` is the only reader.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run, and the script thread
+/// is the only writer and the only reader of the thread local behind it. It
+/// returns a plain integer: no pointer crosses the boundary and nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_take() -> c_int {
+    crate::halcyon::codec_sleep_take()
+}
+
+/// Clear the sleep channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's number for the next one to read.
+///
+/// # Safety
+///
+/// As [`ferroan_codec_sleep_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
+    crate::halcyon::codec_sleep_clear();
+}
+
 /// Reports a Ferroan bound the shim refused from inside a running script, so
 /// the crossing leaves a readout the way every other bound does (Q345). The
 /// shim hands the id as text because the catalog is Rust's; an id this build
@@ -5871,11 +6118,16 @@ fn hash_scopes_in_flight() -> u64 {
 /// # Safety
 ///
 /// `func` is a known id, `args` points at a filled `FerroanPureArgs`
-/// whose string pointers and lengths the shim has bounds-checked, and
+/// whose string pointers and lengths the shim has bounds-checked and whose
+/// integer and float slots the id's declared counts fill, and
 /// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
 /// valid for writing per the contract. The shim calls this on the script
 /// thread; the functions hold no shared state, so the call is reentrant
-/// and thread-safe regardless.
+/// and thread-safe regardless. A string-status answer hands the shim a
+/// block it frees with [`ferroan_pure_free_string`]: the shim copies the
+/// answer into a Lua string inside a protected call and frees the block
+/// once the copy owns it, or on a refused push frees the block and
+/// re-raises the VM's own error (`pure_invoke` in `executor.cpp`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_pure_call(
     func: c_int,
@@ -5892,8 +6144,9 @@ pub unsafe extern "C" fn ferroan_pure_call(
         return PURE_INTERNAL;
     }
     // SAFETY: the caller guarantees `args` points at a filled block that
-    // outlives the call, and the string slots it declares hold the bytes
-    // the shim read off the Lua stack.
+    // outlives the call, the string slots it declares hold the bytes the
+    // shim read off the Lua stack, and the integer and float slots hold the
+    // counts and values the id reads.
     let args = unsafe { &*args };
     let checked = |want_strs: c_int,
                    want_ints: c_int,
@@ -6055,6 +6308,376 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
+}
+
+/// A bridge text argument as `&str` (Q354). Every grammar the entries read is
+/// ASCII — the `CastToInt` and `CastToFloat` arms, the tuple split and the
+/// UUID hex — and a byte at or above 0x80 matches no arm of any of them, so
+/// a lossy read of a non-UTF-8 Lua string answers exactly what the raw bytes
+/// answer: U+FFFD stops each scan where the invalid byte stopped it, and no
+/// arm's output depends on the bytes past it. The LSL strings an LSL script
+/// builds are UTF-8 already; the read is the defense for a SLua one that is
+/// not. The equivalence is measured on both sides, not argued alone: on a
+/// battery of invalid and multibyte byte strings the arms answer identically
+/// on the lossy read and on the bytes stopped at the first byte at or above
+/// 0x80, and the full-match grammars answer none for every non-UTF-8 shape
+/// (`the_lossy_reading_answers_what_the_raw_bytes_answer` holds the
+/// differential); the pin's own bodies, run verbatim on .NET 10, answer the
+/// port the same on the lossy, the stopped and the per-byte readings of the
+/// battery — docs/found/Q354.md records the reading, the boundary the
+/// per-byte reading crosses included.
+fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
+}
+
+// ── The P4.F2.1 list accessors' value conversions (Q354) ───────────────────
+//
+// The eight named entries `executor.cpp`'s list-accessor handlers call. Each
+// is the D123 boundary for one conversion the pin runs on a list element:
+// the handler reads the element off the VM's table, and an entry answers the
+// pin's `Encoding` and `LSLList` bodies over it through the ports of
+// `functions/net.rs` and `functions/omv.rs`, so one implementation answers
+// every caller. They are named entries and not ids in `ferroan_pure_call`'s
+// generated dispatch because the pure grammar has no slot for what these
+// answer — a float's bits, a parsed tuple's components, a string a handler
+// pushes in its LSL value's own shape — and the Q432b rule's marker layout
+// governs bindings the generator can express. A missing symbol is a link
+// error, so the two mirrors cannot drift the way an id table can.
+//
+// The statuses are the pure call's own (`PURE_OK_INT`, `PURE_OK_STR`,
+// `PURE_THROW`, `PURE_INTERNAL`), a string answer is a block
+// `ferroan_pure_free_string` frees like the pure call's, and the text a
+// throw carries is the pin's exception wording the shim raises.
+
+/// The string block the three text entries answer: the bytes as one `Vec<u8>`
+/// the shim frees with [`ferroan_pure_free_string`], the length and capacity
+/// this writes, and the in-flight count the free returns.
+///
+/// # Safety
+/// `out`, `out_len` and `out_cap` are valid for writing per the contract in
+/// `executor.cpp`, and the shim calls this on the script thread.
+unsafe fn list_text_block(
+    text: String,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_err(err, err_cap, "list access without a string result");
+        return PURE_INTERNAL;
+    }
+    let mut value = std::mem::ManuallyDrop::new(text.into_bytes());
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for
+    // a string-status return, and frees the block with
+    // `ferroan_pure_free_string` using the length and capacity this writes.
+    unsafe {
+        *out = value.as_mut_ptr();
+        *out_len = value.len();
+        *out_cap = value.capacity();
+    }
+    PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    PURE_OK_STR
+}
+
+/// The element text one handler hands an entry: the shim's borrowed bytes
+/// (the VM's own string, or the handler's dashed-key buffer), which outlive
+/// the call, read as the slice they came from.
+///
+/// # Safety
+/// `text` points at `text_len` bytes the handler read off the VM's table or
+/// wrote into its own frame buffer, and both outlive the call.
+unsafe fn list_text_arg<'a>(text: *const u8, text_len: usize) -> &'a [u8] {
+    // SAFETY: the caller guarantees the pointer, length and liveness above;
+    // the length bounds the read exactly.
+    unsafe { std::slice::from_raw_parts(text, text_len) }
+}
+
+/// `Encoding.CastToInt` (`Encoding.cs` 45-83) over one element's text — the
+/// string-shaped element's answer of `llList2Integer`. [`PURE_OK_INT`] with
+/// the integer in `int_result`, or [`PURE_THROW`] with the pin's uncaught
+/// `FormatException` text in `err` — the same wording `IwParseError::
+/// CastToIntFormat` carries for the parse path; the shim raises it, and the
+/// script stops the way the pin's tick catch stops it
+/// (`PhloxExecutionScheduler.cs` 1441-1452).
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract, and
+/// `int_result`, `err` and `err_cap` are valid for writing per the contract
+/// in `executor.cpp`. The shim calls this on the script thread; the function
+/// holds no shared state, so the call is reentrant and thread-safe
+/// regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_cast_to_int(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::cast_to_int;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    match cast_to_int(&bridge_text(bytes)) {
+        Ok(value) => {
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            PURE_OK_INT
+        }
+        Err(parsed) => {
+            write_err(
+                err,
+                err_cap,
+                &format!("The input string '{parsed}' was not in a correct format."),
+            );
+            PURE_THROW
+        }
+    }
+}
+
+/// `Encoding.CastToFloat` (`Encoding.cs` 85-118) over one element's text —
+/// the string-shaped element's answer of `llList2Float`. The answer is the
+/// `f32`'s IEEE-754 bits in `int_result`: the protocol carries an integer,
+/// and the handler memcpy's the bits into the float its LSL function pushes.
+/// The function is total — the grammar's words and over-large mantissas
+/// answer 0.0 and the infinity — so the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_cast_to_int`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_cast_to_float(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::cast_to_float;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable `int_result` for an
+    // integer-status return.
+    unsafe { *int_result = cast_to_float(&bridge_text(bytes)).to_bits() as i32 };
+    PURE_OK_INT
+}
+
+/// The pin's `UUID.TryParse(sv, out _)` test (`LSLSystemAPI.cs` 16128) over
+/// one element's text — `llGetListEntryType`'s string-shaped element, which
+/// the handler maps to TYPE_KEY (1) or TYPE_STRING (0) here. Total, and the
+/// status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_cast_to_int`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_is_uuid_text(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::uuid_try_parse;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable `int_result` for an
+    // integer-status return.
+    unsafe { *int_result = i32::from(uuid_try_parse(&bridge_text(bytes)).is_some()) };
+    PURE_OK_INT
+}
+
+/// `Encoding.Fixed`'s float form (`Encoding.cs` 128-138, 162-165) — one
+/// float element's six-digit text of `llList2String`: the value widened to
+/// double first, six fractional digits under the invariant culture, the sign
+/// dropped from a value that rounds to all zeros. The answer is a string
+/// block [`ferroan_pure_free_string`] frees.
+///
+/// # Safety
+/// `out`, `out_len` and `out_cap` are valid for writing per the contract in
+/// `executor.cpp`, and the shim calls this on the script thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_fixed_six(
+    value: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the value is the
+    // shim's own float and the error buffer is writable per the contract.
+    unsafe { list_text_block(fixed_six(value), out, out_len, out_cap, err, err_cap) }
+}
+
+/// `Encoding.Vector3ToStringWith6FractionalDigits` (`Encoding.cs` 151-155)
+/// — one vector element's `<x, y, z>` text of `llList2String`, each
+/// component by the same fixed-six rule.
+///
+/// # Safety
+/// As [`ferroan_list_fixed_six`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_vector_text(
+    x: f32,
+    y: f32,
+    z: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::vector_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
+    unsafe {
+        list_text_block(
+            vector_fixed_six([x, y, z]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
+    }
+}
+
+/// `Encoding.QuaternionToStringWith6FractionalDigits` (`Encoding.cs`
+/// 157-161) — one rotation element's `<x, y, z, w>` text of `llList2String`.
+///
+/// # Safety
+/// As [`ferroan_list_fixed_six`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_quaternion_text(
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::quaternion_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
+    unsafe {
+        list_text_block(
+            quaternion_fixed_six([x, y, z, w]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
+    }
+}
+
+/// `Encoding.TryParseLslVector` (`Encoding.cs` 172-206) — a string element
+/// of `llList2Vector`: the flag in `parsed` (1 the text parses, 0 the
+/// handler answers `Vector3.Zero` the way `GetVector3Item`
+/// (`LSLList.cs` 345-366) does) and the three components as the platform's
+/// own floats. Total, and the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract,
+/// `parsed` is a writable flag and `components` three writable `f32` slots,
+/// all per the contract in `executor.cpp`; the shim calls this on the script
+/// thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_parse_vector(
+    text: *const u8,
+    text_len: usize,
+    parsed: *mut c_int,
+    components: *mut f32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::try_parse_lsl_vector;
+    if text.is_null() || parsed.is_null() || components.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable flag and three writable `f32`
+    // slots; the write stays inside them.
+    unsafe {
+        std::slice::from_raw_parts_mut(components, 3).fill(0.0);
+        *parsed = 0;
+        if let Some(v) = try_parse_lsl_vector(&bridge_text(bytes)) {
+            *parsed = 1;
+            for (k, component) in v.iter().enumerate() {
+                *components.add(k) = *component;
+            }
+        }
+    }
+    PURE_OK_INT
+}
+
+/// `Encoding.TryParseLslRotation` (`Encoding.cs` 184-206) — a string
+/// element of `llList2Rot`: the same flag and the four components, the
+/// failure answer `Quaternion.Identity` the handler pushes
+/// (`LSLList.cs` 368-389). Total, and the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_parse_vector`]'s, with four writable `f32` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_parse_rotation(
+    text: *const u8,
+    text_len: usize,
+    parsed: *mut c_int,
+    components: *mut f32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::try_parse_lsl_rotation;
+    if text.is_null() || parsed.is_null() || components.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable flag and four writable `f32`
+    // slots; the write stays inside them.
+    unsafe {
+        std::slice::from_raw_parts_mut(components, 4).fill(0.0);
+        *parsed = 0;
+        if let Some(q) = try_parse_lsl_rotation(&bridge_text(bytes)) {
+            *parsed = 1;
+            for (k, component) in q.iter().enumerate() {
+                *components.add(k) = *component;
+            }
+        }
+    }
+    PURE_OK_INT
 }
 
 // ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
@@ -7252,6 +7875,25 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
         observed,
         "script.scene",
     );
+}
+
+/// Whether the calling thread's session has the host: 1 when the region
+/// frame installed its scene context on this thread, 0 when it did not — an
+/// eval, a quanta session, a restored script until P4.27c wires its routing.
+/// The region start's two reconciled slots read it before answering
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
+/// the one addition the call contract carries beyond the hand-written
+/// entries): a session with the host answers from the frame, one without
+/// from the session's own record, the pin's own order the reconciliation
+/// keeps — the item's grant, then the scene half.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread; it reads this thread's context
+/// slot and keeps nothing: no pointer crosses the boundary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
+    i32::from(crate::scene::scene_context_present())
 }
 
 #[repr(C)]
@@ -9718,6 +10360,135 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// The first-pass probe's differential for [`bridge_text`]: the lossy
+    /// reading of a byte string answers what the raw bytes answer — the
+    /// partial-match arms on the bytes stopped at the first byte at or above
+    /// 0x80, the full-match grammars none for every non-UTF-8 shape — with
+    /// the two ignored-position tuples the golden and the controls beside
+    /// them. The battery's classes and the pin-side run are recorded in
+    /// docs/found/Q354.md.
+    #[test]
+    fn the_lossy_reading_answers_what_the_raw_bytes_answer() {
+        use crate::functions::{
+            cast_to_float, cast_to_int, try_parse_lsl_rotation, try_parse_lsl_vector,
+            uuid_try_parse,
+        };
+
+        // ASCII controls, the valid multibyte shapes and the invalid UTF-8
+        // shapes: stray continuation and lead bytes, truncated sequences, an
+        // overlong lead, a surrogate encoding, an out-of-range lead, and the
+        // bytes at the start, the middle and the end, inside and outside the
+        // tuple parts.
+        let battery: &[&str] = &[
+            "31",           // "1"
+            "312E35",       // "1.5"
+            "2D326533",     // "-2e3"
+            "202031322020", // "  12  "
+            "2030783146",   // " 0x1F"
+            "4E614E",       // "NaN"
+            "C3A9",         // "é"
+            "C3A931",       // "é1"
+            "C2A031",       // nbsp "1"
+            "E285A0",       // Roman numeral one
+            "31E285A0",     // "1Ⅰ"
+            "F09D908035",   // "𝐀5"
+            "D6A1",         // Arabic-Indic digit one
+            "E2889E",       // the infinity symbol
+            "EFBFBD31",     // U+FFFD "1"
+            "FF",
+            "80",
+            "C2",
+            "C3",
+            "A0",
+            "C328",           // an overlong lead and a non-continuation
+            "E08080",         // a three-byte lead with null continuations
+            "E282",           // a truncated three-byte sequence
+            "F09F98",         // a truncated four-byte sequence
+            "EDA080",         // a surrogate encoding
+            "F5808080",       // an out-of-range lead
+            "31FF",           // "1" then an invalid byte
+            "FF31",           // an invalid byte then "1"
+            "A031",           // a stray nbsp byte then "1"
+            "20A031",         // space, stray nbsp byte, "1"
+            "C231",           // a truncated lead then "1"
+            "C2A0FF",         // a valid nbsp then an invalid byte
+            "31C2A0FF",       // "1", a valid nbsp, an invalid byte
+            "312CFF32",       // "1", invalid, "2"
+            "307831FF36",     // "0x1", invalid, "6"
+            "3C312C322CFF3E", // "<1,2," invalid ">"
+            // 31 hex digits then an invalid byte: 32 characters once the
+            // lossy read replaces it, so the UUID path reaches the hex
+            // check with the replacement character inside the window.
+            "30303030303030303030303030303030303030303030303030303030303030FF",
+        ];
+        for hex in battery {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            let lossy = bridge_text(&bytes);
+            // The stopped reading: the bytes up to the first at or above
+            // 0x80, which is ASCII by construction.
+            let cut = bytes.iter().position(|b| *b >= 0x80).unwrap_or(bytes.len());
+            let stopped = std::str::from_utf8(&bytes[..cut]).expect("an ASCII prefix");
+            // The partial-match arms answer on the stopped prefix: the arm
+            // consumes the same ASCII bytes under both readings and stops at
+            // the same byte, so no answer depends on the bytes past it.
+            assert_eq!(
+                cast_to_int(&lossy),
+                cast_to_int(stopped),
+                "cast_to_int of {hex}"
+            );
+            assert_eq!(
+                cast_to_float(&lossy),
+                cast_to_float(stopped),
+                "cast_to_float of {hex}"
+            );
+            if std::str::from_utf8(&bytes).is_err() {
+                // The full-match grammars answer none for every non-UTF-8
+                // shape: the U+FFFD or the multibyte character fails the arm
+                // the way the invalid byte stops the raw scan, and the UUID
+                // hex check takes nothing but ASCII nibbles, spaces and
+                // dashes (the pin's HexNibble, UtilsConversions.cs
+                // 2574-2597).
+                assert!(uuid_try_parse(&lossy).is_none(), "uuid of {hex}");
+                assert!(try_parse_lsl_vector(&lossy).is_none(), "vector of {hex}");
+                assert!(
+                    try_parse_lsl_rotation(&lossy).is_none(),
+                    "rotation of {hex}"
+                );
+            }
+        }
+        // The two ignored-position tuples: the vector reads the first three
+        // parts and the rotation's w the fourth (Encoding.cs 172-202), so an
+        // invalid byte past them changes nothing — the golden the pin's body
+        // rule states, the parts' parses measured in the part battery.
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert!(try_parse_lsl_rotation(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")).is_none());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_rotation(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0, 4.0])
+        );
+        // The controls: the recorded key text and the plain tuple still
+        // answer, and a valid multibyte whitespace trims as the pin's Trim
+        // does (measured true on the pin, docs/found/Q354.md).
+        assert!(uuid_try_parse(&bridge_text(b"00000000-0000-0000-0000-000000000001")).is_some());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text("<\u{A0}1, 2, 3>".as_bytes())),
+            Some([1.0, 2.0, 3.0])
+        );
+    }
+
     /// A kind the pin's lists cannot hold — the shim's `FERROAN_LIST_OTHER`, 5 —
     /// is refused rather than compared. The shim will not hand one over, so the
     /// block is built here: this is the backstop for a caller that did, and the
@@ -11887,6 +12658,71 @@ seen = 1
                 "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"}"
             )),
             "the replace refusal is not in the metrics"
+        );
+    }
+
+    /// The `script.replace-chars` bound on `osStringReplace` through the real
+    /// path, the way the test above pins `llReplaceSubString`: the refusal is
+    /// Ferroan's own (the pin builds the result with no cap,
+    /// `LSLSystemAPI.cs` 12541-12546), and the run dies with the refusal text
+    /// carrying this function's own name and the limit id. No recording carries
+    /// this refusal, so the function name in the fault is what goes red if the
+    /// wording or the limit id drifts.
+    #[test]
+    fn an_os_string_replace_past_the_output_cap_is_refused() {
+        // Two 2,000-unit strings (4,000 bytes, well under the VM's
+        // 131,072-byte memory limit) drive 2,000 hits of a 2,000-unit
+        // replacement, 4,000,000 units, past the 1,048,576 cap. The body
+        // computes that length before it grows anything, so the refused call
+        // says nothing and the fault carries the wording and the limit id.
+        // The refusal counter is process-global and the entry test in
+        // `functions` asserts a delta on it, so this refusal holds the one
+        // lock the test above does; no metric is asserted here, because the
+        // line is shared with that test's and presence would be vacuous.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
+        let source = b"local s = string.rep(\"a\", 2000)\n\
+                       local r = string.rep(\"y\", 2000)\n\
+                       ll.Say(7, ossl.osStringReplace(s, \"a\", r))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("osStringReplace: the result would be"),
+            "the fault is not osStringReplace's refusal: {fault}"
+        );
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
+        );
+    }
+
+    /// The `script.replace-chars` bound on `iwReplaceString` through the real
+    /// path, as above. Its own guard answers the original when the pattern or
+    /// the replacement runs past 1024 units (`LSLSystemAPI.cs` 15678), so the
+    /// drive under the cap uses a 1,024-unit replacement, allowed because the
+    /// guard is strict, and 2,000 hits of it, 2,048,000 units, past the
+    /// 1,048,576 cap. The fault carries this function's wording.
+    #[test]
+    fn an_iw_replace_string_past_the_output_cap_is_refused() {
+        // string.rep("a", 2000) is 2,000 bytes and the 1,024-unit replacement
+        // 1,024, both well under the VM's 131,072-byte memory limit; 2,000 hits
+        // of it are 2,048,000 units, past the cap, and the body computes that
+        // before it grows anything. The lock and the no-metric-assertion rule
+        // are the test above's.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
+        let source = b"local s = string.rep(\"a\", 2000)\n\
+                       local r = string.rep(\"y\", 1024)\n\
+                       ll.Say(7, iw.ReplaceString(s, \"a\", r))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("iwReplaceString: the result would be"),
+            "the fault is not iwReplaceString's refusal: {fault}"
+        );
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
         );
     }
 

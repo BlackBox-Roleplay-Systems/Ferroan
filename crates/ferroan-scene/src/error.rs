@@ -36,6 +36,17 @@ pub enum TerrainError {
     SayInFlight,
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
+    /// LLRAW terrain could not be decoded: the file runs out of stream at a
+    /// cell's `ReadByte` (`LLRAW.cs` 164-176, where the pin's `BinaryReader`
+    /// answers `EndOfStreamException` and `fixtures/llraw` records it), or the
+    /// length cannot name a square. A body one to eleven bytes under the full
+    /// square does not run out there: the last cell's `ReadBytes(11)` (173)
+    /// short-reads and the pin answers a complete channel, as this loader
+    /// does. A length whose square root will not cast to an `int` is
+    /// refused here, as the RAW32 guard is, and a square trimmed above 4096
+    /// reports `terrain.edge` before the allocation the pin makes.
+    #[error("LLRAW terrain could not be decoded")]
+    Llraw,
     /// The body decoded as no format the pin's Skia carries a codec for. The
     /// pin throws `IOException("Failed to decode image from stream")` here
     /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
@@ -62,6 +73,24 @@ pub enum TerrainError {
     /// support loading")` at 468. The JPEG loader is save-only at this pin.
     #[error("the JPEG terrain loader does not support loading")]
     JpegLoadUnsupported,
+    /// `TerrainModule.LoadFromStream` (450-478) found no row of its loader
+    /// table (735-745) whose key the filename ends with, and logs 476 before
+    /// throwing `TerrainException("unable to load heightmap from file
+    /// {filename}: no loader available for that format")` at 477. The
+    /// fixture records the pin's text for an unknown extension, the same
+    /// extension in upper case — the match is case-sensitive — and a name
+    /// with no extension at all.
+    #[error("no terrain loader is available for that file format")]
+    NoLoader,
+    /// A loader answered `NotImplementedException` and `LoadFromStream`
+    /// wrapped it at 465-468 as `TerrainException("unable to load heightmap:
+    /// parser {loader} does not support loading")`, the payload
+    /// interpolating the loader's `ToString()`. The only default-table
+    /// loader that throws is `JPEG` (`JPEG.cs` 52-55);
+    /// [`TerrainError::JpegLoadUnsupported`] is the loader-level refusal the
+    /// dispatch in `crate::terrain_formats` maps to this wrap.
+    #[error("the {0} terrain parser does not support loading")]
+    ParserUnsupported(String),
     /// This repository's encoder could not write the bitmap the pin's loader
     /// encodes. The pin's encoder is Skia's and Ferroan links none, so a
     /// failure here is Ferroan's own and has no counterpart at the pin.
@@ -89,6 +118,13 @@ pub enum TerrainError {
     /// non-finite elevation outside `Int16` after its half-to-even rounding.
     /// The pin throws `OverflowException` there, measured on net10.0 for NaN,
     /// both infinities and 40000; the payload names the value that crossed.
+    /// The pin's message has two shapes, measured on net10.0 for Q733: the
+    /// conversion's internal int32 step throws first — naming **Int32** — for
+    /// a value that also leaves int32's range and for the non-finite values
+    /// (3e9, NaN, both infinities), and names **Int16** for a value that
+    /// leaves only the short's range (40000, 32768, 2147483647). The
+    /// `terrain-formats` fixture's `3e9` save scene records the Int32 shape
+    /// through the module; this variant refuses both shapes alike.
     #[error("terrain Terragen save: {0} is outside Int16")]
     TerragenRange(String),
     /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or

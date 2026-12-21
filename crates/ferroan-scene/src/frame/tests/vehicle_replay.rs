@@ -585,7 +585,7 @@ fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
 /// (`crates/ferroan-scripting/src/throttles.rs` 61-77) reads
 /// `[InWorldz.Phlox] ChatThrottle` and answers the pin's default `true` when
 /// the section is absent, and the frame holds that reading as
-/// `notecard_chat_throttle` (`crates/ferroan-scene/src/frame.rs` 3687).
+/// `chat_throttle` (`crates/ferroan-scene/src/frame/scene_state.rs`).
 fn vehicle_groups_with_ini(ini: &str, groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
     TerrainFrame::with_object_settings(
         None,
