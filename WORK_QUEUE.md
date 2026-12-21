@@ -233,7 +233,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | DONE (#579) |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | DONE (#613) |
 | Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. |  DONE (#470) |
-| Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
+| Q75 | P2.9b: persistence on MySQL (split from the PostgreSQL half, Q75b) | READY after Q74 and Q55 |
+| Q75b | P2.9b: persistence on PostgreSQL (`PGSQLSimulationData.cs` store paths, `persist.rs` dispatch, `writes_object_backup`, swap extended with `postgres-object-store`/`postgres-object-remove`/`postgres-raw-dump` oracle commands) | READY after Q75 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (#396) |
 | Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (#364) |
 | Q215 | P2.0e4.2: OAR RAW32 terrain loader | DONE (#357) |
@@ -250,7 +251,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | DONE (#598) |
 | Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (#445) |
-| Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
+| Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75b. Fixtures can start from the existing parcel captures | READY after Q74 and Q75b |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | DONE (#553) |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (#361) |
 | Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (#406) |
@@ -383,7 +384,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q102 | P3.0c: Move the C# Jolt module | DONE (dev-build `41f18f983b`, OpenSim-NGC #550) |
 | Q103 | P3.0d: Pin move | DONE (#360) |
 | Q104 | P3.0e: Decision entry | DONE (#360) |
-| Q381 | P3.0g: deterministic win-x64 joltc in the C# module | READY |
+| Q381 | P3.0g: deterministic win-x64 joltc in the C# module | BLOCKED (routed to the Windows/C# owner: needs Windows and Tranquillity fork write access; not a Rust queue item) |
 | Q389 | P3.3c: Native scene, stepped drop |  DONE (#466) |
 | Q390 | P3.3d: Native scene, rays |  DONE (#472) |
 | Q391 | P3.3e: Native scene, hull and mesh cooks | DONE (#532) |
@@ -685,7 +686,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q469 | P4.G8.6: Status, volume detect, materials and collision filters | READY after Q232, Q256, Q432, Q121, Q125, Q131 and Q272 |
 | Q470 | P4.G8.7: Keyframed motion | READY after Q232, Q256, Q432 and Q130 |
 | Q471 | P4.G8.8: Cast ray | READY after Q232, Q256, Q432, Q157 and Q187 |
-| Q472 | P4.G8.9: Vehicle parameters | READY after Q232, Q256, Q432, Q159 and Q161 |
+| Q472 | P4.G8.9: Vehicle parameters | DONE (#831) |
 | Q473 | P4.G8.10: Pathfinding | BLOCKED (waits on P5.41 (Q628), P5.42 (Q629), P5.45 (Q631), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256 and Q432 |
 | Q474 | P4.G8.11: Damage and health | READY after Q232, Q256, Q432, Q273, Q270, Q272 and Q572 |
 | Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432, Q246 and Q432d |
@@ -706,7 +707,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q488 | P4.G10.2: Master and slave sound, collision sound | BLOCKED (waits on P5.72 (Q610), P5.72a (Q611) and P5.73 (Q612)); then READY after Q232, Q256 and Q432 |
 | Q489 | P4.G10.3: Link sound | BLOCKED (waits on P5.73 (Q612) and P5.73a (Q613)); then READY after Q232, Q256, Q432 and Q487 |
 | Q490 | P4.G10.4: Prim media | BLOCKED (waits on P5.70 (Q608) and P5.70a (Q609)); then READY after Q232, Q256 and Q432 |
-| Q491 | P4.G10.5: Parcel media and music | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256 and Q432 |
+| Q491 | P4.G10.5: Parcel media and music | READY after Q232, Q256 and Q432 |
 | Q492 | P4.G10.6: Prim URL and particle bursts | READY after Q232, Q256, Q432 and Q65 |
 | Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239 and Q272 |
 | Q494 | P4.G11.2: Detected pose and touch geometry | READY after Q232, Q256, Q432, Q239 and Q272 |
@@ -737,8 +738,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q517 | P4.G15.1: Parcel details, join and subdivide | BLOCKED (waits on P5.1c (Q648), P5.2 (Q649), P5.3 (Q650) and P5.12b (Q654)); then READY after Q232, Q256, Q432, Q253, Q418 and Q60 |
 | Q518 | P4.G15.2: Region notice, restart, water and map | BLOCKED (waits on P5.13e (Q664), P5.18b (Q622), P5.19 (Q726) and P5.55a (Q646)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
-| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13 (Q616)); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
-| Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.80c (Q569c)); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
+| Q521 | P4.G15.5: Parcel media, music and SIP | READY after Q491 |
 | Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
 | Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
 | Q524 | P4.G16.3: Dynamic texture data and string size | BLOCKED (waits on P5.60 (Q604), P5.60b (Q606), P5.61 (Q602), P5.61a (Q603) and P5.62 (Q607)); then READY after Q232, Q256, Q432, Q253 and Q418 |
@@ -818,7 +819,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q608 | P5.70: Prim media get and the version string | DONE (#657) |
 | Q609 | P5.70a: Prim media update, permissions and whitelist | DONE (#697) |
 | Q610 | P5.72: Triggered sound and the viewer sound trigger | READY |
-| Q611 | P5.72a: Collision sounds | READY after Q119 and Q610 |
+| Q611 | P5.72a: Collision sounds | DONE (#805) |
 | Q612 | P5.73: Loop sound and gain change | READY after Q610 |
 | Q613 | P5.73a: Attached sound, preload, stop and queue | READY after Q612 |
 | Q614 | P5.36a: Which money module, economy data, balance | DONE (#632) |
@@ -838,7 +839,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q627 | P5.40: NPC module enablement, the cap, and a presence with no viewer circuit | DONE (#640) |
 | Q628 | P5.41: Create and delete an NPC | DONE (#662) |
 | Q629 | P5.42: Move, sit and stand | READY after Q628 |
-| Q630 | P5.43: NPC say, shout, whisper and broadcast | READY after Q241 and Q628 (Q630a's region-start drive bound landed with #884; the row status sync is the manager's) |
+| Q630 | P5.43: NPC say, shout, whisper and broadcast | DONE (#819) |
 | Q630a | P5.43a: the region-start drive bound — interpreter work, not charged time — fixes the Windows region-start flake | READY (priority) |
 | Q631 | P5.45: Bot session in memory | READY after Q628 |
 | Q632 | P5.45a: Bot persistence file, schema and caps | READY after Q631 |
@@ -872,7 +873,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q658b | P5.9b: set home | READY after Q647 |
 | Q659 | P5.10: Land buy | READY after Q614 and Q647 |
 | Q660 | P5.1b: Parcel properties, cap | READY after Q647 |
-| Q661 | P5.71: Parcel media packets | READY after Q660 |
+| Q661 | P5.71: Parcel media packets | DONE (#862) |
 | Q662 | P5.4b: Parcel experience entries | READY after Q651 |
 | Q663 | P5.17b: Estate handler | READY after Q616 |
 | Q664 | P5.13e: Estate and region messages | READY after Q616 and Q663 |
@@ -901,7 +902,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q687 | P5.69a: One composed archive, both directions | READY after Q384, Q680 and Q681 |
 | Q688 | P5.74: Remote-admin listener and auth | READY |
 | Q689 | P5.75: Remote-admin create region | READY after Q688 |
-| Q690 | P5.75a: Remote-admin delete, close, modify and query | READY after Q689 |
+| Q690 | P5.75a: Remote-admin delete, close, modify and query | READY after Q689 and Q801 |
 | Q691 | P5.75b: Remote-admin alert, broadcast, dialog and version | READY after Q688 |
 | Q692 | P5.75c: Remote-admin shutdown and restart | READY after Q690 |
 | Q693 | P5.76: Remote-admin agents and teleport (pin corrected Pin9 to Pin10, 18 Dec 2026; the port, the scene door, the ten unit tests and the 29-case recording are on the lane's unmerged branch `feat/q693-remote-admin-agents-and-telepo`; the replay harness moves to Q693a) | READY after Q688 |
@@ -926,7 +927,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q703 | P5.12a: Land console | READY after Q649 |
 | Q704 | P5.12d: Ban-line config | READY after Q653 |
 | Q705 | P5.12e: Select objects on a valid parcel | READY after Q647 |
-| Q706 | P5.7: God force owner and god mark | READY after Q647 |
+| Q706 | P5.7: God force owner and god mark | DONE (#863) |
 | Q707 | P5.8b: Parcel autoreturn | READY after Q647 and Q657 |
 | Q708 | P5.36c: Upload cap price | DONE (#655) |
 | Q709 | P5.39: Currency endpoints and the feature key | READY after Q614 |
@@ -1001,6 +1002,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q793 | cut CI load so the merge queue gets runners: every job skips a draft pull request, the full live harness runs only on merge-queue batches, pushes to `main`, the nightly schedule and manual runs, and the live gate takes a pull-request quick path; the push trigger also leaves a live run behind every landing that bypassed the queue | IN PROGRESS (`ci/q793-ci-load`) |
 | Q797 | one file per entry for the three documents items still append to: ARCHITECTURE.md's crate rows, docs/TESTING.md's five repeated sections and tools/script-oracle/README.md's recording-set naming move to entry files, and `cargo xtask fold-entries` writes them back between generated-section markers as one documentation-only pull request a day; `--check` fails a stale section and `cargo xtask ci scope` keeps that check off a pull request that adds entry files only ([D-Q797](docs/decisions/D-Q797-architecture-testing-and-oracle-entry-files.md)) | DONE (this PR) |
 | Q799 | P4.G12.12a: the script lifecycle — loaded-and-held, region hold, reset and the running flag | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
+| Q801 | Region-stop groundwork: a runtime region-stop path the remote-admin listener can call, and frame health the query method can read. Remote-admin close/delete stop the region through the real path; query reports frame health from live state | READY after Q689 |
+| Q802 | P4.27c: Region stop and restart drive the thread save and restore — the region frame calls `save_scripts` on region stop and `restore_script` on restart, reading saved payloads from P4.22's store | READY after Q286 and Q287 |
 | Q800 | CI: retry the pinned-reference fetch in the live setup: the blobless clone, the jolt fetch, both checkouts and the version.json blob fetches run up to four times with 15, 30 and 60-second waits and one printed line per retry, a failed clone's remnant is removed before the next attempt, and the step exports `GIT_HTTP_LOW_SPEED_LIMIT`/`GIT_HTTP_LOW_SPEED_TIME`, which bound a transfer that is open but stalled to about a minute; a connection that never completes still costs curl's 300-second connect timeout per attempt; the bound is per operation and the job's `timeout-minutes` backstops the step | IN PROGRESS (`ci/q800-reference-fetch-retry`) |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
