@@ -1,4 +1,66 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llSetParcelMusicURL 10886-10894, llGetParcelMusicURL 10896-10902,
+//       llParcelMediaCommandList 10904-11060 and llParcelMediaQuery
+//       11062-11098, the HasParcelPowers gate 11149-11164 the first three ask
+//       through, and the HasGroupPower leg 11167-11172 that gate calls)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the four bodies keep the pin's order, its nine
+// argument-type refusals and its `parameter do not supported yet` grammar rule
+// by rule, with the pin's lines cited at every step, and the shout texts are
+// the strings `fixtures/script-oracle/parcel-media-music.txt` records from the
+// pin's own engine rather than a transcription. Three divergences are
+// Ferroan's and not the pin's, and `docs/found/Q491.md` records each: the
+// write replaces the in-memory parcel and posts no land-update event, where
+// the pin's `TriggerLandObjectUpdated` (11047) fires `OnLandObjectAdded` and
+// three modules subscribe; one shout is kept per call where the pin shouts
+// once per element; and a refusal on the code element's conversion answers
+// `SceneAnswer::Failed` and drops the shouts already accumulated. The element
+// read calls this repository's own probed ports of the pin's two conversions
+// (`crates/ferroan-scripting/src/functions/net.rs`, the ports of
+// `Util.Encoding.CastToInt` and `Util.LslConvert.FloatToInteger` that
+// `Types.LSLList.GetLSLIntegerItem` 414-435 reaches), and those carry their
+// own source notices in that crate, so no second origin enters this header.
+// YEngine's four copies at
+// `Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs` were read and are
+// not followed: they differ on the gate, the URL validation, the stored writes
+// and the query's Size arm.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Q491's four parcel media and music calls (P4.G10.5): `llSetParcelMusicURL`,
