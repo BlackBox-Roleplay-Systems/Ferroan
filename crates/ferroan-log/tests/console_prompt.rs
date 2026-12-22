@@ -10,11 +10,13 @@
 //! with a test command as the caller. This file drives Ferroan's console the same
 //! five ways over a real listener and requires the same lines.
 //!
-//! One test function, because `ferroan_log::install` takes the process's tracing
+//! One drive test, because `ferroan_log::install` takes the process's tracing
 //! subscriber once and the scrollback is shared per process: the cases run in the
 //! fixture's order and each opens the sessions the fixture's case opened, so each
 //! reads only its own lines. `crates/ferroan-region/tests/estate_console_dispatch.rs`
-//! is the same shape for the same reason.
+//! is the same shape for the same reason. The second test function drives no
+//! console — it hands `compare_posts` two lists it builds itself — so it needs
+//! no subscriber and shares no scrollback.
 //!
 //! What this file cannot show is the two ends the pin leaves waiting and never
 //! answers: a wait nobody ends, and the server stopping. `RemoteConsole.cs` 281
@@ -136,6 +138,67 @@ async fn the_console_answers_every_case_the_pin_records() {
     drop(guard);
 }
 
+/// The comparison takes the drive and not the replies. `compare_posts` is handed
+/// the close case's forms in drive order — what recording a form when the request
+/// is sent produces whatever order the replies arrive in — and the recording
+/// compares clean. The same recording handed the reply order the old list was in,
+/// with the `/CloseSession/` reply beating the `ask` post's — a scheduler's
+/// choice and not a property of correctness — reddens on the path assertion: the
+/// two forms' replies are the same OK document, so the status, content type and
+/// body comparisons pass on the swap and only the path tells them apart. This is
+/// the window the first-pass review's finding named, and the deterministic
+/// witness for the assertion.
+#[test]
+fn compare_posts_takes_the_drive_order_and_catches_the_reply_order() {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture is JSON");
+    let case = &fixture["cases"][4];
+    assert_eq!(
+        case["name"].as_str(),
+        Some("the-asking-session-closes-while-a-question-is-open")
+    );
+    let recorded = case["posts"].as_array().expect("the posts");
+    let form = |index: usize| Driven {
+        path: recorded[index]["path"].as_str().expect("a path").to_owned(),
+        reply: std::sync::Arc::new(std::sync::Mutex::new(Some((
+            recorded[index]["status"].as_u64().expect("a status") as u16,
+            recorded[index]["contentType"]
+                .as_str()
+                .expect("a type")
+                .to_owned(),
+            recorded[index]["body"].as_str().expect("a body").to_owned(),
+        )))),
+    };
+
+    // Drive order: the `ask` post's entry sits third, where it was driven, and
+    // its reply is filled in whenever it arrives.
+    let drive = Console::new("http://127.0.0.1:9".to_owned());
+    for index in [0usize, 1, 2, 3, 4] {
+        drive
+            .driven
+            .lock()
+            .expect("the driven forms")
+            .push(form(index));
+    }
+    compare_posts(&drive, case);
+
+    // Reply order: `/CloseSession/` where the recording holds the `ask` form.
+    let reply_order = Console::new("http://127.0.0.1:9".to_owned());
+    for index in [0usize, 1, 3, 2, 4] {
+        reply_order
+            .driven
+            .lock()
+            .expect("the driven forms")
+            .push(form(index));
+    }
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compare_posts(&reply_order, case)
+    }));
+    assert!(
+        caught.is_err(),
+        "the reply-order list compared clean: the path assertion has no teeth"
+    );
+}
+
 /// One case whose answer is posted by the session that asked: the question line,
 /// the answer's echo, the handler's two lines, and the two `/SessionCommand/`
 /// replies.
@@ -192,11 +255,20 @@ async fn closed_session(console: &Console, case: &Value) {
     assert!(body.contains("<Result>OK</Result>"), "{body}");
 
     // The closed session's own post is refused, as `SessionCommand` refuses an
-    // unknown id (543–546): 404, `text/plain`, no body.
+    // unknown id (542–546): 404, `text/plain`, no body.
     let (status, kind, body) = console.command(&asker, "y").await;
     assert_eq!(status, 404, "{body}");
     assert_eq!(kind, "text/plain", "{body}");
     assert!(body.is_empty(), "{body}");
+
+    // The ask dispatch, reaped before the window is read: the close released the
+    // wait (`Answer::SessionGone`), the handler wrote its line and the dispatch
+    // finished, and the reply — the recording's third form, in the drive's own
+    // order — has arrived by the time it is awaited. The handler's line is on
+    // the console before `run_command` answers the post, so the read below sees
+    // it and the assertion is not a race against the handler's completion.
+    let reply = asking.await.expect("the dispatch finished");
+    assert_eq!(reply.0, 200, "{}", reply.1);
 
     collected.extend(read(console, &other).await);
     let window = window_lines(&collected, &question_line(case));
@@ -220,12 +292,13 @@ async fn closed_session(console: &Console, case: &Value) {
     );
     compare_posts(console, case);
 
-    // Release the wait so the dispatch can finish, and check what the handler was
-    // told. This post lands after `compare_posts` cleared the list.
+    // The oracle's release post, which `Driver.Dispose` posts through a live
+    // session and does not record ("the release is not a posted form"):
+    // Ferroan's wait was already released by the close above, so this post is a
+    // command on a live session, and it lands after the comparison the same way
+    // the release sits beside the recording's.
     let (status, _, body) = console.command(&other, "y").await;
     assert_eq!(status, 200, "{body}");
-    let reply = asking.await.expect("the dispatch finished");
-    assert_eq!(reply.0, 200, "{}", reply.1);
 }
 
 /// The recording's question line, and the check that its first line is one.
@@ -380,39 +453,56 @@ fn compare(console: &Console, case: &Value, collected: &[Line]) -> Vec<Line> {
     window.to_vec()
 }
 
-/// Compares the HTTP forms the case drove: the status and content type of every
-/// one, and the body of every one but `/StartSession/`, whose session id, prompt
-/// and help tree are Ferroan's own. A poll is not a form the console's handlers
-/// answer with a reply document, so `Console::poll` does not record one.
+/// Compares the HTTP forms the case drove, in the order it drove them: the path
+/// first, then the status and content type of every one, and the body of every
+/// one but `/StartSession/`, whose session id, prompt and help tree are Ferroan's
+/// own. The path is compared because the recording's forms are not all alike —
+/// a positional zip that took the path only from the recording would pass on
+/// `/CloseSession/` lined up against the `ask` post, both answered with the same
+/// OK document. A poll is not a form the console's handlers answer with a reply
+/// document, so `Console::poll` does not record one.
 fn compare_posts(console: &Console, case: &Value) {
     let recorded = case["posts"].as_array().expect("the posts");
     let driven = console.driven.lock().expect("the driven forms");
     assert_eq!(
         driven.len(),
         recorded.len(),
-        "the case drove a different number of forms: {driven:?}"
+        "the case drove a different number of forms: {:?}",
+        driven
+            .iter()
+            .map(|form| form.path.as_str())
+            .collect::<Vec<_>>()
     );
     for (theirs, ours) in recorded.iter().zip(driven.iter()) {
         let path = theirs["path"].as_str().expect("a path");
         let context = format!("{path} of {}", case["name"].as_str().expect("name"));
         assert_eq!(
+            ours.path, path,
+            "{context}: the case drove {} in its place",
+            ours.path
+        );
+        let reply = ours.reply.lock().expect("the driven reply").clone();
+        let Some((status, kind, body)) = reply else {
+            panic!("{context}: the form was driven but its reply never arrived");
+        };
+        assert_eq!(
             theirs["status"].as_u64(),
-            Some(u64::from(ours.0)),
+            Some(u64::from(status)),
             "{context}: status"
         );
         assert_eq!(
             theirs["contentType"].as_str(),
-            Some(ours.1.as_str()),
+            Some(kind.as_str()),
             "{context}: content type"
         );
         if path == "/StartSession/" {
-            assert!(ours.2.contains("<SessionID>"), "{context}: {}", ours.2);
-            assert!(ours.2.contains("<HelpTree>"), "{context}: {}", ours.2);
+            assert!(body.contains("<SessionID>"), "{context}: {body}");
+            assert!(body.contains("<HelpTree>"), "{context}: {body}");
             continue;
         }
         assert_eq!(
             theirs["body"].as_str(),
-            Some(ours.2.as_str()),
+            Some(body.as_str()),
             "{context}: body"
         );
     }
@@ -424,10 +514,24 @@ fn compare_posts(console: &Console, case: &Value) {
 struct Console {
     client: reqwest::Client,
     base: String,
-    /// Every form driven since the last `compare_posts`, in order. A poll is not
-    /// one: `HandleHttpUnknownSession` (512–521) answers a poll for a session that
-    /// is gone, and the oracle's drains are not recorded either.
-    driven: std::sync::Arc<std::sync::Mutex<Vec<(u16, String, String)>>>,
+    /// Every form driven since the last `compare_posts`, in drive order. A form
+    /// is recorded when the request is sent and its reply is filled in when it
+    /// arrives, because the `ask` post answers after the case's later forms and a
+    /// list in reply order would line it up against the wrong recorded entry. A
+    /// poll is not one: `HandleHttpUnknownSession` (512–521) answers a poll for a
+    /// session that is gone, and the oracle's drains are not recorded either.
+    driven: std::sync::Arc<std::sync::Mutex<Vec<Driven>>>,
+}
+
+/// One driven form: the path, recorded when the request is sent, and the reply
+/// behind its own lock, filled in when it arrives. The reply is compared by the
+/// entry it was driven with and not by a position in the list, so one that
+/// arrives after `compare_posts` has run fills its own entry and is never read —
+/// the close case's trailing post lands after the comparison, the way the
+/// oracle's release sits beside its recording.
+struct Driven {
+    path: String,
+    reply: std::sync::Arc<std::sync::Mutex<Option<(u16, String, String)>>>,
 }
 
 impl Console {
@@ -485,11 +589,21 @@ impl Console {
     }
 
     async fn post(&self, path: &str, body: &str) -> (u16, String, String) {
+        // The form is recorded when the request is sent, not when its reply
+        // arrives: the `ask` post answers only once the question is answered,
+        // after the case's `/CloseSession/` and 404 posts, and a list in reply
+        // order would compare the recording's forms against the wrong replies.
+        // The pin's own list is in drive order for the same reason its driver is
+        // synchronous — every `Post` returns before the next form is driven
+        // (`Driver.cs` 202–207), the `ask` command's reply being the queue's
+        // `200` and not the handler's end.
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        self.driven.lock().expect("the driven forms").push(Driven {
+            path: path.to_owned(),
+            reply: std::sync::Arc::clone(&slot),
+        });
         let reply = self.send(path, body).await;
-        self.driven
-            .lock()
-            .expect("the driven forms")
-            .push(reply.clone());
+        *slot.lock().expect("the driven reply") = Some(reply.clone());
         reply
     }
 
