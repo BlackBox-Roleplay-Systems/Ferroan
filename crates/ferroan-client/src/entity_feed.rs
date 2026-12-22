@@ -294,6 +294,18 @@ pub enum AvatarPacket {
     /// (`message_template.msg` 4266), so reliable and not zero-coded; the
     /// packet carries no `AgentData`, so there is no session to stamp.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `SendScriptQuestion` (Q809, `LLClientView.cs` 12481-12499): the
+    /// `ScriptQuestion` (188) a running script's `llRequestPermissions` puts
+    /// to the granter's viewer — the task and item ids, the root part's name
+    /// and owner, the requested mask and the script's experience id
+    /// (`LSLSystemAPI.cs` 3401-3403 at Pin10). C# writes it through
+    /// `LLClientView.OutPacket` on the `Task` category (12498) and the
+    /// template marks 188 `Unencoded` (`message_template.msg` 4245), so
+    /// reliable and not zero-coded; like `ScriptControlChange` the packet
+    /// carries no `AgentData`, so there is no session to stamp. Its
+    /// `Experience` block is a separate template group the encoder writes
+    /// always, which `fixtures/oracle/packet/ScriptQuestion.bin` measures.
+    ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
     /// `SendGenericMessage` (Q569d, `LLClientView.cs` 1335-1408): one
     /// viewer's `GenericMessage` (261) — the light-share push's `Windlight`
     /// and `WindlightReset` ride it (`EnvironmentModule.SendLightShare`

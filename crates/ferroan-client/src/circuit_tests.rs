@@ -1068,6 +1068,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::XferRequest { .. }
             | SceneCall::XferConfirm { .. }
             | SceneCall::XferAbort { .. }
+            // Q809's permission answer is a post with no answer, like the five
+            // above it.
+            | SceneCall::ScriptAnswer { .. }
             | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,

@@ -114,9 +114,9 @@ use ferroan_protocol::msgs::{
     ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -648,6 +648,22 @@ pub enum SceneCall {
     /// already seated the avatar inline, so this is the child and
     /// already-seated guards and nothing else. One post, no answer.
     AgentSit,
+    /// `ScriptAnswerYes` (132, Q809): the granter's viewer answered a running
+    /// script's `llRequestPermissions`. The three fields are the packet's own
+    /// `Data` block — `TaskID`, `ItemID` and `Questions` — and the answering
+    /// agent is the circuit's, not the packet's `AgentData`, which the pin
+    /// ignores (`LLClientView.cs` 10121-10125 hands the three to the event and
+    /// nothing else; `LSLSystemAPI.cs` 3317 writes `client.AgentId`). One post,
+    /// no answer: the pin's handler returns void, and the grant and the
+    /// `run_time_permissions` post are the script's own thread's business.
+    /// The template carries no `ScriptAnswerNo` and the pin registers no other
+    /// answer packet (8516 is the only registration), so a "no" arrives here
+    /// as a `Questions` word lacking the requested bits.
+    ScriptAnswer {
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1821,6 +1837,17 @@ impl State {
                 // trait. The packet carries no `AgentData`, so there is no
                 // session to stamp.
                 AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptQuestion` (Q809) writes the `ScriptQuestion` the
+                // same way — `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 12498), 188 marked `Unencoded`
+                // (`message_template.msg` 4245): reliable and plain, and no
+                // `AgentData` block for a session to stamp. The packet's
+                // `Experience` group is a second `Single` block in the
+                // template and the generated writer emits it after `Data`
+                // whatever the experience id is, which is the shape
+                // `fixtures/oracle/packet/ScriptQuestion.bin` carries: 70
+                // bytes, 60 of body, the last 16 the block.
+                AvatarPacket::ScriptQuestion(packet) => encode_payload(packet.as_ref())?,
                 // `SendGenericMessage` (Q569d) hand-builds the packet: the
                 // header is the static `GenericMessageHeader`
                 // (`LLClientView.cs` 1258-1263, reliable only — "not doing
@@ -3353,6 +3380,26 @@ impl State {
             // which the authenticated context already holds, so the unencoded
             // body needs no decode.
             self.post_scene(expect.agent_id, SceneCall::AgentSit);
+        } else if packet.id == ScriptAnswerYes::ID {
+            // `LLClientView.HandleScriptAnswerYes` (10121-10125 at Pin10)
+            // reads the three `Data` fields and nothing else: the packet's
+            // `AgentData` is the viewer's own claim and the pin never reads
+            // it, so the answering agent is the circuit's authenticated one
+            // and `LSLSystemAPI.cs` 3317 writes that one onto the item. The
+            // packet is `NotTrusted` and carries `AgentID` at body offset 0
+            // and `SessionID` at 16, so `valid_packet_ids` has already held
+            // both against this circuit before the chain runs and a claim
+            // naming another agent never reaches the frame.
+            if let Ok(answer) = packet.decode::<ScriptAnswerYes>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ScriptAnswer {
+                        task_id: answer.data.task_id,
+                        item_id: answer.data.item_id,
+                        questions: answer.data.questions,
+                    },
+                );
+            }
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -7426,6 +7473,9 @@ mod tests {
                 | SceneCall::XferRequest { .. }
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
+                // Q809's permission answer is a post with no answer, like the
+                // five above it.
+                | SceneCall::ScriptAnswer { .. }
                 | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
