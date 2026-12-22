@@ -166,6 +166,7 @@ jobs:
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
           cargo xtask remote-admin verify
+          cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify
       - name: Upload live logs and diagnostic dumps
         if: always()
