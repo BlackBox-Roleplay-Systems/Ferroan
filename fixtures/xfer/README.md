@@ -18,7 +18,7 @@ The seventeen cases:
 - `stop_and_wait_walk` — the default readings (task drip 18500, ping 20) size the burst to zero, so the walk is one packet per ack: packet 0 at the request, 1 and 2 on the acks, the high bit on 2, the repeat ack that completes and the ack after the drop of the transfer.
 - `empty_file` — the zero-length file's one 25-byte datagram: pktid `0x80000000`, varlen 4, the four zero total bytes, and the repeat ack that completes it.
 - `exact_multiple` — a file of exactly one payload: the step-back packet carrying the high bit and the full 1000 bytes, no empty trailing packet.
-- `capped_burst` — ping 2000 sizes the burst 33 and the cap at 32 takes it: 33 packets at the start, packet 33 on ack 0.
+- `capped_burst` — ping 2000 sizes the burst 35 and the cap at 32 takes it: 33 packets at the start, packet 33 on ack 0.
 - `six_packet_burst` — drip 65536 with ping 100 sizes the burst 6: packets 0-6 at the start, 7 on ack 0.
 - `ping_high_clamp` — `m_pingMS` 5000 clamps to 2000, sizing 7 where an unclamped reading would size 19.
 - `ping_low_clamp` — `m_pingMS` 1 floors to 10, sizing 2 where an unclamped reading would size 0.

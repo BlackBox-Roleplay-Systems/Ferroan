@@ -570,7 +570,7 @@ public static class Program
         };
         return Case(
             "capped_burst",
-            "ping 2000 with the default drip: (18500 >> 10) * 2000 >> 10 is 33, capped to 32 (269-273), so the start sends packets 0..32 and ack 0 sends packet 33, the last of the 34-packet file.",
+            "ping 2000 with the default drip: (18500 >> 10) * 2000 >> 10 is 35, capped to 32 (269-273), so the start sends packets 0..32 and ack 0 sends packet 33, the last of the 34-packet file.",
             world,
             steps);
     }

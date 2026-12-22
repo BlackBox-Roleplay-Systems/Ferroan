@@ -382,7 +382,7 @@
     },
     {
       "name": "capped_burst",
-      "why": "ping 2000 with the default drip: (18500 \u003E\u003E 10) * 2000 \u003E\u003E 10 is 33, capped to 32 (269-273), so the start sends packets 0..32 and ack 0 sends packet 33, the last of the 34-packet file.",
+      "why": "ping 2000 with the default drip: (18500 \u003E\u003E 10) * 2000 \u003E\u003E 10 is 35, capped to 32 (269-273), so the start sends packets 0..32 and ack 0 sends packet 33, the last of the 34-packet file.",
       "drip": 18500,
       "ping_set": 2000,
       "ping": 2000,
