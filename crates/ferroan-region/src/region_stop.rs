@@ -58,8 +58,9 @@
 //!    drops its own, but [`RegionStop`] holds one [`Arc`] for as long as the
 //!    caller does, so `TerrainFrame::drop` — which sends this request and then
 //!    *joins* the thread — runs when the last handle goes, not inside the stop.
-//!    That is deliberate: joining is an unbounded wait, and this path's whole
-//!    claim is that every wait in it is bounded. The pin does not free its scene
+//!    That is deliberate: joining is an unbounded wait, and this path bounds only
+//!    the waits whose crossing leaves the work owned ("The bounds" below). The
+//!    pin does not free its scene
 //!    in `Close()` either, and it does not join its heartbeat thread:
 //!    `Scene.Close()` never names `m_heartbeatThread` (`Scene.cs` 455, written
 //!    only at 1685–1687) and the loop ends when `Update`'s condition sees
@@ -94,26 +95,45 @@
 //! message!"), so the total close time grows with the number of root agents.
 //!
 //! Ferroan's waits are the ones the existing order already makes, and each takes
-//! [`STOP_BOUND`]: the admission aborts (`admissions`), the staged closes
-//! (`staged-closes`), the chat route's join (`chat-route`), the frame's backup
-//! answer (`save-collect`), each of the two queue sends (`save-queue`), each of
-//! the two answers (`save-finish`) and the writer's own exit (`save-join`). A
-//! wait that runs past its bound is dropped, reports [`REGION_STOP_BOUND`]
-//! through ferroan-diag with the step in the route, and the stop carries on to
-//! the next step rather than abandoning the rest — a half-run save is worse than
-//! a slow one. The one wait a drop is not enough for is `save-join`: dropping a
-//! `JoinHandle` detaches its task, so that leg's handle is held in `WriterGuard`,
-//! which cancels the writer on drop — whether the bound fired or the caller
-//! abandoned this `stop()` future inside the wait — and a crossing is recorded as
-//! a failure rather than answered `Stopped` while a task this stop started still
-//! holds the region's object store. The bound is the five seconds the existing
-//! order already gives each of the three servers (`startup.rs` 1976, 1988 and
-//! 1997).
+//! [`STOP_BOUND`]: the staged closes (`staged-closes`), the chat route's join
+//! (`chat-route`), the frame's backup answer (`save-collect`), each of the two
+//! queue sends (`save-queue`), each of the two answers (`save-finish`) and the
+//! writer's own exit (`save-join`). A wait that runs past its bound is dropped,
+//! reports [`REGION_STOP_BOUND`] through ferroan-diag with the step in the route,
+//! and the stop carries on to the next step rather than abandoning the rest — a
+//! half-run save is worse than a slow one.
 //!
-//! The one wait left outside the bound is the frame's own thread join, and it is
-//! outside for a reason: `TerrainFrame` exposes no handle to join, [`Drop`] joins
-//! inside itself, and this path does not drop the last [`Arc`] (above). A caller
-//! that wants the join pays for it when the handle goes.
+//! A bound is worth having only where a crossing leaves the work owned, and the
+//! two waits whose work a drop would lose are each arranged not to. `save-join`
+//! holds its handle in `WriterGuard`, which cancels the writer on drop — whether
+//! the bound fired or the caller abandoned this `stop()` future inside the wait —
+//! so a crossing is recorded as a failure rather than answered `Stopped` while a
+//! task this stop started still holds the region's object store. `chat-route`
+//! holds its handle in [`Parts::chat_join`]: `StartChat::close` runs on a
+//! `spawn_blocking` task whose handle `abort()` does not cancel, so a crossing
+//! there leaves that task running inside the join and holding the route's mutex,
+//! and the slot is what keeps an owner for it and lets the retry an abandoned stop
+//! invites wait on the task the earlier stop left instead of starting a second one
+//! to block on the same mutex.
+//!
+//! Two waits sit outside every bound, each for a reason it records where it sits.
+//! The admission aborts are unbounded because
+//! [`SimulationState::abort_every_admission`] drains the map of handles *before*
+//! it aborts and awaits them (`crates/ferroan-region/src/simulation.rs` 788–802),
+//! so a crossing would drop that future together with the only handles to the
+//! admissions still running and detach them — and the leg after it takes only a
+//! close that no admission task still owns
+//! (`crates/ferroan-region/src/children.rs` 415–436), so the closes those tasks
+//! owned would be left in a book this stop is about to drain, with no retry able
+//! to recover them. `stage_shutdown` runs the same call unbounded and to
+//! completion (`crates/ferroan-region/src/startup.rs` 1896), and the pin's own
+//! close is unbounded, so this leg does what both do. The frame's own thread join
+//! is the other: `TerrainFrame` exposes no handle to join, [`Drop`] joins inside
+//! itself, and this path does not drop the last [`Arc`] (above). A caller that
+//! wants the join pays for it when the handle goes.
+//!
+//! The bound is the five seconds the existing order already gives each of the
+//! three servers (`startup.rs` 1976, 1988 and 1997).
 //!
 //! # What this path leaves out
 //!
@@ -420,6 +440,27 @@ struct Parts {
     /// was never spawned, which is what a frame built without one has.
     kick: Option<watch::Sender<bool>>,
     chat: Option<Arc<std::sync::Mutex<StartChat>>>,
+    /// The `spawn_blocking` task this region's chat leg started, kept here so the
+    /// task outlives the leg that started it.
+    ///
+    /// A `spawn_blocking` handle ignores `abort()`, so the two ways the
+    /// `chat-route` wait can end without a join — a bound that fires, and a
+    /// caller that abandons this `stop()` future inside it — both leave that task
+    /// running, inside [`StartChat::close`]'s join of the delivery thread and
+    /// holding the route's mutex. With the handle in a local either way would
+    /// drop it and detach the task, and the [`StopGuard`] release invites a retry
+    /// that would then start a *second* task to block on the same mutex, losing
+    /// another blocking-pool thread per abandoned-then-retried stop. This slot is
+    /// the owner: the leg consults it before spawning, so a retry joins what an
+    /// earlier stop left instead of queueing behind it, and a crossing leaves the
+    /// handle here for that retry rather than dropping it.
+    ///
+    /// `None` before the first stop reaches the leg, and again once a join has
+    /// answered. It is empty when the last [`RegionStop`] handle goes, which
+    /// drops the task's handle and detaches it — the same residue the frame's own
+    /// thread has, for the same reason, and the same reason the pin's `Close()`
+    /// returns while its heartbeat thread may still be inside one more frame.
+    chat_join: Mutex<Option<tokio::task::JoinHandle<()>>>,
     save: Mutex<Option<LiveBackup>>,
 }
 
@@ -447,10 +488,14 @@ struct Parts {
 /// the next, and `StartChat::close` takes the route out of `self.route` before
 /// it touches it (`crates/ferroan-region/src/region_scripts.rs` 358–374, whose
 /// own doc says closing twice does nothing), so a retry's `close()` returns at
-/// once. That last one carries a residue worth naming rather than leaving to the
-/// next reader: a retry does not join the delivery thread a first call left
-/// running, because there is no route left to join from — the same residue the
-/// frame's own thread join has, for the same reason.
+/// once. That last one used to carry a residue worth naming rather than leaving
+/// to the next reader: the delivery thread a first call left running was never
+/// joined, because there was no route left to join from — the same residue the
+/// frame's own thread join has, for the same reason. [`Parts::chat_join`] closes
+/// it. The close runs on a `spawn_blocking` task whose handle `abort()` does not
+/// cancel, so the slot keeps that task's handle for the retry, and the retry
+/// waits on the task the earlier stop left rather than starting a second one to
+/// block on the route's mutex.
 ///
 /// Two legs are not idempotent when they are cut short, and both are recorded
 /// here rather than left to the next reader. The save is the first: a stop
@@ -464,21 +509,21 @@ struct Parts {
 /// being already empty. The loss is not silent: `region.stop-bound` reports the
 /// crossing with `staged-closes` as its route.
 ///
-/// An `admissions` crossing reaches the same loss by a route this module's own
-/// bound opened, and is recorded for the same reason. `abort_every_admission`
-/// drains the map of handles *before* it aborts and awaits them (788–802), so a
-/// crossing drops the only handles to those tasks and nothing can await them
-/// again; `take_ready` takes only a close that no admission task still owns
-/// (`children.rs` 415–436, whose own doc says an in-flight DELETE stays with its
-/// task), so a close a still-running task owns is left in the book this module
-/// is about to drain and is never sent. Neither repair available here is right:
-/// skipping the staged-close leg would lose the closes that *were* ready, and
-/// waiting longer for the admissions is an unbounded wait, which is what the
-/// bound exists to refuse. Making it safe means re-staging what the legs did not
-/// reach, which changes a function origin/main's `stage_shutdown` calls unbounded
-/// and to completion (`crates/ferroan-region/src/startup.rs` 1897) and the book
-/// that belongs to another row, so both are recorded in
-/// [docs/found/Q805.md](../../../docs/found/Q805.md) instead of changed here.
+/// The admissions were a second route to that loss and are no longer one. This
+/// module used to bound the leg, and `abort_every_admission` drains the map of
+/// handles *before* it aborts and awaits them (788–802), so a bound that fired
+/// dropped the future together with the only handles to the admissions still
+/// running, and `take_ready` — which takes only a close that no admission task
+/// still owns (`children.rs` 415–436, whose own doc says an in-flight DELETE stays
+/// with its task) — left their closes in the book this module was about to drain,
+/// with no retry able to recover them. The leg now waits unbounded, as
+/// `stage_shutdown` waits it (`crates/ferroan-region/src/startup.rs` 1896). What
+/// is left is narrow and recorded rather than fixed: a caller abandoned *inside*
+/// that wait drops the handles the same way, so a retry's `staged-closes` leg can
+/// still meet an in-flight close whose task has been asked to cancel but has not
+/// yet dropped. Handing those handles back would change `abort_every_admission`,
+/// which origin/main's `stage_shutdown` calls, and the book another row owns, so
+/// it is recorded in [docs/found/Q805.md](../../../docs/found/Q805.md) instead.
 ///
 /// The release is a Ferroan answer to an abortable caller and not the pin's:
 /// [docs/found/Q805.md](../../../docs/found/Q805.md) records it beside the
@@ -535,6 +580,7 @@ impl RegionStop {
                 simulation: Mutex::new(simulation),
                 kick,
                 chat,
+                chat_join: Mutex::new(None),
                 save: Mutex::new(save),
             }),
             bound,
@@ -611,18 +657,27 @@ impl RegionStop {
         }
         // The admissions the drive spawned outlive the drive task, so they are
         // aborted and their staged closes taken (startup.rs 1896–1897).
-        if within(
-            Some(self.bound),
-            simulation.abort_every_admission(),
-            "admissions",
-        )
-        .await
-        .is_none()
-        {
-            tracing::warn!(
-                "ferroan-region: the region stop ran past its bound aborting the admissions"
-            );
-        }
+        //
+        // This is the one wait in the order that carries no bound, and it is
+        // unbounded on purpose rather than by omission. `abort_every_admission`
+        // drains the map of handles *before* it aborts and awaits them
+        // (`crates/ferroan-region/src/simulation.rs` 788–802), so a bound that
+        // fired here would drop that future together with the only handles to the
+        // admissions still running, and dropping a `JoinHandle` detaches its task:
+        // the stop would answer `Stopped` with admissions live, and the leg after
+        // it takes only a close that no admission task still owns
+        // (`crates/ferroan-region/src/children.rs` 415–436, whose own doc says an
+        // in-flight DELETE stays with its task), so the closes those tasks owned
+        // would sit in a book this stop is about to drain and no retry could
+        // recover them. A bound is worth having only where a crossing leaves the
+        // work owned — which is what `save-join` arranges with `WriterGuard`, and
+        // what the chat leg arranges with `Parts::chat_join` below. Here it could
+        // not: the handles belong to a function this module does not own, and
+        // making them outlive the crossing would mean changing
+        // `stage_shutdown`'s own call. So this leg waits as `stage_shutdown`
+        // waits it (1896), unbounded and to completion, which is also what the pin
+        // does — `Scene.Close()` runs to its last step on the RPC worker thread.
+        simulation.abort_every_admission().await;
         if within(
             Some(self.bound),
             crate::child_drive::close_staged_after_stop(&simulation),
@@ -637,30 +692,39 @@ impl RegionStop {
         }
         // 2. listeners. The chat route, joined after the admissions as
         // `stage_shutdown` joins it (startup.rs 2012–2016). The join runs off the
-        // worker so the bound can drop it: `StartChat::close` blocks on the
-        // delivery thread, and a bound that fires leaves that thread to finish on
-        // its own — it has already been told to stop — rather than holding this
-        // caller.
+        // worker on a blocking task, because `StartChat::close` blocks on the
+        // delivery thread and this caller is a request handler. The bound stays,
+        // and what makes a crossing of it safe is that the task's handle is owned
+        // rather than dropped — [`Parts::chat_join`].
         if let Some(chat) = self.parts.chat.clone() {
             // INFALLIBLE: the lock is taken on the blocking thread, off the
             // worker, and the route's own mutex is the one `stage_listeners`
             // built (`startup.rs` 364); a poisoned guard still holds the route.
-            let joined = within(
-                Some(self.bound),
+            let mut pending = self.parts.chat_join.lock().await;
+            // A close an earlier stop started may still be running on this task.
+            // The slot is consulted before spawning, so the retry that follows an
+            // abandoned stop joins what that stop left instead of starting a
+            // second task to block on the same mutex, and the handle is awaited by
+            // reference so it stays in the slot across the wait: a bound that
+            // fires, or a caller dropped inside it, leaves the close owned by this
+            // region rather than detached with no owner.
+            let handle = pending.get_or_insert_with(move || {
                 tokio::task::spawn_blocking(move || {
                     let mut guard = chat.lock().unwrap_or_else(|poison| poison.into_inner());
                     guard.close()
-                }),
-                "chat-route",
-            )
-            .await;
-            match joined {
-                Some(Ok(())) => {}
-                Some(Err(error)) => tracing::error!(
-                    "ferroan-region: the chat delivery thread did not close: {error}"
-                ),
+                })
+            });
+            match within(Some(self.bound), handle, "chat-route").await {
+                Some(Ok(())) => *pending = None,
+                Some(Err(error)) => {
+                    *pending = None;
+                    tracing::error!(
+                        "ferroan-region: the chat delivery thread did not close: {error}"
+                    );
+                }
                 None => tracing::warn!(
-                    "ferroan-region: the region stop ran past its bound closing the chat route"
+                    "ferroan-region: the region stop ran past its bound closing the chat route; \
+                     the close is still running and its handle is kept for the next stop"
                 ),
             }
         }
@@ -1329,6 +1393,294 @@ mod tests {
         // `message` is the pin's one constant: `Scene.cs` 6060 is its only
         // assignment, and `XmlRpcRegionQueryMethod` answers it at 1958.
         assert_eq!(health.read().message, "");
+    }
+
+    /// The admissions leg is the one wait in the order that carries no bound, and
+    /// this is the witness for why: an admission that no abort can interrupt is
+    /// joined before `stop()` answers, and not detached.
+    ///
+    /// A `spawn_blocking` task is the shape a task inside a synchronous call has.
+    /// Tokio cancels an async task at its next await point, so an async admission
+    /// is already finished by the time the leg after it runs; a `spawn_blocking`
+    /// handle, whose `abort()` does not interrupt, is how a test gets an admission
+    /// that is genuinely still running at that moment. With the leg bounded, the
+    /// bound fires inside that call, the handles go with the dropped future, and
+    /// the task is detached: the stop answers `Stopped` with the admission live,
+    /// and `take_every_staged_close` takes only a close no admission task owns
+    /// (`crates/ferroan-region/src/children.rs` 415–436), so the close that task
+    /// held stays in a book this stop is about to drain.
+    ///
+    /// The witness is the flag the task sets when its call returns. Set when the
+    /// stop answers means the stop waited for it; clear means it was detached.
+    #[tokio::test]
+    async fn a_stop_joins_the_admission_it_aborted_instead_of_detaching_it() {
+        // The leg carries no bound, so this test reports nothing. It takes the
+        // lock anyway because the wrong implementation it witnesses would, and a
+        // crossing landing inside another test's exact-delta assertion would
+        // redden that test for a reason its own comment does not name.
+        let _serial = BOUND_LOCK.lock().await;
+        let simulation = simulation();
+        let agent = Uuid::from_u128(8051);
+        let finished = Arc::new(AtomicBool::new(false));
+        let witness = Arc::clone(&finished);
+        let started = Arc::new(AtomicBool::new(false));
+        let notice = Arc::clone(&started);
+        // 400 ms inside a call no abort interrupts, against a 10 ms bound: the
+        // bounded leg answered at the bound with this flag still clear.
+        let admission = tokio::task::spawn_blocking(move || {
+            notice.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(400));
+            witness.store(true, Ordering::Release);
+        });
+        simulation.track_admission(agent, admission);
+        // Wait for the task to be running before the stop asks for it. Tokio's own
+        // `JoinHandle::abort` docs give one exception to "abort has no effect on a
+        // `spawn_blocking` task": a task that has not started yet "may prevent the
+        // task from starting", and an admission that never started is not the one
+        // still running this witness is about — nor is it the one a dropped handle
+        // would detach.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !started.load(Ordering::Acquire) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the admission task never started"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Joins Its Admissions",
+            None,
+            simulation,
+            None,
+            None,
+            None,
+            Duration::from_millis(10),
+        );
+        let started = tokio::time::Instant::now();
+        let answer = tokio::time::timeout(Duration::from_secs(30), stop.stop())
+            .await
+            .expect("the stop ran past thirty seconds on one admission");
+        let elapsed = started.elapsed();
+        assert_eq!(answer, StopAnswer::Stopped);
+        assert!(
+            finished.load(Ordering::Acquire),
+            "the stop answered with the admission it aborted still running, so the \
+             handles were dropped with the wait and the task detached"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(300),
+            "the stop did not wait out the admission it aborted: {elapsed:?}"
+        );
+    }
+
+    /// Opens a parked delivery thread's gate when the test ends, pass or fail.
+    ///
+    /// The runtime `#[tokio::test]` builds does not finish dropping until every
+    /// blocking task it spawned has, and a stop's chat close is one: it is parked
+    /// inside `StartChat::close`'s join of the delivery thread, which waits on the
+    /// gate. A test that fails before it opens the gate would therefore report its
+    /// own result and then hang the process, so both chat tests hold one of these
+    /// for their whole length.
+    struct ReleaseGate(Arc<AtomicBool>);
+
+    impl Drop for ReleaseGate {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// A `chat-route` bound that fires leaves the close owned.
+    ///
+    /// `StartChat::close` runs on a `spawn_blocking` task whose handle `abort()`
+    /// does not cancel, so a crossing leaves that task running, inside the join of
+    /// the delivery thread and holding the route's mutex. The wait that was dropped
+    /// used to take its handle with it, which detached the task; the handle now
+    /// lives in [`super::Parts::chat_join`], which is what makes the crossing a
+    /// report rather than a loss.
+    ///
+    /// The delivery thread is the test's, so the join is a wait the test holds open
+    /// instead of one that ends by itself.
+    #[tokio::test]
+    async fn a_chat_bound_that_fires_leaves_the_close_owned() {
+        let _serial = BOUND_LOCK.lock().await;
+        let region = frame();
+        let (chat, delivery) = crate::region_scripts::start_chat_with_parked_delivery(&region);
+        let _release = ReleaseGate(Arc::clone(&delivery.gate));
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Crossed Chat",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            Some(chat),
+            None,
+            Duration::from_millis(50),
+        );
+        let answer = tokio::time::timeout(Duration::from_secs(30), stop.stop())
+            .await
+            .expect("the stop ran past thirty seconds on a parked delivery thread");
+        assert_eq!(answer, StopAnswer::Stopped);
+        assert!(
+            delivery.stopped.load(Ordering::Acquire),
+            "the close never reached the join, so nothing was parked to cross"
+        );
+        assert!(
+            stop.parts.chat_join.lock().await.is_some(),
+            "the crossed bound dropped the close task's handle, detaching it"
+        );
+        // The gate is opened by `_release` when this test ends, not here: a
+        // crossing leaves the close task parked in the join, and the runtime this
+        // test runs in does not finish dropping until that task has.
+        assert!(
+            door_closed(&region).await,
+            "the stop did not carry on to the frame after the crossing"
+        );
+    }
+
+    /// A `stop()` abandoned inside the chat leg leaves its close owned, and the
+    /// stop that follows waits on that close rather than starting a second one.
+    ///
+    /// This is the retry the [`super::StopGuard`] release invites. A real route's
+    /// delivery thread ends as soon as `close()` tells it to, so the join is over
+    /// inside any bound a test can use; the parked delivery is what puts a stop
+    /// inside the wait, and the abandonment is what releases the guard.
+    ///
+    /// Three things are witnessed and each has its own assertion: the abandoned
+    /// stop leaves the close with an owner, the retry waits on *that* task — read
+    /// off the task's id, since a retry that started one of its own would leave a
+    /// different id in the slot — and the close it inherited is the one that ends
+    /// the delivery thread.
+    #[tokio::test]
+    async fn a_chat_close_an_abandoned_stop_left_is_joined_by_the_next_stop() {
+        // The retry crosses the bound, and the counter is process-global, so this
+        // test takes the lock the delta-asserting tests take rather than landing a
+        // crossing inside one of their measurements.
+        let _serial = BOUND_LOCK.lock().await;
+        let region = frame();
+        let (chat, delivery) = crate::region_scripts::start_chat_with_parked_delivery(&region);
+        let _release = ReleaseGate(Arc::clone(&delivery.gate));
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Abandoned Chat",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            Some(chat),
+            None,
+            Duration::from_secs(30),
+        );
+
+        let first = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.stop().await }
+        });
+        // Wait for the close task to reach the join, which is the state an
+        // abandonment leaves. The stop's own slot is not read here: the leg holds
+        // it across the wait, so reading it would queue behind the very task this
+        // test is about. The delivery thread's own flag is the observable.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !delivery.stopped.load(Ordering::Acquire) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first stop never reached the chat leg"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(
+            !delivery.gate.load(Ordering::Acquire),
+            "the test released the delivery thread before abandoning anything"
+        );
+
+        // Drop the caller's task inside the join, as a disconnect or a listener
+        // shutdown does.
+        first.abort();
+        let Err(error) = first.await else {
+            panic!(
+                "the first stop ran to its last step instead of being cancelled, so \
+                 nothing was abandoned and the test proves less than it claims"
+            );
+        };
+        assert!(
+            error.is_cancelled(),
+            "the first stop's handle answered {error:?}, which is not a cancellation"
+        );
+        assert!(
+            !stop.stopping(),
+            "an abandoned stop left the guard set, so the retry below could not run"
+        );
+
+        // The close is still running, and this region still owns it. Its id is
+        // what the retry below has to wait on.
+        let slot = stop.parts.chat_join.lock().await;
+        let Some(inherited) = slot.as_ref().map(tokio::task::JoinHandle::id) else {
+            panic!("the abandoned stop left the chat close with no owner");
+        };
+        drop(slot);
+        assert!(
+            !door_closed(&region).await,
+            "the abandoned stop reached the frame, so the chat leg was never cut short"
+        );
+
+        // The retry. The gate is still shut, so the close the first stop left
+        // cannot finish and the retry's own wait crosses. What it waits on is the
+        // inherited task: the handle in the slot afterwards carries the first
+        // stop's id, and a retry that started a task of its own would have left a
+        // second one there — which is the harm the slot exists to prevent, since
+        // that second task blocks on the route's mutex the first task is still
+        // holding and costs the region another blocking-pool thread per
+        // abandoned-then-retried stop.
+        //
+        // The retry is the same handle with a shorter bound. This test needs a
+        // first stop whose bound is long enough to abandon it inside the join and
+        // a retry whose bound is short enough to cross, and the bound is the one
+        // argument a caller picks when it builds the handle.
+        let mut retry = stop.clone();
+        retry.bound = Duration::from_millis(50);
+        let answer = tokio::time::timeout(Duration::from_secs(30), retry.stop())
+            .await
+            .expect("the retry hung");
+        assert_eq!(
+            answer,
+            StopAnswer::Stopped,
+            "the retry was answered as already closing, so the abandoned stop was \
+             not recoverable"
+        );
+        let slot = stop.parts.chat_join.lock().await;
+        let joined = slot.as_ref().map(tokio::task::JoinHandle::id);
+        drop(slot);
+        assert_eq!(
+            joined,
+            Some(inherited),
+            "the retry did not wait on the close the abandoned stop left"
+        );
+        assert!(
+            door_closed(&region).await,
+            "the retry did not reach the frame"
+        );
+
+        // The close the retry inherited is the one that ends the delivery thread,
+        // and it is finished once that thread has.
+        delivery.gate.store(true, Ordering::Release);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let finished = stop
+                .parts
+                .chat_join
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished);
+            if finished {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the close the retry inherited never finished"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
     }
 
     /// A wait that never resolves ends at its bound and reports the step that

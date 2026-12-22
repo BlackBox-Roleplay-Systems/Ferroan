@@ -849,6 +849,56 @@ pub fn log_summary(records: &[RegionStartRecord]) {
     }
 }
 
+/// A route whose delivery thread ends only when the test lets it, for the tests
+/// that drive a region stop's `chat-route` leg.
+///
+/// [`StartChat::close`] sets the route's stop flag and then joins the delivery
+/// thread, so that join is the wait the leg bounds and the one a stop abandoned
+/// inside it leaves running. A real route's thread ends as soon as it is told to,
+/// which is inside any bound a test can use without racing, so the test holds a
+/// second gate: the thread watches both flags and `close()`'s join becomes a wait
+/// the test controls rather than one that finishes by itself.
+#[cfg(test)]
+pub(crate) struct ParkedDelivery {
+    /// The flag [`StartChat::close`] stores before it joins, so a test can tell
+    /// "the close task reached the join" from "the close task never started".
+    pub stopped: Arc<AtomicBool>,
+    /// The thread ends only once this is also set.
+    pub gate: Arc<AtomicBool>,
+}
+
+/// Build a [`StartChat`] whose route is a [`ParkedDelivery`] thread. The frame is
+/// held weakly, exactly as [`StartChat::new`] holds it.
+#[cfg(test)]
+pub(crate) fn start_chat_with_parked_delivery(
+    frame: &Arc<TerrainFrame>,
+) -> (Arc<Mutex<StartChat>>, ParkedDelivery) {
+    let (tx, _rx) = sync_channel::<ChatMsg>(START_CHAT_QUEUE);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(AtomicBool::new(false));
+    let watching = Arc::clone(&stopped);
+    let gated = Arc::clone(&gate);
+    let worker = std::thread::Builder::new()
+        .name("test-parked-chat-delivery".to_owned())
+        .spawn(move || {
+            while !(watching.load(Ordering::Acquire) && gated.load(Ordering::Acquire)) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        })
+        // INFALLIBLE: a named thread with no stack size is the only thing this
+        // spawn can refuse, and refusing it would make the test unrunnable rather
+        // than wrong.
+        .expect("the test's delivery thread starts");
+    let mut chat = StartChat::new(frame);
+    chat.tried = true;
+    chat.route = Some(Route {
+        tx,
+        stop: Arc::clone(&stopped),
+        worker,
+    });
+    (Arc::new(Mutex::new(chat)), ParkedDelivery { stopped, gate })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
