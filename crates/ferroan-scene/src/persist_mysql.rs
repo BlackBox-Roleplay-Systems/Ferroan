@@ -80,8 +80,9 @@ use uuid::Uuid;
 use crate::error::ObjectError;
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart};
 use crate::persist::{
-    DEFAULT_BITMAP_LEN, DEFAULT_PARCEL_AREA, DEFAULT_PARCEL_FLAGS, DefaultParcel, bit, channel,
-    explicit_sit, uuid_text,
+    DEFAULT_BITMAP_LEN, DEFAULT_PARCEL_AREA, DEFAULT_PARCEL_FLAGS, DEFAULT_PARCEL_LANDING_TYPE,
+    DEFAULT_PARCEL_MEDIA_TYPE, DEFAULT_PARCEL_NAME, DefaultParcel, bit, channel, explicit_sit,
+    looped_sound, uuid_text,
 };
 
 /// `StoreObject`'s `replace into prims` (103 columns, the pin's order).
@@ -139,31 +140,16 @@ OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize, MediaLoop, Obscur
 SeeAVs, AnyAVSounds, GroupAVSounds, environment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-/// The fixture parcel's `LandData` constructor values, the same set the SQLite
-/// default-parcel insert spells: the name and media type the constructor
-/// defaults to, `Direct` landing, the three sound flags on, and an empty
-/// environment (the constructor nulls it and `FillLandCommand` spells null as
-/// `""`).
-const DEFAULT_PARCEL_NAME: &str = "Your Parcel";
-const DEFAULT_PARCEL_MEDIA_TYPE: &str = "none/none";
+/// The fixture parcel's `MediaSize`, which this statement writes as one cell.
+/// The name, media type and landing type are the shared fixture values in
+/// [`crate::persist`]; PostgreSQL builds its `MediaSize` from the two widths
+/// inside its own statement, so it needs no cell of its own.
 const DEFAULT_PARCEL_MEDIA_SIZE: &str = "0,0";
-const DEFAULT_PARCEL_LANDING_TYPE: i64 = 2;
 
 /// `unchecked((sbyte)(value))`, the pin's cast of `ObjectSaleType`,
 /// `ClickAction` and `Material` into their `tinyint` columns.
 fn sbyte(value: u8) -> i64 {
     i64::from(value as i8)
-}
-
-/// `FillPrimCommand`'s `LoopedSound` pair: the stored sound and gain when
-/// `SoundFlags & 1` says looped, the zero UUID and `0.0f` otherwise, whatever
-/// the stored id is.
-fn looped_sound(part: &ObjectPart) -> (String, f64) {
-    if part.sound_flags & 1 != 0 {
-        (uuid_text(part.sound), part.sound_gain)
-    } else {
-        (uuid_text(Uuid::nil()), 0.0)
-    }
 }
 
 /// [`crate::persist::save_groups`] on a MySQL pool: one transaction holding
@@ -341,7 +327,9 @@ async fn insert_prim(
         .bind(i64::from(part.pay_price[2]))
         .bind(i64::from(part.pay_price[3]))
         .bind(i64::from(part.pay_price[4]))
-        .bind(&sound)
+        // [`crate::persist::looped_sound`] answers the id and the PostgreSQL
+        // column is `uuid`, so this formats it for MySQL's `char(36)`.
+        .bind(uuid_text(sound))
         .bind(gain)
         // The MySQL store keeps these two raw blobs; the SQLite store's
         // base64 text is `fillPrimRow`'s own spelling, not the column's.
@@ -610,24 +598,27 @@ mod tests {
         assert_eq!(sbyte(255), -1);
     }
 
-    /// `FillPrimCommand` keys `LoopedSound` on `SoundFlags & 1`, not on the
-    /// stored id: a flagged part keeps its gain even at the zero sound, and an
-    /// unflagged part stores the zero UUID and `0.0` whatever its id is.
+    /// The MySQL column is `char(36)`, so the shared rule's UUID is formatted
+    /// here and the PostgreSQL path binds it unwrapped. The two texts below are
+    /// what `insert_prim` binds for a part with the loop flag off and on.
     #[test]
-    fn the_looping_sound_follows_the_flag_not_the_id() {
+    fn the_looping_sound_is_formatted_for_a_char_column() {
         let mut part = blank_part();
-        let sound = Uuid::parse_str("00000000-0000-0000-0000-000000000075").unwrap();
-        part.sound = sound;
+        part.sound = Uuid::from_u128(0x75);
         part.sound_gain = 0.25;
 
         part.sound_flags = 0;
-        assert_eq!(looped_sound(&part), (uuid_text(Uuid::nil()), 0.0));
+        let (sound, gain) = looped_sound(&part);
+        assert_eq!(
+            (uuid_text(sound), gain),
+            ("00000000-0000-0000-0000-000000000000".to_owned(), 0.0)
+        );
 
         part.sound_flags = 1;
-        assert_eq!(looped_sound(&part), (uuid_text(sound), 0.25));
-
-        part.sound = Uuid::nil();
-        part.sound_gain = 0.5;
-        assert_eq!(looped_sound(&part), (uuid_text(Uuid::nil()), 0.5));
+        let (sound, gain) = looped_sound(&part);
+        assert_eq!(
+            (uuid_text(sound), gain),
+            ("00000000-0000-0000-0000-000000000075".to_owned(), 0.25)
+        );
     }
 }

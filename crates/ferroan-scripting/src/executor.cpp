@@ -10543,6 +10543,14 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1) — the create,
+    // remove and identity doors of the `bot` table — replacing the
+    // placeholders `register_ossl` wrote the way the `ossl` ones do. The
+    // other forty-nine names of the table keep their placeholders until
+    // Q550 to Q556 bind them. A `bot*` call passes no gate (none of the
+    // pin's 58 bodies calls `OsslCheck`), and the frame thread answers
+    // these (D39), like the `ll` and `ossl` scene calls above.
+    register_scene(L, "bot");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -12466,6 +12474,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1), replacing the
+    // placeholders `register_ossl` wrote; the other forty-nine names keep
+    // theirs until Q550 to Q556 bind them. A `bot*` call passes no gate
+    // (none of the pin's 58 bodies calls `OsslCheck`), and the frame
+    // thread answers these (D39), like the `ll` and `ossl` scene calls
+    // above.
+    register_scene(L, "bot");
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
@@ -17795,6 +17810,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1), replacing the
+    // placeholders `register_ossl` wrote; the other forty-nine names keep
+    // theirs until Q550 to Q556 bind them. A `bot*` call passes no gate
+    // (none of the pin's 58 bodies calls `OsslCheck`). A quanta script has
+    // no part to answer from, so the scene entries refuse there with the
+    // entry's own text, as the `ll` and `ossl` ones do.
+    register_scene(L, "bot");
 }
 
 std::mutex &quanta_mutex() {

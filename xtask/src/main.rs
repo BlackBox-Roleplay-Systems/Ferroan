@@ -147,11 +147,17 @@
 //! `flags` lines.
 //! `regionstore mysql-writes` writes the Q75 object-write swap fixture: the
 //! raw cells the pin's own MySQL store path leaves for one region of the
-//! fixture group. `regionstore cross` re-runs that write, compares it with
-//! the committed cells, writes a second region through Ferroan in a second
-//! database on the same container — the schema keys `prims`, `primshapes`
-//! and `land` on the object UUID alone — and compares the cells, the pin's
-//! load of both regions and both removals.
+//! fixture group. `regionstore postgres-writes` writes the Q75b sibling,
+//! `object-writes-postgres.txt`, through the pin's PostgreSQL store path; the
+//! two files are not comparable with each other, because the two schemas hold
+//! different columns in different orders. `regionstore cross` re-runs each
+//! write, compares it with the committed cells, writes a second region through
+//! Ferroan in a second database on the same container — the schema keys
+//! `prims`, `primshapes` and `land` on the object UUID alone on both — and
+//! compares the cells, the pin's load of both regions and both removals. The
+//! PostgreSQL swap stores that second region twice, because on a freshly
+//! migrated database the pin's `UPDATE` arms update no row and would never
+//! run.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -651,6 +657,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask console-prompt generate|verify   (the console's confirm-prompt channel, Q804)
        cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -659,6 +666,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
        cargo xtask regionstore mysql-writes
+       cargo xtask regionstore postgres-writes
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
@@ -1396,6 +1404,12 @@ fn main() -> ExitCode {
         }
         ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
         ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["console-prompt", "generate"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", true)
+        }
+        ["console-prompt", "verify"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", false)
+        }
         ["terrain-formats", "generate"] => {
             access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
         }
@@ -1409,6 +1423,7 @@ fn main() -> ExitCode {
         ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
         ["regionstore", "mysql-writes"] => regionstore::mysql_writes(),
+        ["regionstore", "postgres-writes"] => regionstore::postgres_writes(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
