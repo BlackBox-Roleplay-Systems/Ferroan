@@ -153,6 +153,10 @@
 
 use std::sync::Arc;
 
+use ferroan_diag::{
+    Kind, SCRIPT_KEY_VALUE_KEY_BYTES, SCRIPT_KEY_VALUE_QUOTA_BYTES, SCRIPT_KEY_VALUE_VALUE_BYTES,
+    refuse,
+};
 use uuid::Uuid;
 
 use crate::lane::{
@@ -221,13 +225,46 @@ fn kv_bytes(text: &[u8]) -> i64 {
 
 /// `BadKvKey` (LSLSystemAPI.cs 20562): an empty key names nothing, and a key
 /// over 1011 UTF-8 bytes is refused.
-fn bad_kv_key(key: &[u8]) -> bool {
-    key.is_empty() || key.len() > MAX_KEY_BYTES
+///
+/// Only the length trip is a bound and reports: `route`, the LSL name of the
+/// call that measured the key, names the readout's route on
+/// `script.key-value-key-bytes` with the bytes that crossed, and an empty key
+/// — which names nothing rather than crossing anything — reports nothing. The
+/// pin's `BadKvKey` short-circuits the same way, emptiness first, so a call
+/// the two gates both refuse reports the key's trip and not the value's, as
+/// 20578's `BadKvKey(key) || BadKvValue(value)` evaluates.
+fn bad_kv_key(key: &[u8], route: &str) -> bool {
+    if key.is_empty() {
+        return true;
+    }
+    if key.len() > MAX_KEY_BYTES {
+        refuse(
+            SCRIPT_KEY_VALUE_KEY_BYTES,
+            Kind::Hard,
+            MAX_KEY_BYTES as u64,
+            key.len() as u64,
+            route,
+        );
+        return true;
+    }
+    false
 }
 
-/// `BadKvValue` (LSLSystemAPI.cs 20572): a value over 4095 UTF-8 bytes.
-fn bad_kv_value(value: &[u8]) -> bool {
-    value.len() > MAX_VALUE_BYTES
+/// `BadKvValue` (LSLSystemAPI.cs 20572): a value over 4095 UTF-8 bytes,
+/// reported on `script.key-value-value-bytes` under `route`. An empty value is
+/// legal — it reads back `1,` — so only a length trip reports.
+fn bad_kv_value(value: &[u8], route: &str) -> bool {
+    if value.len() > MAX_VALUE_BYTES {
+        refuse(
+            SCRIPT_KEY_VALUE_VALUE_BYTES,
+            Kind::Hard,
+            MAX_VALUE_BYTES as u64,
+            value.len() as u64,
+            route,
+        );
+        return true;
+    }
+    false
 }
 
 /// The SL forms' key-length test: `key.Length > MAX_EXPERIENCE_KEY_LENGTH`
@@ -237,8 +274,23 @@ fn bad_kv_value(value: &[u8]) -> bool {
 /// UTF-8 decode that replaces what it cannot decode — so a code unit the
 /// wire cannot carry counts as one replacement character, as one U+FFFD does
 /// there.
-fn sl_key_too_long(key: &[u8]) -> bool {
-    String::from_utf8_lossy(key).encode_utf16().count() > MAX_KEY_BYTES
+///
+/// The trip reports `script.key-value-key-bytes` under `route` with the code
+/// units that crossed, the same id the wiki form's byte count reports: one
+/// number, two units, and the readout carries the one this route measured.
+fn sl_key_too_long(key: &[u8], route: &str) -> bool {
+    let units = String::from_utf8_lossy(key).encode_utf16().count();
+    if units > MAX_KEY_BYTES {
+        refuse(
+            SCRIPT_KEY_VALUE_KEY_BYTES,
+            Kind::Hard,
+            MAX_KEY_BYTES as u64,
+            units as u64,
+            route,
+        );
+        return true;
+    }
+    false
 }
 
 /// `KvFail` (LSLSystemAPI.cs 20564): the failure payload `0,<code>`.
@@ -331,11 +383,35 @@ fn key_value_request(
 /// key adds the whole pair. The pin reads the existing value through the
 /// store here, so the projection's read is the store's own; a failure is the
 /// catch-all's.
+///
+/// A projection past [`MAX_DATA_QUOTA`] reports `script.key-value-quota-bytes`
+/// under `route` — the LSL name of the update that ran it — with the projected
+/// size as the observed value. Both updates reach this one gate, so both
+/// report under their own name.
+///
+/// `used - old_pair` can go negative: the pin's two reaches (20433-20434 read
+/// `DataSizeKeyValue` and then `ReadKeyValue`) straddle a concurrent grow of
+/// that key, and a backend whose size basis differs from the pair's answers
+/// the same. The pin computes that negative in a `long` and compares it
+/// (20437), so it answers no refusal, and this does the same without a test
+/// driving one. The projection stays far inside `i64` on every reachable
+/// input: the production size arrives as the store's own `i32` count through
+/// the door (`ferroan-region` `experience.rs` 674's `get_size`, `i64::from` at
+/// `service_door.rs` 229) and the pair is capped by the two gates above
+/// (`script.key-value-key-bytes`, `script.key-value-value-bytes`), so
+/// subtraction overflows only past `i64::MIN`. No test supplies a negative of
+/// its own because no reference does: the pin's suite moves the reported size
+/// with one knob and sets it positive once (`KeyValueSlFormTests.cs` 36's
+/// `ExtraReportedSize`, 352's `(int)(PhloxQuota - 4)`), so a fixture-literal
+/// oracle cannot tell "the pin answers no refusal" from "Rust's `i64` happens
+/// to hold −3" — the claim here is the range argument, and the Q445 review
+/// round dropped the knob-driven case that stood in for it.
 fn exceeds_quota(
     door: &Arc<dyn ServiceDoor>,
     experience: Uuid,
     key: &[u8],
     value: &[u8],
+    route: &str,
 ) -> Result<bool, KvDoorError> {
     let used = door.kv_size(experience)?;
     let existing = door.kv_get(experience, key)?;
@@ -344,7 +420,18 @@ fn exceeds_quota(
         None => 0,
     };
     let new_pair = kv_bytes(key) + kv_bytes(value);
-    Ok(used - old_pair + new_pair > MAX_DATA_QUOTA)
+    let projected = used - old_pair + new_pair;
+    if projected > MAX_DATA_QUOTA {
+        refuse(
+            SCRIPT_KEY_VALUE_QUOTA_BYTES,
+            Kind::Hard,
+            MAX_DATA_QUOTA as u64,
+            projected as u64,
+            route,
+        );
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// `llCreateKeyValue` (LSLSystemAPI.cs 20575-20588): the bad-argument and
@@ -356,15 +443,25 @@ pub(crate) fn create_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneB
     Arc::new(move |args: &[LaneArg]| {
         let (key, value) = two_texts(args, "llCreateKeyValue")?;
         let outcome = key_value_request(&door, experience, |door, experience| {
-            if bad_kv_key(key) || bad_kv_value(value) {
+            if bad_kv_key(key, "llCreateKeyValue") || bad_kv_value(value, "llCreateKeyValue") {
                 return Ok(xp_fail(XP_ERROR_INVALID_PARAMETERS));
             }
             // 20580: the create's own pre-check is not delta-aware — a create
             // only adds a pair — and runs before the store's `exists` test,
             // so an over-quota create of an existing key answers the quota
             // error, as the pin's test
-            // `QuotaExceededFromPhloxsLimitAndFromTheStore` records.
-            if door.kv_size(experience)? + kv_bytes(key) + kv_bytes(value) > MAX_DATA_QUOTA {
+            // `QuotaExceededFromPhloxsLimitAndFromTheStore` records. The
+            // projection reports `script.key-value-quota-bytes` with the size
+            // it projected, before the refusal answers.
+            let projected = door.kv_size(experience)? + kv_bytes(key) + kv_bytes(value);
+            if projected > MAX_DATA_QUOTA {
+                refuse(
+                    SCRIPT_KEY_VALUE_QUOTA_BYTES,
+                    Kind::Hard,
+                    MAX_DATA_QUOTA as u64,
+                    projected as u64,
+                    "llCreateKeyValue",
+                );
                 return Ok(xp_fail(XP_ERROR_QUOTA_EXCEEDED));
             }
             match door.kv_create(experience, key, value)?.as_str() {
@@ -391,7 +488,7 @@ pub(crate) fn read_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneBod
         };
         let key = text_of(key, "llReadKeyValue")?;
         let outcome = key_value_request(&door, experience, |door, experience| {
-            if bad_kv_key(key) {
+            if bad_kv_key(key, "llReadKeyValue") {
                 return Ok(xp_fail(XP_ERROR_INVALID_PARAMETERS));
             }
             match door.kv_get(experience, key)? {
@@ -448,10 +545,10 @@ pub(crate) fn update_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneB
             }
         };
         let outcome = key_value_request(&door, experience, move |door, experience| {
-            if bad_kv_key(key) || bad_kv_value(value) {
+            if bad_kv_key(key, "llUpdateKeyValue") || bad_kv_value(value, "llUpdateKeyValue") {
                 return Ok(xp_fail(XP_ERROR_INVALID_PARAMETERS));
             }
-            if exceeds_quota(door, experience, key, value)? {
+            if exceeds_quota(door, experience, key, value, "llUpdateKeyValue")? {
                 return Ok(xp_fail(XP_ERROR_QUOTA_EXCEEDED));
             }
             let mut status = door.kv_update(experience, key, value, checked, original)?;
@@ -498,9 +595,9 @@ fn sl_namespace(door: &Arc<dyn ServiceDoor>, experience: Uuid) -> Uuid {
 pub(crate) fn create_sl_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> LaneBody {
     Arc::new(move |args: &[LaneArg]| {
         let (key, value) = two_texts(args, "llCreateKeyValueSL")?;
-        let result = if key.is_empty() || sl_key_too_long(key) {
+        let result = if key.is_empty() || sl_key_too_long(key, "llCreateKeyValueSL") {
             SL_INVALID
-        } else if bad_kv_value(value) {
+        } else if bad_kv_value(value, "llCreateKeyValueSL") {
             SL_VALUE_TOO_LONG
         } else {
             let namespace = sl_namespace(&door, experience);
@@ -528,15 +625,24 @@ pub(crate) fn create_sl_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> La
     })
 }
 
-/// The store half of the SL create: the quota pre-check (20459-20461), then
-/// the write's bool (20465-20467).
+/// The store half of the SL create: the quota pre-check (20459-20461), which
+/// reports `script.key-value-quota-bytes` with the size it projected under the
+/// `llCreateKeyValueSL` route, then the write's bool (20465-20467).
 fn sl_create_store(
     door: &Arc<dyn ServiceDoor>,
     namespace: Uuid,
     key: &[u8],
     value: &[u8],
 ) -> Result<i32, KvDoorError> {
-    if door.kv_size(namespace)? + kv_bytes(key) + kv_bytes(value) > MAX_DATA_QUOTA {
+    let projected = door.kv_size(namespace)? + kv_bytes(key) + kv_bytes(value);
+    if projected > MAX_DATA_QUOTA {
+        refuse(
+            SCRIPT_KEY_VALUE_QUOTA_BYTES,
+            Kind::Hard,
+            MAX_DATA_QUOTA as u64,
+            projected as u64,
+            "llCreateKeyValueSL",
+        );
         return Ok(SL_QUOTA_EXCEEDED);
     }
     Ok(if door.kv_create(namespace, key, value)? == "success" {
@@ -613,9 +719,9 @@ pub(crate) fn update_sl_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> La
         let key = text_of(first, "llUpdateKeyValueSL")?;
         let value = text_of(second, "llUpdateKeyValueSL")?;
         let check = text_of(third, "llUpdateKeyValueSL")?;
-        let result = if key.is_empty() || sl_key_too_long(key) {
+        let result = if key.is_empty() || sl_key_too_long(key, "llUpdateKeyValueSL") {
             SL_INVALID
-        } else if bad_kv_value(value) {
+        } else if bad_kv_value(value, "llUpdateKeyValueSL") {
             SL_VALUE_TOO_LONG
         } else {
             let namespace = sl_namespace(&door, experience);
@@ -643,9 +749,10 @@ pub(crate) fn update_sl_body(door: Arc<dyn ServiceDoor>, experience: Uuid) -> La
     })
 }
 
-/// The store half of the SL update: the projection (20502-20506), then the
-/// write's bool with the adapter's own check rule (20492-20517 through
-/// `PhloxExperienceAdapter.cs` 79-86).
+/// The store half of the SL update: the projection (20502-20506), which
+/// reports `script.key-value-quota-bytes` under the `llUpdateKeyValueSL`
+/// route, then the write's bool with the adapter's own check rule
+/// (20492-20517 through `PhloxExperienceAdapter.cs` 79-86).
 fn sl_update_store(
     door: &Arc<dyn ServiceDoor>,
     namespace: Uuid,
@@ -653,7 +760,7 @@ fn sl_update_store(
     value: &[u8],
     check: &[u8],
 ) -> Result<i32, KvDoorError> {
-    if exceeds_quota(door, namespace, key, value)? {
+    if exceeds_quota(door, namespace, key, value, "llUpdateKeyValueSL")? {
         return Ok(SL_QUOTA_EXCEEDED);
     }
     Ok(
@@ -981,6 +1088,28 @@ mod tests {
         }
     }
 
+    /// The refusal counters are process-global and libtest runs the tests of
+    /// one binary in parallel, so a delta reading of one id is only sound
+    /// while no competing test raises it: every test in this module that
+    /// raises or deltas one of the three key-value bounds holds this lock for
+    /// its whole body, the shape `xstate.rs`'s `document_bound_lock` takes.
+    fn bound_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// One id's `refuse` count, read off the metrics the readout serves: the
+    /// counter the limit hit increments, so a gate that stopped reporting
+    /// reddens the delta below rather than passing on a quieter log.
+    fn refuse_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
     /// The mock door as the trait object the bodies take.
     fn as_door(door: &Arc<MockDoor>) -> Arc<dyn ServiceDoor> {
         let cloned: Arc<MockDoor> = Arc::clone(door);
@@ -1120,6 +1249,9 @@ mod tests {
     /// (the pin's `AnEmptyOrTooLongKeyIsInvalidParameters`).
     #[test]
     fn empty_or_too_long_key_is_invalid_parameters() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         let (create_body, read_body, update_body) =
             (create(&door, EXP), read(&door, EXP), update(&door, EXP));
@@ -1149,6 +1281,9 @@ mod tests {
     /// 20562's `KvBytes`).
     #[test]
     fn the_wiki_form_counts_bytes_and_the_sl_form_counts_code_units() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         let wide = "é".repeat(1011);
         assert_eq!(wide.len(), 2022);
@@ -1163,12 +1298,149 @@ mod tests {
         assert_eq!(key.encode_utf16().count(), 1011);
     }
 
+    /// The key cap reports on `script.key-value-key-bytes` from both families
+    /// and only from the length trip. The three wiki names measure UTF-8 bytes
+    /// (`BadKvKey` 20562 through `KvBytes` 20426) and the two SL names measure
+    /// UTF-16 code units (20445, 20494), so the five refusals below leave five
+    /// refuses under the one configured value of 1,011 and the readout carries
+    /// the unit each route measured — a 1012-byte wiki key and a 1012-code-unit
+    /// SL key, 2024 bytes wide. Nothing else leaves one: the three empty keys
+    /// name nothing and cross no bound, the two keys at the cap write, and
+    /// `llReadKeyValueSL` measures no length at all (20474), so its over-long
+    /// key reads and reports nothing.
+    #[test]
+    fn the_key_cap_reports_only_the_length_trip() {
+        let _guard = bound_lock();
+        let before = refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_KEY_BYTES);
+        let door = MockDoor::new();
+        let k1011 = "k".repeat(MAX_KEY_BYTES);
+        let k1012 = format!("{k1011}k");
+        let wide1011 = "é".repeat(MAX_KEY_BYTES);
+        let wide1012 = "é".repeat(MAX_KEY_BYTES + 1);
+        assert_eq!(wide1012.len(), 2 * (MAX_KEY_BYTES + 1), "1012 é in bytes");
+        assert_eq!(
+            wide1012.encode_utf16().count(),
+            MAX_KEY_BYTES + 1,
+            "1012 é in code units"
+        );
+        // The wiki form's three names refuse the 1012-byte key `0,3`.
+        for (body, args) in [
+            (create(&door, EXP), vec![s(&k1012), s("v")]),
+            (read(&door, EXP), vec![s(&k1012)]),
+            (update(&door, EXP), vec![s(&k1012), s("v"), flag(0), s("")]),
+        ] {
+            let (_, answer) = ask(&body, args);
+            assert_eq!(answer, "0,3");
+        }
+        // The SL forms refuse the 1012-code-unit key, whose `-1` the two
+        // wrappers fold to `0,13` (20722) and `0,15` (20744).
+        assert_eq!(
+            say(
+                &create_sl_body(as_door(&door), EXP),
+                vec![s(&wide1012), s("v")]
+            ),
+            "0,13"
+        );
+        assert_eq!(
+            say(
+                &update_sl_body(as_door(&door), EXP),
+                vec![s(&wide1012), s("v"), s("")]
+            ),
+            "0,15"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_KEY_BYTES) - before,
+            5,
+            "the five length trips left five refuses"
+        );
+        // The controls leave none: the three empty keys, the key at the cap on
+        // both families, and the SL read's over-long key.
+        assert_eq!(ask(&create(&door, EXP), vec![s(""), s("v")]).1, "0,3");
+        assert_eq!(ask(&read(&door, EXP), vec![s("")]).1, "0,3");
+        assert_eq!(
+            ask(&update(&door, EXP), vec![s(""), s("v"), flag(0), s("")]).1,
+            "0,3"
+        );
+        assert_eq!(ask(&create(&door, EXP), vec![s(&k1011), s("v")]).1, "1,v");
+        assert_eq!(ask(&read(&door, EXP), vec![s(&k1011)]).1, "1,v");
+        assert_eq!(
+            say(
+                &create_sl_body(as_door(&door), EXP),
+                vec![s(&wide1011), s("v")]
+            ),
+            "1,v"
+        );
+        assert_eq!(
+            say(&read_sl_body(as_door(&door), EXP), vec![s(&wide1012)]),
+            "0,14"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_KEY_BYTES) - before,
+            5,
+            "the seven controls left no sixth refuse"
+        );
+    }
+
+    /// The value cap reports on `script.key-value-value-bytes` from all four
+    /// writes that carry a value (`BadKvValue` 20572 at 20578, 20612, 20446
+    /// and 20495 — one number and one unit on both families) and only from the
+    /// length trip: the empty value reads back `1,` and the 4095-byte value
+    /// writes, neither leaving a refuse.
+    #[test]
+    fn the_value_cap_reports_only_the_length_trip() {
+        let _guard = bound_lock();
+        let before = refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_VALUE_BYTES);
+        let door = MockDoor::new();
+        let v4096 = "x".repeat(MAX_VALUE_BYTES + 1);
+        for (body, args) in [
+            (create(&door, EXP), vec![s("a"), s(&v4096)]),
+            (update(&door, EXP), vec![s("a"), s(&v4096), flag(0), s("")]),
+        ] {
+            let (_, answer) = ask(&body, args);
+            assert_eq!(answer, "0,3");
+        }
+        assert_eq!(
+            say(
+                &create_sl_body(as_door(&door), EXP),
+                vec![s("b"), s(&v4096)]
+            ),
+            "0,3"
+        );
+        assert_eq!(
+            say(
+                &update_sl_body(as_door(&door), EXP),
+                vec![s("b"), s(&v4096), s("")]
+            ),
+            "0,3"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_VALUE_BYTES) - before,
+            4,
+            "the four length trips left four refuses"
+        );
+        // The controls: the empty value and the value at the cap.
+        assert_eq!(ask(&create(&door, EXP), vec![s("e"), s("")]).1, "1,");
+        let v4095 = "x".repeat(MAX_VALUE_BYTES);
+        assert_eq!(
+            ask(&create(&door, EXP), vec![s("f"), s(&v4095)]).1,
+            format!("1,{v4095}")
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_VALUE_BYTES) - before,
+            4,
+            "the two controls left no fifth refuse"
+        );
+    }
+
     /// The wiki form's quota gates: the 128 MiB projection answers `0,11`
     /// before any write for both the create and the update, and a pair that
     /// fits writes (the pin's `QuotaExceededFromPhloxsLimitAndFromTheStore`,
     /// its Phlox half).
     #[test]
     fn quota_exceeded_from_the_wiki_limit() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         door.set_knobs(MAX_DATA_QUOTA - 4, i64::MAX, false);
         let (create_body, update_body) = (create(&door, EXP), update(&door, EXP));
@@ -1189,6 +1461,9 @@ mod tests {
     /// one-byte grow and a new key's create are both refused (20431-20438).
     #[test]
     fn the_update_projection_is_delta_aware() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         let create_body = create(&door, EXP);
         let update_body = update(&door, EXP);
@@ -1244,7 +1519,6 @@ mod tests {
         // The write landed: the store holds the new value.
         assert_eq!(door.data(EXP).get("a").map(String::as_str), Some("5678"));
     }
-
     /// The store's own quota answers `full` → `0,11` for the wiki create, and
     /// the update's projection answers it too (the pin's
     /// `QuotaExceededFromPhloxsLimitAndFromTheStore`, its NGC half).
@@ -1276,6 +1550,9 @@ mod tests {
     /// pair is one over and the two-unit pair fits.
     #[test]
     fn sl_quota_exceeded_answers_eleven_and_writes_nothing() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         door.set_knobs(MAX_DATA_QUOTA - 4, i64::MAX, false);
         let (create_body, update_body) = (
@@ -1292,6 +1569,77 @@ mod tests {
         assert!(!door.data(EXP).contains_key("a"));
         assert!(!door.data(EXP).contains_key("b"));
         assert_eq!(door.data(EXP).len(), 1);
+    }
+
+    /// The 128 MiB quota reports on `script.key-value-quota-bytes` from the
+    /// four gates that read it and from no other: the wiki create's own
+    /// pre-check (20580), the wiki update's `ExceedsQuota` (20614), the SL
+    /// create's (20459-20460) and the SL update's (20505), each under its own
+    /// route. A pair that fits writes without one, and the store's own quota —
+    /// its `full` status answered `0,11` at 20585 and 20625, the service's
+    /// 16 MiB-class `ServiceQuota` and not this number — leaves no id here, as
+    /// the last door's two calls witness.
+    #[test]
+    fn the_quota_reports_the_four_gates_and_not_the_store_s_own_full() {
+        let _guard = bound_lock();
+        let before = refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_QUOTA_BYTES);
+        // The wiki create and the wiki update of a new key: the store reports
+        // four under the quota, so the five-unit pair projects one over.
+        let door = MockDoor::new();
+        door.set_knobs(MAX_DATA_QUOTA - 4, i64::MAX, false);
+        assert_eq!(ask(&create(&door, EXP), vec![s("a"), s("1234")]).1, "0,11");
+        assert_eq!(
+            ask(&update(&door, EXP), vec![s("b"), s("1234"), flag(0), s("")]).1,
+            "0,11"
+        );
+        // The SL create, the same shape under its own route.
+        let door = MockDoor::new();
+        door.set_knobs(MAX_DATA_QUOTA - 4, i64::MAX, false);
+        assert_eq!(
+            say(
+                &create_sl_body(as_door(&door), EXP),
+                vec![s("a"), s("1234")]
+            ),
+            "0,11"
+        );
+        // The SL update's delta-aware projection: the pair written first
+        // leaves the store reporting exactly the quota, so the swap to a
+        // five-unit value is one over.
+        let door = MockDoor::new();
+        door.set_knobs(MAX_DATA_QUOTA - 5, i64::MAX, false);
+        assert_eq!(
+            say(
+                &create_sl_body(as_door(&door), EXP),
+                vec![s("a"), s("1234")]
+            ),
+            "1,1234",
+            "the pair that lands exactly on the quota writes"
+        );
+        assert_eq!(
+            say(
+                &update_sl_body(as_door(&door), EXP),
+                vec![s("a"), s("56789"), s("")]
+            ),
+            "0,11"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_QUOTA_BYTES) - before,
+            4,
+            "the four gates left four refuses"
+        );
+        // The controls: a create that fits, and the store's own `full`.
+        let door = MockDoor::new();
+        door.set_knobs(0, 6, false);
+        assert_eq!(
+            ask(&create(&door, EXP), vec![s("a"), s("12345")]).1,
+            "1,12345"
+        );
+        assert_eq!(ask(&create(&door, EXP), vec![s("b"), s("12345")]).1, "0,11");
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_KEY_VALUE_QUOTA_BYTES) - before,
+            4,
+            "the store's own `full` left no fifth refuse"
+        );
     }
 
     /// A throwing store is the storage exception for every wiki call
@@ -1411,6 +1759,9 @@ mod tests {
     /// two-byte constructions).
     #[test]
     fn sl_names_keep_the_value_limit() {
+        // The bound this test trips reports on a process-global counter:
+        // `bound_lock` keeps a competing raise out of the delta below.
+        let _guard = bound_lock();
         let door = MockDoor::new();
         let v4095 = "x".repeat(4095);
         let v4096 = "x".repeat(4096);

@@ -1035,6 +1035,35 @@ pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
 /// The bytes one scene-call key argument may carry (Q432c).
 pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
+/// What one key-value key may measure (Q445): the pin's
+/// `MAX_EXPERIENCE_KEY_LENGTH` (`LSLSystemAPI.cs` 20401 at Pin10 — "was 255"),
+/// which two tests read against the same number and not the same unit. The
+/// wiki form's `BadKvKey` (20562) measures `KvBytes` (20426), the UTF-8 byte
+/// count; the SL forms' key test (`SyncCreateKeyValue` 20445,
+/// `SyncUpdateKeyValue` 20494) measures .NET `String.Length`, the UTF-16 code
+/// units. So 1011 `é` characters are 2022 bytes and 1011 units: the wiki form
+/// refuses that key `0,3` and the SL forms write it, and the readout carries
+/// the unit the refusing route measured. An empty key names nothing and is not
+/// a bound, so it reports nothing; `llReadKeyValueSL` tests no length (20474)
+/// and never reaches this id. The pin answers its own code and logs nothing.
+pub const SCRIPT_KEY_VALUE_KEY_BYTES: &str = "script.key-value-key-bytes";
+/// The UTF-8 bytes one key-value value may carry (Q445): the pin's
+/// `MAX_EXPERIENCE_VALUE_BYTES` (`LSLSystemAPI.cs` 20571 at Pin10), read by
+/// `BadKvValue` (20572) on both the wiki and the SL forms, so one number and
+/// one unit. The pin answers `-6` folded to `0,3` and logs nothing.
+pub const SCRIPT_KEY_VALUE_VALUE_BYTES: &str = "script.key-value-value-bytes";
+/// The bytes one experience's key-value store may hold (Q445): the pin's
+/// `MAX_DATA_QUOTA` (`LSLSystemAPI.cs` 20422 at Pin10 — "was NGC's 16 MiB"),
+/// 128 MiB of UTF-8 pair bytes (`KvBytes` 20426, the grid backend's
+/// `SUM(LENGTH(key)+LENGTH(value))` used size). Three of Ferroan's gates read
+/// it: the wiki create's own pre-check (20580), the SL create's (20459-20460)
+/// and the delta-aware `ExceedsQuota` projection (20431-20438) both updates
+/// run, and the readout's observed value is the size each projected. This is
+/// Ferroan reading the pin's number, not a cap of its own on top: the store's
+/// own quota refusal — the service's `full` status, answered `0,11` — is the
+/// service's bound and reports no id here. The pin answers `-5` folded to
+/// `0,11` and logs nothing.
+pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// The rule × prim applications one prim-params setter walk runs (Q501):
 /// the pin bounds no walk's workload, and the frame thread answers the scene
 /// call, so the walk counts its applications and a rule whose applications
