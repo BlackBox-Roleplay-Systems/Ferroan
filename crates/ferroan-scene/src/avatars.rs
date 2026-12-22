@@ -160,6 +160,13 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 3232–3243) stamps the viewer's own agent id and
     /// prepends the "/" when the circuit builds the packet.
     AgentAlert(String),
+    /// `SendAgentAlertMessage` with the pin's own modal flag (Q712): the two
+    /// money-path alerts of `ClientParcelBuyPass`
+    /// (`LandManagementModule.cs` 644, 652) pass `true`, and a modal message
+    /// keeps its text without the "/" the circuit's non-modal rule prepends.
+    /// The flag rides with the text to the circuit, which builds the packet
+    /// the same way [`AgentAlert`] does.
+    AgentAlertModal(String, bool),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
@@ -210,6 +217,14 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
     /// marks it `Unencoded`, so the circuit carries it reliable and plain.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendEstateList` (Q617): one chunk of the estate access list reply —
+    /// the `setaccess` method of the estate owner message — built by
+    /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
+    /// on the `Task` category (`LLClientView.cs` 6562–6563), so the circuit
+    /// carries it reliable and, as the template marks 260, zero-coded. The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this
+    /// side stamps the circuit's own session, which is what `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends, built by the region's installed
     /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and
@@ -297,6 +312,20 @@ pub enum AvatarPacket {
     /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
     /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
     AttachedSoundGainChange(AttachedSoundGainChange),
+    /// `LLClientView.SendPlayAttachedSound` (3306–3318): one viewer's
+    /// `AttachedSound`. `SoundModule.PlayAttachedSound` (`SoundModule.cs`
+    /// 147–148 and 158–159) sends one to every root presence it serves —
+    /// the wearer alone at a private attachment point, and nobody at all
+    /// while Ferroan carries no wearer to look up.
+    AttachedSound(AttachedSound),
+    /// `LLClientView.SendPreLoadSound` (3291–3304): one viewer's
+    /// `PreloadSound`. `SoundModule.PreloadSound` (291 and 311) sends one to
+    /// every root presence inside twice the part's radius. The sender sets
+    /// `Header.Zerocoded` (3302), the one header field of the four sound
+    /// senders that touches one; the send path keeps the zero coding only
+    /// when it is not longer (`LLUDPServer.cs` 774–792), which is what the
+    /// circuit's zero-coding request reproduces.
+    PreloadSound(PreloadSound),
     /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
     /// floater's reply — the `estateupdateinfo` packet or one `setaccess`
     /// list — built by [`crate::estate_floater::estate_floater`] for the one
@@ -325,6 +354,31 @@ pub enum AvatarPacket {
     /// [`crate::parcel_media::parcel_media_command`]. The same `Task` category
     /// (13078) and the same `Unencoded` marking (8978) as the update above.
     ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
+    /// `LLClientView.SendTakeControls` (Q475, 2948-2964): one viewer's
+    /// `ScriptControlChange` (189), the controls word a script took and the
+    /// two flags the pin's three sends per registration and two per
+    /// unregistration carry (`ScenePresence.cs` 6461-6462, 6510, 6662-6663).
+    /// C# writes it with `OutPacket` on the `Task` category and the template
+    /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
+    /// as the pin's own packet class does.
+    ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `LLClientView.SendGenericMessage` (Q569d, 1335-1408): one viewer's
+    /// `GenericMessage` (261) — the light-share push's `Windlight` and
+    /// `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
+    /// 908-914). The pin hand-writes the packet: the header is the static
+    /// `GenericMessageHeader` (1258-1263, `MSG_RELIABLE` only — "not doing
+    /// spec zeroencode on this"), the agent and session ids are the client's
+    /// own (1344-1345), the transaction id is `UUID.Zero` (1346), the method
+    /// and every parameter carry a one-byte length and a parameter past 255
+    /// bytes is cut to it (1377-1378), and an empty list writes a zero
+    /// count byte (1359-1366). The generated message's body is the pin's
+    /// layout and its `var1` writer cuts at 255 the same way; the circuit
+    /// stamps the viewer's own agent and session and forces plain coding, as
+    /// the `InstantMessage` and `BlueBox` arms do for the pin's hand-built
+    /// packets. The pin's throttle category is `Task`, which this circuit
+    /// models, so nothing deviates; the `MAXPAYLOAD` split at 1380-1393 is
+    /// unreachable for the light-share block's single 249-byte parameter.
+    GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -361,6 +415,38 @@ pub struct TriggeredSound {
     pub position: [f32; 3],
     /// `Gain`, already narrowed to a `float` as the pin narrows it.
     pub gain: f32,
+}
+
+/// The five fields `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318)
+/// writes into `DataBlock`, in the packet's own order — the block carries
+/// `SoundID`, `ObjectID`, `OwnerID`, `Gain` and `Flags`, and the sender's
+/// parameter order at the two call sites is
+/// `(soundID, objectID, ownerID, (float)gain, flags)` (`SoundModule.cs`
+/// 147–148 and 158–159), object before owner.
+///
+/// `gain` stays an `f32` because the packet carries an `F32` and the pin
+/// narrows at 147 and 158; `flags` is the word `PlayAttachedSound` sends —
+/// the caller's `bflags` with the part's queue bit OR-ed in when the part
+/// queues (132–133). The pin's `position` parameter never reaches this
+/// packet: the method's body never reads it (docs/found/Q613.md).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSound {
+    pub sound_id: Uuid,
+    pub object_id: Uuid,
+    pub owner_id: Uuid,
+    pub gain: f32,
+    pub flags: u8,
+}
+
+/// The three fields `SendPreLoadSound` (`LLClientView.cs` 3291–3304) writes
+/// into its one `DataBlock`, in the packet's own order — `ObjectID`,
+/// `OwnerID`, `SoundID`. Both `PreloadSound` overloads send the part's own
+/// uuid and owner (`SoundModule.cs` 291 and 311).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreloadSound {
+    pub object_id: Uuid,
+    pub owner_id: Uuid,
+    pub sound_id: Uuid,
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

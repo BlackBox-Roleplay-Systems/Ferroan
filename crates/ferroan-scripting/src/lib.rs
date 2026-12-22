@@ -127,7 +127,10 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_gzip;
+mod framework_text;
 mod functions;
+mod halcyon;
 mod json;
 mod lane;
 mod link_message;
@@ -136,6 +139,7 @@ mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
+mod part_facts;
 mod permissions;
 mod routing;
 mod runtime;
@@ -155,6 +159,7 @@ mod touchcollision;
 mod wallclock;
 mod write;
 mod xstate;
+mod zlib_deflate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -177,15 +182,16 @@ pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_
 pub use detect::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
     DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
-    TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
+    RestoredDetectRecord, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
-    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
-    admit_state_len,
+    QuantaRun, RanEvent, RegionStart, RotationArithmetic, SAY_LIST_BYTES, SAY_LIST_COUNT,
+    START_SAY_BYTES, START_SAYS, STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len,
+    admit_memory_grow, admit_source_len, admit_state_len, force_rotation_arithmetic,
+    rotation_arithmetic,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
@@ -199,39 +205,47 @@ pub use executor::{
     EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
     RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
-    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, LinkMessagePost,
-    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
+    LinkMessagePost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
     POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
-    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES,
+    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
+    RestoredParam, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
-    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
-    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
-    strict_utf8_text, string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
+    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, cast_to_int,
+    dotnet_long_date, dotnet_long_time, escape_url, float_text, float_to_integer,
+    iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, ordinal_index_of,
+    os_format_string, pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text,
+    string_to_bytes_no_term, try_parse_double, try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
 };
+// Q372: the value side of the `llHTTPRequest` option lists spells a float
+// with .NET's shortest round-trip (`LSLList.ToString` → `float.ToString`),
+// and the frame's handler runs that spelling out of this crate.
 pub use lane::{
     ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
     SERVICE_THREAD_IDLE_MS,
 };
 pub use listens::{
-    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
-    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
-    ListenManager, ListenRouter, ListenSink,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
+    ListenLimits, ListenManager, ListenRouter, ListenSink,
 };
+pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
@@ -243,9 +257,10 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
-pub use runtime::{ScriptTotals, SharedRuntime};
+pub use runtime::{HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
+    charge_answer_items,
 };
 /// The scene-call function ids (Q432c), generated from the binding markers
 /// by build.rs from the one scan the pure ids and the shim's enums come
@@ -255,19 +270,25 @@ pub use scene::{
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
+/// The prim facts a service-lane email body asks the frame for (Q370), and the
+/// seat the frame installs to answer them: `docs/decisions/D-Q370-service-lane-prim-facts-request.md`.
+pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start.
-pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+pub use service::{
+    EMAIL_POST_BYTES, EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
 // snapshot blob and the refusal of a snapshot that carries stack frames.
+// P4.25b (Q283): the write side — `write_xml_state` and its inputs.
 pub use state_doc::{
     DecodeFailure, DetectParam, FrameRefusal, HandlerState, LoadFailure, LoadedState,
     MIGRATION_VERSION, ParamValue, QueuedEvent, SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS,
-    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES,
-    StateDocument, StatePermissions, decode as decode_snapshot, load_snapshot,
-    parse as parse_state_doc,
+    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
+    STATE_QUEUE_EVENTS, STATE_VALUES, StateDocument, StatePermissions, StateValue, WriteEvent,
+    XmlState, decode as decode_snapshot, load_snapshot, parse as parse_state_doc, write_xml_state,
 };
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
@@ -301,5 +322,5 @@ pub use wallclock::{
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{
     DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, EnvelopeRefusal, Outcome,
-    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Plan, plan_document,
+    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Perms, Plan, plan_document,
 };

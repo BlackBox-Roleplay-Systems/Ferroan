@@ -167,6 +167,18 @@ pub enum ServerTeleportCommand {
         /// What the grid answered.
         outcome: TeleportNameOutcome,
     },
+    /// A caller's pre-start `TeleportStart` (Q663): the packet the pin's
+    /// estate handler sends to the prey's own client **before**
+    /// `TeleportClientHome` (`EstateRequestHandler.cs` 162 and 196 at Pin10
+    /// `7dbaf74dd6`, `SendTeleportStart(16)` — `TeleportFlags.ViaLocation`,
+    /// `Constants.cs` 109-149). D250 leaves the pre-start with the caller:
+    /// the door carries the teleport, and the caller's own pre-start packet
+    /// rides the same seat queue so the per-viewer order is the pin's — 16
+    /// first, then whatever the home resolution answers. The flags travel as
+    /// the caller passed them; this arm sends no checks of its own, because
+    /// the pin's `SendTeleportStart` is a queue-and-send with none, and the
+    /// caller's gate ran before the command was queued.
+    PreStart(u32),
 }
 
 #[derive(Clone)]
@@ -210,6 +222,23 @@ impl ServerTeleportHub {
     /// C# answers with a silent return — `GetScenePresence`'s null leg has no
     /// packet either (`Scene.cs` 5391-5393).
     pub fn deliver(&self, agent: Uuid, spec: ferroan_scene::ServerTeleport) -> bool {
+        self.queue(agent, ServerTeleportCommand::Request(spec))
+    }
+
+    /// Queue a caller's pre-start `TeleportStart` for the agent's seat (Q663),
+    /// with the same absence and full-queue answers as [`Self::deliver`]: the
+    /// estate handler's `SendTeleportStart(16)`
+    /// (`EstateRequestHandler.cs` 162 and 196 at Pin10
+    /// `7dbaf74dd6`) is a packet like any other on this seat, and the queue's
+    /// bound covers it the same way — D250's `client.server-teleport-queue`
+    /// row bounds the seat's commands, and a pre-start is one.
+    pub fn deliver_pre_start(&self, agent: Uuid, flags: u32) -> bool {
+        self.queue(agent, ServerTeleportCommand::PreStart(flags))
+    }
+
+    /// One command onto the agent's seat, shared by [`Self::deliver`] and
+    /// [`Self::deliver_pre_start`] so the two answer identically.
+    fn queue(&self, agent: Uuid, command: ServerTeleportCommand) -> bool {
         let seats = self
             .hub
             .seats
@@ -218,7 +247,7 @@ impl ServerTeleportHub {
         let Some(seat) = seats.get(&agent) else {
             return false;
         };
-        match seat.tx.try_send(ServerTeleportCommand::Request(spec)) {
+        match seat.tx.try_send(command) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 ferroan_diag::drop_bound(
@@ -231,7 +260,7 @@ impl ServerTeleportHub {
                 false
             }
             // Defensive: unreachable while the seat's own ordering holds.
-            // `deliver` sends under the hub's mutex, and the seat drops its
+            // `queue` sends under the hub's mutex, and the seat drops its
             // guard — which removes the registration under that same mutex —
             // before its receiver, so a sender that finds a seat in the map
             // always finds a live receiver. The reachable absence is the

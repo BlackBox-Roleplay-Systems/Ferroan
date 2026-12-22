@@ -45,7 +45,8 @@ pub use caps::{
     CapsServer, SeedFlags, UploaderRoutes,
 };
 pub use chat::{
-    AudienceSource, ChatAudience, ChatListener, deliver_object_chat, deliver_script_say,
+    AudienceSource, ChatAudience, ChatListener, deliver_npc_chat, deliver_object_chat,
+    deliver_script_say,
 };
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
@@ -57,14 +58,16 @@ pub use circuit::{
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
-    agent_alert_message, alert_message, attached_sound_gain_change, avatar_animation,
-    blue_box_message, coarse_update, kill_packets, triggered_sound,
+    agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,
+    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound,
+    triggered_sound,
 };
 pub use estate_owner_message::{
-    RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-pub use event_queue::EventQueueError;
+pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,

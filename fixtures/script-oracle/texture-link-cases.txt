@@ -1,0 +1,2 @@
+child	LT(2, "tex", 0)
+root	LT(1, "tex", 0)

@@ -10,12 +10,19 @@
 // ordinal order of its name. No list here names them. A set called <name>
 // writes <name>.txt (the recording), the input files it lists (its script, a
 // case list), and <name>.sha256, the SHA-256 of <name>.txt alone, so two sets
-// never share a digest line. Each set's file says what its run records.
+// never share a digest line. Each set's file says what its run records. A set
+// whose recording names the platform it was taken on (`PlatformRecorded`) is
+// kept as committed and not compared on any other host, generate and verify
+// alike (Q335's bits recording). A set whose recording names the arithmetic
+// path it was taken on (`ArithmeticRecorded`) is kept the same way on any host
+// that answers the other path (Q338's two rot-first-bits recordings).
 //
 // The runs execute under the server's culture, en-US (Culture.cs 84), which
 // llToUpper and llToLower read. --yengine stands YEngine up first, as a region
 // running both engines does; the files must not change. verify also fails on a
 // file in the directory that no set writes, other than README.md.
+
+using System.Runtime.InteropServices;
 
 namespace Ferroan.ScriptOracle;
 
@@ -68,15 +75,47 @@ internal static partial class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         List<RecordingSet> sets;
         var files = new List<(string Name, byte[] Bytes)>();
+        var kept = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             sets = RecordingSet.Discover();
             foreach (RecordingSet set in sets)
             {
+                string stem = set.Name;
+                // A recording that names its platform belongs to that host: on any
+                // other one the committed pair stays as it is for both actions, and
+                // the stray check below must not report it. A recording that names
+                // the arithmetic path it was taken on (Q338's rot-first-bits) belongs
+                // to the path the host answers, and is kept the same way on a host
+                // that answers the other path.
+                string recorded = set.PlatformRecorded
+                    ? RecordedPlatform(Path.Combine(directory, stem + ".txt")) ?? ""
+                    : "";
+                string recordedArithmetic = set.ArithmeticRecorded
+                    ? RecordedArithmetic(Path.Combine(directory, stem + ".txt")) ?? ""
+                    : "";
+                string keptBecause = recorded.Length != 0 && recorded != HostPlatform()
+                    ? $"recorded on {recorded}; this host is {HostPlatform()}"
+                    : recordedArithmetic.Length != 0 && recordedArithmetic != HostArithmetic()
+                        ? $"recorded on the {recordedArithmetic} path; this host answers {HostArithmetic()}"
+                        : null;
+                if (keptBecause != null)
+                {
+                    Console.WriteLine(action == "generate"
+                        ? $"script oracle: {stem}.txt was {keptBecause} — keeping the committed file"
+                        : $"script oracle: {stem}.txt was {keptBecause} — skipping the bits comparison");
+                    kept.Add(stem + ".txt");
+                    kept.Add(stem + ".sha256");
+                    // The set's own input files are kept with it: on this host
+                    // the set is skipped whole, so nothing else lists them and
+                    // the stray check below would report every one.
+                    foreach (var (name, _) in set.Inputs) kept.Add(name);
+                    continue;
+                }
                 byte[] recording = utf8.GetBytes(set.Record(revision, yengine));
-                files.Add((set.Name + ".txt", recording));
+                files.Add((stem + ".txt", recording));
                 foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
-                files.Add((set.Name + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
+                files.Add((stem + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
             }
         }
         catch (Exception e)
@@ -85,6 +124,7 @@ internal static partial class Program
             return 1;
         }
         var written = new HashSet<string>(StringComparer.Ordinal) { "README.md" };
+        foreach (string name in kept) written.Add(name);
         foreach (var (name, _) in files)
         {
             if (!RecordingSet.IsFileName(name) || !written.Add(name))
@@ -254,6 +294,257 @@ internal static partial class Program
     private static string F(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+
+    // ── The platform a recording names (Q335) ────────────────────────────────
+
+    /// <summary>
+    /// This host in the form a platform-recording names it. The hardware sqrt's
+    /// NaN sign is the platform's — .NET's Math.Sqrt is the hardware sqrt with no
+    /// domain check — so `expr-bits.txt` records where it was taken and the tool
+    /// guards that file on any other platform.
+    /// </summary>
+    private static string HostPlatform()
+    {
+        string os = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+            ? "linux"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "osx"
+                : RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    ? "windows"
+                    : RuntimeInformation.OSDescription;
+        string arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.X64 => "x86_64",
+            Architecture.Arm64 => "aarch64",
+            _ => RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+        };
+        return os + "-" + arch;
+    }
+
+    /// <summary>
+    /// How much of a recording the platform probe reads. The probe needs the first
+    /// two lines, which the tool writes itself and which together run to a few tens
+    /// of bytes, so the bound is headroom rather than a guess at the size. It is
+    /// what keeps this read bounded the way <see cref="SameBytes"/> bounds the
+    /// compare: the probe runs before the compare, on the one file the tool branches
+    /// on, and an unbounded read here would let an oversized file be buffered whole
+    /// after both READMEs and <c>docs/TESTING.md</c> said it is not.
+    /// </summary>
+    private const int PlatformProbeBytes = 4096;
+
+    /// <summary>
+    /// The platform the recording already on disk at <paramref name="path"/> names
+    /// on its second line, or null when the file is missing, carries no platform
+    /// line, or holds neither line inside its first <see cref="PlatformProbeBytes"/>
+    /// bytes. That last case is an oversized file: it answers null, the set is not
+    /// skipped, and the bounded compare reports the file as a mismatch, which is the
+    /// behaviour the bound exists for.
+    /// </summary>
+    private static string RecordedPlatform(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] head = new byte[PlatformProbeBytes];
+            int filled = 0;
+            while (filled < head.Length)
+            {
+                int n = file.Read(head, filled, head.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            // The same reader the probe used before, over the bounded head instead of
+            // the whole file: BOM detection and ReadLine's line endings both survive,
+            // so a recording taken on any host reads the same as it did.
+            using var reader = new StreamReader(
+                new MemoryStream(head, 0, filled, writable: false), Encoding.UTF8,
+                detectEncodingFromByteOrderMarks: true);
+            string pin = reader.ReadLine();
+            string platform = reader.ReadLine();
+            if (pin != null && pin.StartsWith("pin ") && platform != null && platform.StartsWith("platform "))
+            {
+                return platform.Substring("platform ".Length);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
+    // ── The arithmetic path a recording names (Q338) ──────────────────────────
+
+    /// <summary>
+    /// The arithmetic path this host records: the pin's OpenMetaverse Vector3 and
+    /// Quaternion branch on <c>Sse41.IsSupported</c>, and the recorded bits are of
+    /// the branch it answers. <c>IsSupported</c> is false off x86, where the scalar
+    /// path is the only one, so a host that answers scalar records the scalar path.
+    /// </summary>
+    private static string HostArithmetic()
+        => System.Runtime.Intrinsics.X86.Sse41.IsSupported ? "sse41" : "scalar";
+
+    /// <summary>
+    /// The arithmetic path the recording already on disk at <paramref name="path"/>
+    /// names on its second line, or null when the file is missing, carries no
+    /// arithmetic line, or holds neither line inside its first
+    /// <see cref="PlatformProbeBytes"/> bytes. The same bounded read
+    /// <see cref="RecordedPlatform"/> does, keyed on the arithmetic line: the probe
+    /// runs before the compare, on the one file the tool branches on, so the bound
+    /// is the bound there too and an oversized file is never buffered whole.
+    /// </summary>
+    private static string RecordedArithmetic(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] head = new byte[PlatformProbeBytes];
+            int filled = 0;
+            while (filled < head.Length)
+            {
+                int n = file.Read(head, filled, head.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            using var reader = new StreamReader(
+                new MemoryStream(head, 0, filled, writable: false), Encoding.UTF8,
+                detectEncodingFromByteOrderMarks: true);
+            string pin = reader.ReadLine();
+            string arithmetic = reader.ReadLine();
+            if (pin != null && pin.StartsWith("pin ") && arithmetic != null && arithmetic.StartsWith("arithmetic "))
+            {
+                return arithmetic.Substring("arithmetic ".Length);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
+    // The twenty-five rotation cases as the float32 bits the pinned Phlox
+    // methods return, one recording per arithmetic path (rot-first-bits-sse41.txt
+    // and rot-first-bits-scalar.txt), as expr-bits.txt does for the math family.
+    // The calls are direct and the instance uninitialized: the bodies at
+    // LSLSystemAPI.cs 1389-1478 build their values from the static Vector3
+    // and Quaternion operators and from Math/MathF and touch no instance
+    // state. The path a recording carries is the host's Sse41.IsSupported
+    // answer, which RunRotFirstBits writes into the file's second line.
+    //
+    // The five-digit said text cannot see any of this. A one-ulp difference in
+    // the quaternion square sum, in a normalize that multiplies a reciprocal
+    // instead of dividing, or in the sign of a zero component leaves every
+    // said line unchanged, so the bits are the only recording that makes the
+    // port's normalize decisions checkable on both paths (docs/found/
+    // Q338.md). The three llRot2Euler cases whose X angle is -0 also pin
+    // that sign: the summed text form turns -0 into +0 and cannot show it.
+    //
+    // Two cases the review names are here. rot2fwd_pathsplit is the input
+    // whose five-digit text the two branches spell differently
+    // (<-0.80934, 0.04679, 0.58548> on the SSE4.1 path and
+    // <-0.80934, 0.04679, 0.58547> on the scalar one), so it stays out of
+    // rot-first.txt, whose text must be path-independent, and is in both bits
+    // files. rotbetween_inf_cross
+    // is the pair whose cross product overflows to <inf, 0, 0>: the
+    // normalize guard passes on the infinite length squared and answers
+    // <NaN, 0, 0>, so the NaN-axis branch of llRotBetween (LSLSystemAPI.cs
+    // 1470) answers Identity on both paths.
+    //
+    // No case answers a NaN. .NET's Atan2 and Acos carry the opposite NaN
+    // payload sign from glibc's on those inputs (docs/found/Q338.md), both
+    // render as "NaN" in every text form either engine has, and a payload bit
+    // is therefore not a difference either engine can show; the NaN case stays
+    // in rot-first.txt, where the text is the observable.
+    private static float[] Xyz(Vector3 v) => new[] { v.X, v.Y, v.Z };
+
+    private static float[] Xyzw(Quaternion q) => new[] { q.X, q.Y, q.Z, q.W };
+
+    private const float Sqrt2Half = 0.7071067811865476f;
+    private const float PiHalf = 1.5707963267948966f;
+
+    private static readonly (string Name, Func<Phlox.ScriptEngine.ILSLSystemAPI, float[]> Call)[]
+        RotBitCases =
+    {
+        // The three -0 X angles the summed text hides, and the two other
+        // llRot2Euler paths: the zero quaternion that runs the full path, and
+        // the m == 0 rotation that answers Vector3.Zero.
+        ("rot2euler_zero_quat", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, 0f, 0f)))),
+        ("rot2euler_identity", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, 0f, 1f)))),
+        ("rot2euler_z90", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, Sqrt2Half, Sqrt2Half)))),
+        ("rot2euler_180diag", api => Xyz(api.llRot2Euler(new Quaternion(Sqrt2Half, Sqrt2Half, 0f, 0f)))),
+        ("rot2euler_m0", api => Xyz(api.llRot2Euler(new Quaternion(0.5f, 0.5f, 0f, 0f)))),
+        ("rot2euler_x90", api => Xyz(api.llRot2Euler(api.llEuler2Rot(new Vector3(PiHalf, 0f, 0f))))),
+        // The pitch-sine pole: a 90-degree turn about Y maps <0, 0, 1> onto
+        // <1, 0, 0>, so the sine reaches 1 and the clamp to x = 0 runs.
+        // Without this case the clamp is dead in every recording.
+        ("rot2euler_ypole", api => Xyz(api.llRot2Euler(new Quaternion(0f, Sqrt2Half, 0f, Sqrt2Half)))),
+        // The vector normalize: an input quaternion of no unit length, so the
+        // length guard, the divide and the left-to-right square sum all run.
+        ("rot2fwd_scaled", api => Xyz(api.llRot2Fwd(new Quaternion(0.3f, -0.4f, 0.15f, 0.86f)))),
+        // The review's input: the two branches' five-digit texts differ here,
+        // so both bits files carry it.
+        ("rot2fwd_pathsplit", api => Xyz(api.llRot2Fwd(new Quaternion(0.1f, -0.87f, 0.38f, 0.29f)))),
+        ("rot2left_z90", api => Xyz(api.llRot2Left(new Quaternion(0f, 0f, Sqrt2Half, Sqrt2Half)))),
+        ("rot2up_identity", api => Xyz(api.llRot2Up(new Quaternion(0f, 0f, 0f, 1f)))),
+        // llRotBetween: the magnitude product of two lengths, the clamp and
+        // the axis normalize, plus the two early answers.
+        ("rotbetween_zero_pair", api => Xyzw(api.llRotBetween(Vector3.Zero, Vector3.Zero))),
+        ("rotbetween_parallel", api => Xyzw(api.llRotBetween(new Vector3(1f, 0f, 0f), new Vector3(2f, 0f, 0f)))),
+        ("rotbetween_generic", api => Xyzw(api.llRotBetween(new Vector3(1f, 2f, 3f), new Vector3(-0.5f, 0.25f, 2f)))),
+        // The cross of <0, 1e30, 0> and <0, 0, 1e30> overflows to <inf, 0,
+        // 0>: the guard passes on the infinite length squared, the normalize
+        // answers <NaN, 0, 0>, and the NaN-axis branch answers Identity on
+        // both paths.
+        ("rotbetween_inf_cross", api => Xyzw(api.llRotBetween(new Vector3(0f, 1e30f, 0f), new Vector3(0f, 0f, 1e30f)))),
+        // llEuler2Rot ends in Quaternion.Normalize, the one pairwise square
+        // sum of the four, on a rotation of no unit length.
+        ("euler2rot_z90", api => Xyzw(api.llEuler2Rot(new Vector3(0f, 0f, PiHalf)))),
+        ("euler2rot_generic", api => Xyzw(api.llEuler2Rot(new Vector3(0.3f, -1.1f, 2.2f)))),
+        // The last four are the two normalizes' orders and their divide, each
+        // on an input the search found where the other choice moves a result
+        // bit. The first two pair: Quaternion.Normalize's (x²+y²)+(z²+w²)
+        // against ((x²+y²)+z²)+w², and its divide against a reciprocal
+        // multiply. The last two do the same for Vector3.Normalize's
+        // left-to-right sum over the zero fourth lane. Without these the two
+        // orders and the two forms agree on every other case here, and a
+        // reverted port would still match the recording.
+        ("euler2rot_pairwise", api => Xyzw(api.llEuler2Rot(new Vector3(0.12621915340423584f, 0.9259252548217773f, -0.0014971954515203834f)))),
+        ("euler2rot_reciprocal", api => Xyzw(api.llEuler2Rot(new Vector3(1.0158886909484863f, 0.7627138495445251f, -2.2605390548706055f)))),
+        // llAxes2Rot's three branches and its 0.5f / sqrt form.
+        ("axes2rot_scaled", api => Xyzw(api.llAxes2Rot(new Vector3(2f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f)))),
+        ("axes2rot_xbranch", api => Xyzw(api.llAxes2Rot(new Vector3(0.9f, 0f, 0f), new Vector3(0f, -0.5f, 0f), new Vector3(0f, 0f, -0.5f)))),
+        // CreateFromAxisAngle through the instance Normalize, and its zero
+        // axis, which takes the guard and answers the zero vector.
+        ("axisangle_z90", api => Xyzw(api.llAxisAngle2Rot(new Vector3(0f, 0f, 1f), PiHalf))),
+        ("axisangle_zero_axis", api => Xyzw(api.llAxisAngle2Rot(Vector3.Zero, PiHalf))),
+        ("axisangle_pairwise", api => Xyzw(api.llAxisAngle2Rot(new Vector3(0.8102707266807556f, -1.0263676643371582f, -0.3743351697921753f), PiHalf))),
+        ("axisangle_reciprocal", api => Xyzw(api.llAxisAngle2Rot(new Vector3(-3.664957284927368f, 3.8575472831726074f, 3.718062162399292f), PiHalf))),
+    };
+
+    /// <summary>
+    /// rot-first-bits-<path>.txt: the pin, the arithmetic path and one case name
+    /// with the lowercase hex float32 bits of every component, in list order.
+    /// No scene is started.
+    /// </summary>
+    private static string RunRotFirstBits(string revision)
+    {
+        var api = (Phlox.ScriptEngine.ILSLSystemAPI)RuntimeHelpers.GetUninitializedObject(
+            typeof(Phlox.ScriptEngine.LSLSystemAPI));
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "arithmetic " + HostArithmetic());
+        foreach (var (name, call) in RotBitCases)
+        {
+            var words = call(api).Select(bit => BitConverter.SingleToUInt32Bits(bit).ToString("x8"));
+            Line(sb, name + " " + string.Join(' ', words));
+        }
+        return sb.ToString();
+    }
 
     // ── Exact float text (P4.F1.3 onward) ─────────────────────────────────────
 
