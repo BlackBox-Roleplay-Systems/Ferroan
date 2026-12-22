@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One row per live scenario.
 //!
@@ -31,6 +31,10 @@ pub enum Flags {
     /// `grid --physics basicphysics`, and not `--region ferroan`.
     /// Home stays C#. The neighbour is Ferroan.
     ChildMirror,
+    /// `grid --physics basicphysics`, with or without `--region ferroan`.
+    /// The neighbour stays C#. `object-cross` uses this: the Pin8 capture, or
+    /// a Ferroan home that sends the linkset to the C# neighbour.
+    CrossOut,
 }
 
 /// Whether `grid --region ferroan` may run this scenario.
@@ -67,6 +71,9 @@ pub enum Bot {
     Chat,
     Build,
     Teleport,
+    /// A server-initiated teleport the bot rides without asking: home to the
+    /// neighbour, a within-region leg there, and the cross back (Q482c).
+    ScriptTeleport,
     Texture,
     Inventory,
     All,
@@ -78,6 +85,8 @@ pub enum Bot {
     Uploads,
     ObjectCross,
     SeatedCross,
+    /// One rider sits on the seeded sit-target prim; no crossing.
+    SeatedSit,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
@@ -87,6 +96,8 @@ pub enum Bot {
     RezRay,
     EditTransform,
     EditLinkset,
+    /// A non-owner refused a move and a take-copy, then the owner allowed both.
+    PermDeny,
     Stored(Stored),
     /// Cached probes, then one `RequestMultipleObjects` for those local ids.
     Probes,
@@ -94,7 +105,12 @@ pub enum Bot {
     Animations,
     /// Wearables, the cached-texture query and the two-stage bake upload.
     Bakes,
+    /// One `AgentSetAppearance` post of the fixture's baked entry, with the
+    /// second bot watching the rebroadcast of the stored look.
+    SetAppearance,
     ChildView,
+    /// The child-view observation, then a teleport over the open child and back.
+    ChildTeleport,
     ParcelTiming,
     ParcelProperties,
     ParcelOverlay,
@@ -120,6 +136,10 @@ pub enum Compare {
     ParcelProperties,
     ObjectCross,
     SeatedCross,
+    /// A C# run finishes the seeded sit-target capture in
+    /// `fixtures/seeded-sit/`. The Ferroan-against-capture comparison is the
+    /// `ferroan-scene` test that reads that capture.
+    SeatedSit,
     PrimCapture,
     PrimCompressed,
     PrimProbes,
@@ -132,6 +152,9 @@ pub enum Compare {
     RezRay,
     EditTransform,
     EditLinkset,
+    /// Both runs check the refusals and the owner's control. A Ferroan run
+    /// compares both circuits with the C# capture in `fixtures/perm-deny/`.
+    PermDeny,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -149,9 +172,16 @@ pub enum Compare {
     /// the bake upload exchanges with the C# capture in `fixtures/bakes/`.
     /// A C# run writes that capture.
     Bakes,
+    /// A Ferroan run compares the walker's `AgentSetAppearance` post and the
+    /// rebroadcast `AvatarAppearance` with the `set_appearance` section of
+    /// `fixtures/viewer-bakes/cases.json`. A C# run finishes the capture.
+    SetAppearance,
     Chat,
     Teleport,
     Neighbour,
+    /// A Ferroan run compares the three server-initiated legs with the C#
+    /// capture in `fixtures/script-teleport/`. A C# run writes that capture.
+    ScriptTeleport,
     /// A Ferroan run compares the login replies. A C# run finishes the capture.
     /// Walk, texture, inventory, assets and caps use this.
     Region,
@@ -376,12 +406,24 @@ impl Scenario {
 
 const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live run object-cross grid --physics basicphysics\n",
+    "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
 );
 
 const HELP_SEATED_CROSS: &str = concat!(
     "       cargo xtask live run seated-cross grid --physics basicphysics\n",
     "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
+);
+
+const HELP_SEATED_SIT: &str = concat!(
+    "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
+    "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
+);
+
+const HELP_SCRIPT_TELEPORT: &str = concat!(
+    "       cargo xtask live run script-teleport grid --physics basicphysics\n",
+    "       cargo xtask live run script-teleport grid --region ferroan\n",
+    "       cargo xtask live script-teleport-fixtures <capture-dir>\n",
 );
 
 const HELP_PARCEL_TIMING: &str = concat!(
@@ -424,6 +466,16 @@ const HELP_PRIM_PROBES: &str = concat!(
 const HELP_CHILD_VIEW: &str = concat!(
     "       cargo xtask live run child-view grid --physics basicphysics\n",
     "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
+);
+
+const HELP_PERM_DENY: &str = concat!(
+    "       cargo xtask live run perm-deny grid --region ferroan\n",
+    "       cargo xtask live run perm-deny grid --physics basicphysics\n",
+);
+
+const HELP_CHILD_TELEPORT: &str = concat!(
+    "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+    "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
 );
 
 const HELP_CHILD_MIRROR: &str =
@@ -477,6 +529,11 @@ const HELP_EDIT_LINKSET: &str = concat!(
 const HELP_BAKES: &str = concat!(
     "       cargo xtask live run bakes grid --region ferroan\n",
     "       cargo xtask live run bakes grid --physics basicphysics\n",
+);
+
+const HELP_SET_APPEARANCE: &str = concat!(
+    "       cargo xtask live run set-appearance grid --region ferroan\n",
+    "       cargo xtask live run set-appearance grid --physics basicphysics\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -561,6 +618,14 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .in_all()
     .standalone(),
+    row(
+        "script-teleport",
+        Flags::Any,
+        Ferroan::Allow(36),
+        Bot::ScriptTeleport,
+        Compare::ScriptTeleport,
+    )
+    .help(13, HELP_SCRIPT_TELEPORT),
     row(
         "texture",
         Flags::Any,
@@ -797,6 +862,14 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .help(111, HELP_EDIT_TRANSFORM),
     row(
+        "perm-deny",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(34),
+        Bot::PermDeny,
+        Compare::PermDeny,
+    )
+    .help(110, HELP_PERM_DENY),
+    row(
         "edit-linkset",
         Flags::Pin8OrFerroan,
         Ferroan::Allow(31),
@@ -814,6 +887,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .help(113, HELP_BAKES),
     row(
+        "set-appearance",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(35),
+        Bot::SetAppearance,
+        Compare::SetAppearance,
+    )
+    .settle_second()
+    .help(115, HELP_SET_APPEARANCE),
+    row(
         "rez-ray",
         Flags::Pin8OrFerroan,
         Ferroan::Allow(27),
@@ -823,8 +905,8 @@ pub const SCENARIOS: &[Scenario] = &[
     .help(109, HELP_REZ_RAY),
     row(
         "object-cross",
-        Flags::Pin8,
-        Ferroan::Deny,
+        Flags::CrossOut,
+        Ferroan::Allow(33),
         Bot::ObjectCross,
         Compare::ObjectCross,
     )
@@ -844,6 +926,16 @@ pub const SCENARIOS: &[Scenario] = &[
     .settle_second()
     .help(11, HELP_SEATED_CROSS),
     row(
+        "seeded-sit",
+        Flags::Pin8,
+        Ferroan::Deny,
+        Bot::SeatedSit,
+        Compare::SeatedSit,
+    )
+    .home(Store::Prim)
+    .neighbour(Store::EmptyPrim)
+    .help(12, HELP_SEATED_SIT),
+    row(
         "child-view",
         Flags::ChildView,
         Ferroan::Allow(16),
@@ -861,6 +953,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .neighbour(Store::Prim)
     .help(85, HELP_CHILD_MIRROR),
+    row(
+        "child-teleport",
+        Flags::ChildView,
+        Ferroan::Allow(33),
+        Bot::ChildTeleport,
+        Compare::Finish,
+    )
+    .neighbour(Store::Prim)
+    .help(86, HELP_CHILD_TELEPORT),
     row(
         "store-handoff",
         Flags::Pin8,
@@ -1146,7 +1247,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset and bakes scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance and script-teleport scenarios"
         );
     }
 }

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Data;
 using System.Data.Common;
@@ -19,6 +19,9 @@ using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Region.PhysicsModules.SharedBase;
+// Aliased because `System.Globalization` also carries a `RegionInfo` that
+// would make the pin's unqualified `RegionInfo` uses ambiguous.
+using CultureInfo = System.Globalization.CultureInfo;
 
 const string Region = "11111111-1111-1111-1111-111111111111";
 const string OtherRegion = "22222222-2222-2222-2222-222222222222";
@@ -48,9 +51,29 @@ const string RewriteGroup = "88888888-8888-8888-8888-888888888880";
 const string RewriteRoot = "88888888-8888-8888-8888-888888888881";
 const string RewriteChild = "88888888-8888-8888-8888-888888888882";
 
+// The Q75 object-write swap (P2.9b). The xtask mirrors these ids and the
+// two regions: the pin's own store path writes region A, Ferroan's writers
+// write region B, and the raw cells of the two must agree. The parcel, owner
+// and claim date repeat the persist oracle's, whose LandData defaults
+// Ferroan's default-parcel writer reproduces cell for cell.
+const string SwapParcel = "00000000-0000-0000-0000-0000000000c1";
+const string SwapOwner = "00000000-0000-0000-0000-000000000210";
+const string SwapRoot = "00000000-0000-0000-0000-00000000075a";
+const string SwapChild = "00000000-0000-0000-0000-00000000075b";
+const string SwapItem = "00000000-0000-0000-0000-00000000075c";
+const string SwapAsset = "00000000-0000-0000-0000-00000000075d";
+const string SwapSound = "00000000-0000-0000-0000-00000000075e";
+const string SwapRootTexture = "00000000-0000-0000-0000-00000000075f";
+const string SwapChildTexture = "00000000-0000-0000-0000-000000000760";
+const string SwapAnimation = "00000000-0000-0000-0000-000000000761";
+const string SwapLastOwner = "00000000-0000-0000-0000-000000000762";
+const string SwapItemGroup = "00000000-0000-0000-0000-000000000763";
+const string SwapExperience = "00000000-0000-0000-0000-000000000764";
+const int SwapClaim = 1700000000;
+
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
     return 2;
 }
 
@@ -76,6 +99,18 @@ try
         case "mysql-load" when args.Length == 4:
             LoadMysql(args[1], args[2], args[3]);
             return 0;
+        case "mysql-schema" when args.Length == 2:
+            SchemaMysql(args[1]);
+            return 0;
+        case "mysql-object-store" when args.Length == 3:
+            StoreObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-object-remove" when args.Length == 3:
+            RemoveObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-raw-dump" when args.Length == 4:
+            RawDumpMysql(args[1], args[2], args[3]);
+            return 0;
         case "postgres-seed" when args.Length == 2:
             SeedPostgres(args[1]);
             return 0;
@@ -90,6 +125,33 @@ try
             return 0;
         case "settings-load" when args.Length == 4:
             LoadSettings(args[1], args[2], args[3]);
+            return 0;
+        case "settings-store" when args.Length == 4:
+            SettingsStore(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "settings-read" when args.Length == 4:
+            SettingsRead(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "settings-resave" when args.Length == 4:
+            SettingsResave(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "mysql-settings-store" when args.Length == 4:
+            SettingsStore(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "mysql-settings-read" when args.Length == 4:
+            SettingsRead(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "mysql-settings-resave" when args.Length == 4:
+            SettingsResave(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-store" when args.Length == 4:
+            SettingsStore(new PGSQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-read" when args.Length == 4:
+            SettingsRead(new PGSQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-resave" when args.Length == 4:
+            SettingsResave(new PGSQLSimulationData(), args[1], args[2], args[3]);
             return 0;
         case "serialize" when args.Length == 4:
             Serialize(args[1], args[2], args[3]);
@@ -125,6 +187,9 @@ try
             return 0;
         case "environment-apply" when args.Length == 2:
             EnvironmentApply(args[1]);
+            return 0;
+        case "environment-cell" when args.Length == 2:
+            EnvironmentCell(args[1]);
             return 0;
         case "reopen-seed" when args.Length == 4:
             ReopenSeed(args[1], args[2], args[3]);
@@ -162,8 +227,14 @@ try
         case "scales" when args.Length == 2:
             ScaleProbe.Run(args[1]);
             return 0;
+        case "inertia" when args.Length == 2:
+            InertiaProbe.Run(args[1]);
+            return 0;
+        case "rotation-crosscheck" when args.Length == 2:
+            RotationCrossCheck.Run(args[1]);
+            return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
             return 2;
     }
 }
@@ -1512,6 +1583,268 @@ static void WriteDump(
     Console.Out.Write('\n');
 }
 
+// The Q75 object-write swap (P2.9b): the pin's own MySQL store path writes
+// the fixture below into one region, and the xtask's Ferroan side writes a
+// second region from what the pin-shaped load returns. Every comparison in
+// the swap reads the two regions back through this oracle.
+
+static SceneObjectGroup SwapGroup()
+{
+    PrimitiveBaseShape box = PrimitiveBaseShape.Default;
+    box.Textures = new Primitive.TextureEntry(new UUID(SwapRootTexture));
+    // The root's group position carries Y one metre off X, and its rotation
+    // is (1,2,3,4) over root 30 — four distinct components — so no two
+    // columns of either vector family share a value and a swapped bind pair
+    // reddens the comparison.
+    var root = new SceneObjectPart(new UUID(SwapOwner), box, new Vector3(128, 129, 25), new Quaternion(0.18257419f, 0.36514837f, 0.54772256f, 0.73029674f), Vector3.Zero)
+    {
+        UUID = new UUID(SwapRoot),
+        Name = "swap root",
+        Description = "swap parent",
+        Text = "written by the oracle",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7501,
+        Color = 0xd04080ff,
+        // Five distinct masks and a distinct attached position: the pin
+        // writes each from its own field, and no two columns of the family
+        // share a value.
+        BaseMask = 555,
+        OwnerMask = 111,
+        GroupMask = 333,
+        EveryoneMask = 444,
+        NextOwnerMask = 222,
+        AttachedPos = new Vector3(0.5f, 1.5f, -2.5f),
+        // The pin casts these two through sbyte; 200 and 201 store as -56
+        // and -55 and load back as 200 and 201 through both readers.
+        ClickAction = 200,
+        ObjectSaleType = 201,
+        Material = (byte)Material.Glass,
+        Friction = 0.7f,
+        Density = 1001f,
+        GravityModifier = 1.25f,
+        Restitution = 0.25f,
+        PayPrice = new[] { 10, 20, 30, 40, 50 },
+        // MySQL stores these two as raw blobs where SQLite base64-encodes.
+        TextureAnimation = new byte[] { 0xde, 0xad, 0xbe, 0xef },
+        ParticleSystem = new byte[] { 0x01, 0x02, 0x03 },
+        AllowUnsit = false,
+        ScriptedSitOnly = true,
+        // Unflagged: the pin writes the zero id and 0.0 gain, not the sound.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 0,
+        SitActiveRange = 2.5f,
+        StandOffset = new Vector3(1.5f, -2.5f, 0.75f),
+        Velocity = new Vector3(0.125f, -0.25f, 0.5f),
+    };
+    // An explicit sit target the derived flags do not imply: the column is 1.
+    root.SetSitTarget(true, Vector3.Zero, Quaternion.Identity);
+    var group = new SceneObjectGroup(root);
+    // The root part's StartStr; the child's stays NULL.
+    group.RezStringParameter = "swap start string";
+    PrimitiveBaseShape childShape = PrimitiveBaseShape.Default;
+    childShape.Textures = new Primitive.TextureEntry(new UUID(SwapChildTexture));
+    childShape.SetScale(0.75f);
+    var child = new SceneObjectPart(
+        new UUID(SwapOwner), childShape, new Vector3(128, 128, 25), Quaternion.Identity, new Vector3(1, 2, 0.5f))
+    {
+        UUID = new UUID(SwapChild),
+        Name = "swap child",
+        Description = "swap child part",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7502,
+        PhysicsShapeType = 2,
+        // Flagged: the pin writes the sound id and this gain.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 1,
+        SoundGain = 0.375f,
+        AllowUnsit = true,
+        ScriptedSitOnly = false,
+        Velocity = new Vector3(1, 2, 3),
+        AngularVelocity = new Vector3(0.5f, 0.5f, 0.5f),
+        Acceleration = new Vector3(0.25f, 0, 0),
+    };
+    // One named animation: a non-null sopanims blob both writers must
+    // reproduce byte for byte.
+    child.Animations = new Dictionary<UUID, int> { { new UUID(SwapAnimation), 0 } };
+    child.AnimationsNames = new Dictionary<UUID, string> { { new UUID(SwapAnimation), "swap animation" } };
+    group.AddPart(child);
+    var item = new TaskInventoryItem
+    {
+        ItemID = new UUID(SwapItem),
+        AssetID = new UUID(SwapAsset),
+        Name = "swap-note",
+        Description = "from the child",
+        InvType = (int)InventoryType.Notecard,
+        Type = (int)AssetType.Notecard,
+        OwnerID = new UUID(SwapOwner),
+        CreatorID = new UUID(SwapOwner),
+        LastOwnerID = new UUID(SwapLastOwner),
+        // AddInventoryItem overwrites the item's GroupID with the part's —
+        // the pin's rule — so this value never reaches the cell and the
+        // dump records the part's zero.
+        GroupID = new UUID(SwapItemGroup),
+        ExperienceID = new UUID(SwapExperience),
+        CreationDate = SwapClaim,
+        CurrentPermissions = 0x00000177,
+        NextPermissions = 0x0000017f,
+        BasePermissions = 0x00000037,
+        EveryonePermissions = 0x00000057,
+        GroupPermissions = 0x000000d7,
+        Flags = 1,
+    };
+    child.Inventory.AddInventoryItem(item, false);
+    return group;
+}
+
+static FixtureLand SwapParcelLand(UUID region)
+{
+    var data = new LandData
+    {
+        GlobalID = new UUID(SwapParcel),
+        LocalID = 1,
+        OwnerID = new UUID(SwapOwner),
+        ClaimDate = SwapClaim,
+        Area = 65536,
+        Bitmap = Enumerable.Repeat((byte)0xFF, 512).ToArray(),
+    };
+    return new FixtureLand(data, region);
+}
+
+// The Q75 swap gives region B its own database on the same container: the
+// schema keys `prims`, `primshapes` and `land` on the object UUID alone, so
+// one database cannot hold two regions of the fixture ids without the second
+// write replacing the first's rows. This command migrates that database and
+// checks its version, and stores nothing.
+static void SchemaMysql(string ado)
+{
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    using MySqlCommand version = db.CreateCommand();
+    version.CommandText = "SELECT version FROM migrations WHERE name = 'RegionStore'";
+    object found = version.ExecuteScalar();
+    if (found == null || Convert.ToInt32(found) != 71)
+        throw new InvalidOperationException("RegionStore version is " + found);
+}
+
+static void StoreObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        SceneObjectGroup group = SwapGroup();
+        store.StoreObject(group, region);
+        SceneObjectPart child = null;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == new UUID(SwapChild))
+                child = part;
+        }
+        if (child == null)
+            throw new InvalidDataException("swap linkset has no child");
+        var inventory = (SceneObjectPartInventory)child.Inventory;
+        store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
+        store.StoreLandObject(SwapParcelLand(region));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RemoveObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        store.RemoveObject(new UUID(SwapRoot), new UUID(regionText));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RawDumpMysql(string ado, string regionText, string pin)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    Console.WriteLine("# pin " + pin);
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    DumpTable(db, "prims", "SELECT * FROM prims WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The two child tables key on the parts rather than on the region's
+    // prims: once the prims rows are deleted, a child row a broken removal
+    // left standing would be invisible to a prims-scoped subquery, and the
+    // removals comparison could never see the orphan. The fixture names
+    // both parts in every store it writes, the way the access list names
+    // its parcel.
+    DumpTable(db, "primshapes", "SELECT * FROM primshapes WHERE UUID IN (@root, @child) ORDER BY UUID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "primitems", "SELECT * FROM primitems WHERE primID IN (@root, @child) ORDER BY itemID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "land", "SELECT * FROM land WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The access list keys on the parcel, which the fixture names in both
+    // regions; an empty list must leave no rows in either.
+    DumpTable(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE LandUUID = @parcel ORDER BY AccessUUID, Flags", ("@parcel", SwapParcel));
+}
+
+static void DumpTable(MySqlConnection db, string table, string sql, params (string Name, string Value)[] parameters)
+{
+    using MySqlCommand command = db.CreateCommand();
+    command.CommandText = sql;
+    foreach ((string name, string value) in parameters)
+        command.Parameters.AddWithValue(name, value);
+    using MySqlDataReader reader = command.ExecuteReader();
+    string[] columns = new string[reader.FieldCount];
+    for (int index = 0; index < columns.Length; index++)
+        columns[index] = reader.GetName(index);
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string[] cells = new string[reader.FieldCount];
+        for (int index = 0; index < cells.Length; index++)
+            cells[index] = Cell(reader.GetValue(index));
+        rows.Add(string.Join("|", cells));
+    }
+    Console.WriteLine("# {0} columns: {1}", table, string.Join(", ", columns));
+    Console.WriteLine("# {0} rows: {1}", table, rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
+static string Cell(object value) => value switch
+{
+    null => "NULL",
+    DBNull => "NULL",
+    byte[] bytes => Convert.ToHexString(bytes).ToLowerInvariant(),
+    bool flag => flag ? "true" : "false",
+    string text => EscapeCell(text),
+    DateTime stamp => stamp.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+    IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+    _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL",
+};
+
+static string EscapeCell(string text) => text
+    .Replace("\\", "\\\\")
+    .Replace("|", "\\|")
+    .Replace("\n", "\\n")
+    .Replace("\r", "\\r")
+    .Replace("\t", "\\t");
+
 static Dictionary<string, RawPrim> ReadPrimRaw(string path)
 {
     Dictionary<string, RawPrim> rows = new Dictionary<string, RawPrim>();
@@ -2534,6 +2867,896 @@ static void EnvironmentApply(string pin)
     Console.Out.Write('\n');
 }
 
+// ---------------------------------------------------------------------------
+// Q569b (P5.80b): the cell's own observations.
+//
+// The stored text and its round trip, the five tracks in the order
+// `CompareTrackEntries` gives, `FindTrack` and `FindSkies` at four query
+// altitudes and four day fractions, and the sun and moon direction and rotation
+// at each. The third case labels every `FindSkies` row with the arm the pin's
+// branch structure took, cross-checked against the result it recorded, the
+// fourth case whose frames each carry four non-zero rotation components so the
+// swept `Xrot` rows tell the two squared-length associations apart, and the
+// fixture carries the ten `Slerp` vectors from the pin's own `Quaternion`.
+// Every float is recorded as its raw bits: `FindSkies` 661-664 is float
+// arithmetic and the row's "sign of a zero" clause turns on its last bit, so a
+// decimal rendering would hide what is being checked.
+// ---------------------------------------------------------------------------
+
+static string CellBits(float value) =>
+    BitConverter.ToUInt32(BitConverter.GetBytes(value), 0).ToString("x8");
+
+static JsonNode CellVec3(Vector3 value) =>
+    new JsonArray { CellBits(value.X), CellBits(value.Y), CellBits(value.Z) };
+
+static JsonNode CellQuat(Quaternion value) =>
+    new JsonArray { CellBits(value.X), CellBits(value.Y), CellBits(value.Z), CellBits(value.W) };
+
+static JsonNode CellTrack(DayCycle.TrackEntry entry) => new JsonObject
+{
+    ["time"] = CellBits(entry.time),
+    ["name"] = entry.frameName,
+};
+
+static JsonNode CellTrackList(List<DayCycle.TrackEntry> track)
+{
+    JsonArray list = new();
+    if (track != null)
+    {
+        foreach (DayCycle.TrackEntry entry in track)
+            list.Add(CellTrack(entry));
+    }
+    return list;
+}
+
+/// One of the two frames `FindSkies` answers with. The name is what the
+/// dictionary key was and the rotation is what identifies it, because a row
+/// that names the wrong frame must not pass.
+static JsonNode CellSky(SkyData sky) =>
+    sky == null
+        ? null
+        : new JsonObject { ["name"] = sky.Name, ["sun_rotation"] = CellQuat(sky.sun_rotation) };
+
+/// One keyframe as `DayCycle.ToOSD` 327-336 writes it.
+static OSDMap CellKeyframe(float time, string name) => new OSDMap
+{
+    ["key_keyframe"] = time,
+    ["key_name"] = name,
+};
+
+/// One of the sample cell's three sky frames. Each has its own rotation and its
+/// own `cloud_scale`, so a row that names the wrong frame cannot pass, and none
+/// is the identity, so `Xrot` and `Slerp` both have work to do.
+static OSDMap CellSkyFrame(string name, float[] sun, float[] moon, float scale)
+{
+    OSDArray sunRotation = new();
+    foreach (float part in sun)
+        sunRotation.Add(part);
+    OSDArray moonRotation = new();
+    foreach (float part in moon)
+        moonRotation.Add(part);
+    return new OSDMap
+    {
+        ["type"] = "sky",
+        ["name"] = name,
+        ["cloud_scale"] = scale,
+        ["sun_rotation"] = sunRotation,
+        ["moon_rotation"] = moonRotation,
+    };
+}
+
+/// The sample cell, in the shape `ViewerEnvironment.FromOSD` reads. Three
+/// things in it are out of order on purpose, because each order is the row's:
+/// the sky-track keyframes (79's sort with `CompareTrackEntries`), the
+/// altitudes (`SortAltitudes` 370-388 reorders them and swaps the three
+/// sky-track lists beside each swap, so the slot a `FindTrack` answer comes
+/// from is not the slot the document named it by), and the empty middle slot
+/// (`FindTrack` 586-591 falls through it and keeps the last assignment).
+static OSDMap CellSampleMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.75f, "Dusk"));
+    sky0.Add(CellKeyframe(0.25f, "Dawn"));
+    sky0.Add(CellKeyframe(0.5f, "Noon"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.1f, "Dawn"));
+    slot0.Add(CellKeyframe(0.9f, "Dusk"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.4f, "Noon"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray { CellKeyframe(0f, "SampleWater") });
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(new OSDArray());
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["Dawn"] = CellSkyFrame(
+        "Dawn",
+        new[] { 0f, -0.3826834f, 0f, 0.9238795f },
+        new[] { 0f, 0.9238795f, 0f, 0.3826834f },
+        0.42f);
+    frames["Noon"] = CellSkyFrame("Noon", new[] { 0f, 0f, 0f, 1f }, new[] { 0.3826834f, 0f, 0f, 0.9238795f }, 1.25f);
+    frames["Dusk"] = CellSkyFrame(
+        "Dusk",
+        new[] { 0f, 0f, 0.7071068f, 0.7071068f },
+        new[] { 0f, 0.7071068f, 0f, -0.7071068f },
+        2.5f);
+    frames["SampleWater"] = new OSDMap { ["type"] = "water" };
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-sample";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 1;
+    map["env_version"] = 7;
+    map["track_altitudes"] = new OSDArray { 3300f, 1100f, 2200f };
+    return map;
+}
+
+/// The third case: a cell whose tracks name frames the dictionary does not
+/// hold, and whose slot-2 track spans exactly one day. The swept geometry rows
+/// then reach the four `FindSkies` arms the other two cases never do: the
+/// stand-in (the first frame absent, the second standing in, `ViewerEnvironment.cs`
+/// 645-652), the second-absent, the equal-times (the wrap arm of a track whose
+/// last keyframe is its first plus a day, 655-659) and the both-absent refusal
+/// (647-648). The altitudes are the sorted defaults, so `SortAltitudes` 370-388
+/// swaps no slot lists and the sweep's four query altitudes answer, in order,
+/// `skyTrack0` (500), slot 0 (1500), slot 1 (2500) and slot 2 (5000):
+///
+/// * `skyTrack0` [(0.5, Alpha), (0.75, Ghost)] — every day fraction takes the
+///   wrap arm, whose first (the last keyframe) names the missing frame and
+///   whose second (the first plus a day) is held: stand-in at all four, the
+///   `-0.0` row carrying the sign of a zero through a raw arm.
+/// * slot 0 [(0.5, G1), (0.75, Alpha)] — the mirror: every row second-absent,
+///   `-0.0` included.
+/// * slot 1 [(0.1, G1), (0.2, Alpha), (0.9, Ghost2)] — 0.25 and 0.75 take the
+///   else branch with the second absent; `-0.0` and 1.5 take the wrap with both
+///   absent, the refusal.
+/// * slot 2 [(0.5, Alpha), (0.9, Ghost2), (1.5, Beta)] — spans exactly one
+///   day, so the wrap arm's secondFrac (0.5 + 1) equals its firstFrac (1.5) at
+///   `-0.0`, 0.25 and 1.5: equal-times, the raw dayfrac unclamped; 0.75 takes
+///   the else branch with the second absent.
+///
+/// Alpha and Beta carry the Dawn and Dusk rotations of the sample cell, so the
+/// frames the rows name are the ones the first case already answers. No row of
+/// this case blends: the blend arm stays with the first two cases, whose
+/// recorded rows settle `Slerp`'s exactness pair by pair, and a case about the
+/// missing-frame arms records the arms it is for. The water track is empty:
+/// this case is about the sky arms.
+static OSDMap CellMissingFramesMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.5f, "Alpha"));
+    sky0.Add(CellKeyframe(0.75f, "Ghost"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.5f, "G1"));
+    slot0.Add(CellKeyframe(0.75f, "Alpha"));
+
+    OSDArray slot1 = new();
+    slot1.Add(CellKeyframe(0.1f, "G1"));
+    slot1.Add(CellKeyframe(0.2f, "Alpha"));
+    slot1.Add(CellKeyframe(0.9f, "Ghost2"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.5f, "Alpha"));
+    slot2.Add(CellKeyframe(0.9f, "Ghost2"));
+    slot2.Add(CellKeyframe(1.5f, "Beta"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray());
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(slot1);
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["Alpha"] = CellSkyFrame(
+        "Alpha",
+        new[] { 0f, -0.3826834f, 0f, 0.9238795f },
+        new[] { 0f, 0.9238795f, 0f, 0.3826834f },
+        0.5f);
+    frames["Beta"] = CellSkyFrame(
+        "Beta",
+        new[] { 0f, 0f, 0.7071068f, 0.7071068f },
+        new[] { 0f, 0.7071068f, 0f, -0.7071068f },
+        2.5f);
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-missing-frames";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 0;
+    map["env_version"] = 9;
+    map["track_altitudes"] = new OSDArray { 1000f, 2000f, 3000f };
+    return map;
+}
+
+/// The fourth case: a cell whose structure, altitudes and empty middle slot are
+/// the sample cell's, and whose only difference is that every sky frame carries
+/// four non-zero rotation components. That is what the swept geometry rows need.
+///
+/// Every frame the other cases holds makes the two associations coincide, and
+/// not for the reason a first reading suggests: it is `Z == 0`, or `X == Y == 0`,
+/// that settles it, because adding an exact zero does not round. With `Z == 0`
+/// the two sums are `(x*x + y*y) + w*w` and `(x*x + y*y) + (0 + w*w)`, one
+/// expression; with `X == Y == 0` they are `(0 + z*z) + w*w` and `0 + (z*z +
+/// w*w)`, also one. A zero in X alone does **not** settle it — `((0 + y*y) +
+/// z*z) + w*w` and `(0 + y*y) + (z*z + w*w)` are different groupings of three
+/// inexact squares — and no frame the other cases holds is that shape. The 1.2.9
+/// assembly the pin loads takes its `Sse41` path on any x86-64 host, where
+/// `Sse41.DotProduct(v, v, 0xFF)` is a DPPS over all four lanes and sums them
+/// `(x*x + y*y) + (z*z + w*w)`.
+///
+/// `GenA`'s sun rotation is the worked example: bits
+/// `(3f2bc682, 3ef1a21e, 3eadcdce, bec477e0)`, whose `Xrot` the pin answers
+/// `(3e8e0bb8, 3ecc0e9b, 3f5fca3a)` and a left-to-right squared-length sum
+/// answers `(3e8e0bb0, 3ecc0e98, 3f5fca38)`. It is reachable unblended, which
+/// is what makes the row decisive rather than probable: `skyTrack0` holds one
+/// keyframe, so `FindSkies` 602-607 takes its `track.Count == 1` arm and answers
+/// `sky2 = null`, and `getPositions` 683-690 then puts the frame's **raw**
+/// rotation through `Xrot` 168 at all four day fractions. Altitude 500 is below
+/// the first sorted altitude and takes `skyTrack0` at 575-576.
+///
+/// The other two slots blend `GenB` with `GenC`, so the blended rows carry a
+/// four-component rotation into `Xrot` as well, and `GenA`'s moon rotation is
+/// generic too because the same rows put `moondir` through it. The remaining
+/// frames use decimal literals with four non-zero components: their squares are
+/// inexact, so the associations are not forced to coincide, but only `GenA`'s
+/// sun is *known* to differ and only that row is relied on.
+static OSDMap CellGenericMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.25f, "GenA"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.1f, "GenB"));
+    slot0.Add(CellKeyframe(0.9f, "GenC"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.4f, "GenC"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray { CellKeyframe(0f, "GenWater") });
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(new OSDArray());
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["GenA"] = CellSkyFrame(
+        "GenA",
+        CellRotFrom([0x3f2bc682u, 0x3ef1a21eu, 0x3eadcdceu, 0xbec477e0u]),
+        new[] { 0.1234567f, -0.7654321f, 0.2345678f, -0.9123456f },
+        0.42f);
+    frames["GenB"] = CellSkyFrame(
+        "GenB",
+        new[] { -0.5123456f, 0.3456789f, -0.7891234f, 0.1567891f },
+        new[] { 0.6543219f, -0.1234568f, 0.9876543f, -0.2345679f },
+        1.25f);
+    frames["GenC"] = CellSkyFrame(
+        "GenC",
+        new[] { -0.3456782f, -0.5678913f, 0.7912345f, 0.1357924f },
+        new[] { 0.2468135f, 0.4713579f, -0.1597531f, -0.6842135f },
+        2.5f);
+    frames["GenWater"] = new OSDMap { ["type"] = "water" };
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-generic";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 1;
+    map["env_version"] = 7;
+    map["track_altitudes"] = new OSDArray { 3300f, 1100f, 2200f };
+    return map;
+}
+
+/// A cell `FromOSD` accepts and no serializer can write: `tracks[0]` names a
+/// frame `frames` does not hold, so `DayCycle.ToWLOSD` 129-137 assigns no
+/// slot 3 and `ViewerEnvironment.ToWLOSD` 125 leaves the `null` its array
+/// initializer put there. The row records that refusal — the array's slot 3
+/// and what each serializer does with it — so the port's `MissingWaterFrame`
+/// refusal answers a recording rather than a scratch probe.
+static OSDMap CellOrphanWaterMap()
+{
+    OSDArray water = new();
+    water.Add(CellKeyframe(0.0f, "WLWater"));
+
+    OSDArray tracks = new();
+    tracks.Add(water);
+    for (int i = 1; i < 5; i++)
+        tracks.Add(new OSDArray());
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = new OSDMap();
+    dayCycle["name"] = "cell-orphan-water";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 0;
+    map["env_version"] = 9;
+    map["track_altitudes"] = new OSDArray { 1000f, 2000f, 3000f };
+    return map;
+}
+
+/// One serializer run over an array: its text, or the exception that took its
+/// place. The orphan-water row's refusal is an exception, so the type and the
+/// message's first line are part of the record.
+static string CellSerializerAttempt(Func<string> body)
+{
+    try
+    {
+        return body();
+    }
+    catch (Exception e)
+    {
+        return "threw " + e.GetType().Name + ": " + e.Message.Split('\n')[0];
+    }
+}
+
+/// The arm `FindSkies` took, derived from the same inputs and the same branch
+/// structure at `ViewerEnvironment.cs` 602-664 the pin runs, and cross-checked
+/// against the call's recorded result by [`CellCrossCheckArm`]: a label that
+/// disagrees with the answer the pin gave throws here, so the fixture cannot
+/// carry a mislabelled row. The labels are recording metadata for the test's
+/// coverage assertions; every expected value in the row is the pin's own answer.
+static (string arm, string first, string second) CellFindSkiesArm(
+    DayCycle cycle,
+    List<DayCycle.TrackEntry> track,
+    float dayfrac,
+    string outcome,
+    SkyData sky1,
+    SkyData sky2)
+{
+    if (track == null || track.Count == 0)
+    {
+        // 602 reads `track.Count` and then `track[0]` with no guard, so a null
+        // track throws NullReferenceException on the property read and an empty
+        // one throws ArgumentOutOfRangeException on the index.
+        if (outcome.StartsWith("threw:"))
+            return ("threw", "", "");
+        throw new InvalidOperationException("a null or empty track recorded no throw");
+    }
+    if (track.Count == 1 || track[0].time < 0)
+    {
+        // 602-607: the static-day-cycle arm, one frame, found or refused.
+        string name = track[0].frameName;
+        bool found = cycle.skyframes.TryGetValue(name, out SkyData hit) && hit != null;
+        string staticArm = found ? "static" : "static_absent";
+        CellCrossCheckArm(staticArm, outcome, sky1, sky2, name, null);
+        return (staticArm, name, "");
+    }
+    int i = 0;
+    while (i < track.Count)
+    {
+        if (track[i].time > dayfrac)
+            break;
+        ++i;
+    }
+    float firstFrac;
+    float secondFrac;
+    string first;
+    string second;
+    int ntracks = track.Count;
+    if (i == 0 || i == ntracks)
+    {
+        --ntracks;
+        firstFrac = track[ntracks].time;
+        first = track[ntracks].frameName;
+        secondFrac = track[0].time + 1f;
+        second = track[0].frameName;
+    }
+    else
+    {
+        secondFrac = track[i].time;
+        second = track[i].frameName;
+        --i;
+        firstFrac = track[i].time;
+        first = track[i].frameName;
+    }
+    // 640-643: a frame the dictionary does not name takes its time to -1.
+    if (!cycle.skyframes.TryGetValue(first, out SkyData f1) || f1 == null)
+        firstFrac = -1;
+    if (!cycle.skyframes.TryGetValue(second, out SkyData f2) || f2 == null)
+        secondFrac = -1;
+    string arm;
+    if (firstFrac < 0)
+        arm = secondFrac < 0 ? "both_absent" : "stand_in";
+    else if (secondFrac < 0)
+        arm = "second_absent";
+    else if (secondFrac == firstFrac)
+        arm = "equal_times";
+    else
+        arm = "blend";
+    CellCrossCheckArm(arm, outcome, sky1, sky2, first, second);
+    return (arm, first, second);
+}
+
+/// The label against the pin's recorded answer: the refusal labels are the two
+/// `return false` sites and the throws, and every other label fixes which frames
+/// the `out` parameters hold — the stand-in's `sky1` is the second frame, the
+/// other raw arms answer the first alone, and only the blend answers two.
+static void CellCrossCheckArm(
+    string arm,
+    string outcome,
+    SkyData sky1,
+    SkyData sky2,
+    string first,
+    string second)
+{
+    if (arm is "both_absent" or "static_absent")
+    {
+        if (outcome != "false")
+            throw new InvalidOperationException($"the {arm} arm recorded {outcome}");
+        return;
+    }
+    if (!outcome.Equals("true"))
+        throw new InvalidOperationException($"the {arm} arm recorded {outcome}");
+    switch (arm)
+    {
+        case "stand_in":
+            if (sky2 != null || sky1 == null || sky1.Name != second)
+                throw new InvalidOperationException(
+                    "stand_in recorded frames that are not the second standing in");
+            break;
+        case "second_absent":
+        case "equal_times":
+            if (sky2 != null || sky1 == null || sky1.Name != first)
+                throw new InvalidOperationException(
+                    $"{arm} recorded frames that are not the first alone");
+            break;
+        case "static":
+            if (sky2 != null || sky1 == null || sky1.Name != first)
+                throw new InvalidOperationException("static recorded frames that are not the one");
+            break;
+        case "blend":
+            if (sky2 == null || sky1 == null || sky1.Name != first || sky2.Name != second)
+                throw new InvalidOperationException(
+                    "blend recorded frames that are not the bracketing pair");
+            break;
+        default:
+            throw new InvalidOperationException($"unknown arm {arm}");
+    }
+}
+
+static float CellFloatBits(uint bits) => BitConverter.Int32BitsToSingle((int)bits);
+
+static Quaternion CellQuatFrom(uint[] bits) => new(
+    CellFloatBits(bits[0]),
+    CellFloatBits(bits[1]),
+    CellFloatBits(bits[2]),
+    CellFloatBits(bits[3]));
+
+/// One rotation as the `float[]` [`CellSkyFrame`] takes, written from the pin's
+/// bits so no float literal is transcribed. A component chosen for its bits
+/// rather than its decimal form is the only way a row can carry a quaternion
+/// whose four squares the two possible summation orders do not associate to.
+static float[] CellRotFrom(uint[] bits)
+{
+    float[] value = new float[bits.Length];
+    for (int index = 0; index < bits.Length; index++)
+        value[index] = CellFloatBits(bits[index]);
+    return value;
+}
+
+/// The ten `Slerp` vectors the Rust test `the_recorded_slerp_vectors_come_out_
+/// bit_for_bit` compares against the fixture, recorded from the pin's own
+/// `Quaternion.Slerp` — the call `ViewerEnvironment.cs` 692, 695, 717, 739, 760,
+/// 782 and 806 make — against the OpenMetaverse.Types 1.2.9 the framework
+/// references. The operands and `t` are the design's, in the pin's bits; the
+/// answer is the recording, so the test reads its expected values from the
+/// fixture instead of from a scratch probe's log.
+///
+/// All ten come out bit for bit now. The ninth used to be the one row a
+/// 9000-pair survey did not reproduce, 512 ulps off in `Z`; that residual was
+/// the port running its `sin` in f64 and rounding down, where the pin's
+/// `MathF.Sin` is the f32 libm call Rust's `f32::sin` makes. Measured over
+/// 160,015 arguments the two routes differ on 1,883 and `MathF.Sin` matches
+/// `f32::sin` on every one, and over 30,000 random unit-quaternion pairs the
+/// f32 route reproduces the pin on every vector in both the `t` in `[0, 1]` and
+/// the `t` in `[-1, 2]` ranges where the f64 route reproduced 28,915 and
+/// 29,138. The row stays, relabelled: it is the pair that showed the route was
+/// wrong, and a port that puts the f64 `sin` back fails on it.
+///
+/// The tenth is the pin's third arm, which no finite operand reaches. After the
+/// sign flip the dot is never below zero, so `num + 1f > 0.05f` holds for every
+/// finite dot and only a NaN dot falls to the `else`; a NaN component in either
+/// frame does that, and LLSD binary or XML carries one. That arm never reads
+/// `to`, so the row puts the NaN in `to` and leaves `from` finite: the answer is
+/// then a function of `from` and `t` alone, and the port that enters its slerp
+/// arm and answers `acos(NaN)` — four NaNs — fails on it.
+static JsonArray CellSlerpRows()
+{
+    (string Label, uint[] From, uint[] To, uint T)[] vectors =
+    {
+        (
+            "quarter turn about Z, dot 0.7071",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0x3e80_0000u
+        ),
+        (
+            "half turn about Z, dot 0",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f80_0000u, 0xb33b_bd2eu],
+            0x3f00_0000u
+        ),
+        (
+            "the antipode, dot -1",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x8000_0000u, 0x8000_0000u, 0x8000_0000u, 0xbf80_0000u],
+            0x3f00_0000u
+        ),
+        (
+            "18 degrees apart, dot above 0.95, the lerp arm",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3e9e_377au, 0x3f73_7871u],
+            0x3f00_0000u
+        ),
+        (
+            "18.5 degrees apart, dot below 0.95, the blend",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3ea2_75c2u, 0x3f72_c557u],
+            0x3f00_0000u
+        ),
+        (
+            "a negative t, no early out",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0xbe80_0000u
+        ),
+        (
+            "a t past 1, no clamp",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0x3fc0_0000u
+        ),
+        (
+            "two arbitrary rotations",
+            [0x3e99_999au, 0xbe4c_cccdu, 0x3f66_6666u, 0x3e19_999au],
+            [0xbf33_3333u, 0x3ecc_cccdu, 0x3d4c_cccdu, 0xbf19_999au],
+            0x3ebd_70a4u
+        ),
+        (
+            "the cancellation row the f64 sin route left 512 ulps off",
+            [0xbf2a_78a3u, 0x3f39_97b2u, 0x3de3_9cddu, 0x3e0b_cc2fu],
+            [0xbf23_c54fu, 0x3ec4_6e19u, 0x3ef4_ee96u, 0x3eed_3e28u],
+            0xbe88_6a73u
+        ),
+        (
+            // The third arm. The NaN is the quiet NaN the runtime answers,
+            // written as its bits so the recorded operand does not depend on a
+            // host's payload; the arm's answer never reads `to`, so the payload
+            // cannot reach it.
+            "a NaN dot, the third arm: `to` carries one and `from` does not",
+            [0x3f2a_78a3u, 0x3f39_97b2u, 0x3de3_9cddu, 0x3e0b_cc2fu],
+            [0x7fc0_0000u, 0x3ec4_6e19u, 0x3ef4_ee96u, 0x3eed_3e28u],
+            0x3e80_0000u
+        ),
+    };
+    JsonArray rows = new();
+    foreach ((string label, uint[] from, uint[] to, uint t) in vectors)
+    {
+        Quaternion answer = Quaternion.Slerp(CellQuatFrom(from), CellQuatFrom(to), CellFloatBits(t));
+        JsonArray fromNode = new();
+        foreach (uint part in from)
+            fromNode.Add(part.ToString("x8"));
+        JsonArray toNode = new();
+        foreach (uint part in to)
+            toNode.Add(part.ToString("x8"));
+        rows.Add(new JsonObject
+        {
+            ["label"] = label,
+            ["from"] = fromNode,
+            ["to"] = toNode,
+            ["t"] = t.ToString("x8"),
+            ["want"] = new JsonArray
+            {
+                CellBits(answer.X),
+                CellBits(answer.Y),
+                CellBits(answer.Z),
+                CellBits(answer.W),
+            },
+        });
+    }
+    return rows;
+}
+
+static JsonObject CellObservations(ViewerEnvironment env, bool labelArms)
+{
+    string text = ViewerEnvironment.ToOSDString(env);
+    if (string.IsNullOrEmpty(text))
+        throw new InvalidOperationException("the cell did not serialize");
+    ViewerEnvironment again = ViewerEnvironment.FromOSDString(text);
+    if (again == null)
+        throw new InvalidOperationException("the cell did not parse back");
+    string twice = ViewerEnvironment.ToOSDString(again);
+
+    JsonObject dump = new()
+    {
+        ["text"] = text,
+        ["round_trip_text"] = twice,
+        ["stable"] = twice == text,
+        ["version"] = env.version,
+        ["day_length"] = env.DayLength,
+        ["day_offset"] = env.DayOffset,
+        ["flags"] = env.Flags,
+        ["altitudes"] = new JsonArray
+        {
+            CellBits(env.Altitudes[0]),
+            CellBits(env.Altitudes[1]),
+            CellBits(env.Altitudes[2]),
+        },
+    };
+
+    // The five tracks as `ToOSD` 323-369 writes them: water, skyTrack0, then
+    // the three altitude slots. This is the shape and the order the Rust
+    // `to_osd` has to reproduce, and the times are the clamped ones, because
+    // 330-333, 343-346 and 360-363 each write `0f` for a negative keyframe.
+    OSDMap body = (OSDMap)env.ToOSD();
+    OSDMap cycle = (OSDMap)body["day_cycle"];
+    dump["cycle_name"] = cycle["name"].AsString();
+    JsonArray frameNames = new();
+    foreach (KeyValuePair<string, OSD> kvp in (OSDMap)cycle["frames"])
+        frameNames.Add(kvp.Key);
+    dump["frames"] = frameNames;
+    JsonArray trackList = new();
+    foreach (OSD entry in (OSDArray)cycle["tracks"])
+    {
+        JsonArray one = new();
+        foreach (OSD item in (OSDArray)entry)
+        {
+            OSDMap keyframe = (OSDMap)item;
+            one.Add(new JsonObject
+            {
+                ["time"] = CellBits((float)keyframe["key_keyframe"].AsReal()),
+                ["name"] = keyframe["key_name"].AsString(),
+            });
+        }
+        trackList.Add(one);
+    }
+    dump["tracks"] = trackList;
+
+    // The same five lists as the cell holds them, before `ToOSD` writes them.
+    // The two differ exactly where 330-333, 343-346 and 360-363 clamp a
+    // negative keyframe time to `0f`: the windlight case's water marker is
+    // `-1f` in the field (108 builds it) and `0f` in the text. Recording both
+    // keeps the clamp observable and lets a port's own fields be compared
+    // against the pin's rather than against its output.
+    // `Cycle` is private at ViewerEnvironment.cs 78 with no public accessor. The
+    // file's `Private` helper at 3518 is a static member of `DumpPart`, a data
+    // class, so this block reads the field itself rather than reach across it.
+    FieldInfo cycleField = typeof(ViewerEnvironment).GetField(
+        "Cycle", BindingFlags.Instance | BindingFlags.NonPublic);
+    if (cycleField == null)
+        throw new InvalidOperationException("ViewerEnvironment has no Cycle field");
+    DayCycle cellCycle = (DayCycle)cycleField.GetValue(env);
+    List<List<DayCycle.TrackEntry>> fields = new()
+    {
+        cellCycle.waterTrack,
+        cellCycle.skyTrack0,
+        cellCycle.skyTracks[0],
+        cellCycle.skyTracks[1],
+        cellCycle.skyTracks[2],
+    };
+    JsonArray fieldTrackList = new();
+    foreach (List<DayCycle.TrackEntry> track in fields)
+        fieldTrackList.Add(CellTrackList(track));
+    dump["field_tracks"] = fieldTrackList;
+
+    // Four altitudes and four day fractions. The fixed case's altitudes are
+    // 1100, 2200 and 3300. 500 is below the first and takes `skyTrack0` at
+    // 575-576; 1500 lands in the gap the sample's empty slot leaves, because
+    // 282 keeps `skyTracks[0]` null when the array it read is empty, so
+    // `FindTrack` answers null and 602 throws on it; 2500 reaches slot 1 and
+    // answers it; 5000 runs the walk at 586-591 off the end and answers the
+    // last slot. The windlight case leaves all three slots null, so 1500, 2500
+    // and 5000 all answer null there. -0.0f is the day fraction the row's
+    // "sign of a zero" clause is about: it reaches 664 as -1.5 and
+    // `Utils.Clamp` answers the minimum's `+0.0`. 1.5f is past the last
+    // keyframe, so 623-629 adds a whole day to the first frame's time.
+    float[] altitudes = { 500f, 1500f, 2500f, 5000f };
+    float[] dayfractions = { -0.0f, 0.25f, 0.75f, 1.5f };
+    JsonArray found = new();
+    JsonArray geometry = new();
+    foreach (float altitude in altitudes)
+    {
+        List<DayCycle.TrackEntry> track = env.FindTrack(altitude);
+        found.Add(new JsonObject
+        {
+            ["altitude"] = CellBits(altitude),
+            // `null` and empty are different answers: 602 reads `track.Count`
+            // on a null track and throws `NullReferenceException`, and 677-678
+            // refuses one before `getPositions` answers, while a port that
+            // models both as "no track" cannot tell them apart.
+            ["null"] = track == null,
+            ["track"] = CellTrackList(track),
+        });
+        foreach (float dayfrac in dayfractions)
+        {
+            JsonObject one = new()
+            {
+                ["altitude"] = CellBits(altitude),
+                ["dayfrac"] = CellBits(dayfrac),
+            };
+            // 602 indexes `track[0]` with no count check, so a null or empty
+            // track throws here. The outcome is recorded rather than assumed.
+            string outcome;
+            float skyfrac = dayfrac;
+            SkyData sky1 = null;
+            SkyData sky2 = null;
+            try
+            {
+                outcome =
+                    env.FindSkies(track, dayfrac, out skyfrac, out sky1, out sky2) ? "true" : "false";
+            }
+            catch (Exception error)
+            {
+                outcome = "threw:" + error.GetType().Name;
+            }
+            one["find_skies"] = outcome;
+            if (outcome is "true" or "false")
+            {
+                one["skyfrac"] = CellBits(skyfrac);
+                one["sky1"] = CellSky(sky1);
+                one["sky2"] = CellSky(sky2);
+            }
+            // The third case labels every row with the `FindSkies` arm it
+            // reached, derived from the pin's branch structure and cross-checked
+            // against the result just recorded. The first two cases leave the
+            // field out: their arms are the blend, the static and the throws the
+            // geometry rows already show.
+            if (labelArms)
+            {
+                (string arm, string firstKey, string secondKey) = CellFindSkiesArm(
+                    cellCycle, track, dayfrac, outcome, sky1, sky2);
+                one["arm"] = arm;
+                one["find_skies_first"] = firstKey;
+                one["find_skies_second"] = secondKey;
+            }
+            // 668-674 presets the four outs to `Vector3.Zero` and
+            // `Quaternion.Identity` and 677-678 refuses before touching them,
+            // so a refused row records those defaults rather than nothing.
+            bool positions = env.getPositions(
+                altitude,
+                dayfrac,
+                out Vector3 sundir,
+                out Vector3 moondir,
+                out Quaternion sunrot,
+                out Quaternion moonrot);
+            one["positions"] = positions;
+            one["sundir"] = CellVec3(sundir);
+            one["moondir"] = CellVec3(moondir);
+            one["sunrot"] = CellQuat(sunrot);
+            one["moonrot"] = CellQuat(moonrot);
+            // The four narrow forms answer the same values, and 700-785 is
+            // where a port can drop one of them.
+            one["sundir_narrow"] = env.getPositions_sundir(altitude, dayfrac, out Vector3 narrowSun);
+            one["narrow_sundir"] = CellVec3(narrowSun);
+            one["sunrot_narrow"] = env.getPositions_sunrot(altitude, dayfrac, out Quaternion narrowSunRot);
+            one["narrow_sunrot"] = CellQuat(narrowSunRot);
+            one["moondir_narrow"] = env.getPositions_moondir(altitude, dayfrac, out Vector3 narrowMoon);
+            one["narrow_moondir"] = CellVec3(narrowMoon);
+            one["moonrot_narrow"] = env.getPositions_moonrot(altitude, dayfrac, out Quaternion narrowMoonRot);
+            one["narrow_moonrot"] = CellQuat(narrowMoonRot);
+            geometry.Add(one);
+        }
+    }
+    dump["find_track"] = found;
+    dump["geometry"] = geometry;
+    return dump;
+}
+
+/// The cell's observations for one fixed environment, for the same cell
+/// through a legacy WindLight array, for the third case whose tracks name
+/// frames the dictionary does not hold, and for the fourth whose every sky frame
+/// carries four non-zero rotation components. The WindLight array is the pin's
+/// own: `ToWLOSD` 123-129 writes it from the fixed cell and a fresh cell reads
+/// it at 111-121, so the recording carries no hand-built WindLight body. The
+/// third case's rows carry the `FindSkies` arm label (see [`CellFindSkiesArm`]),
+/// and the top-level `slerp` section records the ten vectors from the pin's own
+/// `Quaternion.Slerp` (see [`CellSlerpRows`]).
+static void EnvironmentCell(string pin)
+{
+    ViewerEnvironment fixedCell = new();
+    fixedCell.FromOSD(CellSampleMap());
+    JsonObject sample = CellObservations(fixedCell, false);
+    sample["name"] = "fixed";
+    sample["input"] = OSDParser.SerializeLLSDNotationFull(CellSampleMap());
+
+    UUID message = new("22222222-2222-2222-2222-222222222222");
+    UUID region = new("11111111-1111-1111-1111-111111111111");
+    OSD array = fixedCell.ToWLOSD(message, region);
+    string arrayText = OSDParser.SerializeLLSDNotationFull(array);
+
+    ViewerEnvironment windlight = new();
+    windlight.FromWLOSD(array);
+    JsonObject legacy = CellObservations(windlight, false);
+    legacy["name"] = "windlight";
+    legacy["input"] = arrayText;
+    // `ToWLOSD` again, so a port that writes the array can be compared against
+    // the pin's, and the second write is the one a viewer is sent.
+    legacy["wlosd_text"] = OSDParser.SerializeLLSDNotationFull(windlight.ToWLOSD(message, region));
+
+    ViewerEnvironment missing = new();
+    missing.FromOSD(CellMissingFramesMap());
+    JsonObject arms = CellObservations(missing, true);
+    arms["name"] = "missing-frames";
+    arms["input"] = OSDParser.SerializeLLSDNotationFull(CellMissingFramesMap());
+
+    // The refusal case: `FromOSD` accepts the document, `ToWLOSD` returns the
+    // array with slot 3 still the `null` of ViewerEnvironment.cs 125, and
+    // every serializer the pin has throws on it. The row carries the array's
+    // shape and each serializer's answer, so the port's `MissingWaterFrame`
+    // refusal has a committed origin.
+    // The fourth case: generic frames, so the swept `Xrot` rows reach a
+    // quaternion whose four squares the two associations do not sum alike.
+    ViewerEnvironment generic = new();
+    generic.FromOSD(CellGenericMap());
+    JsonObject genericCase = CellObservations(generic, false);
+    genericCase["name"] = "generic";
+    genericCase["input"] = OSDParser.SerializeLLSDNotationFull(CellGenericMap());
+
+    ViewerEnvironment orphan = new();
+    orphan.FromOSD(CellOrphanWaterMap());
+    OSD orphanArray = orphan.ToWLOSD(message, region);
+    JsonObject refusal = new() { ["name"] = "orphan-water" };
+    refusal["input"] = OSDParser.SerializeLLSDNotationFull(CellOrphanWaterMap());
+    refusal["to_wlosd_array_count"] = ((OSDArray)orphanArray).Count;
+    refusal["to_wlosd_slot3"] = ((OSDArray)orphanArray)[3] == null
+        ? "null"
+        : ((OSDArray)orphanArray)[3].GetType().Name;
+    refusal["serialize_llsd_notation"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDNotation(orphanArray));
+    refusal["serialize_llsd_notation_full"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDNotationFull(orphanArray));
+    refusal["serialize_llsd_xml_to_bytes"] =
+        CellSerializerAttempt(() => Convert.ToBase64String(
+            OSDParser.SerializeLLSDXmlToBytes(orphanArray)));
+    refusal["serialize_llsd_xml_string"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDXmlString(orphanArray));
+    refusal["serialize_json_string"] =
+        CellSerializerAttempt(() => OSDParser.SerializeJsonString(orphanArray));
+    refusal["serialize_llsd_binary"] =
+        CellSerializerAttempt(() => Convert.ToBase64String(OSDParser.SerializeLLSDBinary(orphanArray)));
+
+    JsonObject dump = new()
+    {
+        ["pin"] = pin,
+        ["cases"] = new JsonArray { sample, legacy, arms, genericCase, refusal },
+        ["slerp"] = CellSlerpRows(),
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    Console.Out.Write('\n');
+}
+
+
 static void WriteEnvironment(string pin, string region, string settings)
 {
     JsonObject dump = new JsonObject
@@ -2594,6 +3817,230 @@ static void EnvironmentRemove(ISimulationDataStore store, string connection, str
         store.Dispose();
     }
     WriteEnvironment(pin, region.ToString(), settings ?? "");
+}
+
+// The writer evidence for P2.0e4.w2. The decoy differs from the fresh
+// RegionSettings in every settable field. FixedSun, SunPosition and SunVector
+// are inert properties (RegionSettings.cs 377-381, 397-401, 403-407): the assignments below
+// change nothing, the store receives the getter constants, and a writer that
+// kept a legacy row's sun columns instead of those constants would differ.
+static RegionSettings DecoySettings(UUID region)
+{
+    RegionSettings settings = new RegionSettings { RegionUUID = region };
+    settings.CacheID = new UUID("e7000000-0000-4000-8000-000000000001");
+    settings.BlockTerraform = true;
+    settings.BlockFly = true;
+    settings.AllowDamage = true;
+    settings.RestrictPushing = true;
+    settings.AllowLandResell = false;
+    settings.AllowLandJoinDivide = false;
+    settings.BlockShowInSearch = true;
+    settings.AgentLimit = 23;
+    settings.ObjectBonus = 3.5;
+    settings.Maturity = 18;
+    settings.DisableScripts = true;
+    settings.DisableCollisions = true;
+    settings.DisablePhysics = true;
+    settings.TerrainTexture1 = new UUID("e1000000-0000-4000-8000-000000000001");
+    settings.TerrainTexture2 = new UUID("e1000000-0000-4000-8000-000000000002");
+    settings.TerrainTexture3 = new UUID("e1000000-0000-4000-8000-000000000003");
+    settings.TerrainTexture4 = new UUID("e1000000-0000-4000-8000-000000000004");
+    settings.TerrainPBR1 = new UUID("e2000000-0000-4000-8000-000000000001");
+    settings.TerrainPBR2 = new UUID("e2000000-0000-4000-8000-000000000002");
+    settings.TerrainPBR3 = new UUID("e2000000-0000-4000-8000-000000000003");
+    settings.TerrainPBR4 = new UUID("e2000000-0000-4000-8000-000000000004");
+    settings.Elevation1SW = 12.5;
+    settings.Elevation1NW = 13.5;
+    settings.Elevation1SE = 14.5;
+    settings.Elevation1NE = 15.5;
+    settings.Elevation2SW = 62.5;
+    settings.Elevation2NW = 63.5;
+    settings.Elevation2SE = 64.5;
+    settings.Elevation2NE = 65.5;
+    settings.WaterHeight = 52.5;
+    settings.TerrainRaiseLimit = 150;
+    settings.TerrainLowerLimit = -150;
+    settings.UseEstateSun = false;
+    settings.Sandbox = true;
+    settings.Covenant = new UUID("e3000000-0000-4000-8000-000000000001");
+    settings.CovenantChangedDateTime = 1700000123;
+    settings.TerrainImageID = new UUID("e4000000-0000-4000-8000-000000000001");
+    settings.TelehubObject = new UUID("e5000000-0000-4000-8000-000000000001");
+    settings.ParcelImageID = new UUID("e6000000-0000-4000-8000-000000000001");
+    settings.GodBlockSearch = true;
+    settings.Casino = true;
+    settings.LoadedCreationDateTime = 1700000456;
+    settings.LoadedCreationID = "decoy-original-region";
+    settings.FixedSun = true;
+    settings.SunPosition = 1.25;
+    settings.SunVector = new Vector3(0.25f, -0.5f, 0.75f);
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = 0.5f, Pitch = 0.25f, Distance = 3.0f });
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = -1.0f, Pitch = 0.125f, Distance = 8.5f });
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = 12.25f, Pitch = -0.5f, Distance = 7.75f });
+    // The classic-texture setter substitutes the shipped default for zero and
+    // the elevation, water and limit setters clamp. Verify the decoy survived
+    // them, so a pin change fails here instead of comparing clamped values.
+    if (!settings.TerrainTexture1.Equals(new UUID("e1000000-0000-4000-8000-000000000001"))
+        || settings.WaterHeight != 52.5 || settings.Elevation1SW != 12.5
+        || settings.Elevation2NE != 65.5 || settings.TerrainRaiseLimit != 150
+        || settings.TerrainLowerLimit != -150 || settings.ObjectBonus != 3.5
+        || settings.AgentLimit != 23 || settings.Maturity != 18
+        || settings.SpawnPoints().Count != 3)
+        throw new InvalidOperationException("the decoy did not survive its setters");
+    // The inert properties hold their getter constants whatever was assigned.
+    if (settings.FixedSun || settings.SunPosition != 0
+        || settings.SunVector.X != 0 || settings.SunVector.Y != 0 || settings.SunVector.Z != 0)
+        throw new InvalidOperationException("the sun properties are not inert");
+    return settings;
+}
+
+// StoreRegionSettings wrote the decoy. Dump the object the store was asked to
+// hold; `settings-read` dumps what the store's own load sees in the row.
+static void SettingsStore(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings decoy = DecoySettings(region);
+    try
+    {
+        store.Initialise(connection);
+        store.StoreRegionSettings(decoy);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), decoy);
+}
+
+// LoadRegionSettings read the row, however either implementation wrote it.
+static void SettingsRead(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings settings;
+    try
+    {
+        store.Initialise(connection);
+        settings = store.LoadRegionSettings(region);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), settings);
+}
+
+// The cited call sites: each store's LoadRegionSettings wires OnSave to
+// StoreRegionSettings (SQLiteSimulationData.cs 493/502, MySQLSimulationData.cs
+// 860/866, PGSQLSimulationData.cs 972/985), RegionSettings.Save() invokes
+// OnSave (RegionSettings.cs 120-122), and the OAR load path calls Save() on
+// the loaded object (ArchiveReadRequest.cs 775 and 1251). This resave runs
+// that writer on a row Ferroan wrote. On SQLite and MySQL the loader is
+// faithful, so the rewrite is cell-identical and this is a stability check:
+// it confirms the row survives the pin's load-then-save cycle, and it cannot
+// tell a fired write from a no-op. On PostgreSQL the loader drops block_search
+// and casino (TB258), so the write is observable there. The dump is the loaded
+// object.
+static void SettingsResave(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings settings;
+    try
+    {
+        store.Initialise(connection);
+        settings = store.LoadRegionSettings(region);
+        settings.Save();
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), settings);
+}
+
+static void WriteSettingsDump(string pin, string region, RegionSettings settings)
+{
+    JsonArray spawns = new JsonArray();
+    foreach (SpawnPoint point in settings.SpawnPoints())
+    {
+        spawns.Add(new JsonObject
+        {
+            ["yaw"] = JsonValue.Create((double)point.Yaw),
+            ["pitch"] = JsonValue.Create((double)point.Pitch),
+            ["distance"] = JsonValue.Create((double)point.Distance),
+        });
+    }
+    JsonObject dump = new JsonObject
+    {
+        ["pin"] = pin,
+        ["region"] = region,
+        ["cache_id"] = JsonValue.Create(settings.CacheID.ToString()),
+        ["terrain_textures"] = new JsonArray
+        {
+            JsonValue.Create(settings.TerrainTexture1.ToString()),
+            JsonValue.Create(settings.TerrainTexture2.ToString()),
+            JsonValue.Create(settings.TerrainTexture3.ToString()),
+            JsonValue.Create(settings.TerrainTexture4.ToString()),
+        },
+        ["terrain_pbr"] = new JsonArray
+        {
+            JsonValue.Create(settings.TerrainPBR1.ToString()),
+            JsonValue.Create(settings.TerrainPBR2.ToString()),
+            JsonValue.Create(settings.TerrainPBR3.ToString()),
+            JsonValue.Create(settings.TerrainPBR4.ToString()),
+        },
+        ["terrain_start_heights"] = new JsonArray
+        {
+            JsonValue.Create(settings.Elevation1SW),
+            JsonValue.Create(settings.Elevation1NW),
+            JsonValue.Create(settings.Elevation1SE),
+            JsonValue.Create(settings.Elevation1NE),
+        },
+        ["terrain_height_ranges"] = new JsonArray
+        {
+            JsonValue.Create(settings.Elevation2SW),
+            JsonValue.Create(settings.Elevation2NW),
+            JsonValue.Create(settings.Elevation2SE),
+            JsonValue.Create(settings.Elevation2NE),
+        },
+        ["water_height"] = JsonValue.Create(settings.WaterHeight),
+        ["allow_damage"] = JsonValue.Create(settings.AllowDamage),
+        ["block_terraform"] = JsonValue.Create(settings.BlockTerraform),
+        ["block_fly"] = JsonValue.Create(settings.BlockFly),
+        ["restrict_pushing"] = JsonValue.Create(settings.RestrictPushing),
+        ["allow_land_resell"] = JsonValue.Create(settings.AllowLandResell),
+        ["allow_land_join_divide"] = JsonValue.Create(settings.AllowLandJoinDivide),
+        ["block_show_in_search"] = JsonValue.Create(settings.BlockShowInSearch),
+        ["sandbox"] = JsonValue.Create(settings.Sandbox),
+        ["casino"] = JsonValue.Create(settings.Casino),
+        ["god_block_search"] = JsonValue.Create(settings.GodBlockSearch),
+        ["disable_scripts"] = JsonValue.Create(settings.DisableScripts),
+        ["disable_collisions"] = JsonValue.Create(settings.DisableCollisions),
+        ["disable_physics"] = JsonValue.Create(settings.DisablePhysics),
+        ["fixed_sun"] = JsonValue.Create(settings.FixedSun),
+        ["sun_vector"] = new JsonArray
+        {
+            JsonValue.Create((double)settings.SunVector.X),
+            JsonValue.Create((double)settings.SunVector.Y),
+            JsonValue.Create((double)settings.SunVector.Z),
+        },
+        ["sun_position"] = JsonValue.Create(settings.SunPosition),
+        ["agent_limit"] = JsonValue.Create(settings.AgentLimit),
+        ["object_bonus"] = JsonValue.Create(settings.ObjectBonus),
+        ["maturity"] = JsonValue.Create(settings.Maturity),
+        ["terrain_raise_limit"] = JsonValue.Create(settings.TerrainRaiseLimit),
+        ["terrain_lower_limit"] = JsonValue.Create(settings.TerrainLowerLimit),
+        ["use_estate_sun"] = JsonValue.Create(settings.UseEstateSun),
+        ["covenant"] = JsonValue.Create(settings.Covenant.ToString()),
+        ["covenant_datetime"] = JsonValue.Create(settings.CovenantChangedDateTime),
+        ["map_tile_id"] = JsonValue.Create(settings.TerrainImageID.ToString()),
+        ["telehub_object"] = JsonValue.Create(settings.TelehubObject.ToString()),
+        ["parcel_tile_id"] = JsonValue.Create(settings.ParcelImageID.ToString()),
+        ["loaded_creation_datetime"] = JsonValue.Create(settings.LoadedCreationDateTime),
+        ["loaded_creation_id"] = JsonValue.Create(settings.LoadedCreationID ?? ""),
+        ["spawn_points"] = spawns,
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
+    Console.Out.WriteLine();
 }
 
 sealed class RawPrim

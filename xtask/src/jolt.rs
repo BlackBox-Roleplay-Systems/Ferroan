@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build and run the Jolt oracles against the pinned checkout.
 //! Build output goes under `.scratch/`, never into the checkout.
@@ -13,7 +13,10 @@
 //! `docs/REFERENCES.md`, not the main `OpenSim-Tranquillity` row (D157). The
 //! revision is checked out from the shared checkout into
 //! `.scratch/oracle-sources/OpenSim-Tranquillity-jolt`, and the projects get
-//! that clone as `FerroanTranquillity`.
+//! that clone as `FerroanTranquillity`. The `config` task is the exception
+//! (D157's amendment of 12 December 2026): the config oracle parses the ini
+//! and calls managed configuration code, loading no native code, so it builds
+//! and reads the main row's tree instead.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,7 @@ pub(crate) fn substeps(writing: bool) -> ExitCode {
         artifacts_rel: ".scratch/jolt-oracle/artifacts",
         clear_physics_rate: false,
         pass_reference: false,
+        main_pin_tree: false,
     })
 }
 
@@ -51,6 +55,7 @@ pub(crate) fn config(writing: bool) -> ExitCode {
         artifacts_rel: ".scratch/jolt-config-oracle/artifacts",
         clear_physics_rate: false,
         pass_reference: true,
+        main_pin_tree: true,
     })
 }
 
@@ -65,6 +70,7 @@ pub(crate) fn file(writing: bool) -> ExitCode {
         artifacts_rel: ".scratch/jolt-config-oracle/artifacts",
         clear_physics_rate: false,
         pass_reference: true,
+        main_pin_tree: false,
     })
 }
 
@@ -79,6 +85,7 @@ pub(crate) fn record(writing: bool) -> ExitCode {
         artifacts_rel: ".scratch/jolt-record-oracle/artifacts",
         clear_physics_rate: true,
         pass_reference: true,
+        main_pin_tree: false,
     })
 }
 
@@ -94,6 +101,7 @@ pub(crate) fn generate(writing: bool) -> ExitCode {
         artifacts_rel: ".scratch/jolt-matched-oracle/artifacts",
         clear_physics_rate: true,
         pass_reference: true,
+        main_pin_tree: false,
     })
 }
 
@@ -108,6 +116,36 @@ struct Job {
     clear_physics_rate: bool,
     /// Pass `--reference <clone>` to the program (all but `substeps`).
     pass_reference: bool,
+    /// Build and read the main row's tree instead of the Jolt clone (D157's
+    /// amendment): the config oracle parses the ini and loads no native code.
+    main_pin_tree: bool,
+}
+
+/// `git rev-parse HEAD` of the main row's tree under `.scratch/oracle-sources`,
+/// which must be the main pin, clean, and hold the Jolt module. The config
+/// oracle builds and reads this tree (D157's amendment): it parses the ini and
+/// calls managed configuration code, loading no native code, so the
+/// deterministic-joltc reason the other four tasks stay on the Jolt clone does
+/// not reach it.
+fn main_tree_checked(checkout: &Path) -> Result<String, String> {
+    let pins = crate::oracle_reference::read_pins()?;
+    let module = checkout.join("Source/OpenSim.Region.PhysicsModules.Jolt");
+    if !module.is_dir() {
+        return Err(format!("missing {}", module.display()));
+    }
+    let actual = crate::oracle_reference::require_head(
+        checkout,
+        "OpenSim-Tranquillity",
+        &pins.tranquillity,
+    )?;
+    let status = git(checkout, &["status", "--porcelain"])?;
+    if !status.is_empty() {
+        return Err(format!(
+            "{}: OpenSim-Tranquillity tree is not clean; the oracle only reads it:\n{status}",
+            checkout.display()
+        ));
+    }
+    Ok(actual)
 }
 
 /// `git rev-parse HEAD` of the Jolt clone, which must be the Jolt pin, clean,
@@ -147,11 +185,25 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// The check this job's tree needs, before and after the build and run.
+fn checked(job: &Job, checkout: &Path) -> Result<String, String> {
+    if job.main_pin_tree {
+        main_tree_checked(checkout)
+    } else {
+        pinned_and_checked(checkout)
+    }
+}
+
 fn run(job: Job) -> ExitCode {
     let root = crate::repo_root();
-    let checkout = match crate::http_oracle::reference_root()
-        .and_then(crate::oracle_reference::prepare_jolt)
-    {
+    let checkout = match crate::http_oracle::reference_root().and_then(|reference| {
+        if job.main_pin_tree {
+            crate::oracle_reference::prepare(reference)
+                .map(|destination| destination.join("OpenSim-Tranquillity"))
+        } else {
+            crate::oracle_reference::prepare_jolt(reference)
+        }
+    }) {
         Ok(path) => path,
         Err(error) => {
             eprintln!("{}: {error}", job.label);
@@ -165,7 +217,7 @@ fn run(job: Job) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let revision = match pinned_and_checked(&checkout) {
+    let revision = match checked(&job, &checkout) {
         Ok(revision) => revision,
         Err(error) => {
             eprintln!("{}: {error}", job.label);
@@ -199,9 +251,9 @@ fn run(job: Job) -> ExitCode {
         clear_physics_rate: job.clear_physics_rate,
     };
     if !dotnet.run("build", false, &[]) {
-        return fail_if_dirty(&checkout, job.label);
+        return fail_if_dirty(&job, &checkout);
     }
-    if let Err(error) = pinned_and_checked(&checkout) {
+    if let Err(error) = checked(&job, &checkout) {
         eprintln!("{}: {error}", job.label);
         return ExitCode::FAILURE;
     }
@@ -216,9 +268,9 @@ fn run(job: Job) -> ExitCode {
         args.push(checkout.display().to_string());
     }
     if !dotnet.run("run", true, &args) {
-        return fail_if_dirty(&checkout, job.label);
+        return fail_if_dirty(&job, &checkout);
     }
-    if let Err(error) = pinned_and_checked(&checkout) {
+    if let Err(error) = checked(&job, &checkout) {
         eprintln!("{}: {error}", job.label);
         return ExitCode::FAILURE;
     }
@@ -226,9 +278,9 @@ fn run(job: Job) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fail_if_dirty(checkout: &Path, label: &str) -> ExitCode {
-    if let Err(error) = pinned_and_checked(checkout) {
-        eprintln!("{label}: {error}");
+fn fail_if_dirty(job: &Job, checkout: &Path) -> ExitCode {
+    if let Err(error) = checked(job, checkout) {
+        eprintln!("{}: {error}", job.label);
     }
     ExitCode::FAILURE
 }

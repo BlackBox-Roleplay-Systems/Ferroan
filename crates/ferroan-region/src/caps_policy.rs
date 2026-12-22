@@ -32,7 +32,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Which capability names a region grants, following each module's Initialise
 //! and RegisterCaps. The seed still returns a name only when the client asks.
@@ -40,15 +40,79 @@
 use ferroan_client::{CapGrantSet, CapTarget};
 use ferroan_config::Config;
 
+use crate::config::RegionConfigError;
+
 const SECTION: &str = "ClientStack.LindenCaps";
 
-pub fn cap_grants(config: &Config) -> CapGrantSet {
+/// The names a region grants, in the order the pin's modules register them.
+///
+/// An `Err` is a configuration value the pin's Nini getter throws on, which
+/// ends that region's startup at the pin rather than starting it without the
+/// module — `MoapModule.Initialise` (66) through `RegionModulesControllerPlugin`
+/// 401, `OpenSimBase` 457 and `LoadRegionsPlugin` 131, none of which catches.
+/// Ferroan refuses the same start instead of granting a seed for a region the
+/// pin would never have built.
+pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     let mut grants = CapGrantSet::default();
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
+    // set, independent of the client-stack section below, so both are
+    // granted like the inventory upload (the pin's own registrations,
+    // LandManagementModule.cs 2085 and 2087-2091).
+    grants.grant("RemoteParcelRequest", CapTarget::Local);
+    grants.grant("ParcelPropertiesUpdate", CapTarget::Local);
+    // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
+    // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
+    // unconditional group and before the section check below.
+    grants.grant("DispatchRegionInfo", CapTarget::Local);
+    // MoapModule registers both names on the region's own event, not through
+    // `[ClientStack.LindenCaps]`, so the grant is made before the section check
+    // below returns (`MoapModule.cs` 88 and 101-118).
+    crate::object_media::grant(&mut grants, config)?;
+    // ExperienceModule registers its fourteen caps from RegionLoaded's
+    // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
+    // on the region's own event and independent of the `[ClientStack.LindenCaps]`
+    // section below. Its `Initialise` reads `Enabled` with `GetString` and a
+    // string compare, which throws nothing, so the grant returns no error the
+    // way the media grant's Nini `GetBoolean` throw does.
+    crate::experience_caps::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
-        return grants;
+        return Ok(grants);
+    }
+    // EstateAccessCapModule.Initialise (EstateAccess.cs 54-68) enables the
+    // cap when Cap_EstateAccess is non-empty and neither "false" (ignore
+    // case) nor "0"; RegisterCaps (127-135) then registers the local
+    // handler whatever the value is — unlike the asset caps below, the
+    // value is never a URL here, and an external value still gets the
+    // local handler. The shipped defaults carry "localhost"
+    // (RegionServerDefaults.ini 924), so the cap is on in a stock region.
+    let estate_access = cap_setting(config, "Cap_EstateAccess", "");
+    if !estate_access.is_empty()
+        && !estate_access.eq_ignore_ascii_case("false")
+        && estate_access != "0"
+    {
+        grants.grant("EstateAccess", CapTarget::Local);
+    }
+    // EstateChangeInfoCapModule.Initialise (EstateChangeInfo.cs 55-64) enables
+    // the module when Cap_EstateChangeInfo is exactly "localhost": ordinal and
+    // case-sensitive, with neither the external-URL branch the asset caps
+    // carry nor the "false"/"0" exclusions above. RegisterCaps (123-130) then
+    // registers one local handler per agent under a random path. A value that
+    // is not that word leaves `m_Enabled` false, and AddRegion (66-72) and
+    // RegionLoaded (86-105) both return before they subscribe, so the seed
+    // names no URL and a disabled cap has no handler at all.
+    //
+    // The shipped defaults carry the key **commented out** —
+    // `;Cap_EstateChangeInfo = "localhost"  broken on viewers`
+    // (RegionServerDefaults.ini 925, beside the uncommented Cap_EstateAccess
+    // at 924) — so a stock region grants no EstateChangeInfo cap and the UDP
+    // `estatechangeinfo` path is the one a viewer reaches.
+    let estate_change_info = cap_setting(config, "Cap_EstateChangeInfo", "");
+    if !estate_change_info.is_empty() && estate_change_info == "localhost" {
+        grants.grant("EstateChangeInfo", CapTarget::Local);
     }
     let descendents = cap_setting(config, "Cap_FetchInventoryDescendents2", "");
     if !descendents.is_empty() {
@@ -80,7 +144,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     let mesh2 = cap_setting(config, "Cap_GetMesh2", "");
     let asset = cap_setting(config, "Cap_GetAsset", "");
     if texture.is_empty() && mesh.is_empty() && mesh2.is_empty() && asset.is_empty() {
-        return grants;
+        return Ok(grants);
     }
     // GetTexture's external branch registers the string even when it is empty,
     // once another asset cap has enabled the module.
@@ -92,7 +156,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     optional_asset(&mut grants, "GetMesh", mesh);
     optional_asset(&mut grants, "GetMesh2", mesh2);
     optional_asset(&mut grants, "ViewerAsset", asset);
-    grants
+    Ok(grants)
 }
 
 fn cap_setting<'a>(config: &'a Config, key: &str, default: &'a str) -> &'a str {
@@ -120,15 +184,74 @@ mod tests {
     use super::*;
 
     fn grants(text: &str) -> CapGrantSet {
-        cap_grants(&Config::parse(text).unwrap())
+        cap_grants(&Config::parse(text).unwrap()).unwrap()
     }
 
     #[test]
-    fn a_missing_section_grants_only_the_upload_cap() {
+    fn a_missing_section_grants_the_unconditional_caps() {
+        // BunchOfCaps' upload and region-info caps and LandManagementModule's
+        // parcel-id and parcel-properties caps are registered on every region;
+        // the client-stack caps are not, without the section.
         let grants = grants("[Startup]\n");
         assert!(grants.contains("NewFileAgentInventory"));
+        assert!(grants.contains("RemoteParcelRequest"));
+        assert!(grants.contains("ParcelPropertiesUpdate"));
+        assert!(grants.contains("DispatchRegionInfo"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
+    }
+
+    /// `ExperienceModule.RegisterCaps` fires on the region's own
+    /// `OnRegisterCaps` event, so all fourteen names it registers — the ten
+    /// read ones, `ExperiencePreferences` since Q644 and the remaining write
+    /// three since Q669 — are granted without the `[ClientStack.LindenCaps]`
+    /// section and are absent whenever `Initialise`'s string compare reads off.
+    /// This is the wiring test for the grant call in [`cap_grants`]: dropping
+    /// that call, or moving it below the section check, fails here rather than
+    /// passing every other test.
+    #[test]
+    fn the_experience_read_caps_need_their_own_section_alone() {
+        const READ: [&str; 10] = [
+            "GetExperiences",
+            "GetAdminExperiences",
+            "GetCreatorExperiences",
+            "GetExperienceInfo",
+            "IsExperienceAdmin",
+            "IsExperienceContributor",
+            "RegionExperiences",
+            "GroupExperiences",
+            "FindExperienceByName",
+            "ExperienceQuery",
+        ];
+        // Q644 grants the preferences name for the cap's GET.
+        const PREFS: &str = "ExperiencePreferences";
+        // The remaining write names are P5.51c (Q669), which ports `AgentExperiences`
+        // GET and POST, `UpdateExperience` and `GetMetadata`.
+        const WRITE: [&str; 3] = ["AgentExperiences", "UpdateExperience", "GetMetadata"];
+        for text in [
+            "[Startup]\n[Experience]\nEnabled = true\n",
+            "[Startup]\n[ClientStack.LindenCaps]\n[Experience]\nEnabled = true\n",
+        ] {
+            let granted = grants(text);
+            for name in READ.iter().copied().chain([PREFS]).chain(WRITE) {
+                assert!(granted.contains(name), "{name} missing from {text:?}");
+            }
+        }
+        // Every shape the pin's `GetString` compare reads off, including the
+        // value a quoted config entry carries with its inner spaces.
+        for text in [
+            "[Startup]\n",
+            "[Experience]\n",
+            "[Experience]\nEnabled = false\n",
+            "[Experience]\nEnabled = True\n",
+            "[Experience]\nEnabled = 1\n",
+            "[Experience]\nEnabled = \" true \"\n",
+        ] {
+            let granted = grants(text);
+            for name in READ.iter().chain(WRITE.iter()).chain([PREFS].iter()) {
+                assert!(!granted.contains(name), "{name} granted by {text:?}");
+            }
+        }
     }
 
     #[test]
@@ -188,6 +311,195 @@ Cap_GetAsset = localhost
             .iter()
             .find(|(name, _)| *name == "UploadBakedTexture")
             .map(|(_, target)| target.clone())
+    }
+
+    fn estate_access_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == "EstateAccess")
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `RegisterCaps` at the pin for each `Cap_EstateAccess` value
+    /// (`fixtures/estate-access/cases.json`, `registration` rows). The pin's
+    /// final registration is the row's `module_enabled_after_region_loaded`
+    /// with its estate module present; the value itself never reaches the URL
+    /// — every registered row is the local handler on a random path
+    /// (`path_is_uuid`), an external value included.
+    #[test]
+    fn estate_access_grants_follow_the_pinned_registration() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/estate-access/cases.json"
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rows = document["registration"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        for row in rows {
+            let label = row["label"].as_str().unwrap();
+            // `RegionLoaded` (EstateAccess.cs 90-109) stood the module down
+            // because this harness scene has no estate module; a running
+            // region always has one, and the policy grants from the config
+            // alone (docs/found/Q718.md).
+            if label == "no-estate-module" {
+                continue;
+            }
+            let config = row["config"].as_str().unwrap();
+            let text = match row["setting_read"].as_str() {
+                // The value the pin read, from the shipped defaults file or
+                // the section line alike; the empty one is the missing key
+                // the ini read answers with.
+                Some(value) => {
+                    format!("[ClientStack.LindenCaps]\nCap_EstateAccess = \"{value}\"\n")
+                }
+                None if config.contains("without Cap_EstateAccess") => {
+                    "[ClientStack.LindenCaps]\n".to_owned()
+                }
+                None => "[Startup]\n".to_owned(),
+            };
+            let granted = row["granted"].as_array().unwrap();
+            let expected = if row["module_enabled_after_region_loaded"].as_bool().unwrap()
+                && row["estate_module"].as_bool().unwrap()
+            {
+                assert_eq!(granted.len(), 1, "{label}");
+                assert_eq!(granted[0]["name"].as_str().unwrap(), "EstateAccess");
+                assert!(granted[0]["path_is_uuid"].as_bool().unwrap(), "{label}");
+                assert!(
+                    granted[0]["listener_has_path"].as_bool().unwrap(),
+                    "{label}"
+                );
+                Some(CapTarget::Local)
+            } else {
+                assert!(granted.is_empty(), "{label}");
+                None
+            };
+            assert_eq!(estate_access_target(&text), expected, "{label}");
+        }
+    }
+
+    /// The shipped defaults carry the setting (`RegionServerDefaults.ini`
+    /// 924), so a stock region registers the cap.
+    #[test]
+    fn the_shipped_default_grants_the_cap() {
+        let text = "[ClientStack.LindenCaps]\nCap_EstateAccess = \"localhost\"\n";
+        assert_eq!(estate_access_target(text), Some(CapTarget::Local));
+    }
+
+    fn estate_change_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == "EstateChangeInfo")
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `RegisterCaps` at the pin for each `Cap_EstateChangeInfo` value
+    /// (`fixtures/region-write/cases/estatechangecap.txt`, the
+    /// `estatechangecap registration` rows, generated by
+    /// `cargo xtask region-write generate`). The pin's final registration is
+    /// the row's `enabled_after_region_loaded` with its estate module present,
+    /// and the compare at EstateChangeInfo.cs 62 is ordinal: `LOCALHOST` and
+    /// `" localhost"` both leave the module disabled, where `Cap_EstateAccess`
+    /// above is case-insensitive and takes any non-empty value that is neither
+    /// `"false"` nor `"0"`.
+    #[test]
+    fn estate_change_info_grants_follow_the_pinned_registration() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/region-write/cases/estatechangecap.txt"
+        );
+        let recorded =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("the fixture: {error}"));
+        let rows: Vec<&str> = recorded
+            .lines()
+            .filter(|line| line.starts_with("estatechangecap registration "))
+            .collect();
+        assert_eq!(rows.len(), 11, "one row per registration shape");
+        for row in rows {
+            let rest = row
+                .strip_prefix("estatechangecap registration ")
+                .and_then(|tail| tail.split(" -> ").nth(1))
+                .unwrap_or_else(|| panic!("the row carries no answer: {row}"));
+            let label = row
+                .strip_prefix("estatechangecap registration ")
+                .and_then(|tail| tail.split(" -> ").next())
+                .unwrap();
+            let field = |from: &str, to: &str| -> String {
+                let start = rest
+                    .find(from)
+                    .unwrap_or_else(|| panic!("{label}: the row carries no `{from}`: {row}"))
+                    + from.len();
+                let tail = &rest[start..];
+                if to.is_empty() {
+                    // An empty `to` reads to the end of the row, which is where
+                    // `granted=` sits: `find("")` answers 0 and would read the
+                    // field as empty in silence.
+                    return tail.to_owned();
+                }
+                let end = tail
+                    .find(to)
+                    .unwrap_or_else(|| panic!("{label}: no `{to}` after `{from}`: {row}"));
+                tail[..end].to_owned()
+            };
+            // `RegionLoaded` (EstateChangeInfo.cs 97-102) stood the module down
+            // because this harness scene has no estate module; a running region
+            // always has one, and the policy grants from the config alone, as
+            // the `EstateAccess` row above does for the same reason
+            // (docs/found/Q718.md).
+            if label == "no-estate-module" {
+                continue;
+            }
+            let enabled = field("enabled_after_region_loaded=", " ");
+            let granted = field("granted=", "");
+            let setting = field("setting=", " enabled=");
+            // The value the pin read, from the shipped defaults file or the
+            // section line alike. `<null>` is the missing section, where the
+            // pin's `config` was null and `Initialise` returned at 58-59.
+            let text = if setting == "<null>" {
+                "[Startup]\n".to_owned()
+            } else {
+                format!("[ClientStack.LindenCaps]\nCap_EstateChangeInfo = \"{setting}\"\n")
+            };
+            let expected = if enabled == "True" && granted != "none" {
+                assert!(
+                    granted.starts_with("path_is_uuid=True listener_has_path=True"),
+                    "{label}: {granted}"
+                );
+                Some(CapTarget::Local)
+            } else {
+                assert_eq!(granted, "none", "{label}");
+                None
+            };
+            assert_eq!(estate_change_target(&text), expected, "{label}");
+        }
+    }
+
+    /// The shipped defaults carry the key **commented out**
+    /// (`RegionServerDefaults.ini` 925, `;Cap_EstateChangeInfo = "localhost"
+    /// broken on viewers`), so a stock region grants no URL and the UDP
+    /// `estatechangeinfo` path is the one a viewer reaches. The row above reads
+    /// that file through the pin's own Nini; this is the same claim on the
+    /// policy side, and it is the one difference from `EstateAccess`, whose key
+    /// is live at 924.
+    #[test]
+    fn the_shipped_default_grants_no_estate_change_info_cap() {
+        assert_eq!(
+            estate_change_target("[ClientStack.LindenCaps]\n"),
+            None,
+            "the section without the key"
+        );
+        assert_eq!(
+            estate_change_target("[Startup]\n"),
+            None,
+            "no section at all"
+        );
+        assert_eq!(
+            estate_change_target(
+                "[ClientStack.LindenCaps]\nCap_EstateChangeInfo = \"localhost\"\n"
+            ),
+            Some(CapTarget::Local),
+            "the word the gate compares against"
+        );
     }
 
     /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value

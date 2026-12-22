@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! HTTP A/B for grid user, presence and agent preferences.
+//! HTTP A/B for grid user, presence, agent preferences and groups.
 //!
 //! Each compare follows `live compare accounts`: the C# connector and
 //! `ferroan-robust` answer the same forms, and fields that are the current
@@ -12,7 +12,9 @@
 
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
+// `groups_forms` reads its fixture on every platform the test build runs,
+// so `fs` and `repo_root` below are available wherever that function is.
+#[cfg(any(target_os = "linux", test))]
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::io::{Read, Seek, Write};
@@ -29,7 +31,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use crate::live;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use crate::repo_root;
 
 #[cfg(any(target_os = "linux", test))]
@@ -459,7 +461,7 @@ fn compare_sqlite(spec: SqliteCompare) -> Result<usize, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     const LIMIT: usize = 2000;
     if text.len() <= LIMIT {
         return text.to_string();
@@ -524,7 +526,7 @@ fn run_side(
 }
 
 #[cfg(target_os = "linux")]
-fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = dest.with_file_name(format!(
             "{}{suffix}",
@@ -550,14 +552,14 @@ fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-struct Reply {
-    status: u16,
-    content_type: String,
-    body: String,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) content_type: String,
+    pub(crate) body: String,
 }
 
 #[cfg(target_os = "linux")]
-fn canonical(reply: &Reply, fold: fn(&str) -> String) -> String {
+pub(crate) fn canonical(reply: &Reply, fold: fn(&str) -> String) -> String {
     format!(
         "{}\n{}\n{}",
         reply.status,
@@ -721,7 +723,7 @@ fn start_robust(
 }
 
 #[cfg(target_os = "linux")]
-struct Running {
+pub(crate) struct Running {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     tracked: Option<crate::grid_state::Tracked>,
@@ -738,7 +740,7 @@ impl Drop for Running {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_running(
+pub(crate) fn spawn_running(
     binary: &Path,
     args: &[&str],
     cwd: &Path,
@@ -778,7 +780,7 @@ fn spawn_running(
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), String> {
+pub(crate) fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), String> {
     let started = std::time::Instant::now();
     let cap = ferroan_http::MAX_QUERY_BYTES;
     let mut carried = String::new();
@@ -846,7 +848,12 @@ fn read_log_since(path: &Path, offset: u64, cap: usize) -> Result<Option<(u64, S
 }
 
 #[cfg(target_os = "linux")]
-fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Result<(), String> {
+pub(crate) fn wait_listen(
+    server: &mut Running,
+    name: &str,
+    port: u16,
+    log: &Path,
+) -> Result<(), String> {
     let started = std::time::Instant::now();
     loop {
         if server
@@ -871,7 +878,87 @@ fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Resul
 }
 
 #[cfg(target_os = "linux")]
-fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
+pub(crate) fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
+    post_request(port, path, "POST", Some(body), &[])
+}
+
+/// One HTTP exchange over a fresh connection, read to `http.query-bytes`.
+///
+/// `body` is `None` for a request without a body, and `extra_headers` carries
+/// any further request headers. The method, path and header text are checked
+/// before the request is written, so capture text cannot put control
+/// characters into the request line. The body's `Content-Type` is the
+/// form-urlencoded one; [`post_body`] carries the caller's.
+#[cfg(target_os = "linux")]
+pub(crate) fn post_request(
+    port: u16,
+    path: &str,
+    method: &str,
+    body: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<Reply, String> {
+    post_body(
+        port,
+        path,
+        method,
+        body,
+        "application/x-www-form-urlencoded",
+        extra_headers,
+    )
+}
+
+/// [`post_request`] with the body's `Content-Type` the caller's: the profiles
+/// JSON-RPC route compares the raw header exactly (`BaseHttpServer.cs`
+/// 661-666), and the capture's two typed steps post a charset suffix and
+/// `application/json` to record the 404 those answer (Q34f). The method,
+/// path, content type, header text and body are checked before the request is
+/// written, so capture text cannot put control characters into the request
+/// line. A caller that also names `Content-Type` in `extra_headers` sends two
+/// of them; the profiles caller does not.
+#[cfg(target_os = "linux")]
+pub(crate) fn post_body(
+    port: u16,
+    path: &str,
+    method: &str,
+    body: Option<&str>,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<Reply, String> {
+    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(format!("refusing method {method:?}"));
+    }
+    if !path.starts_with('/')
+        || path
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+    {
+        return Err(format!("refusing path {path:?}"));
+    }
+    if content_type.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(format!("refusing content type {content_type:?}"));
+    }
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (name, value) in extra_headers {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || value.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(format!("refusing header {name:?}: {value:?}"));
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = body {
+        request.push_str(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("Connection: close\r\n\r\n");
+    if let Some(body) = body {
+        request.push_str(body);
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .map_err(|error| format!("could not connect to 127.0.0.1:{port}: {error}"))?;
@@ -884,12 +971,6 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| format!("could not set the write timeout: {error}"))?;
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
-         Content-Type: application/x-www-form-urlencoded\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("could not write the request: {error}"))?;
@@ -912,7 +993,7 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn stop_running(owned: &mut Running) {
+pub(crate) fn stop_running(owned: &mut Running) {
     owned.stop_on_drop = false;
     if matches!(owned.child.try_wait(), Ok(Some(_))) {
         if let Some(tracked) = owned.tracked.take() {
@@ -940,7 +1021,7 @@ fn stop_running(owned: &mut Running) {
 }
 
 #[cfg(target_os = "linux")]
-fn tail(path: &Path) -> String {
+pub(crate) fn tail(path: &Path) -> String {
     const LIMIT: usize = 2000;
     let Ok(mut file) = fs::File::open(path) else {
         return format!("missing {}", path.display());
@@ -967,7 +1048,7 @@ fn tail(path: &Path) -> String {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-enum Engine {
+pub(crate) enum Engine {
     Mysql,
     Postgres,
 }
@@ -1290,7 +1371,7 @@ fn start_sql_presence(
 }
 
 #[cfg(target_os = "linux")]
-fn csharp_connection(engine: Engine, database: &str) -> String {
+pub(crate) fn csharp_connection(engine: Engine, database: &str) -> String {
     match engine {
         Engine::Mysql => format!(
             "Server=127.0.0.1;Port=13306;Database={database};User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
@@ -1302,7 +1383,7 @@ fn csharp_connection(engine: Engine, database: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn ferroan_connection(engine: Engine, database: &str) -> String {
+pub(crate) fn ferroan_connection(engine: Engine, database: &str) -> String {
     match engine {
         Engine::Mysql => format!(
             "Server=127.0.0.1;Port=13306;Database={database};User ID=ferroan;Password=ferroan;SslMode=None"
@@ -1314,7 +1395,7 @@ fn ferroan_connection(engine: Engine, database: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn create_database(engine: Engine, name: &str) -> Result<(), String> {
+pub(crate) fn create_database(engine: Engine, name: &str) -> Result<(), String> {
     if !valid_db_name(name) {
         return Err(format!("refusing database name {name}"));
     }
@@ -1403,7 +1484,7 @@ fn count_presence(engine: Engine, database: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
+pub(crate) fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
     if !valid_db_name(name) {
         return Err(format!("refusing database name {name}"));
     }
@@ -1417,7 +1498,7 @@ fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn valid_db_name(name: &str) -> bool {
+pub(crate) fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -1426,7 +1507,7 @@ fn valid_db_name(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql(sql: &str) -> Result<(), String> {
+pub(crate) fn docker_mysql(sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
@@ -1443,7 +1524,7 @@ fn docker_mysql(sql: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
+pub(crate) fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
@@ -1461,7 +1542,7 @@ fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql_query(database: &str, sql: &str) -> Result<String, String> {
+pub(crate) fn docker_mysql_query(database: &str, sql: &str) -> Result<String, String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
@@ -1478,7 +1559,7 @@ fn docker_mysql_query(database: &str, sql: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
+pub(crate) fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-postgres",
         &[
@@ -1518,7 +1599,11 @@ fn docker_psql_query(database: &str, sql: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_exec(container: &str, args: &[&str], mysql_password: bool) -> Result<String, String> {
+pub(crate) fn docker_exec(
+    container: &str,
+    args: &[&str],
+    mysql_password: bool,
+) -> Result<String, String> {
     let mut command = Command::new("docker");
     command.arg("exec");
     if mysql_password {
@@ -1595,11 +1680,708 @@ fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Groups (Q33f): the recorded forms to the pinned connector and to
+// `ferroan-robust`, on copies of one store each.
+//
+// The forms come from the recording itself — `fixtures/groups/service.json`
+// — so both sides receive byte-identical bodies: every step before the first
+// write (the reads over the pristine seed), then a selected write sequence
+// with its readbacks. Every selected step is explicit-id and every reply is
+// fixed by the seed or the request, so nothing folds and every comparison is
+// exact: the `PUTGROUP` creations are out (the server draws the group's ids),
+// the notice and ban readbacks after their writes are out (the rows carry the
+// run's clock), and the replies themselves are the result and nothing else
+// for those writes. The pin's invites carry the client's own `InviteID`, so
+// the selected invite steps are safe to compare exactly.
+//
+// Each side is a process of its own over its own copy of the two seeded
+// masters. The fixture files under `fixtures/db/sqlite` carry the migrated
+// schema and no rows — the recording's seed lived in the oracle's own
+// database — so [`seed_groups_masters`] copies the fixtures into the run
+// directory, writes `fixtures/groups/seed.json` through the Rust stores (the
+// rows the recording ran against, the way the replays seed them) and reads
+// every row back before either side starts. A side over a plain copy would
+// answer every read empty and every write a refusal, and two empty sides
+// match: a comparison that proves nothing. The C# side is the pinned
+// GridServer with `GroupsServiceConnector` in its `[ServiceList]`, the Rust
+// side is `ferroan-robust` with the `[Groups]` section that selects the
+// connector, and both name their `[GridUserService]` — the Rust side names
+// the module its grid-user service starts from — so each side's members read
+// the same seeded grid users. The compare needs `cargo xtask live build`
+// (the pinned GridServer) and the grid state claim, like the others.
+// ---------------------------------------------------------------------------
+
+pub(crate) fn compare_groups() -> ExitCode {
+    finish("groups", compare_groups_inner())
+}
+
+fn compare_groups_inner() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let records = compare_groups_sides()?;
+        Ok(format!("groups: match ({} http records)", records))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("cargo xtask live compare groups runs on Linux".to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn compare_groups_sides() -> Result<usize, String> {
+    if let Some(pid) = live::standalone_is_up()? {
+        return Err(format!(
+            "the harness is already up (pid {pid}); run cargo xtask live down first"
+        ));
+    }
+    let _state = crate::grid_state::claim()?;
+    live::ensure_region_built()?;
+    let forms = groups_forms()?;
+    let (groups_master, griduser_master) = seed_groups_masters()?;
+    let csharp = run_groups_side("csharp", &forms, &groups_master, &griduser_master)?;
+    let ferroan = run_groups_side("ferroan", &forms, &groups_master, &griduser_master)?;
+    if csharp.len() != ferroan.len() {
+        return Err(format!(
+            "HTTP count differs: csharp {}, ferroan {}",
+            csharp.len(),
+            ferroan.len()
+        ));
+    }
+    for (index, (left, right)) in csharp.iter().zip(ferroan.iter()).enumerate() {
+        if left != right {
+            return Err(format!(
+                "HTTP differs at form {}\ncsharp:\n{}\nferroan:\n{}",
+                index + 1,
+                clip(left),
+                clip(right)
+            ));
+        }
+    }
+    Ok(csharp.len())
+}
+
+/// The write sequence after the reads, with the readbacks it earns, in the
+/// order the recording ran them and the state needs: the self-join and the
+/// owner's join before the member list that shows them; the two roles added
+/// before the officer self-joins and the owner gives the officer a role —
+/// the pin lets only a member hold one of the group's roles — and that
+/// officer updates the mentor role's permissions before it is deleted, whose
+/// memberships are then orphans; the active-group change before the reads of
+/// it; the membership change before the membership read; the invite added and
+/// replaced before it is read and deleted; the bans and the notices whose
+/// replies are the result and nothing else; and the self removal before the
+/// member list that no longer shows it. Every id in these forms is the
+/// client's own, so no reply carries a server-drawn id, and no reply carries
+/// the run's clock: the writes answer the result and nothing else, the reads
+/// answer the rows these writes left, and the invite read answers an invite
+/// whose every field the adds fixed.
+#[cfg(any(target_os = "linux", test))]
+const GROUP_FORM_LABELS: &[&str] = &[
+    "addagent self open",
+    "addagent owner adds newbie with role and token",
+    "addagent banned",
+    "addagent existing member unchanged",
+    "members member requester",
+    "putrole add ejectors",
+    "putrole add mentor",
+    "addagent officer self join",
+    "agentrole add by owner",
+    "putrole update partial perms",
+    "roles",
+    "removerole everyone refused",
+    "removerole delete orphans memberships",
+    "roles",
+    "setactive group self",
+    "membership active",
+    "membership all",
+    "setactive role held",
+    "updatemembership self",
+    "membership one",
+    "invite add by owner",
+    "invite add replaces pending",
+    "invite get",
+    "invite delete by invitee",
+    "ban already banned",
+    "ban case distinct",
+    "addnotice plain",
+    "addnotice no perms",
+    "removeagent self",
+    "members member requester",
+];
+
+/// The write forms the compare selects by label, each resolved against the
+/// fixture's own steps: exactly one step per label — a missing or duplicated
+/// label fails here, loudly, instead of silently posting the first match's
+/// body — and no selected body carries a `<` placeholder. The compare posts
+/// every form verbatim to both servers and answers on their HTTP records
+/// alone, so a placeholder body would post a non-UUID to both sides, which
+/// answer two identical refusals, and the comparison would pass on nothing;
+/// every id in the compare's forms is the client's own, the invariant the
+/// label list's record states.
+#[cfg(any(target_os = "linux", test))]
+fn selected_write_forms(
+    steps: &[serde_json::Value],
+    labels: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut forms: Vec<String> = Vec::new();
+    for label in labels {
+        let matches: Vec<&serde_json::Value> = steps
+            .iter()
+            .filter(|step| step["label"].as_str() == Some(label))
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "the fixture carries {} steps labelled {label:?}; the compare needs exactly one",
+                matches.len()
+            ));
+        }
+        let body = matches[0]["body"]
+            .as_str()
+            .ok_or_else(|| format!("the step labelled {label:?} carries no body"))?;
+        if body.contains('<') {
+            return Err(format!(
+                "the step labelled {label:?} carries a placeholder body; every id in the compare's forms is the client's own"
+            ));
+        }
+        forms.push(body.to_string());
+    }
+    Ok(forms)
+}
+
+/// The compare's forms: every recorded read step, then [`GROUP_FORM_LABELS`],
+/// each looked up by its label so a renamed step fails loudly instead of
+/// posting the wrong body.
+#[cfg(any(target_os = "linux", test))]
+fn groups_forms() -> Result<Vec<String>, String> {
+    let path = repo_root().join("fixtures/groups/service.json");
+    if !path.is_file() {
+        return Err(format!("missing {}", path.display()));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let fixture: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+    let steps = fixture["steps"]
+        .as_array()
+        .ok_or("the fixture carries no steps")?;
+    let first_write = steps
+        .iter()
+        .position(|step| step.get("dump").is_some())
+        .ok_or("the fixture carries no write steps")?;
+    if !steps[first_write]["body"]
+        .as_str()
+        .is_some_and(|body| body.starts_with("METHOD=PUTGROUP"))
+    {
+        return Err("the fixture's first write step is not a PUTGROUP".to_string());
+    }
+    let mut forms: Vec<String> = Vec::new();
+    for step in &steps[..first_write] {
+        forms.push(
+            step["body"]
+                .as_str()
+                .ok_or("a read step carries no body")?
+                .to_string(),
+        );
+    }
+    forms.extend(selected_write_forms(steps, GROUP_FORM_LABELS)?);
+    Ok(forms)
+}
+
+#[cfg(target_os = "linux")]
+fn run_groups_side(
+    name: &str,
+    forms: &[String],
+    groups_master: &Path,
+    griduser_master: &Path,
+) -> Result<Vec<String>, String> {
+    let run = live::scratch_run();
+    fs::create_dir_all(&run)
+        .map_err(|error| format!("could not create {}: {error}", run.display()))?;
+    let groups_copy = run.join(format!("groups-{name}.db"));
+    copy_database(groups_master, &groups_copy)?;
+    let griduser_copy = run.join(format!("griduser-{name}.db"));
+    copy_database(griduser_master, &griduser_copy)?;
+    let port = live::allocate_port()?;
+    let log = run.join(format!("groups-{name}.log"));
+    let mut server = if name == "csharp" {
+        start_csharp_groups(port, &groups_copy, &griduser_copy, &log)?
+    } else if name == "ferroan" {
+        start_robust_groups(port, &groups_copy, &griduser_copy, &log)?
+    } else {
+        return Err(format!("unknown side {name}"));
+    };
+    if let Err(error) = wait_listen(&mut server, name, port, &log) {
+        stop_running(&mut server);
+        return Err(error);
+    }
+    if name == "csharp"
+        && let Err(error) = wait_for_log(
+            &mut server,
+            &log,
+            "GroupsServiceRobustConnector loaded successfully",
+        )
+    {
+        stop_running(&mut server);
+        return Err(error);
+    }
+    println!("live: groups {name} on http://127.0.0.1:{port}");
+    let mut records = Vec::new();
+    for body in forms {
+        match post_form(port, "/groups", body) {
+            Ok(reply) => records.push(canonical(&reply, fold_none)),
+            Err(error) => {
+                stop_running(&mut server);
+                return Err(format!("form failed: {error}\n{}", tail(&log)));
+            }
+        }
+    }
+    stop_running(&mut server);
+    Ok(records)
+}
+
+#[cfg(target_os = "linux")]
+fn require_groups_fixture(relative: &str) -> Result<std::path::PathBuf, String> {
+    let path = repo_root().join(relative);
+    if !path.is_file() {
+        return Err(format!("missing {}", path.display()));
+    }
+    Ok(path)
+}
+
+/// The two seeded master stores in the run directory, the fixtures copied and
+/// `fixtures/groups/seed.json` written through them.
+///
+/// The seed goes through `GroupsStoreBackend` and `GridUserStore` — the path
+/// the replay tests seed with, and whose rows the pinned plugin reads
+/// (`groups_plugins_cross_read` proves the row form both ways) — and every
+/// row is read back before either side starts, so a master that took no seed
+/// fails here with the row that is missing instead of answering an empty
+/// store on both sides of the compare. The sides then copy the masters, and
+/// the two processes open the same bytes: the comparison is between the two
+/// services' replies and nothing else.
+#[cfg(target_os = "linux")]
+fn seed_groups_masters() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let run = live::scratch_run();
+    fs::create_dir_all(&run)
+        .map_err(|error| format!("could not create {}: {error}", run.display()))?;
+    let groups_master = run.join("groups-seed.db");
+    let griduser_master = run.join("griduser-seed.db");
+    copy_database(
+        &require_groups_fixture("fixtures/db/sqlite/os_groups_Store.db")?,
+        &groups_master,
+    )?;
+    copy_database(
+        &require_groups_fixture("fixtures/db/sqlite/GridUserStore.db")?,
+        &griduser_master,
+    )?;
+    let seed_path = require_groups_fixture("fixtures/groups/seed.json")?;
+    let text = fs::read_to_string(&seed_path)
+        .map_err(|error| format!("could not read {}: {error}", seed_path.display()))?;
+    let seed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", seed_path.display()))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not build the seed runtime: {error}"))?
+        .block_on(async move {
+            let groups_pool = ferroan_db::Pool::open(
+                ferroan_db::Backend::Sqlite,
+                &format!("Data Source={};Version=3;", groups_master.display()),
+                &["os_groups_Store"],
+            )
+            .await
+            .map_err(|error| format!("could not open the groups master: {error}"))?;
+            let store =
+                ferroan_services::groups::GroupsStoreBackend::open(groups_pool, "os_groups")
+                    .map_err(|error| format!("could not open the groups store: {error}"))?;
+            let user_pool = ferroan_db::Pool::open(
+                ferroan_db::Backend::Sqlite,
+                &format!("Data Source={};Version=3;", griduser_master.display()),
+                &["GridUserStore"],
+            )
+            .await
+            .map_err(|error| format!("could not open the grid user master: {error}"))?;
+            let griduser = ferroan_services::griduser::GridUserStore::open(user_pool)
+                .map_err(|error| format!("could not open the grid user store: {error}"))?;
+            write_seed(&store, &griduser, &seed).await?;
+            verify_seed(&store, &griduser, &seed).await?;
+            store.close().await;
+            griduser.close().await;
+            Ok((groups_master, griduser_master))
+        })
+}
+
+/// Write every seed row through the two stores, the way the replay tests
+/// write `fixtures/groups/seed.json` before each replay.
+#[cfg(target_os = "linux")]
+async fn write_seed(
+    store: &ferroan_services::groups::GroupsStoreBackend,
+    griduser: &ferroan_services::griduser::GridUserStore,
+    seed: &serde_json::Value,
+) -> Result<(), String> {
+    use ferroan_services::groups::{
+        BanData, GroupData, MembershipData, NoticeData, PrincipalData, RoleData, RoleMembershipData,
+    };
+    for row in seed_array(seed, "groups")? {
+        store
+            .store_group(&GroupData {
+                group_id: seed_uuid(row, "group_id", "a groups row")?,
+                data: seed_dict(row, "data", "a groups row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed group: {error}"))?;
+    }
+    for row in seed_array(seed, "roles")? {
+        store
+            .store_role(&RoleData {
+                group_id: seed_uuid(row, "group_id", "a roles row")?,
+                role_id: seed_uuid(row, "role_id", "a roles row")?,
+                data: seed_dict(row, "data", "a roles row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed role: {error}"))?;
+    }
+    for row in seed_array(seed, "membership")? {
+        store
+            .store_member(&MembershipData {
+                group_id: seed_uuid(row, "group_id", "a membership row")?,
+                principal_id: seed_text(row, "principal_id", "a membership row")?,
+                data: seed_dict(row, "data", "a membership row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed member: {error}"))?;
+    }
+    for row in seed_array(seed, "rolemembership")? {
+        store
+            .store_role_member(&RoleMembershipData {
+                group_id: seed_uuid(row, "group_id", "a rolemembership row")?,
+                role_id: seed_uuid(row, "role_id", "a rolemembership row")?,
+                principal_id: seed_text(row, "principal_id", "a rolemembership row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed role member: {error}"))?;
+    }
+    for row in seed_array(seed, "principals")? {
+        store
+            .store_principal(&PrincipalData {
+                principal_id: seed_text(row, "principal_id", "a principals row")?,
+                active_group_id: seed_uuid(row, "active_group_id", "a principals row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed principal: {error}"))?;
+    }
+    for row in seed_array(seed, "notices")? {
+        store
+            .store_notice(&NoticeData {
+                group_id: seed_uuid(row, "group_id", "a notices row")?,
+                notice_id: seed_uuid(row, "notice_id", "a notices row")?,
+                data: seed_dict(row, "data", "a notices row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed notice: {error}"))?;
+    }
+    for row in seed_array(seed, "bans")? {
+        store
+            .store_ban(&BanData {
+                group_id: seed_uuid(row, "group_id", "a bans row")?,
+                principal_id: seed_text(row, "principal_id", "a bans row")?,
+                data: seed_dict(row, "data", "a bans row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed ban: {error}"))?;
+    }
+    for row in seed_array(seed, "griduser")? {
+        griduser
+            .store(&ferroan_services::griduser::GridUser {
+                user_id: seed_text(row, "user_id", "a griduser row")?,
+                data: seed_dict(row, "data", "a griduser row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed grid user: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Read every written row back through the stores' own reads. This is the
+/// compare's guard against the vacuous match: with an unseeded store both
+/// sides answer every read empty and every write a refusal, and two empty
+/// sides are equal. A row that does not read back names itself and fails the
+/// run before either process starts.
+#[cfg(target_os = "linux")]
+async fn verify_seed(
+    store: &ferroan_services::groups::GroupsStoreBackend,
+    griduser: &ferroan_services::griduser::GridUserStore,
+    seed: &serde_json::Value,
+) -> Result<(), String> {
+    for row in seed_array(seed, "groups")? {
+        let group_id = seed_uuid(row, "group_id", "a groups row")?;
+        if store
+            .retrieve_group(group_id)
+            .await
+            .map_err(|error| format!("could not read back a seed group: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded group {group_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "roles")? {
+        let group_id = seed_uuid(row, "group_id", "a roles row")?;
+        let role_id = seed_uuid(row, "role_id", "a roles row")?;
+        if store
+            .retrieve_role(group_id, role_id)
+            .await
+            .map_err(|error| format!("could not read back a seed role: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded role {role_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "membership")? {
+        let group_id = seed_uuid(row, "group_id", "a membership row")?;
+        let principal_id = seed_text(row, "principal_id", "a membership row")?;
+        if store
+            .retrieve_member(group_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed member: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded member {principal_id} of {group_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "rolemembership")? {
+        let group_id = seed_uuid(row, "group_id", "a rolemembership row")?;
+        let role_id = seed_uuid(row, "role_id", "a rolemembership row")?;
+        let principal_id = seed_text(row, "principal_id", "a rolemembership row")?;
+        if store
+            .retrieve_role_member(group_id, role_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed role member: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded role member {principal_id} of {role_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "principals")? {
+        let principal_id = seed_text(row, "principal_id", "a principals row")?;
+        if store
+            .retrieve_principal(&principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed principal: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded principal {principal_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "notices")? {
+        let notice_id = seed_uuid(row, "notice_id", "a notices row")?;
+        if store
+            .retrieve_notice(notice_id)
+            .await
+            .map_err(|error| format!("could not read back a seed notice: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded notice {notice_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "bans")? {
+        let group_id = seed_uuid(row, "group_id", "a bans row")?;
+        let principal_id = seed_text(row, "principal_id", "a bans row")?;
+        if store
+            .retrieve_ban(group_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed ban: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded ban on {principal_id} of {group_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "griduser")? {
+        let user_id = seed_text(row, "user_id", "a griduser row")?;
+        if griduser
+            .get(&user_id)
+            .await
+            .map_err(|error| format!("could not read back a seed grid user: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded grid user {user_id} did not read back"));
+        }
+    }
+    Ok(())
+}
+
+/// One seed array, or the error that names it.
+#[cfg(target_os = "linux")]
+fn seed_array<'a>(
+    seed: &'a serde_json::Value,
+    name: &str,
+) -> Result<Vec<&'a serde_json::Value>, String> {
+    seed[name]
+        .as_array()
+        .map(|rows| rows.iter().collect())
+        .ok_or_else(|| format!("fixtures/groups/seed.json carries no {name} array"))
+}
+
+/// One seed cell's string.
+#[cfg(target_os = "linux")]
+fn seed_text(row: &serde_json::Value, key: &str, at: &str) -> Result<String, String> {
+    row[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{at} carries no {key} string"))
+}
+
+/// One seed cell's uuid.
+#[cfg(target_os = "linux")]
+fn seed_uuid(row: &serde_json::Value, key: &str, at: &str) -> Result<uuid::Uuid, String> {
+    let text = seed_text(row, key, at)?;
+    uuid::Uuid::parse_str(&text).map_err(|error| format!("{at} {key} is not a uuid: {error}"))
+}
+
+/// One seed cell's string map, in the row's own order-independent form the
+/// stores keep.
+#[cfg(target_os = "linux")]
+fn seed_dict(
+    row: &serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let fields = row[key]
+        .as_object()
+        .ok_or_else(|| format!("{at} carries no {key} object"))?;
+    let mut data = std::collections::BTreeMap::new();
+    for (name, value) in fields {
+        let text = value
+            .as_str()
+            .ok_or_else(|| format!("{at} {key} carries no {name} string"))?;
+        data.insert(name.clone(), text.to_string());
+    }
+    Ok(data)
+}
+
+#[cfg(target_os = "linux")]
+fn start_csharp_groups(
+    port: u16,
+    groups: &Path,
+    griduser: &Path,
+    log: &Path,
+) -> Result<Running, String> {
+    let binary = live::grid_server_binary();
+    if !binary.is_file() {
+        return Err("run cargo xtask live build first".to_string());
+    }
+    let run = live::scratch_run();
+    let empty = run.join("groups-empty-csharp");
+    fs::create_dir_all(&empty)
+        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    let ini_path = run.join("groups-csharp.ini");
+    let groups_section = groups_storage(groups, "Groups", None)?;
+    let griduser_section = groups_storage(griduser, "GridUserService", None)?;
+    let ini = format!(
+        "[Const]\n    BaseHostname = \"127.0.0.1\"\n    PublicPort = \"{port}\"\n    \
+         PrivatePort = \"{port}\"\n\n[Startup]\n    RegistryLocation = \".\"\n    \
+         ConsoleHistoryFileEnabled = false\n    EnableRobustSelfsignedCertSupport = false\n\n\
+         [Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
+         [ServiceList]\n    GroupsServiceConnector = \
+         \"{port}/OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector\"\n\n\
+         {groups_section}{griduser_section}",
+    );
+    live::write_secret(&ini_path, &ini)?;
+    spawn_running(
+        &binary,
+        &[
+            "--inimaster",
+            ini_path.to_str().ok_or("service ini path is not utf-8")?,
+            "--inidirectory",
+            empty.to_str().ok_or("service config path is not utf-8")?,
+            "--console",
+            "basic",
+        ],
+        binary.parent().unwrap_or(Path::new(".")),
+        log,
+        true,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn start_robust_groups(
+    port: u16,
+    groups: &Path,
+    griduser: &Path,
+    log: &Path,
+) -> Result<Running, String> {
+    let binary = live::build_binary("ferroan-robust")?;
+    let run = live::scratch_run();
+    let empty = run.join("groups-empty-rust");
+    fs::create_dir_all(&empty)
+        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    let ini_path = run.join("groups-rust.ini");
+    let groups_section = groups_storage(groups, "Groups", None)?;
+    // The Rust grid-user service refuses a `[GridUserService]` without its
+    // module (`griduser/open.rs`), the value the `--rust` asset path writes
+    // (`assets.rs`); the C# side needs no service started to read the rows.
+    let griduser_section = groups_storage(
+        griduser,
+        "GridUserService",
+        Some("OpenSim.Services.UserAccountService.dll:GridUserService"),
+    )?;
+    let ini = format!(
+        "[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
+         {groups_section}{griduser_section}",
+    );
+    live::write_secret(&ini_path, &ini)?;
+    spawn_running(
+        &binary,
+        &[
+            "--inimaster",
+            ini_path.to_str().ok_or("service ini path is not utf-8")?,
+            "--inidirectory",
+            empty.to_str().ok_or("service config path is not utf-8")?,
+        ],
+        &repo_root(),
+        log,
+        false,
+    )
+}
+
+/// One store section: the provider the tree carries and the copy this side
+/// opened. The realm keys stay absent, so both sides read the `os_groups` and
+/// `GridUser` defaults the recording was made under. `module` names the
+/// service `ferroan-robust` starts for the section — its grid-user store
+/// refuses a section without one — and stays `None` for the C# side, whose
+/// `GroupsServiceBase` reads the storage without starting a service of its
+/// own.
+#[cfg(target_os = "linux")]
+fn groups_storage(database: &Path, section: &str, module: Option<&str>) -> Result<String, String> {
+    let db = database
+        .to_str()
+        .ok_or_else(|| "database path is not utf-8".to_string())?;
+    let module = match module {
+        Some(module) => format!("    LocalServiceModule = \"{module}\"\n    "),
+        None => String::new(),
+    };
+    Ok(format!(
+        "[{section}]\n    \
+         {module}\
+         StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+         ConnectionString = \"Data Source={db};Version=3;\"\n\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        agentprefs_forms, clip, fold_griduser_xml, griduser_forms, presence_database_names,
-        presence_null_forms, time_token, valid_db_name,
+        GROUP_FORM_LABELS, agentprefs_forms, clip, fold_griduser_xml, griduser_forms, groups_forms,
+        presence_database_names, presence_null_forms, selected_write_forms, time_token,
+        valid_db_name,
     };
 
     #[test]
@@ -1646,6 +2428,111 @@ mod tests {
             presence
                 .iter()
                 .any(|body| body.contains("METHOD=getagents"))
+        );
+    }
+
+    #[test]
+    fn the_groups_compare_posts_the_recorded_reads_then_the_write_sequence() {
+        let forms = groups_forms().expect("the committed fixture selects");
+        // The 84 recorded reads, then the selected writes and readbacks.
+        assert_eq!(forms.len(), 84 + GROUP_FORM_LABELS.len());
+        // The recording's malformed-request steps lead the reads.
+        assert_eq!(forms[0], "");
+        // Group creation is out: the server draws the new group's ids.
+        assert!(!forms.iter().any(|body| body.starts_with("METHOD=PUTGROUP")));
+        let writes = &forms[84..];
+        // The clock-carrying readbacks are out: the bans and notices these
+        // writes leave answer with the run's BanTime and Timestamp.
+        assert!(!writes.iter().any(|body| body.starts_with("METHOD=GETBANS")));
+        assert!(
+            !writes
+                .iter()
+                .any(|body| body.starts_with("METHOD=GETNOTICES"))
+        );
+        let position = |needle: &str| {
+            writes
+                .iter()
+                .position(|body| body.contains(needle))
+                .unwrap_or_else(|| panic!("no selected form contains {needle}"))
+        };
+        // The officer's self-join precedes the owner's assignment of a role
+        // to the officer, which precedes the officer's update of the mentor
+        // role, and the delete that follows the update.
+        let join = position(
+            "AgentID=00000000-0000-4000-8000-0000000000c3&GroupID=00000000-0000-4000-8000-00000000000a&RoleID=00000000-0000-0000-0000-000000000000",
+        );
+        let assign = position(
+            "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=00000000-0000-4000-8000-000000000002&AgentID=00000000-0000-4000-8000-0000000000c3",
+        );
+        let mentor = position("Name=Mentor&");
+        let update = position(
+            "METHOD=PUTROLE&OP=UPDATE&RequestingAgentID=00000000-0000-4000-8000-0000000000c3",
+        );
+        let remove = position(
+            "METHOD=REMOVEROLE&RequestingAgentID=00000000-0000-4000-8000-000000000002&GroupID=00000000-0000-4000-8000-00000000000a&RoleID=00000000-0000-4000-8000-0000000000d4",
+        );
+        assert!(join < assign, "the officer joins before it is assigned");
+        assert!(mentor < update, "the mentor role exists before its update");
+        assert!(update < remove, "the update precedes the delete");
+        // The invite read follows the invite it reads, and the delete follows
+        // the read.
+        let invite_add = position("InviteID=00000000-0000-4000-8000-0000000000e6");
+        let invite_get = position(
+            "METHOD=INVITE&OP=GET&RequestingAgentID=00000000-0000-4000-8000-000000000002&InviteID=00000000-0000-4000-8000-0000000000e6",
+        );
+        let invite_delete = position(
+            "METHOD=INVITE&OP=DELETE&RequestingAgentID=00000000-0000-4000-8000-0000000000c2",
+        );
+        assert!(invite_add < invite_get, "the invite is read after the add");
+        assert!(invite_get < invite_delete, "the read precedes the delete");
+        // The compare ends on the member list the writes leave.
+        assert!(
+            forms
+                .last()
+                .is_some_and(|body| body.starts_with("METHOD=GETGROUPMEMBERS"))
+        );
+    }
+
+    #[test]
+    fn the_selected_write_forms_refuse_a_duplicated_missing_or_placeholder_step() {
+        // A clean fixture selects every label's own body, in label order.
+        let clean = serde_json::json!([
+            {
+                "label": "one",
+                "body": "METHOD=GETGROUPMEMBERS&GroupID=00000000-0000-4000-8000-00000000000a"
+            },
+            {"label": "two", "body": "METHOD=PUTROLE&OP=ADD&Name=Mentor&"}
+        ]);
+        let steps = clean.as_array().expect("an array");
+        let forms = selected_write_forms(steps, &["one", "two"]).expect("a clean fixture selects");
+        assert_eq!(forms.len(), 2);
+        assert_eq!(forms[0], steps[0]["body"].as_str().expect("a body"));
+        assert_eq!(forms[1], steps[1]["body"].as_str().expect("a body"));
+
+        // A duplicated label fails instead of silently taking the first match.
+        let dup = serde_json::json!([
+            {"label": "one", "body": "METHOD=A"},
+            {"label": "one", "body": "METHOD=B"},
+            {"label": "two", "body": "METHOD=C"}
+        ]);
+        let error = selected_write_forms(dup.as_array().expect("an array"), &["one"])
+            .expect_err("a duplicated label refuses");
+        assert!(error.contains("2 steps labelled"), "{error}");
+
+        // A missing label fails loudly, naming it.
+        let missing = selected_write_forms(steps, &["three"]).expect_err("a missing label refuses");
+        assert!(missing.contains("three"), "{missing}");
+
+        // A placeholder body is refused with its label named: posting it to
+        // both sides would answer two identical refusals and pass on nothing.
+        let placeholder = serde_json::json!([
+            {"label": "one", "body": "METHOD=PUTGROUP&GroupID=<group>&GroupName=x"}
+        ]);
+        let error = selected_write_forms(placeholder.as_array().expect("an array"), &["one"])
+            .expect_err("a placeholder body refuses");
+        assert!(
+            error.contains("one") && error.contains("placeholder"),
+            "{error}"
         );
     }
 

@@ -96,9 +96,10 @@
 // rule follow the scheduler; `ScriptMayRunHere` follows the engine. The C#
 // sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! One loaded prim's LSL item at a fresh region start.
+//! One loaded prim's LSL item at a fresh start — the region start's, and
+//! the agent-inventory rez's (Q450b).
 //!
 //! `Scene.CreateScriptInstances` walks every stored group's parts and offers
 //! each `InventoryType.LSL` item to the engine
@@ -110,6 +111,15 @@
 //! that does not allow the script pauses it with those events queued
 //! (`EvaluateParcelRule` → `PauseForParcel`: "Pause, never stop or reset").
 //!
+//! The rez calls the same walk with the rez's own load facts
+//! (`InventoryAccessModule.cs` 1114, `CreateScriptInstances(0, true, …, 1)`):
+//! `state_entry`, then the `on_rez` post with the start parameter
+//! (`PhloxExecutionScheduler.cs` 542-549), then no changed —
+//! `ArrivalChange`'s default for a rez's state source is 0 (619-638). The
+//! instance keeps the parameter for `llGetStartParameter` (Q508); the pin
+//! does not persist it (SVC-2251). [`StartArrival`] carries the trio and
+//! [`crate::TerrainFrame::start_rez_script`] is the frame's door for it.
+//!
 //! This module holds the item's identity, the frame's answer for one item,
 //! and the decision the frame thread makes on the region's script thread.
 //! The walk and the asset fetch are the region's (`ferroan-region`), which
@@ -118,10 +128,13 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionSink, RegionStart, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
+    RegionStart, ScheduleError, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
 
-use crate::objects::ObjectGroup;
+use crate::objects::{InventoryItem, ObjectPart};
 
 /// `InventoryType.LSL` (`OpenMetaverse.Types/Enums.cs`): the only item type
 /// a region start offers. The fixture `fixtures/region-start/start.txt`
@@ -142,40 +155,141 @@ pub struct RegionScriptItem {
     pub asset_id: Uuid,
 }
 
+/// What one agent-inventory rez answers (Q450b): whether
+/// `DoPostRezWhenFromItem` deletes the item, and the `on_rez` seeds the
+/// rezzed object carries — every LSL item of its task inventory, each with
+/// the part `uuid` the frame just inserted. The worker fetches each seed's
+/// asset and starts it through
+/// [`crate::TerrainFrame::start_rez_script`], and deletes a consumed item
+/// only after the seeds are under way, the pin's order:
+/// `CreateScriptInstances` runs at `InventoryAccessModule.cs` 1114, before
+/// the delete the consumed path makes. A refused or gone part seeds nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RezInventoryAnswer {
+    /// Whether the item is consumed (`DoPostRezWhenFromItem`'s delete).
+    pub consumed: bool,
+    /// The LSL items the rezzed object carries, in the object's inventory
+    /// order, each naming the part that holds it.
+    pub seeds: Vec<RegionScriptItem>,
+}
+
+/// What one start's load posts, the pin's `PhloxLoadRequest` trio reduced to
+/// its three facts (Q450b): `StartParam`, `PostOnRez` and the arrival change
+/// `ArrivalChange` reads off `StateSource` (`PhloxExecutionScheduler.cs`
+/// 619-638 at Pin10 `7dbaf74dd6`). The two doors this repository has:
+///
+/// - the fresh region start (`Scene.Inventory.cs` 75,
+///   `CreateScriptInstances(0, false, DefaultScriptEngine, 0)`): the
+///   `CHANGED_REGION_START` arrival change, no `on_rez`, no parameter —
+///   [`REGION_START_ARRIVAL`];
+/// - the agent-inventory rez (`InventoryAccessModule.cs` 1114,
+///   `CreateScriptInstances(0, true, m_Scene.DefaultScriptEngine, 1)`): no
+///   arrival change (`ArrivalChange`'s default for `NewRez` is 0, so the
+///   pin posts no changed even when the state has the handler), the `on_rez`
+///   post with the start parameter — which door passes 0, and the instance
+///   keeps it for `llGetStartParameter` (Q508's read) whatever door fills
+///   it.
+///
+/// The string parameter is not one of the facts: the agent-inventory rez
+/// nulls `RezStringParameter` before the call that starts the scripts
+/// (`InventoryAccessModule.cs` 1099; the call is 1114), and
+/// [`crate::inventory_rez`]'s `plan_rez` carries that null as
+/// `rez_parameter = None`. The one door that keeps a string is
+/// `llRezObjectWithParams` (`LSL_Api.cs` 3964, 3999), a later row's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartArrival {
+    /// The arrival change the load posts with: `changed` runs only when this
+    /// is non-zero and the state has `changed()` (the pin's gate at
+    /// `PhloxExecutionScheduler.cs` 562-566).
+    pub change: i32,
+    /// `PostOnRez`: the load posts `on_rez` with the start parameter after
+    /// `state_entry` and before the arrival changed (542-549), whether or
+    /// not the state has the handler — the delivery drops a post no handler
+    /// takes.
+    pub post_on_rez: bool,
+    /// `StartParam`: the integer `on_rez` carries and the instance keeps
+    /// (368) for `llGetStartParameter` (Q508). The pin does not persist it
+    /// across restarts or region change (SVC-2251, SVC-3258).
+    pub start_parameter: i32,
+}
+
+/// The fresh region start's arrival: `CHANGED_REGION_START`, no `on_rez`,
+/// no parameter — `CreateScriptInstances(0, false, engine, 0)` at
+/// `Scene.Inventory.cs` 75.
+pub(crate) const REGION_START_ARRIVAL: StartArrival = StartArrival {
+    change: CHANGED_REGION_START,
+    post_on_rez: false,
+    start_parameter: 0,
+};
+
+/// The agent-inventory rez's arrival shape with the door's start parameter:
+/// no arrival change (`ArrivalChange`'s default for `NewRez`), the `on_rez`
+/// post, and the parameter the door passes (`InventoryAccessModule.cs` 1114
+/// passes 0; the shape exists so Q450d's scripted door — which passes the
+/// call's parameter — fills the same fields through the same seam).
+pub(crate) const fn rez_arrival(start_parameter: i32) -> StartArrival {
+    StartArrival {
+        change: 0,
+        post_on_rez: true,
+        start_parameter,
+    }
+}
+
 /// What the frame answered for one item at the fresh region start.
 #[derive(Debug, PartialEq)]
 pub enum RegionScriptOutcome {
-    /// The item ran its region start on the script thread: `state_entry`
-    /// and, when the state has `changed()`, `changed(0x400)`. `says` are
+    /// The item ran its start on the script thread: `state_entry`, then
+    /// `on_rez` when the load posted one (Q450b — a rez's; a region start
+    /// never posts one), then `changed(0x400)` when the start brings an
+    /// arrival change and the state has `changed()`. `says` are
     /// the `llSay` calls the start's first drive made, in order, stopped
     /// after `ferroan_scripting::START_SAYS` says with `says_truncated`;
-    /// the sink the caller passed was handed the same says, and is handed
+    /// the first drive is bounded by interpreter work —
+    /// `ferroan_scripting::REGION_START_SLICES` slices of safepoint reads
+    /// on the engine's work clock, `script.region-start-slices` (Q630a) —
+    /// so how far it gets is a fact of the script's work and not of the
+    /// host's speed, on any host the drive reaches the same point. The
+    /// sink the caller passed was handed the same says, and is handed
     /// every later drive's. The instance stays held on the script thread by
     /// the item id, as the pin keeps the interpreter in `m_AllScripts`.
-    /// `sleep` is the seconds the engine holds the script for when a sleep
-    /// parked it, and `finished` says the start sequence ran to its end; a
-    /// start that is not finished is driven on by the script thread's own
-    /// scheduler loop.
+    /// `sleep` is the seconds the engine holds the script for when the
+    /// script's own sleep parked it, and `finished` says the start sequence
+    /// ran to its end; a start that is not finished is driven on by the
+    /// script thread's own scheduler loop.
     Started {
         ran_state_entry: bool,
         ran_changed: bool,
+        /// `on_rez` ran to completion (Q450b). False for a region start,
+        /// which never posts one; false with the load having posted one is
+        /// the pin's drop (no handler, or a state change took the post).
+        ran_on_rez: bool,
         says: Vec<HostSay>,
         says_truncated: bool,
         /// The seconds the engine holds the script for: a sleep the start
-        /// left parks it until the scheduler serves the wake. `0.0` is not
-        /// parked.
+        /// left parks it until the scheduler serves the wake. The sleep is
+        /// the script's own — one the host glue wrote (llSleep, a module
+        /// trampoline's pause) — and the engine's slowness punishment is
+        /// dropped where the drive reads the sleep, never reported or
+        /// served here (Q630a). `0.0` is not parked.
         sleep: f32,
-        /// The start sequence ran to its end.
+        /// The start sequence ran to its end. The first drive stops at its
+        /// work bound — `script.region-start-slices` slices of safepoint
+        /// reads, interpreter work and not wall time (Q630a) — so a start
+        /// unfinished here is unfinished independent of the host's speed,
+        /// and the scheduler's own loop drives it on.
         finished: bool,
     },
     /// The parcel does not allow the script here. The script is paused,
-    /// never stopped or reset, with those events queued: `queued_state_entry`
-    /// and, when the state has `changed()`, `queued_changed`. The instance
-    /// stays held with its queued events, so a later start has the session
-    /// to resume; delivery of the queued events is a later row.
+    /// never stopped or reset, with those events queued: `queued_state_entry`,
+    /// when the state has `changed()` and the start brings an arrival change,
+    /// `queued_changed`, and when the load posted one, `queued_on_rez`
+    /// (Q450b). The instance stays held with its queued events, so a later
+    /// start has the session to resume; delivery of the queued events is a
+    /// later row.
     Paused {
         queued_state_entry: bool,
         queued_changed: bool,
+        queued_on_rez: bool,
     },
     /// The item's `ScriptRunning` flag is off, or the item is no longer
     /// stored. The item is not started and no event is queued, as the pin
@@ -194,6 +308,14 @@ pub enum RegionScriptOutcome {
     /// The frame or the script thread refused the start: no script thread,
     /// an oversize source, or an engine refusal. The text is the reason.
     Refused(String),
+    /// A script only YEngine can compile: the region routes the item to
+    /// YEngine (`ResolveScriptEngine` over the item's flags, its source and
+    /// the region's engine layout) and the compile refused it. The script is
+    /// not started and nothing is held; the script thread already reported
+    /// the part, the item and the reason once under `script.yengine-only`
+    /// (D125). The operator keeps that object on a C# region until it is
+    /// ported.
+    YEngineOnly(Refusal),
 }
 
 impl RegionScriptOutcome {
@@ -204,6 +326,7 @@ impl RegionScriptOutcome {
             RegionScriptOutcome::Started {
                 ran_state_entry: start.ran_state_entry,
                 ran_changed: start.ran_changed,
+                ran_on_rez: start.ran_on_rez,
                 says: start.says,
                 says_truncated: start.says_truncated,
                 sleep: start.sleep,
@@ -213,54 +336,135 @@ impl RegionScriptOutcome {
             RegionScriptOutcome::Paused {
                 queued_state_entry: start.queued_state_entry,
                 queued_changed: start.queued_changed,
+                queued_on_rez: start.queued_on_rez,
             }
         }
     }
 }
 
-/// Run one item's fresh region start on the region's script thread. The
-/// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
-/// answer: false runs nothing, then or later, and keeps the events queued,
-/// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
-/// the script thread; it must not wait on the frame, which waits here for
-/// the reply.
-pub(crate) fn decide(
+/// Run one item's fresh start on the region's script thread without waiting
+/// for it: `done` receives the outcome on the script thread when the start
+/// ran or was refused (Q432c). `arrival` is what the load posts — the region
+/// start's [`REGION_START_ARRIVAL`], or the agent-inventory rez's
+/// [`rez_arrival`] (Q450b) — and `parcel_allows` is the parcel's answer:
+/// false runs nothing, then or later, and keeps the events queued, as
+/// `PauseForParcel` does at the pin. `sink` takes every drive's says on the
+/// script thread; it must not wait on the frame.
+///
+/// The frame answers its own request loop while a start runs, so a
+/// `state_entry` that makes a scene call is answered instead of the frame
+/// waiting here for the reply it would need to answer with (D39: the frame
+/// owns scene state, and the scene call waits on the frame). The caller
+/// answers its own hold when this call is `Err`: the admission was refused
+/// before the command was queued (an oversize source, a full queue, a
+/// stopped thread), `done` does not run, and the refusal is the outcome.
+///
+/// `flags` are the stored item's flags and `layout` the region's engine
+/// layout: the pin resolves the engine for each item it starts
+/// (`SceneObjectPartInventory.cs` 551-553). A compile refusal on a script
+/// the region routes to YEngine is [`RegionScriptOutcome::YEngineOnly`];
+/// every other failure is [`RegionScriptOutcome::Refused`].
+///
+/// `facts` are the OSSL gate's host and item facts for the session
+/// ([`gate_facts_from`], Q347), which the script thread holds for every
+/// drive.
+/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
+/// the part local the tenth and the completion callback the eleventh, and
+/// every one of them names a different part of the frame's view of one
+/// item's start.
+///
+/// `local` is the part's local id the frame resolved at the admission
+/// (Q372's review FIX), which the session carries for its reset's HTTP
+/// release; `None` when the scene no longer holds the part.
+///
+/// The URL module is `None` until the region opens one with the
+/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
+/// returns until the listener integration hands a bridge down.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
+    arrival: StartArrival,
     parcel_allows: bool,
     sink: RegionSink,
-) -> RegionScriptOutcome {
-    match thread.region_start(
+    flags: u32,
+    layout: EngineLayout,
+    facts: Option<GateFacts>,
+    local: Option<u32>,
+    done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
+) -> Result<(), ScheduleError> {
+    let routing = StartRouting {
+        object: item.part_id,
+        flags,
+        layout,
+    };
+    thread.region_start_async(
         item.item_id,
+        item.asset_id,
         source,
-        CHANGED_REGION_START,
+        arrival.change,
+        arrival.post_on_rez,
+        arrival.start_parameter,
         parcel_allows,
         sink,
-    ) {
-        Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
-        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-    }
+        routing,
+        facts,
+        local,
+        None,
+        Box::new(move |start| {
+            let outcome = match start {
+                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
+                Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+            };
+            done(outcome);
+        }),
+    )
 }
 
-/// The stored item's current `ScriptRunning` flag, as the frame sees it:
-/// `Some(running)` when the part and the item are still stored, `None`
-/// when either is gone. A fresh start does not start an item whose flag
-/// is off.
-pub(crate) fn item_state(groups: &[ObjectGroup], part_id: Uuid, item_id: Uuid) -> Option<bool> {
-    for group in groups {
-        for part in &group.parts {
-            if part.uuid != part_id {
-                continue;
-            }
-            return part
-                .items
-                .iter()
-                .find(|item| item.item_id == item_id)
-                .map(|item| item.running);
-        }
+/// The OSSL gate's host and item facts for one stored item (Q347, Q450b).
+/// The pin reads them at the call, off the script's host and its inventory
+/// row (`LSLSystemAPI.cs` 11746-11749): `m_host` is the `SceneObjectPart`
+/// the item sits in, so the host owner is the part's `OwnerID` (what
+/// `llGetOwner` answers, 1793) and the host position is the part's
+/// `AbsolutePosition` — its world pose through the group's root, the one
+/// [`crate::obb::world_pose`] gives. The item facts are the stored row's
+/// owner, creator (through [`crate::object_properties::creator_uuid`], the
+/// `CreatorIdentification` text the pin's `TaskInventoryItem.CreatorID`
+/// carries), group and current permissions.
+///
+/// The caller hands over the part that holds the item and the live part
+/// that is the group's root (from [`StoredScene::live_item`], Q450b), so a
+/// rezzed object's item reads the same facts as an admitted group's. A
+/// linkset member whose root no layer holds has no gate facts: the caller
+/// drives the session with `None`, the nil host and no item, which refuses
+/// the grants the part would have answered — as the pin's rootless group
+/// refuses them.
+pub(crate) fn gate_facts_from(
+    part: &ObjectPart,
+    root: &ObjectPart,
+    item: &InventoryItem,
+) -> GateFacts {
+    let pose = crate::obb::world_pose(
+        part.group_position,
+        part.rotation,
+        part.offset,
+        part.shape.scale,
+        part.parent_id,
+        root.group_position,
+        root.rotation,
+    );
+    GateFacts {
+        host_owner: part.owner_id,
+        host_position: pose.position,
+        item: Some(ItemFacts {
+            owner_id: item.owner_id,
+            creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+            group_id: item.group_id,
+            current_permissions: item.current_permissions,
+        }),
     }
-    None
 }
 
 #[cfg(test)]
@@ -288,40 +492,206 @@ mod tests {
         let start = RegionStart {
             queued_state_entry: true,
             queued_changed: true,
+            queued_on_rez: true,
             ran_state_entry: false,
             ran_changed: false,
+            ran_on_rez: false,
             says: Vec::new(),
             says_truncated: false,
             sleep: 0.0,
             finished: false,
             paused: true,
+            lane_parked: false,
+            ran: Vec::new(),
+            reset: false,
+            timer_carried: false,
+            listens: 0,
+            head_outcome: ferroan_scripting::HeadOutcome::Stays,
+            timer_request: None,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),
             RegionScriptOutcome::Paused {
                 queued_state_entry: true,
                 queued_changed: true,
+                queued_on_rez: true,
             }
         );
     }
 
+    /// The gate's facts are read off the part and its group's root together
+    /// (Q347, Q450b): the host owner is the part's own and not the root's,
+    /// and the host position is the part's world pose — the root's position
+    /// with the part's offset under the root's rotation — while the part's
+    /// own group position plays no part in it. The item carries its own
+    /// owner, creator, group and permissions. The gone-part and rootless
+    /// cases no longer answer here: the frame reads the live layers through
+    /// `StoredScene::live_item` (`the_live_item_reads_the_rezzed_part_and_
+    /// its_root`), which carries `None` as the root for a child whose root
+    /// is gone, and the frame then drives the session without facts — the
+    /// nil host refuses the owner and creator grants those reads answered.
     #[test]
-    fn an_item_lookup_needs_the_part_and_the_item() {
-        let mut part = crate::xml::blank_part();
-        part.uuid = Uuid::from_u128(5);
+    fn the_gate_facts_come_off_the_part_and_its_root() {
+        let root_owner = Uuid::from_u128(31);
+        let child_owner = Uuid::from_u128(21);
+        let item_owner = Uuid::from_u128(22);
+        let item_group = Uuid::from_u128(23);
+
+        let mut root = crate::xml::blank_part();
+        root.parent_id = 0;
+        root.owner_id = root_owner;
+        root.group_position = [100.0, 200.0, 300.0];
+        root.rotation = [0.0, 0.0, 0.0, 1.0];
+
+        let mut child = crate::xml::blank_part();
+        child.parent_id = 1;
+        child.owner_id = child_owner;
+        // A group position of its own, so a read that took the part's position
+        // instead of the root's answers something else.
+        child.group_position = [7.0, 8.0, 9.0];
+        child.offset = [1.5, -2.5, 0.25];
+        child.rotation = [0.0, 0.0, 0.0, 1.0];
+        child.shape.scale = [2.0, 3.0, 4.0];
+
         let mut item = crate::xml::blank_item(1);
-        item.item_id = Uuid::from_u128(9);
-        item.inv_type = INV_TYPE_LSL;
-        part.items.push(item);
-        let groups = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        }];
-        let part_id = groups[0].parts[0].uuid;
-        let item_id = groups[0].parts[0].items[0].item_id;
-        assert_eq!(item_state(&groups, part_id, item_id), Some(true));
-        assert_eq!(item_state(&groups, Uuid::nil(), item_id), None);
-        assert_eq!(item_state(&groups, part_id, Uuid::nil()), None);
+        item.owner_id = item_owner;
+        item.creator_id = "00010203-0405-0607-0809-0a0b0c0d0e0f;the text after".to_owned();
+        item.group_id = item_group;
+        item.current_permissions = 0x0000_0005;
+
+        let facts = gate_facts_from(&child, &root, &item);
+        assert_eq!(
+            facts.host_owner, child_owner,
+            "the part's own owner, not the root's"
+        );
+        assert_eq!(
+            facts.host_position,
+            [101.5, 197.5, 300.25],
+            "the root's position with the part's offset under the root's rotation, and not the part's own group position"
+        );
+        let held = facts.item.expect("the item is held");
+        assert_eq!(held.owner_id, item_owner);
+        assert_eq!(
+            held.creator_id,
+            Uuid::parse_str("00010203-0405-0607-0809-0a0b0c0d0e0f").unwrap(),
+            "the text before the semicolon, and not the text after it"
+        );
+        assert_eq!(held.group_id, item_group);
+        assert_eq!(held.current_permissions, 0x0000_0005);
+
+        // The part asked for is the one whose facts are read: the root of
+        // this group answers its own position and its own owner.
+        let as_root = gate_facts_from(&root, &root, &item);
+        assert_eq!(as_root.host_owner, root_owner);
+        assert_eq!(as_root.host_position, [100.0, 200.0, 300.0]);
+    }
+
+    /// The frame's wiring end to end: [`gate_facts_from`] off a stored part
+    /// and item, [`decide_async`] into a script thread holding the region's
+    /// gate, and the gated call reading the owner those facts carry. The
+    /// gate allows `osRegexIsMatch` to one owner and no one else, so the
+    /// answer is 1 with the facts and the gate's denial without them. That
+    /// is the difference the region frame's one call makes, and the one a
+    /// hand-built `GateFacts` in `crates/ferroan-scripting/tests/regex_calls.rs`
+    /// cannot show.
+    #[test]
+    fn the_frame_wiring_carries_the_owner_the_gate_grants() {
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000347").unwrap();
+        let part_id = Uuid::from_u128(61);
+        let item_id = Uuid::from_u128(62);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.owner_id = owner;
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = item_id;
+        row.inv_type = INV_TYPE_LSL;
+        row.owner_id = owner;
+        part.items.push(row);
+        let stored = &part.items[0];
+        let facts = gate_facts_from(&part, &part, stored);
+
+        let mut thread = ScriptThread::start().unwrap();
+        let gate = ferroan_scripting::OsslGate::new(
+            &ferroan_config::Config::parse(&format!("[OSSL]\nAllow_osRegexIsMatch = {owner}\n"))
+                .expect("the [OSSL] text parses"),
+        )
+        .expect("the gate reads");
+        thread.set_ossl_gate(std::sync::Arc::new(gate)).unwrap();
+
+        let source =
+            b"default { state_entry() { llSay(0, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
+        let layout = || EngineLayout::from_region("InWorldz.Phlox", true, true);
+        // The first start holds the item on the thread, as the pin holds the
+        // interpreter in `m_AllScripts`, so the second start uses another item.
+        let item = |id: Uuid| RegionScriptItem {
+            item_id: id,
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+        let sink = || -> RegionSink {
+            let (tx, _rx) = std::sync::mpsc::channel::<ferroan_scripting::RegionNote>();
+            Box::new(move |note| {
+                let _ = tx.send(note);
+            })
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = decide_async(
+            &thread,
+            item(item_id),
+            source,
+            REGION_START_ARRIVAL,
+            true,
+            sink(),
+            0,
+            layout(),
+            Some(facts),
+            None,
+            Box::new(move |outcome| {
+                let _ = tx.send(outcome);
+            }),
+        );
+        sent.expect("the start is admitted");
+        let outcome = rx.recv().expect("the start completes");
+        match outcome {
+            RegionScriptOutcome::Started { says, .. } => assert_eq!(
+                says,
+                vec![HostSay {
+                    channel: 0,
+                    message: b"1".to_vec(),
+                }],
+                "the owner's call ran and answered 1"
+            ),
+            other => panic!("the owner's call did not run: {other:?}"),
+        }
+
+        // The same start with the facts gone: the nil host owns nothing, so the
+        // gate refuses the call and the script stops with the gate's own text.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = decide_async(
+            &thread,
+            item(Uuid::from_u128(63)),
+            source,
+            REGION_START_ARRIVAL,
+            true,
+            sink(),
+            0,
+            layout(),
+            None,
+            None,
+            Box::new(move |outcome| {
+                let _ = tx.send(outcome);
+            }),
+        );
+        sent.expect("the second start is admitted");
+        let outcome = rx.recv().expect("the second start completes");
+        match outcome {
+            RegionScriptOutcome::Refused(reason) => assert!(
+                reason.contains("osRegexIsMatch permission denied"),
+                "the refusal is the gate's: {reason}"
+            ),
+            other => panic!("the facts-less start did not stop: {other:?}"),
+        }
+        thread.stop().unwrap();
     }
 }

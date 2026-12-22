@@ -36,7 +36,7 @@ Put temporary logs in `.scratch/`, which Git ignores.
 ## Two ways work gets done
 
 - **The project's own coder agent** works through [WORK_QUEUE.md](WORK_QUEUE.md), one item at a time, on the main line of the plan. The maintainers start and run it.
-- **Everyone else** works on GitHub issues labelled [`agent-ready`](https://github.com/KanikaBreed/Ferroan/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). Each one has a complete brief: the C# files to follow, where the code goes, what proves it, and what is out of scope. The same tasks are also on the queue, and the coder does not wait for contributors: when it reaches one whose issue is not `claimed`, it claims the issue itself and says so there. Claim an issue before the coder reaches it and the coder skips it, so the two never take the same work.
+- **Everyone else** works on GitHub issues labelled [`agent-ready`](https://github.com/BlackBox-Roleplay-Systems/Ferroan/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). Each one has a complete brief: the C# files to follow, where the code goes, what proves it, and what is out of scope. The same tasks are also on the queue, and the coder does not wait for contributors: when it reaches one whose issue is not `claimed`, it claims the issue itself and says so there. Claim an issue before the coder reaches it and the coder skips it, so the two never take the same work.
 
 ## Picking a task
 
@@ -46,9 +46,9 @@ Put temporary logs in `.scratch/`, which Git ignores.
 4. If you have to stop, say so on the issue and push what you have. Nobody should have to guess where a task stands.
 5. If the brief is wrong, too big, or blocked by something else, say so on the issue before changing the scope.
 
-Questions about setup, the plan or the code go in [Discussions](https://github.com/KanikaBreed/Ferroan/discussions) (Q&A). Ideas that don't fit an existing task go in its Ideas category.
+Questions about setup, the plan or the code go in [Discussions](https://github.com/BlackBox-Roleplay-Systems/Ferroan/discussions) (Q&A). Ideas that don't fit an existing task go in its Ideas category.
 
-Want to take on something with no issue yet? Ask in [Discussions](https://github.com/KanikaBreed/Ferroan/discussions) first. The manager writes the brief, so the work fits the plan and doesn't collide with the queue.
+Want to take on something with no issue yet? Ask in [Discussions](https://github.com/BlackBox-Roleplay-Systems/Ferroan/discussions) first. The manager writes the brief, so the work fits the plan and doesn't collide with the queue.
 
 ## Contributing with your agent
 
@@ -56,7 +56,7 @@ Want to take on something with no issue yet? Ask in [Discussions](https://github
 2. Give your agent this prompt, with the issue number filled in:
 
    ```text
-   You are contributing to Ferroan (https://github.com/KanikaBreed/Ferroan) on issue #<N>, which I have claimed.
+   You are contributing to Ferroan (https://github.com/BlackBox-Roleplay-Systems/Ferroan) on issue #<N>, which I have claimed.
    Read AGENTS.md and the files it lists, then the issue. Work only on that issue, in a git worktree on a branch
    named after it. You are not the project's queue coder: do not take WORK_QUEUE.md items, and do not edit
    TASKS.md or WORK_QUEUE.md. Port from the C# at the revision pinned in docs/REFERENCES.md (FERROAN_REF points at
@@ -79,10 +79,12 @@ The manager reviews each outside PR first, against [docs/REVIEWING.md](docs/REVI
 - README describes what exists now.
 - ARCHITECTURE has one line per crate, implemented or planned. Each crate's README holds its detail: a change updates that README, and ARCHITECTURE only when a crate is added, removed or changes purpose.
 - TASKS tracks work and the evidence still missing.
-- docs/PLAN holds the phases and gates; docs/DECISIONS the settled decisions.
-- docs/PORTING holds the licence and attribution rules for ported code.
+- docs/PLAN holds the phases and gates; docs/decisions/ holds the settled decisions, one file per decision.
+- The shared lists are one file per entry ([D-Q790](docs/decisions/D-Q790-docs-one-file-per-entry.md)): limit ids in docs/limits/, sources in notice/, decisions in docs/decisions/, Tranquillity bugs in docs/tranquillity-bugs/, oracle verify descriptions in docs/testing/oracles/, and the crate READMEs' running lists in an `entries/` folder beside each README. A change adds or edits its own entry file and never edits another entry or a shared list; `cargo xtask docs <list>` prints any folder as one view.
+- ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md fold their appended parts back from entry files between `<!-- ferroan-fold:begin -->` markers ([D-Q797](docs/decisions/D-Q797-architecture-testing-and-oracle-entry-files.md)): the architecture table's rows in `docs/architecture/entries/implemented/`, each testing section's paragraphs in `docs/testing/entries/<section>/`, and the script oracle's recording-set names in `tools/script-oracle/naming/`. Write your note as your own entry file and never edit a generated section or another entry; the maintainer runs `cargo xtask fold-entries` once a day as one documentation-only pull request, and `cargo xtask fold-entries --check` is the check that a section is up to date. An entry file name carries a three-digit prefix so the folder's sorted order is the order the document reads in.
+- docs/PORTING holds the licence and attribution rules for ported code. Ferroan is MIT ([D162](docs/DECISIONS.md)): your contribution is licensed under MIT, ported files keep their source's notice beside it, and GPL, LGPL or AGPL code is not accepted (Aurora Viewer may be referenced, not copied). `cargo xtask check` refuses a GPL-family SPDX header and a copyleft-only dependency.
 
-The repository is public. CI runs the checks on Linux, Windows and macOS.
+The repository is public. CI runs the checks on Linux and Windows for every pull request, and on macOS nightly ([testing](docs/TESTING.md)).
 
 ## Contributions
 

@@ -1,0 +1,1969 @@
+{
+  "runtime": "10.0.14",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "case_count": 4,
+  "cases": [
+    {
+      "name": "idle",
+      "array": [
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "41a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000"
+      ],
+      "counts": {
+        "root_agents": 0,
+        "child_agents": 0,
+        "npcs": 0,
+        "total_prims": 0,
+        "active_prims": 0
+      },
+      "monitors": [
+        {
+          "name": "AgentCountMonitor",
+          "friendly_name": "Root Agent Count",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 agent(s)"
+        },
+        {
+          "name": "ChildAgentCountMonitor",
+          "friendly_name": "Child Agent Count",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 child agent(s)"
+        },
+        {
+          "name": "ObjectCountMonitor",
+          "friendly_name": "Total Objects Count",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 Object(s)"
+        },
+        {
+          "name": "PhysicsFrameMonitor",
+          "friendly_name": "Total Physics Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "PhysicsUpdateFrameMonitor",
+          "friendly_name": "Physics Update Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TotalFrameMonitor",
+          "friendly_name": "Total Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "EventFrameMonitor",
+          "friendly_name": "Total Event Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "LandFrameMonitor",
+          "friendly_name": "Land Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TimeDilationMonitor",
+          "friendly_name": "TimeDilationMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "SimFPSMonitor",
+          "friendly_name": "SimFPSMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PhysicsFPSMonitor",
+          "friendly_name": "PhysicsFPSMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "AgentUpdatesPerSecondMonitor",
+          "friendly_name": "AgentUpdatesPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "ActiveObjectCountMonitor",
+          "friendly_name": "ActiveObjectCountMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "ActiveScriptsMonitor",
+          "friendly_name": "ActiveScriptsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "ScriptEventsPerSecondMonitor",
+          "friendly_name": "ScriptEventsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "InPacketsPerSecondMonitor",
+          "friendly_name": "InPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "OutPacketsPerSecondMonitor",
+          "friendly_name": "OutPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "UnackedBytesMonitor",
+          "friendly_name": "UnackedBytesMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingDownloadsMonitor",
+          "friendly_name": "PendingDownloadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingUploadsMonitor",
+          "friendly_name": "PendingUploadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "TotalFrameTimeMonitor",
+          "friendly_name": "TotalFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "NetFrameTimeMonitor",
+          "friendly_name": "NetFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "PhysicsFrameTimeMonitor",
+          "friendly_name": "PhysicsFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SimulationFrameTimeMonitor",
+          "friendly_name": "SimulationFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "AgentFrameTimeMonitor",
+          "friendly_name": "AgentFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "ImagesFrameTimeMonitor",
+          "friendly_name": "ImagesFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SpareFrameTimeMonitor",
+          "friendly_name": "SpareFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        }
+      ],
+      "managed": [
+        {
+          "name": "RootAgents",
+          "unit": "avatars",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ChildAgents",
+          "unit": "avatars",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "NPCs",
+          "unit": "avatars",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "TotalPrims",
+          "unit": "objects",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ActivePrims",
+          "unit": "objects",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ActiveScripts",
+          "unit": "scripts",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "TimeDilation",
+          "unit": "",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SimFPS",
+          "unit": "fps",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "PhysicsFPS",
+          "unit": "fps",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "AgentUpdates",
+          "unit": "updates/sec",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "FrameTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "NetTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "OtherTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "PhysicsTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "AgentTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ImageTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ScriptEPS",
+          "unit": "Events/sec",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SimSpareMS",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SlowFrames",
+          "unit": " frames",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "name": "region-live",
+      "array": [
+        "3f000000",
+        "40000000",
+        "40000000",
+        "40400000",
+        "3f800000",
+        "40000000",
+        "40a00000",
+        "40800000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "48480000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "40000000",
+        "00000000",
+        "00000000",
+        "41a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "40000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "3fc00000",
+        "00000000",
+        "00000000",
+        "00000000"
+      ],
+      "counts": {
+        "root_agents": 1,
+        "child_agents": 2,
+        "npcs": 3,
+        "total_prims": 5,
+        "active_prims": 4
+      },
+      "monitors": [
+        {
+          "name": "AgentCountMonitor",
+          "friendly_name": "Root Agent Count",
+          "value_bits": "3ff0000000000000",
+          "text": "1",
+          "friendly_value": "1 agent(s)"
+        },
+        {
+          "name": "ChildAgentCountMonitor",
+          "friendly_name": "Child Agent Count",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2 child agent(s)"
+        },
+        {
+          "name": "ObjectCountMonitor",
+          "friendly_name": "Total Objects Count",
+          "value_bits": "4014000000000000",
+          "text": "5",
+          "friendly_value": "5 Object(s)"
+        },
+        {
+          "name": "PhysicsFrameMonitor",
+          "friendly_name": "Total Physics Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "PhysicsUpdateFrameMonitor",
+          "friendly_name": "Physics Update Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TotalFrameMonitor",
+          "friendly_name": "Total Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "EventFrameMonitor",
+          "friendly_name": "Total Event Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "LandFrameMonitor",
+          "friendly_name": "Land Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TimeDilationMonitor",
+          "friendly_name": "TimeDilationMonitor",
+          "value_bits": "3fe0000000000000",
+          "text": "0.5",
+          "friendly_value": "0.5"
+        },
+        {
+          "name": "SimFPSMonitor",
+          "friendly_name": "SimFPSMonitor",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2"
+        },
+        {
+          "name": "PhysicsFPSMonitor",
+          "friendly_name": "PhysicsFPSMonitor",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2"
+        },
+        {
+          "name": "AgentUpdatesPerSecondMonitor",
+          "friendly_name": "AgentUpdatesPerSecondMonitor",
+          "value_bits": "4008000000000000",
+          "text": "3",
+          "friendly_value": "3 per second"
+        },
+        {
+          "name": "ActiveObjectCountMonitor",
+          "friendly_name": "ActiveObjectCountMonitor",
+          "value_bits": "4010000000000000",
+          "text": "4",
+          "friendly_value": "4"
+        },
+        {
+          "name": "ActiveScriptsMonitor",
+          "friendly_name": "ActiveScriptsMonitor",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2"
+        },
+        {
+          "name": "ScriptEventsPerSecondMonitor",
+          "friendly_name": "ScriptEventsPerSecondMonitor",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2 per second"
+        },
+        {
+          "name": "InPacketsPerSecondMonitor",
+          "friendly_name": "InPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "OutPacketsPerSecondMonitor",
+          "friendly_name": "OutPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "UnackedBytesMonitor",
+          "friendly_name": "UnackedBytesMonitor",
+          "value_bits": "4109000000000000",
+          "text": "204800",
+          "friendly_value": "204800"
+        },
+        {
+          "name": "PendingDownloadsMonitor",
+          "friendly_name": "PendingDownloadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingUploadsMonitor",
+          "friendly_name": "PendingUploadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "TotalFrameTimeMonitor",
+          "friendly_name": "TotalFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "NetFrameTimeMonitor",
+          "friendly_name": "NetFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "PhysicsFrameTimeMonitor",
+          "friendly_name": "PhysicsFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SimulationFrameTimeMonitor",
+          "friendly_name": "SimulationFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "AgentFrameTimeMonitor",
+          "friendly_name": "AgentFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "ImagesFrameTimeMonitor",
+          "friendly_name": "ImagesFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SpareFrameTimeMonitor",
+          "friendly_name": "SpareFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        }
+      ],
+      "managed": [
+        {
+          "name": "RootAgents",
+          "unit": "avatars",
+          "value_bits": "3ff0000000000000",
+          "text": "1"
+        },
+        {
+          "name": "ChildAgents",
+          "unit": "avatars",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "NPCs",
+          "unit": "avatars",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        },
+        {
+          "name": "TotalPrims",
+          "unit": "objects",
+          "value_bits": "4014000000000000",
+          "text": "5"
+        },
+        {
+          "name": "ActivePrims",
+          "unit": "objects",
+          "value_bits": "4010000000000000",
+          "text": "4"
+        },
+        {
+          "name": "ActiveScripts",
+          "unit": "scripts",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "TimeDilation",
+          "unit": "",
+          "value_bits": "3fe0000000000000",
+          "text": "0.5"
+        },
+        {
+          "name": "SimFPS",
+          "unit": "fps",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "PhysicsFPS",
+          "unit": "fps",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "AgentUpdates",
+          "unit": "updates/sec",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        },
+        {
+          "name": "FrameTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "NetTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "OtherTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "PhysicsTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "AgentTime",
+          "unit": "ms",
+          "value_bits": "3ff0000000000000",
+          "text": "1"
+        },
+        {
+          "name": "ImageTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ScriptEPS",
+          "unit": "Events/sec",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "SimSpareMS",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SlowFrames",
+          "unit": " frames",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "name": "counts",
+      "array": [
+        "3f400000",
+        "3f800000",
+        "3f800000",
+        "41100000",
+        "40000000",
+        "40400000",
+        "41400000",
+        "40e00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "41300000",
+        "00000000",
+        "00000000",
+        "41a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "40a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "41400000",
+        "00000000",
+        "00000000",
+        "00000000"
+      ],
+      "counts": {
+        "root_agents": 2,
+        "child_agents": 3,
+        "npcs": 4,
+        "total_prims": 12,
+        "active_prims": 7
+      },
+      "monitors": [
+        {
+          "name": "AgentCountMonitor",
+          "friendly_name": "Root Agent Count",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2 agent(s)"
+        },
+        {
+          "name": "ChildAgentCountMonitor",
+          "friendly_name": "Child Agent Count",
+          "value_bits": "4008000000000000",
+          "text": "3",
+          "friendly_value": "3 child agent(s)"
+        },
+        {
+          "name": "ObjectCountMonitor",
+          "friendly_name": "Total Objects Count",
+          "value_bits": "4028000000000000",
+          "text": "12",
+          "friendly_value": "12 Object(s)"
+        },
+        {
+          "name": "PhysicsFrameMonitor",
+          "friendly_name": "Total Physics Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "PhysicsUpdateFrameMonitor",
+          "friendly_name": "Physics Update Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TotalFrameMonitor",
+          "friendly_name": "Total Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "EventFrameMonitor",
+          "friendly_name": "Total Event Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "LandFrameMonitor",
+          "friendly_name": "Land Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TimeDilationMonitor",
+          "friendly_name": "TimeDilationMonitor",
+          "value_bits": "3fe8000000000000",
+          "text": "0.75",
+          "friendly_value": "0.8"
+        },
+        {
+          "name": "SimFPSMonitor",
+          "friendly_name": "SimFPSMonitor",
+          "value_bits": "3ff0000000000000",
+          "text": "1",
+          "friendly_value": "1"
+        },
+        {
+          "name": "PhysicsFPSMonitor",
+          "friendly_name": "PhysicsFPSMonitor",
+          "value_bits": "3ff0000000000000",
+          "text": "1",
+          "friendly_value": "1"
+        },
+        {
+          "name": "AgentUpdatesPerSecondMonitor",
+          "friendly_name": "AgentUpdatesPerSecondMonitor",
+          "value_bits": "4022000000000000",
+          "text": "9",
+          "friendly_value": "9 per second"
+        },
+        {
+          "name": "ActiveObjectCountMonitor",
+          "friendly_name": "ActiveObjectCountMonitor",
+          "value_bits": "401c000000000000",
+          "text": "7",
+          "friendly_value": "7"
+        },
+        {
+          "name": "ActiveScriptsMonitor",
+          "friendly_name": "ActiveScriptsMonitor",
+          "value_bits": "4026000000000000",
+          "text": "11",
+          "friendly_value": "11"
+        },
+        {
+          "name": "ScriptEventsPerSecondMonitor",
+          "friendly_name": "ScriptEventsPerSecondMonitor",
+          "value_bits": "4014000000000000",
+          "text": "5",
+          "friendly_value": "5 per second"
+        },
+        {
+          "name": "InPacketsPerSecondMonitor",
+          "friendly_name": "InPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "OutPacketsPerSecondMonitor",
+          "friendly_name": "OutPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "UnackedBytesMonitor",
+          "friendly_name": "UnackedBytesMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingDownloadsMonitor",
+          "friendly_name": "PendingDownloadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingUploadsMonitor",
+          "friendly_name": "PendingUploadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "TotalFrameTimeMonitor",
+          "friendly_name": "TotalFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "NetFrameTimeMonitor",
+          "friendly_name": "NetFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "PhysicsFrameTimeMonitor",
+          "friendly_name": "PhysicsFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SimulationFrameTimeMonitor",
+          "friendly_name": "SimulationFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "AgentFrameTimeMonitor",
+          "friendly_name": "AgentFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "ImagesFrameTimeMonitor",
+          "friendly_name": "ImagesFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SpareFrameTimeMonitor",
+          "friendly_name": "SpareFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        }
+      ],
+      "managed": [
+        {
+          "name": "RootAgents",
+          "unit": "avatars",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "ChildAgents",
+          "unit": "avatars",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        },
+        {
+          "name": "NPCs",
+          "unit": "avatars",
+          "value_bits": "4010000000000000",
+          "text": "4"
+        },
+        {
+          "name": "TotalPrims",
+          "unit": "objects",
+          "value_bits": "4028000000000000",
+          "text": "12"
+        },
+        {
+          "name": "ActivePrims",
+          "unit": "objects",
+          "value_bits": "401c000000000000",
+          "text": "7"
+        },
+        {
+          "name": "ActiveScripts",
+          "unit": "scripts",
+          "value_bits": "4026000000000000",
+          "text": "11"
+        },
+        {
+          "name": "TimeDilation",
+          "unit": "",
+          "value_bits": "3fe8000000000000",
+          "text": "0.75"
+        },
+        {
+          "name": "SimFPS",
+          "unit": "fps",
+          "value_bits": "3ff0000000000000",
+          "text": "1"
+        },
+        {
+          "name": "PhysicsFPS",
+          "unit": "fps",
+          "value_bits": "3ff0000000000000",
+          "text": "1"
+        },
+        {
+          "name": "AgentUpdates",
+          "unit": "updates/sec",
+          "value_bits": "4022000000000000",
+          "text": "9"
+        },
+        {
+          "name": "FrameTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "NetTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "OtherTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "PhysicsTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "AgentTime",
+          "unit": "ms",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "ImageTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ScriptEPS",
+          "unit": "Events/sec",
+          "value_bits": "4014000000000000",
+          "text": "5"
+        },
+        {
+          "name": "SimSpareMS",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SlowFrames",
+          "unit": " frames",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        }
+      ],
+      "extra": {}
+    },
+    {
+      "name": "distinct",
+      "array": [
+        "3f000000",
+        "40400000",
+        "3f4ccccd",
+        "41100000",
+        "40000000",
+        "40400000",
+        "41400000",
+        "40e00000",
+        "40e00000",
+        "00000000",
+        "40800000",
+        "00000000",
+        "40a00000",
+        "00000000",
+        "00000000",
+        "48480000",
+        "40400000",
+        "00000000",
+        "00000000",
+        "41300000",
+        "40c00000",
+        "00000000",
+        "41a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "40a00000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "00000000",
+        "41000000",
+        "00000000",
+        "00000000",
+        "00000000"
+      ],
+      "counts": {
+        "root_agents": 2,
+        "child_agents": 3,
+        "npcs": 4,
+        "total_prims": 12,
+        "active_prims": 7
+      },
+      "monitors": [
+        {
+          "name": "AgentCountMonitor",
+          "friendly_name": "Root Agent Count",
+          "value_bits": "4000000000000000",
+          "text": "2",
+          "friendly_value": "2 agent(s)"
+        },
+        {
+          "name": "ChildAgentCountMonitor",
+          "friendly_name": "Child Agent Count",
+          "value_bits": "4008000000000000",
+          "text": "3",
+          "friendly_value": "3 child agent(s)"
+        },
+        {
+          "name": "ObjectCountMonitor",
+          "friendly_name": "Total Objects Count",
+          "value_bits": "4028000000000000",
+          "text": "12",
+          "friendly_value": "12 Object(s)"
+        },
+        {
+          "name": "PhysicsFrameMonitor",
+          "friendly_name": "Total Physics Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "PhysicsUpdateFrameMonitor",
+          "friendly_name": "Physics Update Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TotalFrameMonitor",
+          "friendly_name": "Total Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "EventFrameMonitor",
+          "friendly_name": "Total Event Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "LandFrameMonitor",
+          "friendly_name": "Land Frame Time",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0ms"
+        },
+        {
+          "name": "TimeDilationMonitor",
+          "friendly_name": "TimeDilationMonitor",
+          "value_bits": "3fe0000000000000",
+          "text": "0.5",
+          "friendly_value": "0.5"
+        },
+        {
+          "name": "SimFPSMonitor",
+          "friendly_name": "SimFPSMonitor",
+          "value_bits": "4008000000000000",
+          "text": "3",
+          "friendly_value": "3"
+        },
+        {
+          "name": "PhysicsFPSMonitor",
+          "friendly_name": "PhysicsFPSMonitor",
+          "value_bits": "3fe99999a0000000",
+          "text": "0.800000011920929",
+          "friendly_value": "0.8"
+        },
+        {
+          "name": "AgentUpdatesPerSecondMonitor",
+          "friendly_name": "AgentUpdatesPerSecondMonitor",
+          "value_bits": "4022000000000000",
+          "text": "9",
+          "friendly_value": "9 per second"
+        },
+        {
+          "name": "ActiveObjectCountMonitor",
+          "friendly_name": "ActiveObjectCountMonitor",
+          "value_bits": "401c000000000000",
+          "text": "7",
+          "friendly_value": "7"
+        },
+        {
+          "name": "ActiveScriptsMonitor",
+          "friendly_name": "ActiveScriptsMonitor",
+          "value_bits": "4026000000000000",
+          "text": "11",
+          "friendly_value": "11"
+        },
+        {
+          "name": "ScriptEventsPerSecondMonitor",
+          "friendly_name": "ScriptEventsPerSecondMonitor",
+          "value_bits": "4014000000000000",
+          "text": "5",
+          "friendly_value": "5 per second"
+        },
+        {
+          "name": "InPacketsPerSecondMonitor",
+          "friendly_name": "InPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "OutPacketsPerSecondMonitor",
+          "friendly_name": "OutPacketsPerSecondMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 per second"
+        },
+        {
+          "name": "UnackedBytesMonitor",
+          "friendly_name": "UnackedBytesMonitor",
+          "value_bits": "4109000000000000",
+          "text": "204800",
+          "friendly_value": "204800"
+        },
+        {
+          "name": "PendingDownloadsMonitor",
+          "friendly_name": "PendingDownloadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "PendingUploadsMonitor",
+          "friendly_name": "PendingUploadsMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0"
+        },
+        {
+          "name": "TotalFrameTimeMonitor",
+          "friendly_name": "TotalFrameTimeMonitor",
+          "value_bits": "401c000000000000",
+          "text": "7",
+          "friendly_value": "7 ms"
+        },
+        {
+          "name": "NetFrameTimeMonitor",
+          "friendly_name": "NetFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "PhysicsFrameTimeMonitor",
+          "friendly_name": "PhysicsFrameTimeMonitor",
+          "value_bits": "4010000000000000",
+          "text": "4",
+          "friendly_value": "4 ms"
+        },
+        {
+          "name": "SimulationFrameTimeMonitor",
+          "friendly_name": "SimulationFrameTimeMonitor",
+          "value_bits": "401c000000000000",
+          "text": "7",
+          "friendly_value": "7 ms"
+        },
+        {
+          "name": "AgentFrameTimeMonitor",
+          "friendly_name": "AgentFrameTimeMonitor",
+          "value_bits": "4008000000000000",
+          "text": "3",
+          "friendly_value": "3 ms"
+        },
+        {
+          "name": "ImagesFrameTimeMonitor",
+          "friendly_name": "ImagesFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        },
+        {
+          "name": "SpareFrameTimeMonitor",
+          "friendly_name": "SpareFrameTimeMonitor",
+          "value_bits": "0000000000000000",
+          "text": "0",
+          "friendly_value": "0 ms"
+        }
+      ],
+      "managed": [
+        {
+          "name": "RootAgents",
+          "unit": "avatars",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "ChildAgents",
+          "unit": "avatars",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        },
+        {
+          "name": "NPCs",
+          "unit": "avatars",
+          "value_bits": "4010000000000000",
+          "text": "4"
+        },
+        {
+          "name": "TotalPrims",
+          "unit": "objects",
+          "value_bits": "4028000000000000",
+          "text": "12"
+        },
+        {
+          "name": "ActivePrims",
+          "unit": "objects",
+          "value_bits": "401c000000000000",
+          "text": "7"
+        },
+        {
+          "name": "ActiveScripts",
+          "unit": "scripts",
+          "value_bits": "4026000000000000",
+          "text": "11"
+        },
+        {
+          "name": "TimeDilation",
+          "unit": "",
+          "value_bits": "3fe0000000000000",
+          "text": "0.5"
+        },
+        {
+          "name": "SimFPS",
+          "unit": "fps",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        },
+        {
+          "name": "PhysicsFPS",
+          "unit": "fps",
+          "value_bits": "3fe99999a0000000",
+          "text": "0.800000011920929"
+        },
+        {
+          "name": "AgentUpdates",
+          "unit": "updates/sec",
+          "value_bits": "4022000000000000",
+          "text": "9"
+        },
+        {
+          "name": "FrameTime",
+          "unit": "ms",
+          "value_bits": "401c000000000000",
+          "text": "7"
+        },
+        {
+          "name": "NetTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "OtherTime",
+          "unit": "ms",
+          "value_bits": "4014000000000000",
+          "text": "5"
+        },
+        {
+          "name": "PhysicsTime",
+          "unit": "ms",
+          "value_bits": "4010000000000000",
+          "text": "4"
+        },
+        {
+          "name": "AgentTime",
+          "unit": "ms",
+          "value_bits": "4000000000000000",
+          "text": "2"
+        },
+        {
+          "name": "ImageTime",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "ScriptEPS",
+          "unit": "Events/sec",
+          "value_bits": "4014000000000000",
+          "text": "5"
+        },
+        {
+          "name": "SimSpareMS",
+          "unit": "ms",
+          "value_bits": "0000000000000000",
+          "text": "0"
+        },
+        {
+          "name": "SlowFrames",
+          "unit": " frames",
+          "value_bits": "4008000000000000",
+          "text": "3"
+        }
+      ],
+      "extra": {}
+    }
+  ],
+  "digest": "d4527ae2d9084c722e1e3bcc9b3b853280294261e8607b932c03a4da293732ca",
+  "volatile_monitors": [
+    "GCMemoryMonitor",
+    "PWSMemoryMonitor",
+    "ThreadCountMonitor",
+    "LastFrameTimeMonitor"
+  ],
+  "registration_order": {
+    "captured_slots": [
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000"
+    ],
+    "live_slots": [
+      "3f400000",
+      "42340000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "41400000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000",
+      "00000000"
+    ],
+    "served_before": [
+      {
+        "name": "RootAgents",
+        "unit": "avatars",
+        "value_bits": "3ff0000000000000",
+        "text": "1"
+      },
+      {
+        "name": "ChildAgents",
+        "unit": "avatars",
+        "value_bits": "4000000000000000",
+        "text": "2"
+      },
+      {
+        "name": "NPCs",
+        "unit": "avatars",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "TotalPrims",
+        "unit": "objects",
+        "value_bits": "4008000000000000",
+        "text": "3"
+      },
+      {
+        "name": "ActivePrims",
+        "unit": "objects",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ActiveScripts",
+        "unit": "scripts",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "TimeDilation",
+        "unit": "",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SimFPS",
+        "unit": "fps",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "PhysicsFPS",
+        "unit": "fps",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "AgentUpdates",
+        "unit": "updates/sec",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "FrameTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "NetTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "OtherTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "PhysicsTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "AgentTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ImageTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ScriptEPS",
+        "unit": "Events/sec",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SimSpareMS",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SlowFrames",
+        "unit": " frames",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      }
+    ],
+    "served_after": [
+      {
+        "name": "RootAgents",
+        "unit": "avatars",
+        "value_bits": "3ff0000000000000",
+        "text": "1"
+      },
+      {
+        "name": "ChildAgents",
+        "unit": "avatars",
+        "value_bits": "4000000000000000",
+        "text": "2"
+      },
+      {
+        "name": "NPCs",
+        "unit": "avatars",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "TotalPrims",
+        "unit": "objects",
+        "value_bits": "4008000000000000",
+        "text": "3"
+      },
+      {
+        "name": "ActivePrims",
+        "unit": "objects",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ActiveScripts",
+        "unit": "scripts",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "TimeDilation",
+        "unit": "",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SimFPS",
+        "unit": "fps",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "PhysicsFPS",
+        "unit": "fps",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "AgentUpdates",
+        "unit": "updates/sec",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "FrameTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "NetTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "OtherTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "PhysicsTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "AgentTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ImageTime",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "ScriptEPS",
+        "unit": "Events/sec",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SimSpareMS",
+        "unit": "ms",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      },
+      {
+        "name": "SlowFrames",
+        "unit": " frames",
+        "value_bits": "0000000000000000",
+        "text": "0"
+      }
+    ]
+  },
+  "formats": [
+    {
+      "value": "0",
+      "tenth": "0",
+      "whole": "0",
+      "millis": "0 ms",
+      "general": "0",
+      "per_second": "0 per second",
+      "truncated": "0"
+    },
+    {
+      "value": "0.75",
+      "tenth": "0.8",
+      "whole": "1",
+      "millis": "0.75 ms",
+      "general": "0.75",
+      "per_second": "0.75 per second",
+      "truncated": "0"
+    },
+    {
+      "value": "1.25",
+      "tenth": "1.3",
+      "whole": "1",
+      "millis": "1.25 ms",
+      "general": "1.25",
+      "per_second": "1.25 per second",
+      "truncated": "1"
+    },
+    {
+      "value": "2.45",
+      "tenth": "2.5",
+      "whole": "2",
+      "millis": "2.45 ms",
+      "general": "2.45",
+      "per_second": "2.45 per second",
+      "truncated": "2"
+    },
+    {
+      "value": "2.5",
+      "tenth": "2.5",
+      "whole": "3",
+      "millis": "2.5 ms",
+      "general": "2.5",
+      "per_second": "2.5 per second",
+      "truncated": "2"
+    },
+    {
+      "value": "12",
+      "tenth": "12",
+      "whole": "12",
+      "millis": "12 ms",
+      "general": "12",
+      "per_second": "12 per second",
+      "truncated": "12"
+    },
+    {
+      "value": "12.7",
+      "tenth": "12.7",
+      "whole": "13",
+      "millis": "12.7 ms",
+      "general": "12.7",
+      "per_second": "12.7 per second",
+      "truncated": "12"
+    },
+    {
+      "value": "-3.7",
+      "tenth": "-3.7",
+      "whole": "-4",
+      "millis": "-3.7 ms",
+      "general": "-3.7",
+      "per_second": "-3.7 per second",
+      "truncated": "-3"
+    },
+    {
+      "value": "45",
+      "tenth": "45",
+      "whole": "45",
+      "millis": "45 ms",
+      "general": "45",
+      "per_second": "45 per second",
+      "truncated": "45"
+    },
+    {
+      "value": "0.3333333333333333",
+      "tenth": "0.3",
+      "whole": "0",
+      "millis": "0.333 ms",
+      "general": "0.3333333333333333",
+      "per_second": "0.3333333333333333 per second",
+      "truncated": "0"
+    },
+    {
+      "value": "0.3333333333333333",
+      "tenth": "0.3",
+      "whole": "0",
+      "millis": "0.333 ms",
+      "general": "0.3333333333333333",
+      "per_second": "0.3333333333333333 per second",
+      "truncated": "0"
+    },
+    {
+      "value": "1234.5678",
+      "tenth": "1234.6",
+      "whole": "1235",
+      "millis": "1234.568 ms",
+      "general": "1234.5678",
+      "per_second": "1234.5678 per second",
+      "truncated": "1234"
+    }
+  ],
+  "stats_index": {
+    "ActivePrim": 7,
+    "ActiveScripts": 19,
+    "AgentMS": 16,
+    "Agents": 4,
+    "AgentUpdates": 3,
+    "ArraySize": 48,
+    "ChildAgents": 5,
+    "FrameDilation2": 42,
+    "FrameMS": 8,
+    "ImageMS": 11,
+    "InPacketsPerSecond": 13,
+    "internalLSLScriptLinesPerSecond": 41,
+    "LSLScriptLinesPerSecond": 38,
+    "NetMS": 9,
+    "NPCs": 47,
+    "OtherMS": 12,
+    "OutPacketsPerSecond": 14,
+    "PendingDownloads": 17,
+    "PendingLocalUploads": 25,
+    "PendingUploads": 18,
+    "PhysicsFPS": 2,
+    "PhysicsLodTasks": 27,
+    "PhysicsMS": 10,
+    "PhysicsPinnedTasks": 26,
+    "ResidentSizeKb": 24,
+    "ScriptEngineThreadCount": 46,
+    "ScriptEps": 28,
+    "ScriptMS": 37,
+    "SimAIStepTimeMS": 29,
+    "SimFPS": 1,
+    "SimIoPumpTime": 30,
+    "SimPCTSscriptsRun": 31,
+    "SimPhysicsMemory": 36,
+    "SimPhysicsOtherMs": 40,
+    "SimPhysicsShapeMs": 39,
+    "SimPhysicsStepMs": 22,
+    "SimRegionIdle": 32,
+    "SimRegionIdlePossible": 33,
+    "SimSkippedCharsPerC": 35,
+    "SimSkippedSillouet_PS": 34,
+    "SimSleepMs": 20,
+    "SimSpareMs": 21,
+    "TimeDilation": 0,
+    "TotalGeoPrim": 44,
+    "TotalMesh": 45,
+    "TotalPrim": 6,
+    "UnAckedBytes": 15,
+    "UsersLoggingIn": 43,
+    "ViewerArraySize": 41,
+    "VirtualSizeKb": 23
+  },
+  "volatile_friendly": [
+    {
+      "name": "GCMemoryMonitor",
+      "friendly_name": "GC Reported Memory",
+      "format": "MB (Global)"
+    },
+    {
+      "name": "PWSMemoryMonitor",
+      "friendly_name": "Private Working Set Memory",
+      "format": "MB (Global)"
+    },
+    {
+      "name": "ThreadCountMonitor",
+      "friendly_name": "Total Threads",
+      "format": " Thread(s) (Global)"
+    },
+    {
+      "name": "LastFrameTimeMonitor",
+      "friendly_name": "Last Completed Frame At",
+      "format": "ms ago"
+    }
+  ]
+}

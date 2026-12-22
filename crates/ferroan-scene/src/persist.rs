@@ -36,9 +36,9 @@
 //     (CreateDefaultParcel)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! SQLite backup of one region's prims and its default parcel.
+//! SQLite and MySQL backup of one region's prims and its default parcel.
 //!
 //! [`persists`] and [`periodic_due`] decide which groups a backup includes.
 //! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
@@ -46,6 +46,11 @@
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
 //! region has no land row, and no other land.
+//!
+//! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
+//! runs the same batch through [`crate::persist_mysql`], which ports
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths; PostgreSQL is Q75b,
+//! split out of P2.9b, and every entry point refuses it.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -66,14 +71,17 @@ pub const DEFAULT_MIN_SECONDS: i64 = 60;
 pub const DEFAULT_MAX_SECONDS: i64 = 600;
 /// One second in `DateTime` ticks. The scene multiplies the second counts by this.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
+/// One minute in `DateTime` ticks. `LandData.OtherCleanTime` counts minutes and
+/// the autoreturn age is a tick difference, so the comparison scales one side.
+pub const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
 /// `Scene.cs` `m_update_backup`.
 pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
 pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 
-const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
-const DEFAULT_PARCEL_AREA: i64 = 65_536;
-const DEFAULT_BITMAP_LEN: usize = 512;
+pub(crate) const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
+pub(crate) const DEFAULT_PARCEL_AREA: i64 = 65_536;
+pub(crate) const DEFAULT_BITMAP_LEN: usize = 512;
 
 /// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
 /// `PeriodicBackup` is the scene property, not an ini key. It starts true.
@@ -215,7 +223,12 @@ pub fn periodic_due(periodic_backup: bool, frame: u64, every_n_frames: u64) -> b
 /// `ProcessBackup`'s decision to call `StoreObject`. A forced save still stores
 /// a selected group and an attachment that is already marked for backup. It
 /// does not store a temporary, deleted, in-transit or zero-uuid group, a group
-/// that is not marked for backup, a clean group, or any group when backup is off.
+/// that is not marked for backup, a clean group, or any group when backup is
+/// off. An attachment is never marked for backup in practice: the seat's
+/// `DetachFromBackup` (`AttachmentsModule.cs` 709) clears the flag before
+/// `ProcessBackup`'s `!Backup` return (`SceneObjectGroup.cs` 3224–3229), so
+/// the builder reads the registry and a forced save never stores a worn group
+/// (Q571a).
 pub fn persists(facts: &BackupFacts) -> bool {
     if !facts.backup || facts.deleted || facts.in_transit || facts.uuid_zero || facts.temporary {
         return false;
@@ -254,18 +267,116 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
     facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
 }
 
+/// The inputs of `ProcessBackup`'s autoreturn block, one root's worth. The
+/// frame's sweep ([`crate::TerrainFrame`]'s backup pass) builds these from the
+/// parcel under the root's position, the root's own fields and the sitter walk,
+/// and the preamble guards it drops before them are the block's own first
+/// four returns: the `Backup` flag (an attachment is never subscribed, so its
+/// `ProcessBackup` never runs), `IsDeleted`, `inTransit` and `UUID.IsZero()`
+/// (`SceneObjectGroup.cs` 3224-3240 at Pin10), then `TemporaryOnRez` (3238).
+/// The three scene gates ahead of the block (3246-3248: `!ShuttingDown`,
+/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here, and two of
+/// them hold structurally: the periodic backup pass runs only in the frame
+/// loop, after the region's prims are admitted (`!LoadingPrims`) and before
+/// the shutdown batch (`!ShuttingDown`, which the shutdown pass never sweeps).
+/// `LoginsEnabled` is the third, and the pin does not hold it on every frame
+/// either: it turns logins on at frame 20 (`Scene.cs` 1896-1909), after the
+/// heartbeat's backup gate at 1880, so a configured backup interval of 1 to 19
+/// frames sweeps a couple of seconds before the pin does. The set is the same
+/// once the region is open — the enable changes nothing this block reads — and
+/// the shipped default interval is 200 frames, whose first pass falls after the
+/// enable (Q707's review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoreturnFacts {
+    /// `parcel.LandData.OtherCleanTime` — the autoreturn number of minutes
+    /// (`LandData.cs` 710-724). Zero turns the block off (3253-3254); the pin
+    /// reads the stored value with no range test, so a negative one is not a
+    /// second off switch.
+    pub other_clean_time: i32,
+    /// `parcel.LandData.OwnerID` (3256).
+    pub parcel_owner: Uuid,
+    /// `parcel.LandData.GroupID` (3257-3258).
+    pub parcel_group: Uuid,
+    /// `SceneObjectGroup.OwnerID`, the root part's (3256).
+    pub owner: Uuid,
+    /// `SceneObjectGroup.GroupID`, the root part's (3257).
+    pub group: Uuid,
+    /// `DateTime.UtcNow` minus `RootPart.Rezzed`, in `DateTime` ticks (3260).
+    /// A future `Rezzed` reads negative, as the pin's `TimeSpan` does.
+    pub age_ticks: i64,
+    /// A live non-NPC avatar sitting on the group: the pin's sitter loop
+    /// (3266-3275) answers true when any of the group's sitting avatars is
+    /// `!IsDeleted && !IsNPC && IsSatOnObject`, and one that answers keeps the
+    /// group. `IsDeleted` is the presence's removal in Ferroan — a logout drops
+    /// the presence and its seat with it — and an NPC sitter does not keep.
+    pub sitter: bool,
+}
+
+/// `ProcessBackup`'s autoreturn decision (`SceneObjectGroup.cs` 3246-3285 at
+/// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both pins), the
+/// eligibility half of the backup pass (P5.8b, Q707).
+///
+/// The object stays when its owner matches the parcel's, when its group matches
+/// a non-zero parcel group, or when the parcel's `OtherCleanTime` is 0 (3253-
+/// 3258). A zero parcel group is the escape the pin's disjunct keeps: with no
+/// group on the land, every stranger's object is eligible whatever group it
+/// carries, its own included. Past the age — `(UtcNow - Rezzed).TotalMinutes`
+/// strictly greater than `OtherCleanTime` (3260-3261) — a live non-NPC sitter
+/// keeps the group and an NPC sitter does not (3266-3275).
+///
+/// The age comparison is the pin's in integers: `TotalMinutes` is the tick
+/// difference over 10^7 as a double, and `age_ticks > other_clean_time *
+/// TICKS_PER_MINUTE` is that comparison's exact form for the minute counts a
+/// parcel carries — the division's rounding cannot move a difference of one
+/// tick (10^-7 minutes) across an integral bound while the bound is an
+/// ordinary minute count. The equal age stays, as `>` does.
+///
+/// It is not exact at the field's extremes (Q707's review, measured over the
+/// first 399 ticks past each bound): at `OtherCleanTime` 2147483647 and
+/// -2147483648 the pin's double rounds back onto the bound one tick past it and
+/// stays, where the integer comparison leaves; `OtherCleanTime` 1073741823, the
+/// third value the review named, agrees at every tick of that range, its
+/// exponent's unit in the last place (2^-23 minutes) still resolving 10^-7.
+/// None of the three is a viewer's ordinary parcel setting, and the unit tests
+/// pin the just-before and just-after cases at ordinary counts.
+pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
+    if facts.other_clean_time == 0 {
+        return false;
+    }
+    if facts.parcel_owner == facts.owner {
+        return false;
+    }
+    if facts.parcel_group == facts.group && !facts.parcel_group.is_nil() {
+        return false;
+    }
+    let bound = i64::from(facts.other_clean_time) * TICKS_PER_MINUTE;
+    if facts.age_ticks <= bound {
+        return false;
+    }
+    !facts.sitter
+}
+
 /// Replace each part's prim, shape and task-inventory rows. `parts[0]` is the
 /// root, and its uuid is the scene group id. Each part is deleted by UUID
 /// before it is inserted, which is how a linked part leaves its old
 /// `SceneGroupID`. A part that left the group stays until [`remove_group`].
+///
+/// On MySQL the same batch runs as [`crate::persist_mysql`]'s `REPLACE INTO`
+/// of `MySQLSimulationData.StoreObject` plus each part's
+/// `StorePrimInventory` replacement, in one transaction (D72's write rule).
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
     groups: &[ObjectGroup],
 ) -> Result<(), ObjectError> {
     check_counts(groups)?;
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::save_groups(pool, region, groups).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -295,9 +406,19 @@ pub async fn save_groups(
 }
 
 /// `RemoveObject`. The group's prims, shapes and task items are deleted. Land is left in place.
+///
+/// On MySQL the three deletes run as [`crate::persist_mysql`]'s subquery
+/// triple, which reaches the same rows as the pin's collect-then-`IN`
+/// sequence and needs no region predicate, as `MySQLSimulationData.RemoveObject`
+/// itself has none.
 pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_group(pool, group).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
@@ -308,13 +429,23 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
 /// `StoreLandObject` for the default whole-region parcel, and only when this
 /// region has no land row. A second call does not write another parcel, and
 /// this path writes no access row. The bitmap is the 256 m square.
+///
+/// On MySQL the row is [`crate::persist_mysql`]'s `REPLACE INTO land` of
+/// `MySQLSimulationData.StoreLandObject` with the same fixture values. The
+/// access-list half of `StoreLandObject` stays unwritten here on both
+/// backends; non-default parcels and their access lists are P2.0e4.w1.
 pub async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
     parcel: &DefaultParcel,
 ) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -331,7 +462,7 @@ pub async fn store_default_parcel_if_absent(
     Ok(())
 }
 
-fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
+pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
     for group in groups {
         let count = group.parts.len() as u64;
@@ -449,8 +580,15 @@ async fn insert_prim(
         (uuid_text(part.sound), part.sound_gain)
     };
     let keyframe = part.raw.keyframe_motion.clone().unwrap_or_default();
-    // `SerializeAnimations` returns null when the part has no animation list.
-    let animations = part.raw.sopanims.as_deref();
+    // `SerializeAnimations` (`SceneObjectPart.cs` 6118-6150 at Pin10): the
+    // part's live animation list in the blob's own format — null for the
+    // part that never had one (`AnimationsNames == null`), `{0}` for the
+    // emptied one. The load-time blob (`part.raw.sopanims`) would write what
+    // the store loaded, not what a script has since started or stopped; the
+    // live list is what the pin's backup binds, as `insert_shape` binds the
+    // live scale, and the materialized enumeration order is the order the
+    // serializer walks (Q477, docs/found/Q477.md).
+    let animations = part.animations.as_deref().map(crate::xml::animation_bytes);
     let vehicle = part
         .raw
         .vehicle
@@ -736,7 +874,7 @@ async fn insert_default_parcel(
 
 /// NULL when the stored flag matches the offset and rotation. An active target
 /// at a zero offset is the state those columns do not give, so it is stored.
-fn explicit_sit(part: &ObjectPart) -> Option<i32> {
+pub(crate) fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     let derived = part.sit_target_position.iter().any(|value| *value != 0.0)
         || part.sit_target_rotation[0] != 0.0
         || part.sit_target_rotation[1] != 0.0
@@ -750,15 +888,15 @@ fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     }
 }
 
-fn bit(value: bool) -> i64 {
+pub(crate) fn bit(value: bool) -> i64 {
     i64::from(u8::from(value))
 }
 
-fn channel(color: u32, shift: u32) -> i64 {
+pub(crate) fn channel(color: u32, shift: u32) -> i64 {
     i64::from(((color >> shift) & 0xff) as u8)
 }
 
-fn uuid_text(id: Uuid) -> String {
+pub(crate) fn uuid_text(id: Uuid) -> String {
     id.as_hyphenated().to_string()
 }
 
@@ -1111,17 +1249,9 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist")
     }
 
-    async fn open_copy(name: &str) -> (std::path::PathBuf, ferroan_db::Pool) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-persist-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store.db");
+    async fn open_copy(name: &str) -> (ferroan_testkit::TempDir, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-persist-{name}"));
+        let path = dir.path().join("store.db");
         std::fs::copy(fixture_dir().join("seeded.db"), &path).unwrap();
         let connection = format!("Data Source={};Version=3", path.display());
         let pool =
@@ -1146,7 +1276,7 @@ mod tests {
         stamp_backup_copy(group, || BACKUP_COPY_TICKS);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1164,7 +1294,6 @@ mod tests {
         assert_eq!(reloaded[0].parts[1].pseudo_crc, stamped);
         let dump = column_dump(&pool).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(dump, expected);
     }
 
@@ -1187,7 +1316,7 @@ mod tests {
         assert_eq!(step, 2);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1200,7 +1329,6 @@ mod tests {
                 .unwrap();
         let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             reloaded[0].parts[0].pseudo_crc,
             Some(backup_copy_crc(first))
@@ -1214,7 +1342,7 @@ mod tests {
 
     #[tokio::test]
     async fn sopanims_stays_null_and_a_departed_part_remains() {
-        let (dir, pool) = open_copy("rows").await;
+        let (_dir, pool) = open_copy("rows").await;
         let region = Uuid::parse_str(REGION).unwrap();
         let sqlite = pool.sqlite().unwrap();
         let before: Option<Vec<u8>> = sqlx::query_scalar("SELECT sopanims FROM prims LIMIT 1")
@@ -1263,7 +1391,206 @@ mod tests {
             .unwrap();
         assert_eq!(root_left, 1);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The backup binds the live animation list (Q477): `SerializeAnimations`
+    /// over the part's live dictionaries — the started entry's bytes, the
+    /// emptied list's `{0}` — and never the load-time blob, which the part
+    /// keeps in `raw.sopanims` untouched. The load-time binding would write
+    /// what the store loaded, so a script's start or stop would vanish at the
+    /// next backup; the garbage blob this test plants is what the old binding
+    /// would have written.
+    #[tokio::test]
+    async fn the_backup_binds_the_live_animation_list() {
+        let (_dir, pool) = open_copy("rows").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let mut part = groups[0].parts[0].clone();
+        let entry = crate::ObjectAnimation {
+            id: Uuid::from_u128(0x4770_00a1),
+            name: "walk".to_owned(),
+            sequence: 7,
+        };
+        part.raw.sopanims = Some(vec![0xde, 0xad]);
+        part.animations = Some(vec![entry.clone()]);
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![part.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(part.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        // `SerializeAnimations`' bytes for the one entry: the u16 count, the
+        // id, the name's length byte and its UTF-8.
+        let mut want = vec![1u8, 0];
+        want.extend_from_slice(entry.id.as_bytes());
+        want.push(4);
+        want.extend_from_slice(b"walk");
+        assert_eq!(
+            anim.as_deref(),
+            Some(want.as_slice()),
+            "the backup did not bind the live animation list"
+        );
+        // The reload reads the live list back: the entry by id and name, the
+        // sequence the load's own counter draws (the blob carries none, as
+        // `DeSerializeAnimations` redraws it).
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let reloaded = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|candidate| candidate.uuid == part.uuid)
+            .expect("the part reloads")
+            .clone();
+        let entries = reloaded.animations.expect("the live list reloads");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, entry.id);
+        assert_eq!(entries[0].name, entry.name);
+        // The emptied list binds `{0}`, as the pin's non-null empty
+        // dictionary does, and reloads as the empty list.
+        let mut emptied = part.clone();
+        emptied.animations = Some(Vec::new());
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![emptied.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(emptied.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            anim.as_deref(),
+            Some(&[0u8][..]),
+            "the emptied list did not bind the serializer's single zero byte"
+        );
+        pool.close().await;
+    }
+
+    /// The production backup chain carries a script's stored write end to
+    /// end (Q477): `add_object_animation` on an admitted part rides the posed
+    /// overlay — the snapshot keeps the load-time seed — the backup
+    /// enumeration (`collect_backup`, the selection `ProcessBackup` makes
+    /// before the pin's stores run) resolves the posed part, and the writer
+    /// stores the resolved part's live list, as the pin's stores bind
+    /// `prim.SerializeAnimations()` over the live dictionaries (SQLite 2389).
+    /// The two candidate sources for the binding differ by construction here:
+    /// the enumeration's part still holds the seed blob in `raw.sopanims` and
+    /// carries the seed plus the write in `animations`, so reverting
+    /// `insert_prim` to the blob binding, or the enumeration to the admitted
+    /// snapshot, both store the seed and fail this. The sibling test above
+    /// plants its part and its group by hand; this one drives the real path
+    /// over the group the store loaded, through the real writer and the real
+    /// loader.
+    #[tokio::test]
+    async fn the_backup_chain_carries_a_stored_write_past_the_seed_blob() {
+        let (dir, pool) = open_copy("anim-chain").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let mut groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        // The seed, as the load leaves it: the two-entry list and the blob
+        // that parses to it, planted on the root of the group the store
+        // loaded. The load-time blob stays behind the live list untouched,
+        // as the pin's part keeps its stored dictionaries' serialization.
+        let seed = vec![
+            crate::ObjectAnimation {
+                id: Uuid::from_u128(0x4770_00a1),
+                name: "walk".to_owned(),
+                sequence: 0,
+            },
+            crate::ObjectAnimation {
+                id: Uuid::from_u128(0x4770_00a2),
+                name: "run".to_owned(),
+                sequence: 0,
+            },
+        ];
+        let seed_blob = crate::xml::animation_bytes(&seed);
+        groups[0].parts[0].raw.sopanims = Some(seed_blob.clone());
+        groups[0].parts[0].animations = Some(seed.clone());
+        let scene = admit_loaded(vec![groups[0].clone()]);
+        let root = scene.groups[0].parts[0].local_id;
+        // The write, through the production path: a stored part's start
+        // rides the posed overlay, and the snapshot keeps the seed pair.
+        assert!(scene.add_object_animation(root, Uuid::from_u128(0x4770_00a3), "sit"));
+        // The two candidate sources, resolved on the enumeration's own part:
+        // the seed blob is still there, and the live list is the seed plus
+        // the write — different bytes, so the stored column says which one
+        // reached the writer.
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        let saved = prepared.batch.save[0].parts[0].clone();
+        assert_eq!(saved.raw.sopanims.as_deref(), Some(seed_blob.as_slice()));
+        let live: Vec<(u128, String)> = saved
+            .animations
+            .as_deref()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.id.as_u128(), entry.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            live,
+            vec![
+                (0x4770_00a1, "walk".to_owned()),
+                (0x4770_00a2, "run".to_owned()),
+                (0x4770_00a3, "sit".to_owned())
+            ]
+        );
+        // The real writer over the enumeration's output, and the real
+        // loader over what the writer stored.
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        let root_stored = &stored[0].parts[0];
+        // The serializer's bytes for the three-entry list: the u16 count,
+        // then each entry's id, name-length byte and UTF-8 — the written
+        // entry beside the seed, and not the seed blob the two reverts
+        // would have written.
+        let mut want = vec![3u8, 0];
+        for (id, name) in [
+            (0x4770_00a1u128, "walk"),
+            (0x4770_00a2, "run"),
+            (0x4770_00a3, "sit"),
+        ] {
+            want.extend_from_slice(Uuid::from_u128(id).as_bytes());
+            want.push(u8::try_from(name.len()).unwrap());
+            want.extend_from_slice(name.as_bytes());
+        }
+        assert_eq!(
+            root_stored.raw.sopanims.as_deref(),
+            Some(want.as_slice()),
+            "the backup chain did not carry the written entry past the seed blob"
+        );
+        assert_ne!(
+            root_stored.raw.sopanims.as_deref(),
+            Some(seed_blob.as_slice()),
+            "the stored blob is the load-time seed"
+        );
+        // The reload reads the written list back, the sequence redrawn as
+        // the load's own counter does.
+        let entries = root_stored.animations.as_deref().expect("the list reloads");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_u128(), entry.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0x4770_00a1u128, "walk"),
+                (0x4770_00a2, "run"),
+                (0x4770_00a3, "sit")
+            ]
+        );
     }
 
     fn forced_policy() -> BackupPolicy {
@@ -1338,7 +1665,7 @@ mod tests {
         assert!(scene.take_pending_deletes().is_empty());
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(prepared.batch.delete.is_empty());
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1347,7 +1674,6 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1381,7 +1707,7 @@ mod tests {
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(!prepared.batch.delete.contains(&uuid));
         assert_eq!(prepared.batch.save[0].parts[0].name, "edited root");
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1396,6 +1722,472 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Q573: a `SetInertiaData` override survives a full backup cycle. The
+    /// set itself does not dirty the group (the pin's probe recorded
+    /// `HasGroupChanged` false for every case), so a legitimate edit drags
+    /// the value into the backup: the parsed one and the exact cell text the
+    /// pin's `ToXml2` recorded. The set addresses a child, and the backup
+    /// still carries it on the root's row, as the group-level C# method
+    /// stores it on `RootPart`. A negative-mass clear from the root nulls the
+    /// stored override; the writer then spells the column empty and the
+    /// reload reads it back as no value at all.
+    #[tokio::test]
+    async fn an_inertia_override_round_trips_and_a_clear_empties_the_column() {
+        let (dir, pool) = open_copy("inertia").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let scene = admit_loaded(groups);
+        let root = scene.groups[0].parts[0].local_id;
+        let child = scene.groups[0].parts[1].local_id;
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let le = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let le3 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+            ]
+        };
+        let le4 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+                le(array[3].as_str().unwrap()),
+            ]
+        };
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .unwrap();
+        let data = crate::PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        // The set addresses a child: the group-level C# method stores on the
+        // root's row, so the backup has to carry it there.
+        assert!(scene.set_inertia_data(child, &data).is_some());
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
+        // A legitimate edit carries the override into the backup.
+        assert!(scene.set_text(root, None, Some("edited".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, Some(data.clone()), "the parsed value");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            row["store_cell"].as_str(),
+            "the cell text is the recorded ToXml2"
+        );
+        // A clear: negative mass nulls the stored override.
+        let cleared = crate::PhysicsInertia {
+            mass: -1.0,
+            ..data.clone()
+        };
+        assert!(scene.set_inertia_data(root, &cleared).is_some());
+        assert!(scene.set_text(root, None, Some("edited again".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, None, "the cleared override");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(""),
+            "the writer spells a null column empty"
+        );
+    }
+
+    // ---- The autoreturn decision (Q707) ----
+    //
+    // These unit tests pin the decision's own arms — the threshold straddle,
+    // the two match stays, the zero-group escape, the sitter — one at a time,
+    // each mutation-checked against the pin's block. The oracle fixture's
+    // replay of the whole block follows them, and the sweep that reads the
+    // decision frame-side is tested in frame.rs.
+
+    fn autoreturn() -> AutoreturnFacts {
+        AutoreturnFacts {
+            other_clean_time: 30,
+            parcel_owner: Uuid::from_u128(2),
+            parcel_group: Uuid::nil(),
+            owner: Uuid::from_u128(3),
+            group: Uuid::nil(),
+            age_ticks: 31 * TICKS_PER_MINUTE,
+            sitter: false,
+        }
+    }
+
+    #[test]
+    fn the_stranger_s_old_object_leaves() {
+        let facts = autoreturn();
+        assert!(autoreturn_eligible(&facts), "31 minutes over a 30 bound");
+    }
+
+    #[test]
+    fn the_equal_age_stays_and_one_tick_past_leaves() {
+        // The pin compares `TotalMinutes > OtherCleanTime`, strictly: the age
+        // at exactly the bound stays, and a tick past it leaves.
+        let mut facts = autoreturn();
+        facts.age_ticks = 30 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "the equal age stays");
+        facts.age_ticks = 30 * TICKS_PER_MINUTE + 1;
+        assert!(autoreturn_eligible(&facts), "one tick past leaves");
+        facts.age_ticks = 29 * TICKS_PER_MINUTE + TICKS_PER_MINUTE - 1;
+        assert!(!autoreturn_eligible(&facts), "a tick under stays");
+    }
+
+    #[test]
+    fn the_minutes_to_ticks_scale_is_anchored_outside_the_module() {
+        // Every test above builds both sides of the comparison with
+        // `TICKS_PER_MINUTE` — the helper's age, the straddle cases below it,
+        // the fixture replay's `age_minutes` — so a wrong minutes-to-ticks
+        // factor cancels out and leaves all of them green while production ages
+        // objects at the wrong rate. The two literals are what reddens it, for
+        // the reason `a_region_start_reads_back_on_the_utc_ticks_clock` gives
+        // beside `EPOCH_TICKS` and `TICKS_PER_SECOND`: the expected values must
+        // come from the reference, not from the module's own constants.
+        // `TimeSpan.TicksPerMinute` is 600_000_000 — sixty seconds of
+        // `DateTime`'s 10_000_000 ticks.
+        assert_eq!(TICKS_PER_MINUTE, 600_000_000);
+        assert_eq!(TICKS_PER_MINUTE, 60 * TICKS_PER_SECOND);
+
+        // One straddle case in absolute ticks, so the comparison is pinned and
+        // not only the constant: 18_000_000_000 ticks is thirty minutes, the
+        // equal age stays as the pin's `>` does, a tick past it leaves, and
+        // three minutes stays well under.
+        let mut facts = autoreturn();
+        facts.age_ticks = 18_000_000_000;
+        assert!(!autoreturn_eligible(&facts), "30 minutes is not over 30");
+        facts.age_ticks = 18_000_000_001;
+        assert!(autoreturn_eligible(&facts), "a tick past thirty minutes");
+        facts.age_ticks = 1_800_000_000;
+        assert!(!autoreturn_eligible(&facts), "three minutes under thirty");
+    }
+
+    #[test]
+    fn a_future_rezzed_is_a_negative_age_and_stays() {
+        // A clock step back stamps `Rezzed` ahead of `UtcNow`; the pin's
+        // TimeSpan reads negative and the bound refuses it.
+        let mut facts = autoreturn();
+        facts.age_ticks = -TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_owner_match_stays() {
+        let mut facts = autoreturn();
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "3256");
+        // The parcel owner's own object stays whatever its age and group.
+        facts.age_ticks = 10_000 * TICKS_PER_MINUTE;
+        facts.group = facts.parcel_group;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_group_match_on_a_non_zero_parcel_group_stays() {
+        let group = Uuid::from_u128(4);
+        let mut facts = autoreturn();
+        facts.parcel_group = group;
+        facts.group = group;
+        assert!(!autoreturn_eligible(&facts), "3257-3258");
+        // The object's group differing leaves the parcel's group beside it.
+        facts.group = Uuid::from_u128(5);
+        assert!(autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_zero_parcel_group_is_the_escape() {
+        // With no group on the land the disjunct at 3258 answers regardless of
+        // the object's group: a zero-grouped stranger's object leaves, and so
+        // does a group-set one — the pin sends the second home to its owner.
+        let mut facts = autoreturn();
+        facts.group = Uuid::from_u128(4);
+        assert!(autoreturn_eligible(&facts), "parcel group zero, object set");
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "the owner still stays");
+    }
+
+    #[test]
+    fn the_zero_clean_time_turns_the_block_off() {
+        let mut facts = autoreturn();
+        facts.other_clean_time = 0;
+        assert!(!autoreturn_eligible(&facts), "3253-3254");
+        // The gate is `!= 0`, not a positivity test: the pin compares the age
+        // against the stored value as it stands, negative bound included.
+        facts.other_clean_time = -5;
+        facts.age_ticks = TICKS_PER_MINUTE;
+        assert!(autoreturn_eligible(&facts), "1 > -5 minutes");
+        facts.age_ticks = 0;
+        assert!(autoreturn_eligible(&facts), "0 > -5 minutes");
+        // A negative age under the bound stays, as the pin's comparison reads:
+        // -10 minutes is not greater than -5.
+        facts.age_ticks = -10 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "-10 > -5 is false");
+    }
+
+    #[test]
+    fn the_sitter_keeps_and_the_boundary_of_the_gate_holds() {
+        let mut facts = autoreturn();
+        facts.sitter = true;
+        assert!(!autoreturn_eligible(&facts), "3266-3275");
+        // The sitter is read inside the age gate at the pin; an unaged object
+        // with a sitter stays for the age alone, and the two answers agree.
+        facts.age_ticks = 0;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    // ---- The autoreturn fixture replay (Q707) ----
+    //
+    // [tools/autoreturn-oracle](../../../../tools/autoreturn-oracle/README.md)
+    // runs the pin's own `Backup(false)` over a real scene per case and
+    // records the `DeRezObjects` call the autoreturn block makes (3281-3282)
+    // plus the `AddReturn` entries it leaves in `m_returns` (2255-2275, read
+    // out before the module-less drain clears them). The replay runs every
+    // case through the guards the block reads ahead of the decision and
+    // [`autoreturn_eligible`], and each leaving box's return target through
+    // [`crate::take::plan_bundles`]'s `Return` arms — the same code the
+    // frame's take queue runs — so the guards, the decision and the target
+    // are all Ferroan's own code, each compared against the pin's recording.
+
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        input: Input,
+        expected: Expected,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        name: String,
+        other_clean_time: i32,
+        land_owner: String,
+        land_has_group: bool,
+        objects: Vec<ObjectSpec>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ObjectSpec {
+        tag: String,
+        owner: String,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        last_owner: Option<String>,
+        age_minutes: f64,
+        #[serde(default)]
+        temporary: bool,
+        #[serde(default)]
+        attachment: bool,
+        #[serde(default)]
+        off_parcel: bool,
+        #[serde(default)]
+        sitter: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        derez: Vec<RecordedCall>,
+        returns: Vec<RecordedReturn>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedCall {
+        client_null: bool,
+        tags: Vec<String>,
+        group_id: String,
+        action: String,
+        destination_id: String,
+        add_to_returns: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedReturn {
+        agent: String,
+        count: i32,
+        object_name: String,
+        location: String,
+        reason: String,
+    }
+
+    /// The fixture's identity uuids, the same constants the oracle writes.
+    fn fixture_identity(tag: &str) -> Uuid {
+        match tag {
+            "agent" => fixture_uuid(1),
+            "landOwner" => fixture_uuid(2),
+            "stranger" => fixture_uuid(3),
+            "group" => fixture_uuid(4),
+            "other" => fixture_uuid(5),
+            "zero" => Uuid::nil(),
+            other => panic!("the fixture names an unknown identity {other}"),
+        }
+    }
+
+    /// One of the fixture's uuids in its `00000000-0000-4000-8000-…` block.
+    fn fixture_uuid(low: u128) -> Uuid {
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | low)
+    }
+
+    #[test]
+    fn the_autoreturn_fixture_replays_the_pins_block() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/autoreturn/observations.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.cases.len(), 18);
+        let zero = Uuid::nil().to_string();
+        for case in &fixture.cases {
+            let name = &case.input.name;
+            let input = &case.input;
+            // The guards the block reads before the parcel: a temporary
+            // object stays (3238), an attachment never subscribes at all
+            // (2360-2362), and a box over no land finds no parcel
+            // (3250-3255). The fixture's attachment case records the
+            // refusal's result, which is the same leave set.
+            let mut leaving: Vec<&ObjectSpec> = Vec::new();
+            for object in &input.objects {
+                if object.temporary || object.attachment || object.off_parcel {
+                    continue;
+                }
+                let facts = AutoreturnFacts {
+                    other_clean_time: input.other_clean_time,
+                    parcel_owner: fixture_identity(&input.land_owner),
+                    parcel_group: if input.land_has_group {
+                        fixture_identity("group")
+                    } else {
+                        Uuid::nil()
+                    },
+                    owner: fixture_identity(&object.owner),
+                    group: fixture_identity(object.group.as_deref().unwrap_or("zero")),
+                    // The age in the tick clock the `Rezzed` stamps read.
+                    // The half-minute straddle values are exact: a `.5`
+                    // minute is 3e8 ticks, well under the f64 integer range.
+                    age_ticks: (object.age_minutes * TICKS_PER_MINUTE as f64) as i64,
+                    // The sitter loop's three kinds: a live user keeps the
+                    // object, an NPC ("do not respect npcs", 3268) and a
+                    // deleted presence (3270) do not.
+                    sitter: object.sitter.as_deref() == Some("user"),
+                };
+                if autoreturn_eligible(&facts) {
+                    leaving.push(object);
+                }
+            }
+            // The leave set and the call shape: one call per leaving box,
+            // nobody as the agent, the two zero uuids, `Return`, and the
+            // returns flag false (3281-3282). The recording canonicalizes the
+            // tags sorted, so both sides sort before comparing.
+            let mut recorded_tags: Vec<String> = case
+                .expected
+                .derez
+                .iter()
+                .flat_map(|call| call.tags.iter().cloned())
+                .collect();
+            let mut ferroan_tags: Vec<String> =
+                leaving.iter().map(|object| object.tag.clone()).collect();
+            recorded_tags.sort();
+            ferroan_tags.sort();
+            assert_eq!(
+                recorded_tags, ferroan_tags,
+                "case {name}: the leaving set must be the recorded calls"
+            );
+            for call in &case.expected.derez {
+                assert!(call.client_null, "case {name}: the null-client route");
+                assert_eq!(call.tags.len(), 1, "case {name}: one box per call");
+                assert_eq!(call.action, "Return", "case {name}: the action");
+                assert_eq!(call.group_id, zero, "case {name}: the zero group");
+                assert_eq!(
+                    call.destination_id, zero,
+                    "case {name}: the zero destination"
+                );
+                assert!(!call.add_to_returns, "case {name}: the returns flag");
+            }
+            // Each leaving box's target through the real planner: the
+            // `Return` arms carry the block's ternary (3280) — the owner,
+            // or the last owner of a group-deeded object — and the merged
+            // record entries the pin's `AddReturn` leaves (2255-2275): one
+            // per agent, `count` the boxes, the first box's name in input
+            // order, the parcel position every on-parcel box carries, and
+            // the block's reason.
+            let mut entries: Vec<(String, i32, String)> = Vec::new();
+            for object in &leaving {
+                let mut part = crate::xml::blank_part();
+                part.name = object.tag.clone();
+                part.owner_id = fixture_identity(&object.owner);
+                part.group_id = fixture_identity(object.group.as_deref().unwrap_or("zero"));
+                part.last_owner_id =
+                    fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
+                let bundles = crate::take::plan_bundles(
+                    Uuid::nil(),
+                    crate::take::DerezAction::Return,
+                    Uuid::nil(),
+                    vec![crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![part],
+                    }],
+                    false,
+                );
+                assert_eq!(bundles.len(), 1, "case {name}: box {}", object.tag);
+                let target = bundles[0].item_owner.to_string();
+                match entries.iter_mut().find(|(agent, _, _)| *agent == target) {
+                    Some((_, count, _)) => *count += 1,
+                    None => entries.push((target, 1, object.tag.clone())),
+                }
+            }
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                case.expected.returns.len(),
+                entries.len(),
+                "case {name}: one record entry per agent"
+            );
+            for (entry, recorded) in entries.iter().zip(&case.expected.returns) {
+                assert_eq!(&recorded.agent, &entry.0, "case {name}: the agent");
+                assert_eq!(recorded.count, entry.1, "case {name}: the count");
+                assert_eq!(
+                    recorded.object_name, entry.2,
+                    "case {name}: the first box's name"
+                );
+                // Every on-parcel box stands at the fixture's one position.
+                assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
+                assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
+            }
+        }
     }
 }

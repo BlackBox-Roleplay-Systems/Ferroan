@@ -1,13 +1,21 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The grid-services process. This build listens for the asset, user-account,
-//! user-alias, authentication, authorization, avatar, agent-preferences and
-//! grid-user routes whose ini sections are present. It also serves the
-//! configured XBakes connector on this listener. When the appearance connector
-//! is selected, the viewer bake read is served on the connector's public port.
-//! A port of 0, or `[Network] port`, shares this listener. Any other port is
-//! its own listener, and `GET /texture` is not mounted here.
+//! user-alias, authentication, authorization, avatar, agent-preferences,
+//! user-profiles, estate, Experience, friends, inventory, grid and mute-list
+//! routes whose ini sections are present. It also serves the configured XBakes
+//! connector on this listener. When the appearance connector is selected, the
+//! viewer bake read is served on the connector's public port. A port of 0, or
+//! `[Network] port`, shares this listener. Any other port is its own
+//! listener, and `GET /texture` is not mounted here.
+//!
+//! The login connector gates the same way — listed in `[ServiceList]` or
+//! `[Startup] ServiceConnectors`, or, with no list, when `[LoginService]` is
+//! present — and the process refuses it: the native login service is the
+//! next part of the row (P1.13b), and the pin's Robust survives a connector
+//! whose module will not load where this build refuses the startup, a
+//! difference `docs/found/Q36a.md` records.
 //!
 //! Configuration is loaded the way `GridServerConfigSource` loads it.
 //! `--inimaster` defaults to `OpenSim.Server.GridServer.ini` in the working
@@ -21,13 +29,59 @@
 //! version 3. A grid-user database must already be a GridUserStore: SQLite
 //! version 1, MySQL version 2, or PostgreSQL version 2. An agent preferences
 //! database must already be AgentPrefs: SQLite version 2, MySQL version 1, or
-//! PostgreSQL version 1. This program does not create or migrate those files. User aliases need a table the pin does not
+//! PostgreSQL version 1. A friends database must already be a FriendsStore:
+//! SQLite version 2, MySQL version 4, or PostgreSQL version 3. A mute-list
+//! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
+//! or PostgreSQL version 2. An inventory database must already be a
+//! XInventoryStore: SQLite version 3, the only backend the inventory service
+//! reads have. An offline IM database must already be an IM_Store: SQLite
+//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not
+//! create or migrate those files. User aliases need a table the pin does not
 //! ship for SQLite; the process refuses to start that section until the table
-//! exists. Authorization does not open a database.
+//! exists. Authorization does not open a database. The estate, Experience,
+//! inventory and offline IM connectors are served only when listed in
+//! `[ServiceList]` or
+//! `[Startup] ServiceConnectors` (or, with no list, when their section is
+//! present). The shipped grid ini comments the first two out and lists the
+//! inventory one on the port `[Network]` itself uses, so it serves
+//! `POST /xinventory`; an ini that drops that line does not, and an ini with no
+//! list at all serves all three from their sections. An estate database must
+//! already be an EstateStore: SQLite version 13, MySQL version 38, or
+//! PostgreSQL version 16. An Experience database must be MySQL Experience
+//! version 4, the only Experience store the pin has. A grid service regions
+//! database must already be a Tranquillity regions store, and the pin has
+//! three: Null, MySQL version 11 and PostgreSQL, with no SQLite one. This
+//! build's grid opener serves the Null and MySQL ones and refuses a
+//! `StorageProvider` naming the PostgreSQL regions store the services crate
+//! already ships, which the pin's `GridServiceBase` loads like any other
+//! `IRegionData` plugin, so the start refuses and the process exits with it.
+//! The Groups V2 connector serves `POST /groups` and is selected the way the
+//! estate and Experience connectors are; it opens a SQLite `os_groups_Store`
+//! (version 2) and the grid-user store its `[GridUserService]` section names.
+//! It serves the nine reads and the eleven writes (Q33e); the change notifier
+//! the pin's `[Groups] SecretKey` selects is P1.10f.
+//!
+//! The user profiles service (`ferroan_services::profiles`, Q34f) serves
+//! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
+//! eighteen names on — when `[UserProfilesService]` is present and `Enabled`
+//! is true, the pin's own gate (`UserProfilesConnector.cs` 71-75): a section
+//! that is not enabled registers nothing and the route answers every method
+//! `-32600`, the pin's answer for an empty handler table that
+//! `fixtures/profiles/trust.json` records. The store must already be a
+//! Tranquillity UserProfiles database (SQLite version 4, MySQL version 5, or
+//! PostgreSQL version 6); this program does not create or migrate it. The
+//! section's `UserAccountService` key names the account plugin the service
+//! loads for the preference email lookups (`UserProfilesService.cs` 49-60),
+//! over the `[UserAccountService]` section; a shape that leaves the pin
+//! without one degrades to the settings-error refusal Q34e recorded. An ini
+//! that selects `[GridInfoService]` beside it is refused: the pin's one
+//! server answers the root path by content type and serves both there, and
+//! this build's per-service routers cannot merge two root routes.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::env;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use axum::Router;
@@ -35,11 +89,12 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    GridUserHttp, PresenceHttp, authorization_router, listen_address, network_port,
-    open_authorization,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
+    LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp, authorization_router,
+    listen_address, network_port, open_authorization,
 };
 
-mod status;
+use ferroan_robust::status;
 use tokio::net::TcpListener;
 
 fn main() -> ExitCode {
@@ -87,6 +142,7 @@ fn run() -> Result<(), String> {
         let avatars = config.section_names().any(|name| name == "AvatarService");
         let bakes = Bakes::configured(config, port).map_err(|e| e.to_string())?;
         let griduser = config.section_names().any(|name| name == "GridUserService");
+        let grid = config.section_names().any(|name| name == "GridService");
         let presence = config.section_names().any(|name| name == "PresenceService");
         let appearance = AppearanceHttp::selected(config, port).map_err(|error| error.to_string())?;
         if appearance.is_some() && (!avatars || !assets) {
@@ -97,6 +153,23 @@ fn run() -> Result<(), String> {
         let agentprefs = config
             .section_names()
             .any(|name| name == "AgentPreferencesService");
+        let profiles = config
+            .section_names()
+            .any(|name| name == "UserProfilesService");
+        let friends = config
+            .section_names()
+            .any(|name| name == "FriendsService");
+        let inventory =
+            InventoryHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let mutelist = config
+            .section_names()
+            .any(|name| name == "MuteListService");
+        let offlineim = OfflineImHttp::selected(config);
+        let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let experiences =
+            ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -104,13 +177,47 @@ fn run() -> Result<(), String> {
             && !auth
             && !authorization
             && !griduser
+            && !grid
             && !avatars
             && !agentprefs
+            && !profiles
+            && !friends
+            && !inventory
+            && !mutelist
+            && !offlineim
+            && !estates
+            && !experiences
+            && !groups
+            && !login
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                    .to_string(),
+            );
+        }
+        if login {
+            // The native login service is the next part of the row
+            // (P1.13b, Q36b): open() validates every read the pin's
+            // connector makes, and this build refuses the module because it
+            // has no login service to serve yet. Q36b replaces the refusal
+            // with the open-and-merge the estate lane uses.
+            let setup = LoginSetup::open(config).map_err(|error| error.to_string())?;
+            return Err(setup.refusal());
+        }
+        if profiles && status::grid_info_enabled(config) {
+            // The pin's one server answers `/` by content type
+            // (`BaseHttpServer.cs` 659-680: the json-rpc type reaches the
+            // JSON-RPC dispatch, the rest falls to the root's simple
+            // handlers), so the pin serves the profiles connector and the
+            // grid info root dispatch together. This build gives each
+            // service its own router, and axum refuses two `/` routes that
+            // overlap on a method, so an ini selecting both is refused at
+            // the start, naming the pair, rather than panicking in the
+            // merge (Q34f).
+            return Err(
+                "UserProfilesService and GridInfoService both serve the root path; the pin answers it by content type (BaseHttpServer.cs 659-680) and this build's per-service routers cannot merge the two. Drop one of the two sections."
                     .to_string(),
             );
         }
@@ -206,6 +313,27 @@ fn run() -> Result<(), String> {
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid user service on {listen}:{port}");
         }
+        if grid {
+            let http = GridHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            // The six console commands the pin's `GridService` constructor
+            // registers when console commands are not suppressed
+            // (`GridService.cs` 92–135), on this process's remote console.
+            // The wiring — gate, loop and closure — lives in
+            // `register_grid_console_commands` so the crate's tests drive
+            // both arms of the gate; a row the pin's handler would throw on
+            // is logged and answered as the rows written before it
+            // (`grid/console.rs`, D242).
+            ferroan_robust::console_wiring::register_grid_console_commands(
+                &log_guard,
+                http.service().clone(),
+                &tokio::runtime::Handle::current(),
+            );
+            pools = pools.grid(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: grid service on {listen}:{port}");
+        }
         if agentprefs {
             let http = AgentPreferencesHttp::open(config)
                 .await
@@ -213,6 +341,74 @@ fn run() -> Result<(), String> {
             pools = pools.agentprefs(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: agent preferences service on {listen}:{port}");
+        }
+        if profiles {
+            // `UserProfilesConnector`'s seat: the section's `Enabled` gate,
+            // the plugin load and the eighteen `POST /` registrations
+            // (Q34f). A disabled section registers nothing and answers every
+            // method `-32600`, the pin's own answer the trust recording
+            // carries.
+            let http = ProfilesHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.profiles(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: user profiles service on {listen}:{port}");
+        }
+        if friends {
+            let http =
+                FriendsHttp::open(config).await.map_err(|error| error.to_string())?;
+            pools = pools.friends(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: friends service on {listen}:{port}");
+        }
+        if inventory {
+            let http = InventoryHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.inventory(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: inventory service on {listen}:{port}");
+        }
+        if mutelist {
+            let http = MuteListHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.mutelist(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: mute list service on {listen}:{port}");
+        }
+        if offlineim {
+            let http = OfflineImHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.offlineim(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
+        }
+        if estates {
+            let http = EstateHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.estate(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: estate service on {listen}:{port}");
+        }
+        if experiences {
+            let http = ExperienceHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.experience(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: experience service on {listen}:{port}");
+        }
+        if groups {
+            let http = GroupsHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.groups(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: groups service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);
@@ -259,9 +455,18 @@ fn run() -> Result<(), String> {
 }
 
 async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
-    axum::serve(ferroan_http::accepted_nodelay(listener), router)
-        .await
-        .map_err(|error| error.to_string())
+    // The served routes read the caller's address — the profiles wire layer's
+    // trust gate reads the peer the pin's server records for every request
+    // (`BaseHttpServer.cs`), and the replay tests carry it as
+    // `MockConnectInfo` — so every listener serves with the `ConnectInfo`
+    // extension, the composition `child_drive`'s serve uses. A router that
+    // extracts nothing ignores the extension.
+    axum::serve(
+        ferroan_http::accepted_nodelay(listener),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn arguments() -> Result<GridLoad, String> {

@@ -56,7 +56,7 @@
 // and OpenMetaverse.Types/UUID.cs (Parse) at
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `LandDataSerializer.Deserialize`: one `landdata/` file into a parcel.
 //!
@@ -79,6 +79,8 @@
 //! An access entry is read until the first child of `ParcelAccessList` that
 //! is not a `ParcelAccessEntry`. An entry's `Time` is read and ignored: every
 //! entry loads with `Expires` 0.
+
+use std::sync::Arc;
 
 use ferroan_diag::{OAR_PARCEL_ACCESS, OAR_PARCEL_BITMAP_BYTES};
 use ferroan_llsd::xml::{Element, Node};
@@ -197,7 +199,7 @@ fn read_field(
         "MediaAutoScale" => set(&mut data.media_auto_scale, el, byte),
         "MediaID" => set(&mut data.media_id, el, omv_uuid),
         "MediaURL" => set(&mut data.media_url, el, |text| Some(text.to_owned())),
-        "MusicURL" => set(&mut data.music_url, el, |text| Some(text.to_owned())),
+        "MusicURL" => set(&mut data.music_url, el, |text| Some(Arc::from(text))),
         "MediaType" => set(&mut data.media_type, el, |text| Some(text.to_owned())),
         "MediaDesc" => set(&mut data.media_description, el, |text| {
             Some(text.to_owned())

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Globalization;
 using System.Reflection;
@@ -55,6 +55,9 @@ static class EstateProgram
                 case "mysql-dump" when args.Length == 4:
                     Dump(OpenMysql(args[1]), args[2], args[3]);
                     return 0;
+                case "mysql-create" when args.Length == 3:
+                    Create(OpenMysql(args[1]), args[2]);
+                    return 0;
                 case "postgres-migrate" when args.Length == 2:
                     OpenPostgres(args[1]);
                     return 0;
@@ -66,6 +69,9 @@ static class EstateProgram
                     return 0;
                 case "postgres-dump" when args.Length == 4:
                     Dump(OpenPostgres(args[1]), args[2], args[3]);
+                    return 0;
+                case "postgres-create" when args.Length == 3:
+                    Create(OpenPostgres(args[1]), args[2]);
                     return 0;
                 default:
                     Usage();
@@ -81,7 +87,7 @@ static class EstateProgram
 
     static void Usage()
     {
-        Console.Error.WriteLine("usage: estate-oracle sqlite-migrate <db> | sqlite-store <db> | sqlite-load <db> <region-uuid> <pin> | sqlite-dump <db> <region-uuid> <pin> | mysql-migrate <ado> | mysql-store <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-dump <ado> <region-uuid> <pin> | postgres-migrate <ado> | postgres-store <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-dump <ado> <region-uuid> <pin>");
+        Console.Error.WriteLine("usage: estate-oracle sqlite-migrate <db> | sqlite-store <db> | sqlite-load <db> <region-uuid> <pin> | sqlite-dump <db> <region-uuid> <pin> | mysql-migrate <ado> | mysql-store <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-dump <ado> <region-uuid> <pin> | mysql-create <ado> <pin> | postgres-migrate <ado> | postgres-store <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-dump <ado> <region-uuid> <pin> | postgres-create <ado> <pin>");
     }
 
     static IEstateDataStore OpenSqlite(string path)
@@ -251,7 +257,39 @@ static class EstateProgram
 
     static void Write(EstateSettings settings, string[] regions, string pin)
     {
-        var dump = new EstateDump
+        Console.WriteLine(JsonSerializer.Serialize(EstateDumpOf(settings, regions, pin)));
+    }
+
+    /// <summary>
+    /// The auto-increment create the create-region flow runs:
+    /// <c>CreateNewEstate(0)</c> on the store the xtask opened after it
+    /// emptied the tables and reset the id, then the store's own reads of
+    /// what it created — <c>LoadEstateSettings(int)</c> by the assigned id
+    /// and <c>GetEstates</c> over the name the create wrote. One JSON line
+    /// the Rust side compares <c>create_new_estate</c>, <c>load_estate_by_id</c>
+    /// and <c>estates_by_name</c> against.
+    /// </summary>
+    static void Create(IEstateDataStore store, string pin)
+    {
+        EstateSettings created = store.CreateNewEstate(0);
+        if (created == null || created.EstateID < 100)
+            throw new InvalidOperationException("CreateNewEstate(0) assigned no estate id");
+        EstateSettings byId = store.LoadEstateSettings((int)created.EstateID);
+        if (byId == null)
+            throw new InvalidOperationException("LoadEstateSettings(int) did not read the created estate");
+        var dump = new CreateDump
+        {
+            pin = pin,
+            created_id = created.EstateID,
+            name_search = store.GetEstates(created.EstateName).ToArray(),
+            estate = EstateDumpOf(byId, Ids(store.GetRegions((int)created.EstateID)), pin),
+        };
+        Console.WriteLine(JsonSerializer.Serialize(dump));
+    }
+
+    static EstateDump EstateDumpOf(EstateSettings settings, string[] regions, string pin)
+    {
+        return new EstateDump
         {
             pin = pin,
             estate_id = settings.EstateID,
@@ -301,7 +339,6 @@ static class EstateProgram
                 .ThenBy(ban => ban.banner, StringComparer.Ordinal)
                 .ToArray(),
         };
-        Console.WriteLine(JsonSerializer.Serialize(dump));
     }
 
     static string[] Ids(IEnumerable<UUID> ids)
@@ -355,5 +392,17 @@ static class EstateProgram
         public string banned { get; set; }
         public string banner { get; set; }
         public int time { get; set; }
+    }
+
+    /// <summary>
+    /// The create phase's JSON line: the pin's create id, the ids its own
+    /// name search found, and its by-id read of the created row.
+    /// </summary>
+    sealed class CreateDump
+    {
+        public string pin { get; set; }
+        public uint created_id { get; set; }
+        public int[] name_search { get; set; }
+        public EstateDump estate { get; set; }
     }
 }

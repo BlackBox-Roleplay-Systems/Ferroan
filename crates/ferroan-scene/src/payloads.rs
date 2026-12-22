@@ -96,10 +96,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // The file's history in Tranquillity starts in 2023, so which of the two
-// applies is not certain. This port keeps both. Both are compatible with
-// GPL-3.0-or-later.
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Structured prim payloads from a region-store load.
 //!
@@ -128,7 +128,7 @@ static OBJECT_ANIMATION_SEQUENCE: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const KFM_MAX_FRAMES: i32 = 1 << 20;
 const KFM_MAX_BYTES: usize = 16 * 1024 * 1024;
-const LINKSET_MAX: i32 = 131_072;
+pub(crate) const LINKSET_MAX: i32 = crate::linkset_store::LINKSETDATA_MAX;
 const SEEN_ALL: u8 = 63;
 
 /// Namespaces, then stores, then each store's own entries.
@@ -509,7 +509,16 @@ pub(crate) fn parse_linkset(text: &str) -> Option<LinksetData> {
     linkset_fallback(obj)
 }
 
-pub(crate) fn parse_media(text: &str) -> Option<Vec<MediaFace>> {
+/// The stored column, as `PrimitiveBaseShape.MediaList.ReadXml` reads it
+/// (libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`
+/// `PrimitiveBaseShape.cs` 1631–1677 at Pin10): every item becomes an entry,
+/// and an item that is not a map — the `<undef />` the pin's own writer emits
+/// for a null — becomes `new MediaEntry()`, a default face, never a null. The
+/// element type still carries the `Option` the media writes need: an update or
+/// a `SetMediaEntry` stores a null entry the reader never produces, and the
+/// reply and the column writer both render it (`MoapModule.cs` 311 and
+/// `PrimitiveBaseShape.cs` 1605 at Pin10).
+pub(crate) fn parse_media(text: &str) -> Option<Vec<Option<MediaFace>>> {
     let root = ferroan_llsd::xml::parse(text.as_bytes()).ok()?;
     if root.attr("type") != Some("sl") || root.name != "OSMedia" {
         return None;
@@ -523,7 +532,7 @@ pub(crate) fn parse_media(text: &str) -> Option<Vec<MediaFace>> {
     if items.is_empty() {
         return None;
     }
-    Some(items.iter().map(media_face).collect())
+    Some(items.iter().map(|item| Some(media_face(item))).collect())
 }
 
 pub(crate) fn parse_materials(data: &[u8]) -> Option<RenderMaterials> {
@@ -567,7 +576,7 @@ pub(crate) fn parse_materials(data: &[u8]) -> Option<RenderMaterials> {
 }
 
 impl Vehicle {
-    fn blank() -> Self {
+    pub(crate) fn blank() -> Self {
         Self {
             kind: 0,
             flags: 0,
@@ -617,7 +626,7 @@ impl Vehicle {
 }
 
 impl LinksetEntry {
-    fn cost(&self) -> i32 {
+    pub(crate) fn cost(&self) -> i32 {
         if self.key.trim().is_empty() {
             return 0;
         }
@@ -630,6 +639,69 @@ impl LinksetEntry {
         }
         cost
     }
+}
+
+/// `LinksetData.MergeLinksetData` with the `Clone` and `Clear`
+/// `SceneObjectGroup.LinkPartsToGroup` runs around it (Q71): the parent's key
+/// wins, a blank key is skipped, a spent budget stops the merge, and the
+/// child's store clears afterwards, merged entries or not. The pin's
+/// `LinksetDataOverLimit` reads the free bytes, not an entry's cost, so an
+/// entry larger than the budget left still merges and the used bytes run past
+/// `LINKSET_MAX`; the accounting clamps the free bytes at zero. A serialized
+/// empty store is `None`, which is how Ferroan keeps it.
+pub(crate) fn merge_linkset_data(
+    parent: &mut Option<LinksetData>,
+    child: &mut Option<LinksetData>,
+) {
+    let Some(child) = child else {
+        return;
+    };
+    // C# merges only when the child's store exists and holds at least one
+    // entry; an empty child store is left alone.
+    if child.entries.as_ref().is_none_or(Vec::is_empty) {
+        return;
+    }
+    let Some(target) = parent else {
+        // The parent has no store: the child's clones over, and clears.
+        *parent = Some(child.clone());
+        clear_linkset_data(child);
+        return;
+    };
+    let mut entries = child.entries.take().unwrap_or_default();
+    // The C# `SortedList` walks its keys in order.
+    entries.sort_by(|left, right| left.key.cmp(&right.key));
+    for entry in entries {
+        if entry.key.trim().is_empty() {
+            // "Shouldn't happen but we wont add invalid kvps."
+            continue;
+        }
+        if target
+            .entries
+            .as_ref()
+            .is_some_and(|kept| kept.iter().any(|existing| existing.key == entry.key))
+        {
+            // The parent's key wins.
+            continue;
+        }
+        if target.bytes_free <= 0 {
+            // `LinksetDataOverLimit`: a spent budget stops the merge here,
+            // and the `Clear` below drops the rest of the child's store, as
+            // the pin's does.
+            break;
+        }
+        let cost = entry.cost();
+        target.entries.get_or_insert_with(Vec::new).push(entry);
+        target.bytes_used = target.bytes_used.wrapping_add(cost);
+        target.bytes_free = LINKSET_MAX.wrapping_sub(target.bytes_used).max(0);
+    }
+    clear_linkset_data(child);
+}
+
+/// `LinksetData.Clear`: an empty store with the full budget.
+pub(crate) fn clear_linkset_data(data: &mut LinksetData) {
+    data.entries = None;
+    data.bytes_used = 0;
+    data.bytes_free = LINKSET_MAX;
 }
 
 enum VehicleRead {
@@ -791,8 +863,23 @@ fn json_string(value: Option<&Value>) -> Option<Option<String>> {
     }
 }
 
-fn utf8_len(text: &str) -> i32 {
+pub(crate) fn utf8_len(text: &str) -> i32 {
     i32::try_from(text.len()).unwrap_or(i32::MAX)
+}
+
+/// `MediaEntry.FromOSD` under `ObjectMediaUpdate.Deserialize`'s map test
+/// (`LindenMessages.cs` 4893–4900 at a3596616): a map item is a face, and
+/// anything else — the `<undef />` a viewer writes for a cleared face
+/// included — is the wire's null entry. The pin's `(OSDMap)osd` cast only
+/// ever runs on a map here, so it cannot throw on this path, and the
+/// non-map branch of [`media_face`] below belongs to the stored-column
+/// reader, not to this one.
+pub fn media_face_wire(value: &Llsd) -> Option<MediaFace> {
+    if value.is_map() {
+        Some(media_face(value))
+    } else {
+        None
+    }
 }
 
 fn media_face(value: &Llsd) -> MediaFace {

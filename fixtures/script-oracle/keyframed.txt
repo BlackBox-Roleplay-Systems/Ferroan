@@ -1,0 +1,333 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section root
+engine InWorldz.Phlox
+case both_default
+script da6bc610ba51c73528bf7d3b97d3df35543c4e3a6f2dd14cc944fd1d50685f9d
+said 0 626f74685f64656661756c74
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case loop_translation
+script 6f62e9d091ddc1041271b66753d3e973de9233a91b75582cb583d7fde42751a2
+said 0 6c6f6f705f7472616e736c6174696f6e
+motion set
+mode Loop
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot none time 1000
+kf 1 pos 2 0 0 rot none time 2500
+case pingpong_both
+script a128cac339f13c5b8375b80a3b0c448ef3cff71656e41e6b7a5f054b9dc0618e
+said 0 70696e67706f6e675f626f7468
+motion set
+mode PingPong
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case reverse_translation
+script 58c0b135a16223400b197cc2ad1d9718a8cec5d7165877ac95940c8d0a2c95ba
+said 0 726576657273655f7472616e736c6174696f6e
+motion set
+mode Reverse
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot none time 1000
+kf 1 pos 2 0 0 rot none time 2500
+case forward_explicit
+script 91012b3f0a0184fabb8b6511e3ec8914e568ce212f7c6843f11d5ddefff6499b
+said 0 666f72776172645f6578706c69636974
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case mode_unknown
+script 768dfa1cdf2c4c01a486edb23ca2d711aba7e86da64348b660010b496b0869b0
+said 0 6d6f64655f756e6b6e6f776e
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case rotation_only
+script ff1655b3bc568f3c5982dd3deb0ee5007bffe3747e20831f5bbd6b1bb184986e
+said 0 726f746174696f6e5f6f6e6c79
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos none rot 0 0 1 0 time 1000
+kf 1 pos none rot 0 0 1 0 time 2500
+case zero_rotation
+script 412a0f96bda1c1d8e93d4fbd94d253e2ee5b61b2db0dc73a86cca869bcbed71b
+said 0 7a65726f5f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 1 time 1000
+case nan_rotation
+script 0381374579da07a96e814561c5a92e1f055ae5fa410052d316b58711a4459ecc
+said 0 6e616e5f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 1 time 1000
+case overflow_rotation
+script 96f0d1d062e26873191d9d88cb7340755a67e307d56620ad041bd767525729d4
+said 0 6f766572666c6f775f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 0 time 1000
+case data_both
+script 749f0d900fe74a3a035226b1d8fd182980394474118fe7276377897387e3fd6b
+said 0 646174615f626f7468
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case data_none
+script c9fb7d1df46b12b9aa0e42e455af8d6bd9f5de8262966a3c5d0a4755941dfcd5
+said 0 646174615f6e6f6e65
+motion set
+mode Forward
+data 0
+running true
+iterations 0
+frame-list 0
+keyframes 3
+kf 0 pos none rot none time 0
+kf 1 pos none rot none time 1000
+kf 2 pos none rot none time 0
+case option_truncated
+script ac352a2788bf32f0f7ac005284536f71b9c317776624d38570d9227bc5b1278f
+said 0 6f7074696f6e5f7472756e6361746564
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case command_without_motion
+script 013ebcb6acdc497c52001cbfb883d5d2efbf3083d7098327cd366f635d011ecd
+said 0 636f6d6d616e645f776974686f75745f6d6f74696f6e
+motion none
+case command_unknown
+script 53cd63ae2297a9479e94ee9c17d9673ea9d0b79fd3fac2e93673271d75de7adf
+said 0 636f6d6d616e645f756e6b6e6f776e
+motion none
+case cmd_pause
+script b97cc0f9252ed206b338d31ca1c790a0c43f1533a2ce6125972643df96a9e537
+said 0 636d645f7061757365
+motion set
+mode Forward
+data Rotation, Translation
+running false
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case cmd_play
+script 6efd5129cbe9c8b905e9ce4c0718be0071a106839c86fca5336ce93dd6b0f6cf
+said 0 636d645f706c6179
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case cmd_stop
+script 6798fc9bc2f0744d768d022908fd288e835d75435b37ba51e1b12a2f6e949e5d
+said 0 636d645f73746f70
+motion set
+mode Forward
+data Rotation, Translation
+running false
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case empty_stops_and_clears
+script 54a171c0778e5337c62f51e1ea4e8e17bacd81fbceba2e0deb6247a41d24c275
+said 0 656d7074795f73746f70735f616e645f636c65617273
+motion none
+case empty_with_options
+script 4d3786d7258d03b71d6b075eae26e68f79f8d4bf80976234a717a6ff40f4c444
+said 0 656d7074795f776974685f6f7074696f6e73
+motion set
+mode Forward
+data Translation
+running false
+iterations 0
+frame-list 0
+keyframes 0
+case play_after_empty
+script 8fdcc0975451a6a009295890593abfd8d0bd51a30be4d9154a000d0f80f7269f
+said 0 706c61795f61667465725f656d707479
+motion set
+mode Forward
+data Translation
+running false
+iterations 0
+frame-list 0
+keyframes 0
+case frames_shorter_than_stride
+script 55e7defb29e736151fb9661063355b595ccf8ae38ec4241111f7b9b439524652
+said 0 6672616d65735f73686f727465725f7468616e5f737472696465
+motion set
+mode Forward
+data Translation
+running false
+iterations 0
+frame-list 0
+keyframes 0
+case frames_wrong_kinds
+script 5f49420b68d05d7599388c1a29f094eee1cc3b136534d2c1d4e7ef2904f99aa7
+said 0 6672616d65735f77726f6e675f6b696e6473
+motion set
+mode Forward
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 0 0 0 rot none time 2000
+kf 1 pos 0 0 0 rot none time 4000
+case second_replaces_first
+script b0118a2490da434c27b10fab92897ec05b593a044aa7eef3704b0b9fd3aed730
+said 0 7365636f6e645f7265706c616365735f6669727374
+motion set
+mode Forward
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot none time 1000
+kf 1 pos 2 0 0 rot none time 2500
+case pause_then_stop
+script 833a86fba291def2d9886ec49711bf6b80c7240e7cb015475fe2f109b478c17c
+said 0 70617573655f7468656e5f73746f70
+motion set
+mode Forward
+data Rotation, Translation
+running false
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+timer-armed False
+queue 0
+section physical
+engine InWorldz.Phlox
+case both_default
+script da6bc610ba51c73528bf7d3b97d3df35543c4e3a6f2dd14cc944fd1d50685f9d
+said 0 626f74685f64656661756c74
+motion set
+mode Forward
+data Rotation, Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case loop_translation
+script 6f62e9d091ddc1041271b66753d3e973de9233a91b75582cb583d7fde42751a2
+said 0 6c6f6f705f7472616e736c6174696f6e
+motion set
+mode Loop
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot none time 1000
+kf 1 pos 2 0 0 rot none time 2500
+case cmd_pause
+script b97cc0f9252ed206b338d31ca1c790a0c43f1533a2ce6125972643df96a9e537
+said 0 636d645f7061757365
+motion set
+mode Forward
+data Rotation, Translation
+running false
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 1 0 0 rot 0 0 1 0 time 1000
+kf 1 pos 2 0 0 rot 0 0 1 0 time 2500
+case frames_wrong_kinds
+script 5f49420b68d05d7599388c1a29f094eee1cc3b136534d2c1d4e7ef2904f99aa7
+said 0 6672616d65735f77726f6e675f6b696e6473
+motion set
+mode Forward
+data Translation
+running true
+iterations 0
+frame-list 0
+keyframes 2
+kf 0 pos 0 0 0 rot none time 2000
+kf 1 pos 0 0 0 rot none time 4000
+timer-armed False
+queue 0
+section linkset
+engine InWorldz.Phlox
+case both_default
+script da6bc610ba51c73528bf7d3b97d3df35543c4e3a6f2dd14cc944fd1d50685f9d
+said 0 626f74685f64656661756c74
+motion none
+timer-armed False
+queue 0

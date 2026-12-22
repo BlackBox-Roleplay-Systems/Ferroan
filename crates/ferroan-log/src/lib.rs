@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Logging hooks for `ferroan-region` and `ferroan-robust`.
 //!
@@ -193,6 +193,23 @@ impl Guard {
 
     pub fn console_router(&self) -> Option<axum::Router> {
         self.hub.console.clone().map(console::router)
+    }
+
+    /// The words and help XML of every command registered on this process's
+    /// console so far, in registration order — the only observable of the
+    /// registration contract a test outside this crate can read (the pattern
+    /// is `Physics::scene_exists`: a readout where the state is private).
+    pub fn console_service_commands(&self) -> Vec<(&'static [&'static str], &'static str)> {
+        match &self.hub.console {
+            Some(state) => state
+                .service_commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|command| (command.words, command.help_xml))
+                .collect(),
+            None => Vec::new(),
+        }
     }
 }
 
@@ -941,19 +958,18 @@ mod tests {
     fn logdir_writes_a_dated_file_and_redacts_a_secret() {
         let _hold = redact::test_secret_lock();
         register_secret("session-secret-value");
-        let dir = std::env::temp_dir().join(format!("ferroan-log-{}", Uuid::new_v4()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-log");
         let mut settings = sample(false);
-        settings.log_dir = Some(dir.clone());
+        settings.log_dir = Some(dir.path().to_path_buf());
         let _ = capture(&settings, || {
             tracing::info!("saw session-secret-value");
         });
         let stamped = timefmt::stamp(std::time::SystemTime::now());
         let day = timefmt::stamp_str(&stamped.day);
-        let path = dir.join(format!("ferroan-region{day}.log"));
+        let path = dir.path().join(format!("ferroan-region{day}.log"));
         let text = std::fs::read_to_string(&path).expect("file");
         assert!(text.contains("[redacted]"));
         assert!(!text.contains("session-secret-value"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

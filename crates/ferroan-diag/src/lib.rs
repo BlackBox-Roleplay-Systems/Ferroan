@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One helper for bounds that refuse, truncate, drop or delay outside input.
 //!
@@ -1078,12 +1078,16 @@ mod tests {
     }
 
     #[test]
-    fn every_catalog_id_is_listed_in_limits_md() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/LIMITS.md");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    fn every_catalog_id_holds_its_limits_entry() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/limits");
         for id in catalog_const_ids() {
-            assert!(text.contains(&format!("`{id}`")), "missing {id}");
+            let path = dir.join(format!("{id}.md"));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            assert!(
+                text.contains(&format!("`{id}`")),
+                "{id} does not name itself"
+            );
         }
     }
 

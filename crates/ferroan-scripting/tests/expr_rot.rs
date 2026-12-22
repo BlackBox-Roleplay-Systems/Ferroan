@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.4 rotation cases (Q338) against the Phlox recording. The
-//! recording is `fixtures/script-oracle/rot.txt`, written by
+//! recording is `fixtures/script-oracle/rot-first.txt`, written by
 //! `tools/script-oracle` from a real Phlox engine on the pin: every case said
 //! with `llSay` on channel 0, the case name and the five-digit vector or
 //! rotation text of `(string)(expr)`. Each case is replayed here on the
 //! Ferroan engine with the same name and expression, and the said text must
-//! match the recording byte for byte. `rot.lsl` is the script the recording
-//! is of, and `rot-cases.txt` the name and expression of every line, both
+//! match the recording byte for byte. `rot-first.lsl` is the script the recording
+//! is of, and `rot-first-cases.txt` the name and expression of every line, both
 //! from the tool's one case list.
 //!
-//! `fixtures/script-oracle/rot-bits-sse41.txt` and `rot-bits-scalar.txt`
+//! `fixtures/script-oracle/rot-first-bits-sse41.txt` and `rot-first-bits-scalar.txt`
 //! carry the same eight functions at the bit level, one per arithmetic path
 //! the pin's `Sse41.IsSupported` branch decides, taken the way `expr-bits.txt`
 //! takes the math family: direct calls to the pinned Phlox methods, every
@@ -30,7 +30,9 @@ mod rot_harness;
 
 use std::sync::mpsc;
 
-use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -44,11 +46,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn hex_decode(text: &str) -> Vec<u8> {
     assert!(
         text.len().is_multiple_of(2),
-        "the hex in rot.txt has a half byte"
+        "the hex in rot-first.txt has a half byte"
     );
     (0..text.len() / 2)
         .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
         .collect()
+}
+
+/// The routing a region-start test hands the script thread, as the crate's own
+/// region-start tests do: no stored choice, on a region with the shipped ini's
+/// layout (Phlox the default, both engines loaded, no saved state). The source
+/// carries no `//YEngine:` header, so the start stays on Phlox.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
 }
 
 /// The probe answers the host's CPU independently of the replays (Q338
@@ -83,17 +97,20 @@ fn the_rotation_probe_answers_the_hosts_sse41() {
 
 #[test]
 fn the_rotation_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let expr = include_str!("../../../fixtures/script-oracle/expr.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let text = include_str!("../../../fixtures/script-oracle/rot.txt");
-    let script = include_str!("../../../fixtures/script-oracle/rot.lsl");
-    let cases = include_str!("../../../fixtures/script-oracle/rot-cases.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let text = include_str!("../../../fixtures/script-oracle/rot-first.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/rot-first.sha256");
+    let script = include_str!("../../../fixtures/script-oracle/rot-first.lsl");
+    let cases = include_str!("../../../fixtures/script-oracle/rot-first-cases.txt");
+    // The recording the comparison is against is checked first: `rot-first.sha256`,
+    // written by the oracle beside it (Q432), covers `rot-first.txt` alone, so a
+    // hand-edited recording cannot pass as Phlox's own answers.
+    assert_eq!(
+        sha256_hex(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
 
-    // The recording is of this script, and the digest covers all five
-    // recordings.
+    // The recording is of this script.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
     let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
@@ -104,13 +121,13 @@ fn the_rotation_cases_match_the_phlox_recording() {
                 assert_eq!(
                     words.next(),
                     Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
-                    "rot.txt is not the recording at the pin"
+                    "rot-first.txt is not the recording at the pin"
                 );
             }
             Some("engine") => assert_eq!(
                 words.next(),
                 Some("InWorldz.Phlox"),
-                "rot.txt was not recorded on the pinned Phlox engine"
+                "rot-first.txt was not recorded on the pinned Phlox engine"
             ),
             Some("script") => script_hash = words.next().map(str::to_owned),
             Some("said") => {
@@ -120,20 +137,15 @@ fn the_rotation_cases_match_the_phlox_recording() {
                 said.push((channel, bytes));
             }
             Some("queue") => queue = words.next().and_then(|n| n.parse::<usize>().ok()),
-            _ => panic!("unknown line in rot.txt: {line}"),
+            _ => panic!("unknown line in rot-first.txt: {line}"),
         }
     }
     assert_eq!(
         script_hash.as_deref(),
         Some(sha256_hex(script.as_bytes()).as_str()),
-        "rot.txt is not the recording of rot.lsl"
+        "rot-first.txt is not the recording of rot-first.lsl"
     );
     assert_eq!(queue, Some(0), "the recording left events in the queue");
-    assert_eq!(
-        sha256_hex(format!("{defaults}{flood}{expr}{reset}{text}").as_bytes()),
-        digest.trim(),
-        "the digest does not cover the five recordings"
-    );
 
     let case_lines: Vec<(&str, &str)> = cases
         .lines()
@@ -173,7 +185,7 @@ fn the_rotation_cases_match_the_phlox_recording() {
 /// SSE4.1 one. The scalar path on this host is exercised by
 /// `expr_rot_scalar.rs`, which forces it.
 ///
-/// The five-digit said text of `rot.txt` cannot see any of this. Reverting
+/// The five-digit said text of `rot-first.txt` cannot see any of this. Reverting
 /// the port's quaternion square sum to the other branch's order, or its
 /// divide by the square root to the other branch's multiply of a reciprocal,
 /// moves a result by an ulp and leaves every said line unchanged, so this is
@@ -194,18 +206,18 @@ fn the_rotation_cases_match_the_phlox_recording() {
 #[test]
 fn the_scheduled_script_rotation_bits_match_the_pinned_methods() {
     let sse41 = rot_harness::parse(include_str!(
-        "../../../fixtures/script-oracle/rot-bits-sse41.txt"
+        "../../../fixtures/script-oracle/rot-first-bits-sse41.txt"
     ));
     let scalar = rot_harness::parse(include_str!(
-        "../../../fixtures/script-oracle/rot-bits-scalar.txt"
+        "../../../fixtures/script-oracle/rot-first-bits-scalar.txt"
     ));
     assert_eq!(
         sse41.arithmetic, "sse41",
-        "rot-bits-sse41.txt does not record the SSE4.1 path"
+        "rot-first-bits-sse41.txt does not record the SSE4.1 path"
     );
     assert_eq!(
         scalar.arithmetic, "scalar",
-        "rot-bits-scalar.txt does not record the scalar path"
+        "rot-first-bits-scalar.txt does not record the scalar path"
     );
     assert_eq!(
         sse41.cases.len(),
@@ -273,6 +285,10 @@ print(hex(string.pack(">f", e.x)) .. " " .. hex(string.pack(">f", e.y)) .. " "
 fn a_region_start_sees_the_phlox_rotations() {
     let mut worker = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x33801);
+    // The engine does not read the asset; it is the stored item's id, kept
+    // apart from every test item id as the crate's own region-start tests keep
+    // it (events.rs's `asset` helper).
+    let asset = Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + 0x33801);
     let (tx, _rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
@@ -280,7 +296,16 @@ fn a_region_start_sees_the_phlox_rotations() {
     let source =
         b"default { state_entry() { llSay(0, \"fwd_identity \" + (string)(llRot2Fwd(<0, 0, 0, 1>))); } }";
     let start = worker
-        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+        )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");

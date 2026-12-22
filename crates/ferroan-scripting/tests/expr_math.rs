@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.1 math cases (Q335) against the Phlox recording. The recording
 //! is `fixtures/script-oracle/expr.txt`, written by `tools/script-oracle`
@@ -13,18 +13,28 @@
 //! Two later tests cover the review's two fixes on the scheduled entry
 //! (`begin_script`, the quanta setup both quanta entry points share): the
 //! recorded `-Infinity` and `1` values a scheduled script must see, and the
-//! float32 bits of the ten cases the reviews name — the eight out-of-domain
-//! and infinity cases and the two pi/2 pole cases the said text reaches only
-//! through arithmetic — against `fixtures/script-oracle/expr-bits.txt`, the
-//! bits the pinned Phlox methods return, compared on the platform the review
-//! names.
+//! float32 bits of the twelve cases the reviews name — the eight
+//! out-of-domain and infinity cases, the two NaN-argument cases and the two
+//! pi/2 pole cases the said text reaches only through arithmetic — against
+//! `fixtures/script-oracle/expr-bits.txt`, the bits the pinned Phlox methods
+//! return, compared on the platform the review names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
 
-use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -46,17 +56,20 @@ fn hex_decode(text: &str) -> Vec<u8> {
 
 #[test]
 fn the_math_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
     let text = include_str!("../../../fixtures/script-oracle/expr.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/expr.sha256");
     let script = include_str!("../../../fixtures/script-oracle/expr.lsl");
     let cases = include_str!("../../../fixtures/script-oracle/expr-cases.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    // The recording the comparison is against is checked first: `expr.sha256`,
+    // written by the oracle beside it (Q432), covers `expr.txt` alone, so a
+    // hand-edited recording cannot pass as Phlox's own answers.
+    assert_eq!(
+        sha256_hex(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
 
-    // The recording is of this script, and the digest covers all five
-    // recordings.
+    // The recording is of this script.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
     let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
@@ -92,11 +105,6 @@ fn the_math_cases_match_the_phlox_recording() {
         "expr.txt is not the recording of expr.lsl"
     );
     assert_eq!(queue, Some(0), "the recording left events in the queue");
-    assert_eq!(
-        sha256_hex(format!("{defaults}{flood}{text}{reset}{rot}").as_bytes()),
-        digest.trim(),
-        "the digest does not cover the five recordings"
-    );
 
     let case_lines: Vec<(&str, &str)> = cases
         .lines()
@@ -224,13 +232,25 @@ fn a_quanta_script_sees_the_phlox_math() {
 fn a_region_start_sees_the_phlox_math() {
     let mut worker = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x33501);
+    // The asset key the region start carries; this test is about the math
+    // install, so a distinct id answers it.
+    let asset = Uuid::from_u128(0x33502);
     let (tx, _rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
     let source = b"default { state_entry() { llSay(0, \"log_zero \" + (string)(llLog(0.0))); } }";
     let start = worker
-        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+        )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");
@@ -243,14 +263,16 @@ fn a_region_start_sees_the_phlox_math() {
     worker.stop().unwrap();
 }
 
-/// The float32 bits of the ten cases the reviews name (Q335), through the
-/// scheduled entry, compared on Linux x86-64 — the platform the review
+/// The float32 bits of the twelve cases the reviews name (Q335), through
+/// the scheduled entry, compared on Linux x86-64 — the platform the review
 /// compares bits on and the platform `expr-bits.txt` was taken on. The
 /// recording holds the bits the pinned Phlox methods return
 /// (`tools/script-oracle`, direct calls at the pin): `llSqrt(-1)` is the
-/// sign-set NaN `0xffc00000` and `llLog(-1)` is the positive NaN
-/// `0x7fc00000` .NET's `Math.Log` answers, so a substituted positive NaN
-/// would pass the text recording but differ from the pin on `Sqrt`. The two
+/// sign-set NaN `0xffc00000`, and `llLog` and `llLog10` keep the sign of a
+/// sign-set NaN argument, so a substituted positive NaN would pass the text
+/// recording but differ from the pin. `log_neg` is recorded as `nan`: the
+/// sign of `llLog(-1)`'s NaN is the .NET build's (the glibc `log` symbol
+/// version it binds), not the pin's, so only NaN-ness is compared. The two
 /// pi/2 pole cases pin `llCos` and `llTan` by value: their said text reaches
 /// the two functions only through the arithmetic forms the engine's
 /// `(string)` cast forces (docs/found/Q335.md), so a regression that moves
@@ -288,7 +310,11 @@ fn the_scheduled_script_float_bits_match_the_pinned_methods() {
         );
         expected.push((name, bits));
     }
-    assert_eq!(expected.len(), 10, "the bits recording has the ten cases");
+    assert_eq!(
+        expected.len(),
+        12,
+        "the bits recording has the twelve cases"
+    );
 
     let source = r#"
 local function hexbytes(s)
@@ -307,6 +333,9 @@ print("log10_neg " .. bits(ll.Log10(-1)))
 print("acos_out " .. bits(ll.Acos(2)))
 print("asin_out " .. bits(ll.Asin(-2)))
 print("log_zero " .. bits(ll.Log(0)))
+local signset_nan = string.unpack(">f", "\255\192\0\0")
+print("log_nan " .. bits(ll.Log(signset_nan)))
+print("log10_nan " .. bits(ll.Log10(signset_nan)))
 print("pow_neg1_inf " .. bits(ll.Pow(-1, math.huge)))
 print("pow_neg1_ninf " .. bits(ll.Pow(-1, -math.huge)))
 print("cos_pi2 " .. bits(ll.Cos(1.5707963267948966)))
@@ -335,11 +364,23 @@ print("tan_pi2 " .. bits(ll.Tan(1.5707963267948966)))
             Some(*name),
             "the script did not print {name} first: {line}"
         );
-        assert_eq!(
-            words.next(),
-            Some(*bits),
-            "case {name}: the scheduled script's bits differ from the pinned methods"
-        );
+        let got = words.next();
+        if *bits == "nan" {
+            let got = got.unwrap_or_default();
+            let value = u32::from_str_radix(got, 16)
+                .map(f32::from_bits)
+                .unwrap_or_else(|_| panic!("case {name}: not hex bits: {line}"));
+            assert!(
+                value.is_nan(),
+                "case {name}: the pinned methods answer a NaN, the scheduled script {got}"
+            );
+        } else {
+            assert_eq!(
+                got,
+                Some(*bits),
+                "case {name}: the scheduled script's bits differ from the pinned methods"
+            );
+        }
         assert!(
             words.next().is_none(),
             "a printed line has extra words: {line}"

@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! Apply stored region settings to the handshake and keep the spawn points.
+//! Apply stored region settings to the handshake, keep the spawn points, and
+//! build the `RegionInfo` packet's model over the stored row.
 //!
 //! SQLite, MySQL and PostgreSQL all read an existing row. A missing file, and a
 //! missing MySQL or PostgreSQL row, stay on the fresh handshake defaults.
@@ -81,6 +82,50 @@ fn narrow(value: f64) -> f32 {
     if narrow.is_finite() { narrow } else { 0.0 }
 }
 
+/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
+/// from `serve` for the reason `parcel_region` in the binary is extracted:
+/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
+/// parameters, so a call site that swaps them compiles, and every viewer would
+/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
+/// agent bound with nothing red. `RegionType` is the region section's own key,
+/// which the handshake already carries as its product name (`config.rs` 592,
+/// 631), and `RegionName` is the section name.
+///
+/// Q717 moved it here from the binary, where only the binary's own tests could
+/// reach it: the region-settings reopen proofs build the model through this
+/// function — the production startup install's own call — instead of beside
+/// it, so a dropped row, a swapped capacity pair or a wrong name reddens the
+/// proofs rather than only the binary's tests.
+pub fn region_info_model_for(
+    config: &crate::config::RegionConfig,
+    settings: Option<&RegionSettings>,
+    estate: Option<&ferroan_scene::StoredEstate>,
+) -> ferroan_scene::RegionInfoModel {
+    let mut model = ferroan_scene::RegionInfoModel::new(
+        &config.name,
+        &config.handshake.product_name,
+        config.agent_capacity,
+        config.object_capacity,
+        settings,
+        estate,
+    );
+    // `EstateManagementModule.RegionLoaded` (122-123) folds the two
+    // `[EstateManagement]` ignore keys into the `EstateSettings` `DoDeny*`
+    // fields at region load, replacing their `true` initialisers
+    // (EstateSettings.cs 307-308), and the `DenyAnonymous`/`DenyMinors`
+    // getters (156-159, 236-239) fold the factor into the stored bit the
+    // estate word reads. `config`'s two keys are the pin's own reads
+    // (`estate_access_ignores` in config.rs), so the model carries the same
+    // factor the word must apply: a stock region — the shipped ini's keys
+    // commented out (636-645) — stores the bits and does not answer them,
+    // and the parcel gate folds the same two keys the same way for the
+    // edit path. The fixture's two `DoDeny=false` rows measure the
+    // suppression on the pin's own property.
+    model.estate.do_deny_minors = !config.estate_ignore_minors;
+    model.estate.do_deny_anonymous = !config.estate_ignore_anonymous;
+    model
+}
+
 #[cfg(test)]
 mod tests {
     use ferroan_scene::ObjectStoreKind;
@@ -96,17 +141,9 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    fn copied_store() -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+    fn copied_store() -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-settings");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -119,7 +156,7 @@ mod tests {
     #[tokio::test]
     async fn the_handshake_matches_the_csharp_region() {
         let dump = dump();
-        let (dir, connection) = copied_store();
+        let (_dir, connection) = copied_store();
         let region = Uuid::parse_str(REGION).unwrap();
         let mut handshake = HandshakeConfig::for_region(region);
         handshake.sim_name = "Named".to_owned();
@@ -231,6 +268,5 @@ mod tests {
         assert_eq!(untouched.region_flags, before);
         assert_ne!(untouched.cache_id, cache);
         assert_eq!(untouched.water_height, 20.0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

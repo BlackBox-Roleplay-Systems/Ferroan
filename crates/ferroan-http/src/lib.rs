@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust HTTP forms, XML replies and LLSD bodies.
 //!
@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod client;
+pub mod control_plane;
 mod error;
 mod llsd_http;
 mod nodelay;
@@ -18,6 +19,7 @@ mod query;
 mod service;
 mod value;
 mod xml;
+pub mod xmlrpc;
 
 pub use client::{
     FormOptions, FormStatusPolicy, post_form, post_form_with, post_form_with_client, post_llsd_xml,
@@ -26,11 +28,15 @@ pub use error::HttpError;
 pub use llsd_http::{LlsdBody, llsd_from_http_body, llsd_response, llsd_response_status};
 pub use nodelay::{accepted_nodelay, set_tcp_nodelay};
 pub use query::{
-    build_query_string, parse_query_string, parse_query_string_limited, parse_query_with_list_limit,
+    build_query_string, parse_query_string, parse_query_string_limited,
+    parse_query_with_list_limit, url_decode,
 };
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
 pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
+pub use xmlrpc::{
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+};
 
 /// Tranquillity revision of the committed `fixtures/http` documents.
 /// `query.rs` and `xml.rs` were ported from `713857f`; regenerating at this
@@ -41,7 +47,8 @@ pub const REFERENCE_TRANQUILLITY_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a3
 pub const MAX_XML_CHARS: usize = 50_000_000;
 
 /// Nesting Ferroan refuses. Tranquillity's reader has no depth cap and would
-/// recurse until the stack overflows. Robust replies are a few maps deep.
+/// recurse until the stack overflows, and so would the scan that looks for the
+/// `ServerResponse` root. Robust replies are a few maps deep.
 pub const MAX_XML_DEPTH: usize = 64;
 
 /// Query strings and HTTP bodies larger than this are refused. Tranquillity

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build and run `tools/http-oracle` against the pinned Tranquillity checkout.
 //! Build output goes under `.scratch/`, never into the checkout.
@@ -31,6 +31,16 @@ pub fn auth_generate() -> ExitCode {
 
 pub fn auth_verify() -> ExitCode {
     run("auth-verify", "auth-edges", None)
+}
+
+/// The estate handler's own answers from the pin's real
+/// `EstateSimpleRequestHandler` (Q663), over an empty scene list.
+pub fn estate_generate() -> ExitCode {
+    run("estate-generate", "estate-handler", None)
+}
+
+pub fn estate_verify() -> ExitCode {
+    run("estate-verify", "estate-handler", None)
 }
 
 fn run(action: &str, suite: &str, fixture_dir: Option<PathBuf>) -> ExitCode {

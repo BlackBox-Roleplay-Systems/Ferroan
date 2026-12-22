@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replays `fixtures/walk/walk.cap`, a C# region on BasicPhysics, through the
 //! walking stand-in and the terse-update thresholds of `ScenePresence.Update`.
@@ -300,7 +300,7 @@ fn first_send_tick(walk: &Walk, map: &Heightmap) -> u64 {
     let mut body = Body::new(&pose);
     let forward = walk.updates[0];
     assert_eq!(forward.control_flags, CONTROL_AT_POS);
-    body.apply(&forward, &mut pose);
+    body.apply(&forward, 0, &mut pose);
     let target = walk.terse[0].position;
     let mut found = None;
     for k in 1..=64u64 {
@@ -352,7 +352,7 @@ fn the_csharp_walk_matches_the_stand_in_and_the_terse_thresholds() {
     while clock(k) <= end {
         let now = clock(k);
         while let Some(update) = pending.next_if(|update| (update.now_ms as f64) < now) {
-            body.apply(update, &mut pose);
+            body.apply(update, 0, &mut pose);
         }
         tick(&mut body, &mut pose, &map, now as u64);
         samples.push(Sample {
@@ -491,7 +491,7 @@ fn the_csharp_walk_animates_walk_then_stand_on_the_heartbeat() {
     while clock(k) <= walk.last_ms as f64 {
         let now = clock(k);
         while let Some(update) = pending.next_if(|update| (update.now_ms as f64) < now) {
-            body.apply(update, &mut pose);
+            body.apply(update, 0, &mut pose);
             if body.take_animation_pack() {
                 changes.push((
                     update.now_ms as f64,

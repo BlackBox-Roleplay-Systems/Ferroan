@@ -9,11 +9,17 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (TestCommandsEnabled)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
 //! `[Jolt]` as `JoltConfig.FromConfig` reads it.
+//!
+//! The reader follows Pin10 `7dbaf74dd6` (`JoltConfig.cs` at that revision):
+//! `MaxBodyPairs` and `MaxContactConstraints` default to 0 (automatic), and
+//! `SleepVelocityThresholdSet` records whether the sleep threshold came from a
+//! valid configured value (D157's amendment). The line citations below are to
+//! the port revision in the file header.
 //!
 //! `JoltConfig.cs` 198–299 parses every key. `F`, `I`, `B` and `E` at 460–519
 //! reject a value that does not parse or sits outside the inclusive range, and
@@ -43,6 +49,11 @@ const MAX_TIMESCALE: f32 = 1000.0;
 const MAX_PHYSICS_STEP_RATE: f32 = 1000.0;
 const MAX_RAY_CAST_HITS: i32 = 256;
 const MIN_AVATAR_SPEED_FACTOR: f32 = 0.1;
+// JoltConfig.cs 143, 150 and 216 at Pin10: the engine's own sleep threshold,
+// the slower rate's threshold, and the default physics rate the warning names.
+const ENGINE_SLEEP_VELOCITY_THRESHOLD: f32 = 0.03;
+const SLOW_RATE_SLEEP_VELOCITY_THRESHOLD: f32 = 0.06;
+const DEFAULT_PHYSICS_STEP_RATE: f32 = 45.0;
 const MAX_AVATAR_SPEED_FACTOR: f32 = 10.0;
 const MIN_REGION_HEIGHT: f32 = -128.0;
 const MAX_REGION_HEIGHT: f32 = 10_000.0;
@@ -153,6 +164,7 @@ pub struct JoltConfig {
     pub two_sided_mesh_collision: bool,
     pub speculative_contact_distance: f32,
     pub sleep_velocity_threshold: f32,
+    pub sleep_velocity_threshold_set: bool,
     pub keyframed_motion_carries_riders: bool,
     pub moved_prims_carry_riders: bool,
     pub physics_sit: bool,
@@ -177,8 +189,8 @@ impl Default for JoltConfig {
             thread_count: 0,
             deterministic_mode: false,
             max_bodies: 0,
-            max_body_pairs: 65_536,
-            max_contact_constraints: 16_384,
+            max_body_pairs: 0,
+            max_contact_constraints: 0,
             scale_caps_with_area: false,
             body_update_buffer_max: 65_536,
             character_update_buffer_max: 1024,
@@ -234,7 +246,8 @@ impl Default for JoltConfig {
             avatar_enhanced_edge_removal: false,
             two_sided_mesh_collision: false,
             speculative_contact_distance: 0.02,
-            sleep_velocity_threshold: 0.03,
+            sleep_velocity_threshold: ENGINE_SLEEP_VELOCITY_THRESHOLD,
+            sleep_velocity_threshold_set: false,
             keyframed_motion_carries_riders: true,
             moved_prims_carry_riders: false,
             physics_sit: true,
@@ -326,6 +339,21 @@ pub struct JoltLoad {
     pub heartbeat_seconds: f32,
 }
 
+impl JoltLoad {
+    /// The lines [`load`] logs at warning level, in its order: the engine
+    /// warning, each `FromConfig` warning, a bad `TestCommands` warning, then
+    /// the step-rate warning. The step-rate note is logged at info level and
+    /// is not in this list.
+    pub fn logged_warnings(&self) -> Vec<&str> {
+        let mut lines = Vec::with_capacity(self.warnings.len() + 3);
+        lines.extend(self.engine_warning.as_deref());
+        lines.extend(self.warnings.iter().map(String::as_str));
+        lines.extend(self.test_commands_warning.as_deref());
+        lines.extend(self.step_warning.as_deref());
+        lines
+    }
+}
+
 /// The warning [`load`] logs when `physics` is not the exact string `Jolt`.
 pub fn startup_physics_warning(value: &str) -> Option<String> {
     if value == "Jolt" {
@@ -351,25 +379,10 @@ pub fn startup_physics_warning(value: &str) -> Option<String> {
 pub fn load(config: &Config, heartbeat_seconds: f32) -> JoltLoad {
     let physics = config.get("Startup", "physics").unwrap_or("");
     let engine_warning = startup_physics_warning(physics);
-    if let Some(warning) = &engine_warning {
-        tracing::warn!("{warning}");
-    }
     let (parsed, warnings, test_commands, test_commands_warning) = from_config(config);
-    for warning in &warnings {
-        tracing::warn!("{warning}");
-    }
-    if let Some(warning) = &test_commands_warning {
-        tracing::warn!("{warning}");
-    }
     let (effective_step_rate, step_warning, step_note) =
         parsed.effective_physics_step_rate(heartbeat_seconds);
-    if let Some(warning) = &step_warning {
-        tracing::warn!("{warning}");
-    }
-    if let Some(note) = &step_note {
-        tracing::info!("{note}");
-    }
-    JoltLoad {
+    let loaded = JoltLoad {
         config: parsed,
         warnings,
         step_warning,
@@ -379,7 +392,14 @@ pub fn load(config: &Config, heartbeat_seconds: f32) -> JoltLoad {
         effective_step_rate,
         test_commands,
         heartbeat_seconds,
+    };
+    for warning in loaded.logged_warnings() {
+        tracing::warn!("{warning}");
     }
+    if let Some(note) = &loaded.step_note {
+        tracing::info!("{note}");
+    }
+    loaded
 }
 
 fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String>) {
@@ -442,11 +462,12 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         8_388_607,
         &mut warnings,
     );
+    // Pin10 (JoltConfig.cs 235-236): 0 is automatic, so the bound is 0, not 1.
     parsed.max_body_pairs = i(
         config,
         "MaxBodyPairs",
         parsed.max_body_pairs,
-        1,
+        0,
         8_388_607,
         &mut warnings,
     );
@@ -454,7 +475,7 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         config,
         "MaxContactConstraints",
         parsed.max_contact_constraints,
-        1,
+        0,
         8_388_607,
         &mut warnings,
     );
@@ -502,14 +523,24 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         0.5,
         &mut warnings,
     );
-    parsed.sleep_velocity_threshold = f(
-        config,
-        "SleepVelocityThreshold",
-        parsed.sleep_velocity_threshold,
-        0.001,
-        1.0,
-        &mut warnings,
-    );
+    // Pin10 (JoltConfig.cs 244-253): a value that parses is the operator's and
+    // counts as set; an invalid one warns, naming the rate-dependent thresholds,
+    // and does not count as set, leaving the default for the region's physics
+    // rate to pick.
+    if let Some(raw) = config.get(SECTION, "SleepVelocityThreshold") {
+        match try_f(raw, 0.001, 1.0) {
+            Some(value) => {
+                parsed.sleep_velocity_threshold = value;
+                parsed.sleep_velocity_threshold_set = true;
+            }
+            None => warnings.push(format!(
+                "[Jolt] SleepVelocityThreshold = \"{raw}\" is invalid (expected a finite number in [0.001, 1]); using the threshold for the region's physics rate ({} at {} Hz and above, {} below).",
+                csharp_g(ENGINE_SLEEP_VELOCITY_THRESHOLD),
+                csharp_g(DEFAULT_PHYSICS_STEP_RATE),
+                csharp_g(SLOW_RATE_SLEEP_VELOCITY_THRESHOLD),
+            )),
+        }
+    }
     parsed.keyframed_motion_carries_riders = b(
         config,
         "KeyframedMotionCarriesRiders",
@@ -1562,50 +1593,88 @@ mod tests {
         }
     }
 
+    /// Pin10 (`JoltConfig.cs` 235-236, D157's amendment): both keys default
+    /// to 0, which means automatic, and the clamp floor is 0, not 1. Pin9
+    /// defaulted them to 65536 and 16384 and rejected 0.
+    #[test]
+    fn max_body_pairs_and_max_contact_constraints_default_to_automatic() {
+        let bare = load(&Config::parse("[Jolt]\n").unwrap(), 0.0909);
+        assert_eq!(bare.config.max_body_pairs, 0);
+        assert_eq!(bare.config.max_contact_constraints, 0);
+        assert!(bare.warnings.is_empty());
+        let zero = Config::parse("[Jolt]\nMaxBodyPairs = 0\nMaxContactConstraints = 0\n").unwrap();
+        let loaded = load(&zero, 0.0909);
+        assert_eq!(loaded.config.max_body_pairs, 0);
+        assert_eq!(loaded.config.max_contact_constraints, 0);
+        assert!(loaded.warnings.is_empty());
+        let set =
+            Config::parse("[Jolt]\nMaxBodyPairs = 1024\nMaxContactConstraints = 512\n").unwrap();
+        let loaded = load(&set, 0.0909);
+        assert_eq!(loaded.config.max_body_pairs, 1024);
+        assert_eq!(loaded.config.max_contact_constraints, 512);
+        for (raw, key) in [("-1", "MaxBodyPairs"), ("nope", "MaxContactConstraints")] {
+            let text = format!("[Jolt]\n{key} = {raw}\n");
+            let config = Config::parse(&text).unwrap();
+            let loaded = load(&config, 0.0909);
+            assert_eq!(loaded.config.max_body_pairs, 0, "{key}");
+            assert_eq!(loaded.config.max_contact_constraints, 0, "{key}");
+            let warning = format!(
+                "[Jolt] {key} = \"{raw}\" is invalid (expected an integer in [0, 8388607]); using the default 0."
+            );
+            assert!(
+                loaded.warnings.contains(&warning),
+                "{key}: {:?}",
+                loaded.warnings
+            );
+        }
+    }
+
+    /// Pin10 (`JoltConfig.cs` 244-253, D157's amendment): the threshold counts
+    /// as set only when the key parses; an invalid value warns with the exact
+    /// text below and leaves the default for the region's physics rate to pick.
+    #[test]
+    fn sleep_velocity_threshold_counts_as_set_only_when_it_parses() {
+        let bare = load(&Config::parse("[Jolt]\n").unwrap(), 0.0909);
+        assert_eq!(
+            bare.config.sleep_velocity_threshold.to_bits(),
+            0.03f32.to_bits()
+        );
+        assert!(!bare.config.sleep_velocity_threshold_set);
+        assert!(bare.warnings.is_empty());
+        let set = Config::parse("[Jolt]\nSleepVelocityThreshold = 0.5\n").unwrap();
+        let loaded = load(&set, 0.0909);
+        assert_eq!(
+            loaded.config.sleep_velocity_threshold.to_bits(),
+            0.5f32.to_bits()
+        );
+        assert!(loaded.config.sleep_velocity_threshold_set);
+        assert!(loaded.warnings.is_empty());
+        for raw in ["nope", "2", "0.0001", "-0.5"] {
+            let text = format!("[Jolt]\nSleepVelocityThreshold = {raw}\n");
+            let config = Config::parse(&text).unwrap();
+            let loaded = load(&config, 0.0909);
+            assert_eq!(
+                loaded.config.sleep_velocity_threshold.to_bits(),
+                0.03f32.to_bits(),
+                "{raw}"
+            );
+            assert!(!loaded.config.sleep_velocity_threshold_set, "{raw}");
+            let warning = format!(
+                "[Jolt] SleepVelocityThreshold = \"{raw}\" is invalid (expected a finite number in [0.001, 1]); using the threshold for the region's physics rate (0.03 at 45 Hz and above, 0.06 below)."
+            );
+            assert!(
+                loaded.warnings.contains(&warning),
+                "{raw}: {:?}",
+                loaded.warnings
+            );
+        }
+    }
+
     fn warn_lines(config: &Config) -> Vec<String> {
-        let store = WarnStore(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
-        tracing::subscriber::with_default(store.clone(), || {
-            let _ = load(config, 0.0909);
-        });
-        store.0.lock().unwrap().clone()
-    }
-
-    #[derive(Clone)]
-    struct WarnStore(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for WarnStore {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() == tracing::Level::WARN
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut message = String::new();
-            event.record(&mut Message(&mut message));
-            if let Ok(mut guard) = self.0.lock() {
-                guard.push(message);
-            }
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
-    struct Message<'a>(&'a mut String);
-
-    impl tracing::field::Visit for Message<'_> {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "message" {
-                self.0.push_str(value);
-            }
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.0.push_str(&format!("{value:?}"));
-            }
-        }
+        load(config, 0.0909)
+            .logged_warnings()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     }
 }

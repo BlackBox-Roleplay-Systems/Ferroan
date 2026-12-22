@@ -1,0 +1,125 @@
+Ferroan's patch to the pinned SLua engine's list-entry type query (D167's
+patch machinery, Q476).
+
+secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The patched file is
+MIT: VM/src/lll.cpp is covered by that tree's LICENSE.txt (Copyright (c) 2025
+Linden Lab, Copyright (c) 2019-2026 Roblox Corporation, Copyright (c)
+1994-2019 Lua.org, PUC-Rio), the licence NOTICE.md's SLua row names. The
+context and the removed lines below are theirs; the added lines - the sniff
+helper and the query's changed body - are Ferroan's, Copyright (c) 2026
+Ferroan contributors, SPDX-License-Identifier: MIT, and carry no other
+project's text.
+
+crates/ferroan-scripting/build.rs applies this to a copy of the pinned tree
+under OUT_DIR, never to a checkout, with no fuzz: every context and removed
+line must sit at its hunk's own line. PATCH_FINGERPRINT in build.rs covers
+this file beside ossl-builtins.txt, ll-builtins.txt, ossl-routing.patch and
+ll-declarations.patch. To change it, edit a copy of the pinned file,
+regenerate with `git diff --no-index` (paths relative to the slua root), and
+update the fingerprint.
+
+- VM/src/lll.cpp: `llGetListEntryType` answers the entry's stored type
+  unchanged. The pin sniffs the string entries: "Keys are strings in Phlox's
+  lists: a string that parses as a UUID reports TYPE_KEY, as Halcyon
+  (:6626-6636) and YEngine report" (Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+  16127-16129 at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a; the type
+  numbers are SlConst.cs 409-414, TYPE_KEY = 4). The animation recording's
+  entry-type lines carry the sniff - every UUID text in the pin's animation
+  lists answers t4 - and Ferroan's engine answered 3 for the same entries,
+  which the row's replay caught byte for byte. The helper mirrors the pin's
+  `UUID.TryParse` acceptance as Ferroan's Rust port records it
+  (crates/ferroan-scripting/src/functions/omv.rs, citing UUID.cs 865-885 and
+  1006-1012): leading spaces skipped, a dashed form of at least 36 characters
+  with the dashes at 8, 13, 18 and 23 and spaces only past 35, or an undashed
+  form of at least 32 hex digits with spaces only past 31, every digit a hex
+  nibble upper or lower case. The engine's own `parse_uuid_str` (llsl.cpp
+  810) is not the pin's rule - strict mode demands exactly 36 lowercase
+  characters, flexible mode adds the broken 35-character form the pin
+  refuses, and neither reads the undashed form the pin accepts - so the
+  sniff carries its own.
+diff --git a/VM/src/lll.cpp b/VM/src/lll.cpp
+--- a/VM/src/lll.cpp
++++ b/VM/src/lll.cpp
+@@ -299,6 +299,61 @@ static int ll_list2rot(lua_State *L)
+     return 1;
+ }
+ 
++// Ferroan (Q476): the pin's llGetListEntryType sniff for string entries.
++// Phlox answers TYPE_KEY (4) for any string its UUID.TryParse accepts,
++// "Keys are strings in Phlox's lists" (Source/Phlox.ScriptEngine/
++// LSLSystemAPI.cs 16127-16129, at Pin10 7dbaf74dd6; the type numbers are
++// SlConst.cs 409-414). The acceptance below mirrors that TryParse as
++// Ferroan's Rust port records it (crates/ferroan-scripting/src/functions/
++// omv.rs, citing UUID.cs 865-885 and 1006-1012): leading spaces skipped;
++// a dashed form of at least 36 characters with the dashes at 8, 13, 18 and
++// 23 and spaces only past 35; or an undashed form of at least 32 hex
++// digits with spaces only past 31; every digit a hex nibble, upper or
++// lower case. The engine's own parse_uuid_str (llsl.cpp 810) is not the
++// pin's rule: strict mode demands exactly 36 lowercase characters and
++// flexible mode adds the broken 35-character form the pin refuses, and
++// neither reads the undashed form the pin accepts.
++static bool ferroan_uuid_text_is_key(const char *text, size_t len)
++{
++    size_t start = 0;
++    while (start < len && text[start] == ' ')
++        start++;
++    size_t n = len - start;
++    if (n < 32)
++        return false;
++    const char *v = text + start;
++    static const size_t DASHED[16] = {0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34};
++    static const size_t UNDASHED[16] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
++    const size_t *offsets;
++    if (v[8] == '-')
++    {
++        if (n < 36 || v[13] != '-' || v[18] != '-' || v[23] != '-')
++            return false;
++        offsets = DASHED;
++        for (size_t i = 36; i < n; i++)
++            if (v[i] != ' ')
++                return false;
++    }
++    else
++    {
++        offsets = UNDASHED;
++        for (size_t i = 32; i < n; i++)
++            if (v[i] != ' ')
++                return false;
++    }
++    for (int i = 0; i < 16; i++)
++    {
++        for (int j = 0; j < 2; j++)
++        {
++            char c = v[offsets[i] + j];
++            bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
++            if (!hex)
++                return false;
++        }
++    }
++    return true;
++}
++
+ static int ll_getlistentrytype(lua_State *L)
+ {
+     luaL_checktype(L, 1, LUA_TTABLE);
+@@ -310,7 +365,19 @@ static int ll_getlistentrytype(lua_State *L)
+     int idx = _checkobjectindex(L, len, 2, compat_mode);
+     if (idx < len && idx >= 0)
+     {
+-        luaSL_pushnativeinteger(L, lua_lsl_type(&h->array[idx]));
++        uint8_t type = lua_lsl_type(&h->array[idx]);
++        // Ferroan (Q476): the pin's sniff, above the helper's comment.
++        if (type == (uint8_t)LSLIType::LST_STRING)
++        {
++            luaA_pushvalue(L, &h->array[idx]);
++            size_t slen = 0;
++            const char *stext = lua_tolstring(L, -1, &slen);
++            bool uuid_text = stext != nullptr && ferroan_uuid_text_is_key(stext, slen);
++            lua_pop(L, 1);
++            if (uuid_text)
++                type = (uint8_t)LSLIType::LST_KEY;
++        }
++        luaSL_pushnativeinteger(L, type);
+         return 1;
+     }
+     luaSL_pushnativeinteger(L, 0);

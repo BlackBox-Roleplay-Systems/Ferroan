@@ -25,16 +25,20 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/TerrainChannel.cs
-//     (MergeWithBounding, 309–434)
+//     (MergeWithBounding, 309–434; Merge, 221–292)
 //   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
 //     (bounding-size clip, 262–281)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//     (Merge, 221–292, added by Q733)
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! Console-path terrain merge. `HandleLoadOarConsoleCommand` always inserts
-//! `bounding-origin`, so `LoadTerrain` takes `MergeWithBounding`. The older
-//! `Merge` is not this path.
+//! Console-path terrain merge, and the module's plain merge.
+//! `HandleLoadOarConsoleCommand` always inserts `bounding-origin`, so
+//! `LoadTerrain` takes `MergeWithBounding`. The older `Merge` is not that
+//! path — it is what `TerrainModule.LoadFromStream` (450-478) runs over the
+//! channel a loader answered, and it is ported here as [`merge`] (Q733).
 //!
 //! The incoming map is the decoded square. It is not cropped to the region
 //! corner (D142): a bounding origin or a rotation can sample past that corner.
@@ -42,7 +46,7 @@
 //! `--rotation-center` is parsed by the console and is not an argument here.
 
 use crate::error::TerrainError;
-use crate::height::Heightmap;
+use crate::height::{Heightmap, double_to_i32, float_to_i32};
 
 /// The temporary-map fill. A cell that is still this value was not taken from
 /// the incoming map, and the destination cell is left as it was.
@@ -65,6 +69,124 @@ pub fn clip_bounding_size(region_x: i32, region_y: i32, size_x: f32, size_y: f32
         size_y
     };
     (x, y)
+}
+
+/// `TerrainChannel.Merge` (TerrainChannel.cs 221-292), the merge
+/// `TerrainModule.LoadFromStream` (450-478) runs over the channel a loader
+/// answered, at zero rotation for the thin overload (440-448) the production
+/// callers use.
+///
+/// Every incoming cell is read — the channel getter answers 0 out of range,
+/// and the loop stays in range — and written to the destination at
+/// `(int)displacement.X + xx`, `(int)displacement.Y + yy` when the rotation
+/// is exactly zero, the value the cell plus `displacement.Z`. The casts
+/// saturate on the runtime the pin's recordings were made on ([`float_to_i32`])
+/// and the adds wrap, so a displacement of 3e9 saturates to `int.MaxValue`,
+/// whose wrapped adds land every cell out of range and the bounds check skips
+/// it all — the fixture's `disp3e9` case records the channel unchanged; a
+/// destination cell outside its own bounds is skipped, which is how a partial
+/// overlay leaves the rest of the scene's channel as it was. Writes go
+/// through [`Heightmap::assign_cell`], `TerrainData`'s setter
+/// (TerrainData.cs 99-112): an equal cell — −0 included — is skipped, a
+/// changed one taints its 16 m patch, and NaN is never equal so it taints
+/// again.
+///
+/// A non-zero rotation takes the pin's other branch (244-290): the position
+/// rotates about `rotation_displacement` with the pin's own promotions —
+/// `Math.Cos`/`Math.Sin` of the float angle widened, the products and sums in
+/// double, but the two offset terms `(float)xx - rotationDisplacement.X` and
+/// `(float)yy - rotationDisplacement.Y` (249-255) in single precision, each
+/// rounding before the widening, so a centre that is not exactly representable
+/// can move a cell's `(int)` cast where double arithmetic would leave it; each
+/// `(int)` cast is [`double_to_i32`], and a cell that lands in range first
+/// smooths — the
+/// exact point takes `newHeight`, and each of the 4×4 window's other in-range
+/// neighbours takes `newHeight` too when its own height is more than 1 m
+/// away — before the final write of the cell's own value **without**
+/// `displacement.Z`, which the zero-rotation branch adds. The smoothing
+/// window's bounds are computed with the wrapping adds C#'s unchecked
+/// arithmetic makes, so an extreme position runs no loop instead of panicking.
+pub fn merge(
+    destination: &mut Heightmap,
+    incoming: &Heightmap,
+    displacement: [f32; 3],
+    radian_rotation: f32,
+    rotation_displacement: [f32; 2],
+) {
+    let dest_x = destination.width();
+    let dest_y = destination.height();
+    let disp_x = float_to_i32(displacement[0]);
+    let disp_y = float_to_i32(displacement[1]);
+    let disp_z = displacement[2];
+    let in_bounds = |x: i32, y: i32| x >= 0 && x < dest_x && y >= 0 && y < dest_y;
+    if radian_rotation == 0.0 {
+        for xx in 0..incoming.width() {
+            for yy in 0..incoming.height() {
+                let new_height = incoming.cell_height(xx, yy) + disp_z;
+                let dx = disp_x.wrapping_add(xx);
+                let dy = disp_y.wrapping_add(yy);
+                if in_bounds(dx, dy) {
+                    destination.assign_cell(dx, dy, new_height);
+                }
+            }
+        }
+        return;
+    }
+    let cos_r = f64::from(radian_rotation).cos();
+    let sin_r = f64::from(radian_rotation).sin();
+    let centre_x = f64::from(rotation_displacement[0]);
+    let centre_y = f64::from(rotation_displacement[1]);
+    for xx in 0..incoming.width() {
+        for yy in 0..incoming.height() {
+            let raw = incoming.cell_height(xx, yy);
+            let new_height = raw + disp_z;
+            // The pin's two offset terms are `float` subtractions (249-255):
+            // `(float)xx - rotationDisplacement.X` rounds to single precision
+            // before the double products and sums widen it. An exactly
+            // representable centre hides the rounding — the recorded (8, 8)
+            // and (0, 0) cases subtract integers — but 0.1 is not exactly
+            // representable, and the recording's `rot90-tenth` case holds the
+            // cells the rounding moves a step.
+            let term_x = xx as f32 - rotation_displacement[0];
+            let term_y = yy as f32 - rotation_displacement[1];
+            let dx = disp_x.wrapping_add(double_to_i32(
+                centre_x + f64::from(term_x) * cos_r - f64::from(term_y) * sin_r,
+            ));
+            let dy = disp_y.wrapping_add(double_to_i32(
+                centre_y + f64::from(term_x) * sin_r + f64::from(term_y) * cos_r,
+            ));
+            if in_bounds(dx, dy) {
+                // Smooth the heights around the rotated point: the exact
+                // cell takes the new height, and a neighbour more than 1 m
+                // away from it is forced to it as well (259-283).
+                let mut sxx = dx.wrapping_sub(2);
+                let stop_x = dx.wrapping_add(2);
+                while sxx < stop_x {
+                    let mut syy = dy.wrapping_sub(2);
+                    let stop_y = dy.wrapping_add(2);
+                    while syy < stop_y {
+                        if in_bounds(sxx, syy) {
+                            if sxx == dx && syy == dy {
+                                // The exact rotated point: the pin writes
+                                // `m_terrainData[dispX, dispY]` here (270), which
+                                // `sxx`/`syy` equal in this branch.
+                                destination.assign_cell(dx, dy, new_height);
+                            } else if (destination.cell_height(sxx, syy) - new_height).abs() > 1.0 {
+                                // A neighbour more than 1 m off: force it too
+                                // (277), the pin's own `m_terrainData[sxx, syy]`.
+                                destination.assign_cell(sxx, syy, new_height);
+                            }
+                        }
+                        syy = syy.wrapping_add(1);
+                    }
+                    sxx = sxx.wrapping_add(1);
+                }
+                // The final write (285-288): the cell's own value, without
+                // the Z the smoothing above carried.
+                destination.assign_cell(dx, dy, raw);
+            }
+        }
+    }
 }
 
 /// `TerrainChannel.MergeWithBounding`.

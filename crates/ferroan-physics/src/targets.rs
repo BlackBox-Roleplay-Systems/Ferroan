@@ -41,7 +41,7 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/BasicForcesStepProvider.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work. The Halcyon laws remain BSD-3-Clause.
+// MIT-licensed work. The Halcyon laws remain BSD-3-Clause.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -175,8 +175,11 @@ pub fn hover(
     }
 }
 
-/// `SecondOrder`. The eigenvalues of Halcyon's 15 ms map, raised to the step ratio.
-fn second_order(kappa: f32, drag: f32, step: f32) -> (f32, f32) {
+/// `SecondOrder`. The eigenvalues of Halcyon's 15 ms map, raised to the step
+/// ratio. The rotation look-at takes the same pair over the same call
+/// (`StepRotLookHalcyon`, `BasicForcesStepProvider.cs` 331), so both laws run
+/// through this one function.
+pub(crate) fn second_order(kappa: f32, drag: f32, step: f32) -> (f32, f32) {
     let h0 = f64::from(STEP_SECONDS);
     let k = f64::from(kappa);
     let cc = f64::from(drag);

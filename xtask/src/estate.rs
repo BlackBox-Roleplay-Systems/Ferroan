@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build `tools/estate-oracle` against a task-owned clone of the pin. Pin8
 //! stores one estate. Ferroan reads it. Ferroan writes a decoy, and Pin8 reads
@@ -23,7 +23,10 @@ use std::thread;
 use std::time::Duration;
 
 use ferroan_db::{Backend, Pool};
-use ferroan_scene::{EstateBan, EstateError, StoredEstate, link_region, load_estate, write_estate};
+use ferroan_scene::{
+    EstateBan, EstateError, StoredEstate, create_new_estate, estates_by_name, link_region,
+    load_estate, load_estate_by_id, write_estate,
+};
 use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -233,6 +236,7 @@ fn mysql_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String> {
         &expected,
     )?;
     println!("{LABEL}: Pin8 read the MySQL estate Ferroan inserted");
+    prove_create(Backend::Mysql, dll, pin, &rust_url, &csharp, 101, 102)?;
     Ok(())
 }
 
@@ -288,6 +292,7 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
     println!("{LABEL}: Pin8 read Ferroan's first PostgreSQL estate_map row");
     prove_missing(Backend::Postgres, &rust_url, &expected)?;
     println!("{LABEL}: PostgreSQL settings update reports no row");
+    prove_create(Backend::Postgres, dll, pin, &rust_url, &csharp, 100, 200)?;
     Ok(())
 }
 
@@ -597,6 +602,205 @@ fn prove_insert(
     Ok(())
 }
 
+/// The oracle's create-phase JSON line: the pin's create id, the ids its own
+/// name search found, and its by-id read of the created row.
+#[derive(Deserialize)]
+struct CreateDump {
+    pin: String,
+    created_id: u32,
+    name_search: Vec<u32>,
+    estate: PinEstate,
+}
+
+/// The id reset the estate-service recording's reset does: MySQL's
+/// auto-increment to the first id, PostgreSQL's `estate_settings_id`
+/// sequence. SQLite has no identity to reset — its create takes
+/// `max(MAX(EstateID), 100)` plus one — and the create phase runs on the two
+/// auto-increment backends only.
+async fn reset_id(backend: Backend, pool: &Pool, first_id: u32) -> Result<(), String> {
+    let sql = match backend {
+        Backend::Mysql => format!("ALTER TABLE estate_settings AUTO_INCREMENT = {first_id}"),
+        Backend::Postgres => format!("ALTER SEQUENCE estate_settings_id RESTART WITH {first_id}"),
+        Backend::Sqlite => return Ok(()),
+    };
+    exec(pool, &sql).await
+}
+
+/// The create phase's raw comparison. [`require_raw`] demands a row in every
+/// table because the canonical estate 120 has one; a created estate has its
+/// one `estate_settings` row and empty lists, so the tables the create leaves
+/// empty are compared as empty, and the settings table is required to hold
+/// exactly the one created row on both sides — two empty states would compare
+/// equal and prove nothing.
+fn require_created_raw(
+    backend: &str,
+    pin_state: &[RawTable],
+    rust_state: &[RawTable],
+) -> Result<(), String> {
+    for (side, tables) in [("the pin's", pin_state), ("Ferroan's", rust_state)] {
+        let settings = tables
+            .iter()
+            .find(|table| table.name == "estate_settings")
+            .ok_or_else(|| format!("{backend} create state has no estate_settings table"))?;
+        if settings.rows.len() != 1 {
+            return Err(format!(
+                "{backend} create left {} estate_settings rows under {side} create, not 1",
+                settings.rows.len()
+            ));
+        }
+    }
+    if same_raw(pin_state, rust_state) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{backend} raw rows differ between the pin's create and Ferroan's\npin:\n{}\nFerroan:\n{}",
+            show_raw(pin_state),
+            show_raw(rust_state)
+        ))
+    }
+}
+
+/// The auto-increment create phase for MySQL and PostgreSQL: the pin's
+/// `CreateNewEstate(0)` over a reset store, its own by-id and name-search
+/// reads of the row, then Ferroan's `create_new_estate`, `load_estate_by_id`
+/// and `estates_by_name` over the same reset — the three calls the
+/// create-region row added, exercised on the throwaway container instead of
+/// only through the gated ADO tests. The pin's by-id read and name search
+/// answer Ferroan's arms over the pin's row; the two creates must leave the
+/// raw tables identical; and the second create must take the auto-increment's
+/// next id (MySQL 101 then 102, PostgreSQL's sequence restarts at 100 with
+/// step 100, so 100 then 200 — the ids the estate-service recording's reset
+/// and its first two creates carry).
+fn prove_create(
+    backend: Backend,
+    dll: &Path,
+    pin: &str,
+    rust: &str,
+    ado: &str,
+    first_id: u32,
+    second_id: u32,
+) -> Result<(), String> {
+    let (name, mode) = match backend {
+        Backend::Mysql => ("MySQL", "mysql-create"),
+        Backend::Postgres => ("PostgreSQL", "postgres-create"),
+        other => {
+            return Err(format!(
+                "the create phase runs on MySQL and PostgreSQL, not {other:?}"
+            ));
+        }
+    };
+    // Empty the store and reset the id, closing the pool before an error
+    // leaves, as the other phases do.
+    block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            wipe(&pool).await?;
+            reset_id(backend, &pool, first_id).await
+        }
+        .await;
+        pool.close().await;
+        result
+    })?;
+    // The pin creates, and reads its own row back by id and by name.
+    let stdout = run_oracle(dll, mode, &[mode, ado, pin])?;
+    let dump: CreateDump =
+        serde_json::from_str(json_line(&stdout)?).map_err(|error| error.to_string())?;
+    if dump.pin != pin || dump.estate.pin != pin {
+        return Err(format!("oracle pin {} is not {pin}", dump.pin));
+    }
+    if dump.created_id != first_id {
+        return Err(format!(
+            "{name} create took id {} after the reset, not {first_id}",
+            dump.created_id
+        ));
+    }
+    let name_search = dump.name_search.clone();
+    let expected = dump.estate.into_estate()?;
+    let search = expected.name.clone();
+    if search != "My Estate" {
+        return Err(format!(
+            "{name} create wrote the estate name {search:?}, not the fresh default"
+        ));
+    }
+    // Ferroan reads the pin's row through the by-id and by-name arms. The
+    // name search runs in both spellings: the MySQL column collates
+    // case-insensitively and PostgreSQL's query lower()s both sides, so the
+    // lower-case search must find the same rows the pin's search did.
+    let (loaded, found, found_lower) = block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            let loaded = load_estate_by_id(&pool, first_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("{name} by-id load missed the pin's row"))?;
+            let found = estates_by_name(&pool, &search)
+                .await
+                .map_err(|error| error.to_string())?;
+            let found_lower = estates_by_name(&pool, &search.to_lowercase())
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok((loaded, found, found_lower))
+        }
+        .await;
+        pool.close().await;
+        result
+    })?;
+    if !same_estate(&loaded, &expected) {
+        return Err(format!(
+            "{name} by-id load differs from the pin's read\n{loaded:?}\n{expected:?}"
+        ));
+    }
+    if found != name_search || found_lower != name_search {
+        return Err(format!(
+            "{name} name search differs: {found:?} and {found_lower:?} against {name_search:?}"
+        ));
+    }
+    // The raw state the pin's create left, then the same reset and Ferroan's
+    // create: the two writes must leave the tables row-identical. The dump is
+    // unfiltered — the created row carries the auto-increment's first id, not
+    // estate 120's.
+    let pin_state = raw_rows_all(backend, rust)?;
+    let created = block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            wipe(&pool).await?;
+            reset_id(backend, &pool, first_id).await?;
+            create_new_estate(&pool)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        .await;
+        pool.close().await;
+        result
+    })?;
+    if created.estate_id != first_id {
+        return Err(format!(
+            "{name} Ferroan create took id {} after the reset, not {first_id}",
+            created.estate_id
+        ));
+    }
+    let rust_state = raw_rows_all(backend, rust)?;
+    require_created_raw(name, &pin_state, &rust_state)?;
+    // The auto-increment's next id, the second create the recording's
+    // two-step reads too.
+    let second = block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let second = create_new_estate(&pool)
+            .await
+            .map_err(|error| error.to_string());
+        pool.close().await;
+        second
+    })?;
+    if second.estate_id != second_id {
+        return Err(format!(
+            "{name} second create took id {} after the first took {first_id}, not {second_id}",
+            second.estate_id
+        ));
+    }
+    println!("{LABEL}: {name} create, by-id load and name search match the pin");
+    Ok(())
+}
+
 fn block_on<T, F>(future: F) -> Result<T, String>
 where
     F: std::future::Future<Output = Result<T, String>>,
@@ -626,10 +830,26 @@ struct RawTable {
 }
 
 fn raw_rows(backend: Backend, connection: &str) -> Result<Vec<RawTable>, String> {
+    raw_rows_where(backend, connection, Some(120))
+}
+
+/// The create phase's raw dump: every row of every estate table, not just
+/// estate 120's. The created estate takes the auto-increment's first id, and
+/// `wipe` leaves the store otherwise empty, so the unfiltered dump holds the
+/// one created row and catches stray rows the filtered dump would hide.
+fn raw_rows_all(backend: Backend, connection: &str) -> Result<Vec<RawTable>, String> {
+    raw_rows_where(backend, connection, None)
+}
+
+fn raw_rows_where(
+    backend: Backend,
+    connection: &str,
+    estate: Option<i64>,
+) -> Result<Vec<RawTable>, String> {
     let connection = connection.to_owned();
     block_on(async move {
         let pool = open_pool(backend, &connection).await?;
-        let result = dump_raw(&pool, backend).await;
+        let result = dump_raw(&pool, backend, estate).await;
         pool.close().await;
         result
     })
@@ -695,10 +915,14 @@ fn show_raw(tables: &[RawTable]) -> String {
     out
 }
 
-async fn dump_raw(pool: &Pool, backend: Backend) -> Result<Vec<RawTable>, String> {
+async fn dump_raw(
+    pool: &Pool,
+    backend: Backend,
+    estate: Option<i64>,
+) -> Result<Vec<RawTable>, String> {
     let mut tables = Vec::with_capacity(RAW_TABLES.len());
     for table in RAW_TABLES {
-        tables.push(dump_table(pool, backend, table).await?);
+        tables.push(dump_table(pool, backend, table, estate).await?);
     }
     Ok(tables)
 }
@@ -707,9 +931,10 @@ async fn dump_table(
     pool: &Pool,
     backend: Backend,
     table: &'static str,
+    estate: Option<i64>,
 ) -> Result<RawTable, String> {
     let columns = column_names(pool, backend, table).await?;
-    let sql = dump_sql(backend, table, &columns)?;
+    let sql = dump_sql(backend, table, &columns, estate)?;
     let rows = fetch_text(pool, &sql).await?;
     for row in &rows {
         if row.len() != columns.len() {
@@ -760,17 +985,25 @@ fn column_sql(backend: Backend, table: &str) -> Result<String, String> {
     })
 }
 
-fn dump_sql(backend: Backend, table: &str, columns: &[String]) -> Result<String, String> {
+fn dump_sql(
+    backend: Backend,
+    table: &str,
+    columns: &[String],
+    estate: Option<i64>,
+) -> Result<String, String> {
     let table_sql = quoted(backend, table)?;
     let mut exprs = Vec::with_capacity(columns.len());
     for column in columns {
         exprs.push(cell_expr(backend, &quoted(backend, column)?));
     }
-    let id = quoted(backend, "EstateID")?;
-    Ok(format!(
-        "SELECT {} FROM {table_sql} WHERE {id} = 120",
-        exprs.join(", ")
-    ))
+    let select = format!("SELECT {} FROM {table_sql}", exprs.join(", "));
+    Ok(match estate {
+        Some(estate) => {
+            let id = quoted(backend, "EstateID")?;
+            format!("{select} WHERE {id} = {estate}")
+        }
+        None => select,
+    })
 }
 
 fn cell_expr(backend: Backend, quoted: &str) -> String {

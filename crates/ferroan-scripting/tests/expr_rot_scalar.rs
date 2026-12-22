@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The scalar-path half of the rotation bits compare (Q338). The pin's
 //! OpenMetaverse types branch on `Sse41.IsSupported`, and the port runs the
 //! branch the host answers; this test forces the scalar branch through the
 //! shim's documented override, runs the recorded cases through the real
 //! scheduled entry, and compares every component against
-//! `fixtures/script-oracle/rot-bits-scalar.txt` — the recording `tools/script-oracle`
+//! `fixtures/script-oracle/rot-first-bits-scalar.txt` — the recording `tools/script-oracle`
 //! took from the pinned methods under QEMU user-mode emulation with a
 //! core2duo CPU, which answers the capability false the way an SSE4.1-less
 //! host does (docs/found/Q338.md).
@@ -34,11 +34,11 @@ use ferroan_scripting::{
 #[test]
 fn the_forced_scalar_rotation_bits_match_the_pinned_methods() {
     let recording = rot_harness::parse(include_str!(
-        "../../../fixtures/script-oracle/rot-bits-scalar.txt"
+        "../../../fixtures/script-oracle/rot-first-bits-scalar.txt"
     ));
     assert_eq!(
         recording.arithmetic, "scalar",
-        "rot-bits-scalar.txt does not record the scalar path"
+        "rot-first-bits-scalar.txt does not record the scalar path"
     );
     assert_eq!(
         recording.cases.len(),

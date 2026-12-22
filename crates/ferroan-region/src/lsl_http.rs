@@ -28,7 +28,7 @@
 //   Source/OpenSim.Region.Framework/Interfaces/IUrlModule.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Inbound LSL HTTP: the `/lslhttp/` and `/lslhttps/` request map.
 //!
@@ -1008,141 +1008,14 @@ fn split_utf16(text: &str, at: usize) -> (String, String) {
     (text.to_owned(), String::new())
 }
 
-/// .NET custom format `0.000000` for a `float`.
-///
-/// A finite value is rounded to 7 significant digits, then to 6 decimal
-/// places, half away from zero. Non-finite values use the en-US symbols.
-pub fn format_fixed6(value: f32) -> String {
-    if value.is_nan() {
-        return "NaN".to_owned();
-    }
-    if value.is_infinite() {
-        return if value.is_sign_negative() {
-            "-∞".to_owned()
-        } else {
-            "∞".to_owned()
-        };
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0.000000".to_owned()
-        } else {
-            "0.000000".to_owned()
-        };
-    }
-    let neg = value.is_sign_negative();
-    let Some((digits, exponent)) = seven_digits(value.abs()) else {
-        return if neg {
-            "-0.000000".to_owned()
-        } else {
-            "0.000000".to_owned()
-        };
-    };
-    place_fixed6(neg, digits, exponent)
-}
-
-/// Seven significant digits of a positive finite `f32`, as `{:.6e}` rounds them.
-fn seven_digits(abs: f32) -> Option<([u8; 7], i32)> {
-    let text = format!("{abs:.6e}");
-    let (mantissa, exponent) = text.split_once('e')?;
-    let exponent: i32 = exponent.parse().ok()?;
-    let bytes = mantissa.as_bytes();
-    if bytes.len() != 8 || bytes[1] != b'.' || !bytes[0].is_ascii_digit() {
-        return None;
-    }
-    let mut digits = [0u8; 7];
-    digits[0] = bytes[0] - b'0';
-    for (slot, byte) in digits[1..].iter_mut().zip(bytes[2..].iter()) {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        *slot = byte - b'0';
-    }
-    Some((digits, exponent))
-}
-
-fn place_fixed6(neg: bool, digits: [u8; 7], exponent: i32) -> String {
-    let (integer, frac) = if exponent >= 6 {
-        let mut integer = String::new();
-        push_digits(&mut integer, &digits);
-        let extra = usize::try_from(exponent - 6).unwrap_or(0);
-        for _ in 0..extra {
-            integer.push('0');
-        }
-        (integer, [0u8; 6])
-    } else if exponent >= 0 {
-        let head = (exponent + 1) as usize;
-        let mut integer = String::new();
-        push_digits(&mut integer, &digits[..head]);
-        let mut frac = [0u8; 6];
-        for (slot, digit) in frac.iter_mut().zip(digits[head..].iter()) {
-            *slot = *digit;
-        }
-        (integer, frac)
-    } else {
-        let lead = usize::try_from(-exponent - 1).unwrap_or(usize::MAX);
-        let mut frac = [0u8; 6];
-        let mut integer = "0".to_owned();
-        if lead < 6 {
-            let take = 6 - lead;
-            frac[lead..lead + take].copy_from_slice(&digits[..take]);
-            if round_away(&digits, take) && bump_frac(&mut frac) {
-                integer = "1".to_owned();
-            }
-        } else if lead == 6 && round_away(&digits, 0) {
-            frac[5] = 1;
-        }
-        (integer, frac)
-    };
-    let mut out = String::new();
-    if neg {
-        out.push('-');
-    }
-    out.push_str(&integer);
-    out.push('.');
-    push_digits(&mut out, &frac);
-    out
-}
-
-fn push_digits(out: &mut String, digits: &[u8]) {
-    for digit in digits {
-        out.push(char::from(b'0' + digit));
-    }
-}
-
-fn round_away(digits: &[u8], at: usize) -> bool {
-    digits.get(at).is_some_and(|digit| *digit >= 5)
-}
-
-fn bump_frac(frac: &mut [u8; 6]) -> bool {
-    for digit in frac.iter_mut().rev() {
-        if *digit < 9 {
-            *digit += 1;
-            return false;
-        }
-        *digit = 0;
-    }
-    true
-}
-
-fn format_vec3(value: [f32; 3]) -> String {
-    format!(
-        "({}, {}, {})",
-        format_fixed6(value[0]),
-        format_fixed6(value[1]),
-        format_fixed6(value[2])
-    )
-}
-
-fn format_vec4(value: [f32; 4]) -> String {
-    format!(
-        "({}, {}, {}, {})",
-        format_fixed6(value[0]),
-        format_fixed6(value[1]),
-        format_fixed6(value[2]),
-        format_fixed6(value[3])
-    )
-}
+// The fixed-point spellings moved to `ferroan-scene` with Q372: the frame's
+// `AddSimulatorHeaders` port (`LSLSystemAPI.cs` 15303-15328) spells the same
+// `0.000000` fields for the outbound simulator headers, and the crate
+// direction — the region depends on the scene, not the other way round —
+// puts the frame out of this file's reach. The re-exports keep every caller
+// and the fixtures' imports on the one implementation.
+pub use ferroan_scene::fixed6::format_fixed6;
+use ferroan_scene::fixed6::{format_vec3, format_vec4};
 
 /// `System.Web.HttpUtility.HtmlEncode` on the characters the fixture sends.
 pub fn html_encode(text: &str) -> String {

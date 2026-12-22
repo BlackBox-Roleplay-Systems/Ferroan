@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+//
+// osCheckODE (Q531, P4.G18.2): no arguments, an integer answer. The pin's
+// body (LSLSystemAPI.cs 12317-12321 at Pin10 7dbaf74dd6; the same body at
+// Pin9) makes the bare `OsslCheck()` — the gate's master switch only
+// (OsslGate.cs 115-119), which throws and stops the script with the gate's
+// text when the switch is off — and then answers
+// `World?.PhysicsScene?.EngineType == "OpenDynamicsEngine" ? 1 : 0`. With
+// the Jolt module loaded the type is `"Jolt"` and the answer is 0; Ferroan's
+// engine is Jolt and never ODE, so the comparison the handler
+// (crates/ferroan-scene/src/frame.rs) runs answers 0 exactly as the pin's
+// does with Jolt loaded. The entry lives on the `ossl` table under its full
+// name (D167's OSSL routing, `slua-patch/ossl-builtins.txt` 120), registered
+// like its siblings.
+//
+// A fragment of the shim's one translation unit, not a standalone source:
+// the generated ferroan_bindings.inc includes it at the register_pure and
+// register_scene site in executor.cpp, where FerroanSceneArgs, scene_invoke
+// and the FERROAN_SCENE_* enum sit above. build.rs scans this directory and
+// generates the enum, the registration and the Rust dispatch from the marker
+// below, so no shared file lists this binding, and a scene binding's row
+// edits no shared Rust file at all: the answer is the frame's handler.
+
+// ferroan-binding id=53102 name=CHECK_ODE args= result=int lsl=osCheckODE cfn=os_check_ode tables=ossl scene=read
+
+int os_check_ode(lua_State *L) {
+    FerroanSceneArgs args{};
+    return scene_invoke(L, FERROAN_SCENE_CHECK_ODE, args);
+}

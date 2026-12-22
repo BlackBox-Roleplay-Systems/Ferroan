@@ -25,10 +25,12 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/ViewerEnvironment.cs (FromOSD, FromWLOSD)
-//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs (RegionLoaded)
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
+//     (RegionLoaded, StoreOnRegion)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (StoreOnRegion recorded at 7dbaf74dd6d4c520d31875b7e37a31fade29323a)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One region's environment settings row.
 //!
@@ -61,15 +63,18 @@
 //! inserts on two connections (TB205). Ferroan runs those two statements in
 //! one transaction (D140), and the terrain writer already does the same, so
 //! a failed insert does not leave the row missing. A cell longer than
-//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`).
+//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`), and a day
+//! cycle above [`MAX_ENVIRONMENT_FRAMES`] is refused before it is serialized
+//! (`region.environment-frames`).
 
 use ferroan_db::{Backend, Pool};
-use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES};
+use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
 use ferroan_llsd::Llsd;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::objects::ObjectStoreKind;
+use crate::viewer_environment::ViewerEnvironment;
 
 /// What `RegionLoaded` installs for one stored document.
 ///
@@ -158,7 +163,9 @@ pub async fn open_region_environment(
     result
 }
 
-enum Osd {
+/// One parsed LLSD document. [`Osd::Map`] keeps the document's key order,
+/// the order `OSDMap` enumerates.
+pub(crate) enum Osd {
     Undef,
     Bool(bool),
     Int(i32),
@@ -169,7 +176,7 @@ enum Osd {
     Map(Vec<(String, Osd)>),
 }
 
-fn deserialize_document(text: &str) -> Result<Osd, ()> {
+pub(crate) fn deserialize_document(text: &str) -> Result<Osd, ()> {
     let bytes = text.as_bytes();
     let starts = |prefix: &[u8]| {
         bytes
@@ -179,37 +186,135 @@ fn deserialize_document(text: &str) -> Result<Osd, ()> {
     // OSDParser.Deserialize(string). A body with none of these prefixes is JSON.
     if starts(b"<llsd>") || starts(b"<?xml") || starts(b"<? llsd/xml") {
         return ferroan_llsd::from_xml(bytes)
-            .map(osd_from_llsd)
+            .map(|value| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     if starts(b"<? llsd/notatio") {
         return ferroan_llsd::from_notation(bytes)
-            .map(osd_from_llsd)
+            .map(|value| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     if starts(b"<? llsd/binary") {
         return ferroan_llsd::from_binary(bytes)
-            .map(|(value, _)| osd_from_llsd(value))
+            .map(|(value, _)| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     json_document(text)
 }
 
-fn osd_from_llsd(value: Llsd) -> Osd {
+/// `OSDParser.Deserialize(byte[])` — the default day asset's entry
+/// (`EnvironmentModule.cs` 159 deserializes `defEnv.Data`, the asset's raw
+/// bytes), following the libopenmetaverse tree at `a3596616c`'s
+/// `StructuredData.cs` 2395-2415. The 1.2.9 package the pin builds carries no
+/// sources, and the JSON arm's recorded answers — the pin deserializing the
+/// fixture's day-asset bytes — are what `fixtures/environment-module/module.json`
+/// holds.
+///
+/// The dispatch is the string entry's — the same five headers, case-ignored,
+/// read off the first 15 bytes as ASCII — but the body reaches each reader as
+/// the original bytes, so a binary LLSD asset is not put through a text
+/// conversion on its way to [`ferroan_llsd::from_binary`]. The JSON arm is
+/// the one place the bytes and the string entry part company:
+/// `DeserializeJson(byte[])` is `Encoding.UTF8.GetString` and then LitJSON
+/// (`OSDJson.cs` 20-23), so invalid sequences become U+FFFD before the parse
+/// and the lossy conversion here reproduces that — outside a string a
+/// U+FFFD fails both parsers, and inside one both read the replacement
+/// character as an ordinary one. The `Err` is the pin's throw, which the
+/// module's `try` (157-167) catches into the decode warning.
+pub(crate) fn deserialize_asset(data: &[u8]) -> Result<Osd, ()> {
+    let starts = |prefix: &[u8]| {
+        data.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    if starts(b"<llsd>") || starts(b"<?xml") || starts(b"<? llsd/xml") {
+        return ferroan_llsd::from_xml(data)
+            .map(|value| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/notatio") {
+        return ferroan_llsd::from_notation(data)
+            .map(|value| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/binary") {
+        return ferroan_llsd::from_binary(data)
+            .map(|(value, _)| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    json_document(&String::from_utf8_lossy(data))
+}
+
+/// The fold a parsed document goes through before the cell reads it. It takes a
+/// reference so a caller that already holds the [`Llsd`] — [`ViewerEnvironment::from_wlosd`]
+/// does, and the document came from a packet rather than from `Deserialize` —
+/// is not made to give it up. The document is still cloned into the cell's own
+/// representation, which is the work the owned form used to do by moving.
+pub(crate) fn osd_from_llsd(value: &Llsd) -> Osd {
     match value {
         Llsd::Undef => Osd::Undef,
-        Llsd::Boolean(bit) => Osd::Bool(bit),
-        Llsd::Integer(number) => Osd::Int(number),
-        Llsd::Real(number) => Osd::Real(number),
-        Llsd::String(text) | Llsd::Uri(text) => Osd::String(text),
+        Llsd::Boolean(bit) => Osd::Bool(*bit),
+        Llsd::Integer(number) => Osd::Int(*number),
+        Llsd::Real(number) => Osd::Real(*number),
+        Llsd::String(text) | Llsd::Uri(text) => Osd::String(text.clone()),
         Llsd::Uuid(id) => Osd::String(id.as_hyphenated().to_string()),
-        Llsd::Array(items) => Osd::Array(items.into_iter().map(osd_from_llsd).collect()),
+        Llsd::Array(items) => Osd::Array(items.iter().map(osd_from_llsd).collect()),
         Llsd::Map(map) => Osd::Map(
-            map.into_iter()
-                .map(|(key, value)| (key, osd_from_llsd(value)))
+            map.iter()
+                .map(|(key, value)| (key.clone(), osd_from_llsd(value)))
                 .collect(),
         ),
         Llsd::Date(_) | Llsd::Binary(_) => Osd::Undef,
+    }
+}
+
+/// The inverse of [`osd_from_llsd`], for the one place that needs it: a frame
+/// body of a parsed cell. `DayCycle` reads its frames through [`crate::sky`]
+/// and [`crate::water`], which take an [`Llsd`], while the cell itself stays an
+/// [`Osd`] because `Osd` carries a JSON integer past `i32` as [`Osd::Long`] and
+/// `Llsd` has no such variant.
+///
+/// The conversion loses only what `osd_from_llsd` already lost, and nothing
+/// the two frame ports read: a parsed uuid comes back as its hyphenated text,
+/// which `sky::osd_uuid` reads through `UUID.TryParse` to the same uuid, and a
+/// date or a binary comes back undefined, which is what the cell answered
+/// before.
+///
+/// An `Osd::Long` inside a frame body becomes [`Llsd::Real`], not the wrapped
+/// [`Llsd::Integer`]. `Llsd` holds no integer wider than `i32`, so wrapping was
+/// the only way to keep the variant, and it answered `1` for a cell carrying
+/// `4294967297`. Measured against OpenMetaverse 1.2.9 rather than read:
+/// `OSDParser.DeserializeJson` makes `2147483648`, `4294967296`, `4294967297`,
+/// `-2147483649` and `9223372036854775807` all `OSDType.Long`, and both
+/// `AsReal()` and the implicit `(float)` cast answer the exact value —
+/// `4.2949673E+09` for `4294967297` — while `2147483647` stays `Integer`. The
+/// two frame ports read every numeric slot through `Llsd::as_f32` — 35 calls in
+/// `sky.rs` and 7 in `water.rs`, measured — and call no `as_i32`, `as_u32` or
+/// `as_u64`; neither `ViewerSky.cs` nor `ViewerWater.cs` contains a single
+/// `AsInteger` or `AsLong`. So no slot is read as an integer and carrying the
+/// value as a `Real` loses nothing. This is also what `as_real` already answers
+/// for the same `Osd::Long` on the cell's own scalar path, so the two paths now
+/// agree.
+///
+/// The LLSD notation path is the opposite case and is left alone, because the
+/// pin wraps there too: `OSDParser.DeserializeLLSDNotation` answers
+/// `OSDType.Integer` with `AsReal()` `-2147483648` for `i2147483648` and `1`
+/// for `i4294967297`. A notation cell therefore reaches a frame body already
+/// wrapped, and widening it here would answer a number the pin never sees.
+pub(crate) fn osd_to_llsd(value: &Osd) -> Llsd {
+    match value {
+        Osd::Undef => Llsd::Undef,
+        Osd::Bool(bit) => Llsd::Boolean(*bit),
+        Osd::Int(number) => Llsd::Integer(*number),
+        Osd::Long(number) => Llsd::Real(*number as f64),
+        Osd::Real(number) => Llsd::Real(*number),
+        Osd::String(text) => Llsd::String(text.clone()),
+        Osd::Array(items) => Llsd::Array(items.iter().map(osd_to_llsd).collect()),
+        Osd::Map(entries) => Llsd::Map(
+            entries
+                .iter()
+                .map(|(key, item)| (key.clone(), osd_to_llsd(item)))
+                .collect(),
+        ),
     }
 }
 
@@ -293,7 +398,7 @@ fn from_osd(environment: &mut AppliedRegionEnvironment, body: &Osd) {
 
 /// `OSD.AsInteger`. A real uses `Math.Round` (midpoint to even). A string
 /// uses `Math.Floor` of a parsed double.
-fn as_integer(value: &Osd) -> i32 {
+pub(crate) fn as_integer(value: &Osd) -> i32 {
     match value {
         Osd::Bool(bit) => i32::from(*bit),
         Osd::Int(number) => *number,
@@ -334,7 +439,9 @@ fn integer_from_text(text: &str) -> i32 {
     floored as i32
 }
 
-fn as_real(value: &Osd) -> f64 {
+/// `OSD.AsReal`. A string parses as a double; anything else that is not a
+/// number is 0.
+pub(crate) fn as_real(value: &Osd) -> f64 {
     match value {
         Osd::Bool(bit) => {
             if *bit {
@@ -367,6 +474,21 @@ fn sort_altitudes(altitudes: &mut [f32; 3]) {
 /// MySQL `MEDIUMTEXT` holds at most this many bytes. Pin8 has no matching cap.
 pub const ENVIRONMENT_BYTES: usize = 16_777_215;
 
+/// The largest day cycle Ferroan serializes: water and sky frames together.
+///
+/// A frame is the one part of an environment document whose serialized size
+/// does not follow its input. `DayCycle.ToOSD` writes every frame's full
+/// `SkyData` or `WaterData` map whatever the parsed entry held, so a minimal
+/// `{'type':'sky'}` entry — 24 bytes of document, measured 2,143 bytes of
+/// notation at the pin's defaults — expands about ninetyfold, and the
+/// notation budget (`llsd.parsed-bytes`, an allowance of 16 bytes per input
+/// byte) still lets a document inside the 4 MiB `oar.settings-bytes` member
+/// cap carry enough of them to serialize past [`ENVIRONMENT_BYTES`]. Pin10
+/// has no cap: it builds the whole tree and notation first and lets the
+/// column refuse. Ferroan counts before building, and 2,048 frames keep the
+/// notation inside the byte cap with room for the tracks and the scalars.
+pub const MAX_ENVIRONMENT_FRAMES: usize = 2_048;
+
 /// A region-environment read or write failed.
 #[derive(Debug, Error)]
 pub enum EnvironmentError {
@@ -377,6 +499,15 @@ pub enum EnvironmentError {
     /// `llsd_settings` is longer than [`ENVIRONMENT_BYTES`].
     #[error("region environment settings exceed {ENVIRONMENT_BYTES} bytes")]
     TooLarge,
+    /// The day cycle carries more than [`MAX_ENVIRONMENT_FRAMES`] frames.
+    ///
+    /// Its own variant because the byte-cap message would name a limit the
+    /// value did not reach: 2,049 minimal frames serialize to about 4.4 MB,
+    /// well under [`ENVIRONMENT_BYTES`], and the bound that refused was
+    /// `region.environment-frames`. Returning `TooLarge` here hid that bound
+    /// behind one the caller could not have hit.
+    #[error("region environment day cycle exceeds {MAX_ENVIRONMENT_FRAMES} frames")]
+    TooManyFrames,
 }
 
 fn refuse_settings(observed: u64) {
@@ -385,6 +516,20 @@ fn refuse_settings(observed: u64) {
         Kind::Hard,
         ENVIRONMENT_BYTES as u64,
         observed,
+        "region",
+    );
+}
+
+/// Report a day cycle above [`MAX_ENVIRONMENT_FRAMES`]. The refusal surfaces
+/// as [`EnvironmentError::TooManyFrames`], not the byte cap's `TooLarge`: the
+/// value is refused by the frame bound before it can be measured against the
+/// byte one, so naming the byte cap would state a limit it did not exceed.
+fn refuse_frames(observed: usize) {
+    ferroan_diag::refuse(
+        REGION_ENVIRONMENT_FRAMES,
+        Kind::Hard,
+        MAX_ENVIRONMENT_FRAMES as u64,
+        observed as u64,
         "region",
     );
 }
@@ -515,6 +660,95 @@ pub async fn store_region_environment(
     ))
 }
 
+/// What [`store_on_region`] did with one environment.
+///
+/// `version` is the `EnvironmentModule` counter after the call: incremented
+/// before a write is attempted and kept when serialization or the store
+/// throws, and -1 only when the row removal succeeded. `stored` is the
+/// notation text written, `removed` the row removal, and `error` the caught
+/// failure the C# logs and moves past.
+#[derive(Debug)]
+pub struct StoreOnRegionOutcome {
+    /// The module counter after the call.
+    pub version: i32,
+    /// The notation text that was written.
+    pub stored: Option<String>,
+    /// The row was removed.
+    pub removed: bool,
+    /// The caught store failure: [`EnvironmentError::Store`],
+    /// [`EnvironmentError::TooLarge`] or
+    /// [`EnvironmentError::TooManyFrames`].
+    pub error: Option<EnvironmentError>,
+}
+
+/// `EnvironmentModule.StoreOnRegion` (222): the whole body runs inside one
+/// `try`, and every failure is caught, logged and moved past — the counter
+/// keeps whatever it reached before the throw. A null environment removes
+/// the row and resets the counter to -1, but only once the removal
+/// succeeded. A stored environment increments the counter first, writes the
+/// environment's `version` into it, and serializes to notation. No parsed
+/// state fails that serialization — the null day-cycle name records as the
+/// empty string (Pin10 fixture). `error` carries a store failure, or the
+/// value being too large to store: [`MAX_ENVIRONMENT_FRAMES`] is checked
+/// before the tree and the notation exist, [`ENVIRONMENT_BYTES`] on the
+/// finished text. Pin10 checks only the second, after building both.
+pub async fn store_on_region(
+    pool: &Pool,
+    region: Uuid,
+    environment: Option<&mut ViewerEnvironment>,
+    version: i32,
+) -> StoreOnRegionOutcome {
+    let Some(environment) = environment else {
+        return match remove_region_environment(pool, region).await {
+            Ok(()) => StoreOnRegionOutcome {
+                version: -1,
+                stored: None,
+                removed: true,
+                error: None,
+            },
+            Err(error) => StoreOnRegionOutcome {
+                version,
+                stored: None,
+                removed: false,
+                error: Some(error),
+            },
+        };
+    };
+    // The counter increments before the write is attempted, and C# ints
+    // wrap rather than throw.
+    let version = version.wrapping_add(1);
+    environment.version = version;
+    // Refuse a day cycle Ferroan will not serialize before the tree and the
+    // notation exist. The counter keeps whatever it reached, as it does for a
+    // store that throws, and the refusal reports the frame bound rather than
+    // the byte one: the byte cap can only be reached after the build.
+    let frames = environment.frame_count();
+    if frames > MAX_ENVIRONMENT_FRAMES {
+        refuse_frames(frames);
+        return StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(EnvironmentError::TooManyFrames),
+        };
+    }
+    let text = environment.to_osd_string();
+    match store_region_environment(pool, region, &text).await {
+        Ok(()) => StoreOnRegionOutcome {
+            version,
+            stored: Some(text),
+            removed: false,
+            error: None,
+        },
+        Err(error) => StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(error),
+        },
+    }
+}
+
 /// `RemoveRegionEnvironmentSettings`. A missing row stays missing.
 pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), EnvironmentError> {
     let id = region.as_hyphenated().to_string();
@@ -551,19 +785,105 @@ pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::{
-        ENVIRONMENT_BYTES, EnvironmentError, apply_region_environment, load_region_environment,
-        open_region_environment, remove_region_environment, store_region_environment,
+        ENVIRONMENT_BYTES, EnvironmentError, Llsd, MAX_ENVIRONMENT_FRAMES,
+        apply_region_environment, load_region_environment, open_region_environment,
+        remove_region_environment, store_on_region, store_region_environment,
     };
     use ferroan_db::{Backend, Pool};
-    use ferroan_diag::REGION_ENVIRONMENT_BYTES;
+    use ferroan_diag::{REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
     use uuid::Uuid;
 
     use crate::estate::open_estate_on;
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::settings::{SettingsSource, open_region_settings};
+    use crate::viewer_environment::ViewerEnvironment;
 
     const REGION: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0001);
+
+    /// The fold's two integer paths, each against the answer OpenMetaverse
+    /// 1.2.9 gives it.
+    ///
+    /// JSON reaches the fold with an `Osd::Long`, because `osd_from_json`
+    /// keeps an integer past `i32` whole and `Llsd` has no variant for one.
+    /// The pin types `2147483648`, `4294967296`, `4294967297`, `-2147483649`
+    /// and `9223372036854775807` as `OSDType.Long` and answers each at its
+    /// exact value from `AsReal()` and from the implicit `(float)` cast, while
+    /// `2147483647` stays `OSDType.Integer`, so the fold carries a `Long` as a
+    /// `Llsd::Real` and an `Int` as the `Llsd::Integer` it already is.
+    ///
+    /// Notation never reaches the fold with an `Osd::Long`: `Llsd::Integer` is
+    /// `i32`, so `osd_from_llsd` can only produce `Osd::Int`, and the pin's
+    /// own `DeserializeLLSDNotation` wraps the same values first — measured as
+    /// `Integer` answering `-2147483648` for `i2147483648` and `1` for
+    /// `i4294967297`. Widening in the fold would answer a number the pin never
+    /// sees, so the notation path is asserted unchanged here.
+    #[test]
+    fn the_fold_carries_a_json_long_and_leaves_a_wrapped_notation_integer() {
+        let folded = |text: &str| -> Llsd {
+            let document = super::json_document(text).expect("the document parses");
+            super::osd_to_llsd(&document)
+        };
+        assert_eq!(
+            folded("2147483647"),
+            Llsd::Integer(i32::MAX),
+            "i32::MAX is typed Integer by the pin"
+        );
+        assert_eq!(
+            folded("2147483648"),
+            Llsd::Real(2147483648.0),
+            "i32::MAX + 1 is typed Long and carries its value"
+        );
+        assert_eq!(
+            folded("4294967297"),
+            Llsd::Real(4294967297.0),
+            "2^32 + 1 carries its value, not the wrapped 1"
+        );
+        assert_eq!(
+            folded("-2147483649"),
+            Llsd::Real(-2147483649.0),
+            "i32::MIN - 1 carries its value, not i32::MAX"
+        );
+        assert_eq!(
+            folded("9223372036854775807"),
+            Llsd::Real(9223372036854775808.0),
+            "i64::MAX carries its value, not -1"
+        );
+
+        // The same values on the notation path, which the pin wraps in its own
+        // parser and which therefore arrives here already narrowed.
+        let notation = |text: &str| -> f32 {
+            let value = ferroan_llsd::from_notation(text.as_bytes()).expect("it parses");
+            super::osd_to_llsd(&super::osd_from_llsd(&value)).as_f32()
+        };
+        assert_eq!(notation("i2147483647"), 2147483647.0, "i32::MAX is exact");
+        assert_eq!(
+            notation("i2147483648"),
+            -2147483648.0,
+            "the pin wraps i32::MAX + 1 and so does this path"
+        );
+        assert_eq!(
+            notation("i4294967297"),
+            1.0,
+            "the pin answers 1 for i4294967297 and so does this path"
+        );
+
+        // The premise the notation half rests on, asserted directly rather than
+        // inferred from the answers above. `Llsd::Integer` is `i32`, so
+        // `osd_from_llsd` can only produce `Osd::Int`; widening it there would
+        // leave every `as_f32` answer in this test unchanged and still be wrong,
+        // because the fold would then carry a notation integer across as a
+        // `Llsd::Real`. A mutation run found exactly that: the widening passed
+        // all three assertions above. `Osd` derives neither `PartialEq` nor
+        // `Debug`, so the variant is matched rather than compared.
+        assert!(
+            matches!(
+                super::osd_from_llsd(&Llsd::Integer(i32::MAX)),
+                super::Osd::Int(number) if number == i32::MAX
+            ),
+            "an Llsd::Integer folds to Osd::Int of the same value, never to Osd::Long"
+        );
+    }
 
     #[test]
     fn stored_environment_matches_the_pin9_apply_fixture() {
@@ -620,17 +940,9 @@ mod tests {
     }
     const OTHER: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0002);
 
-    fn scratch_store(name: &str) -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-environment-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+    fn scratch_store(name: &str) -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-environment-{name}"));
+        let path = dir.path().join("RegionStore.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/RegionStore.db");
         std::fs::copy(&fixture, &path).unwrap();
@@ -705,16 +1017,82 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_environment_replaces_and_removes_one_region() {
-        let (dir, connection) = scratch_store("unit");
+        let (_dir, connection) = scratch_store("unit");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         round_trip(&pool).await;
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An environment whose day cycle carries `frames` sky frames, built from
+    /// the document a member's `<Environment><data>` holds, so the count comes
+    /// through the real parse and not from a field assignment.
+    ///
+    /// The `pad` key is what makes the document parseable at that count: a
+    /// frame costs the notation budget (`llsd.parsed-bytes`) several times its
+    /// own length in document bytes, so on its own the budget stops a document
+    /// near 143 frames. A long string costs the budget about three per input
+    /// byte and buys the rest. This is the shape the measurement used.
+    fn framed_environment(frames: usize) -> ViewerEnvironment {
+        let mut doc = String::from("<? llsd/notation ?>{'pad':'");
+        doc.extend(std::iter::repeat_n('a', 64 * 1024));
+        doc.push_str("','day_cycle':{'name':'n','frames':{");
+        for index in 0..frames {
+            if index > 0 {
+                doc.push(',');
+            }
+            doc.push_str(&format!("'k{index}':{{'type':'sky'}}"));
+        }
+        doc.push_str("},'tracks':[[],[],[],[],[]]}}");
+        ViewerEnvironment::from_osd_string(&doc).expect("the document parses")
+    }
+
+    #[tokio::test]
+    async fn a_day_cycle_past_the_frame_cap_is_refused_before_it_is_serialized() {
+        let (_dir, connection) = scratch_store("frames");
+        let pool = open(ObjectStoreKind::Sqlite, &connection).await;
+        let before = crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse");
+
+        // At the cap the store writes, and the counter starts where C# does.
+        let mut at_cap = framed_environment(MAX_ENVIRONMENT_FRAMES);
+        let outcome = store_on_region(&pool, REGION, Some(&mut at_cap), -1).await;
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.version, 0);
+        assert!(outcome.stored.is_some());
+        assert!(!outcome.removed);
+        assert_eq!(count(&pool, REGION).await, 1);
+
+        // One past the cap: refused with the frame id, the row untouched, and
+        // the counter kept at what it reached, as for a store that throws.
+        remove_region_environment(&pool, REGION).await.unwrap();
+        assert_eq!(count(&pool, REGION).await, 0);
+        let mut over = framed_environment(MAX_ENVIRONMENT_FRAMES + 1);
+        assert_eq!(over.frame_count(), MAX_ENVIRONMENT_FRAMES + 1);
+        let outcome = store_on_region(&pool, REGION, Some(&mut over), 7).await;
+        assert!(
+            matches!(outcome.error, Some(EnvironmentError::TooManyFrames)),
+            "{:?}",
+            outcome.error
+        );
+        // The message names the bound that fired. The byte cap is not it:
+        // 2,049 minimal frames serialize to about 4.4 MB, well under
+        // `ENVIRONMENT_BYTES`, so a message citing the byte cap would state a
+        // limit the value never reached and hide this one.
+        let message = outcome.error.unwrap().to_string();
+        assert!(message.contains("frames"), "{message}");
+        assert!(!message.contains("bytes"), "{message}");
+        assert!(outcome.stored.is_none());
+        assert!(!outcome.removed);
+        assert_eq!(outcome.version, 8);
+        assert_eq!(count(&pool, REGION).await, 0);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse"),
+            before + 1
+        );
     }
 
     #[tokio::test]
     async fn an_environment_past_the_byte_cap_is_refused() {
-        let (dir, connection) = scratch_store("cap");
+        let (_dir, connection) = scratch_store("cap");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         let before = crate::parcels::limit_hits(REGION_ENVIRONMENT_BYTES, "refuse");
         let at_cap = "a".repeat(ENVIRONMENT_BYTES);
@@ -767,7 +1145,6 @@ mod tests {
             before + 2
         );
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     struct Cross {
@@ -889,12 +1266,11 @@ mod tests {
             return;
         }
         let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
-        let (dir, connection) = scratch_store("oracle");
+        let (_dir, connection) = scratch_store("oracle");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         let path = ferroan_db::sqlite_filename(&connection).unwrap();
         pin_swap(&pool, &path.display().to_string(), "", &dll).await;
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn server_swap(cross: Cross) {
@@ -959,7 +1335,7 @@ mod tests {
         let dump = apply_fixture();
         let sample = case(&dump, "sample");
         let text = sample["text"].as_str().unwrap();
-        let (dir, connection) = copied_settings_db();
+        let (_dir, connection) = copied_settings_db();
         let region = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         sqlx::query(
@@ -977,7 +1353,6 @@ mod tests {
             .unwrap();
         assert_eq!(loaded, text);
         assert_applied(&apply_region_environment(&loaded), sample);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Region `33333333-3333-3333-3333-333333333333` is the Pin9 reopen seed.
@@ -1349,17 +1724,9 @@ mod tests {
         }
     }
 
-    fn copied_settings_db() -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-environment-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+    fn copied_settings_db() -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-environment-settings");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),

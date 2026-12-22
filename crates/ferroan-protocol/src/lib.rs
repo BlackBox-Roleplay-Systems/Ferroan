@@ -27,15 +27,18 @@
 //     encodings of the generated blocks)
 //   OpenMetaverse.Types/Quaternion.cs (ToBytes, FromBytes, LengthSquared)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
-// Eight trailing message layouts follow Second Life viewer
-//   scripts/messages/message_template.msg @ ff75ab037607d8fe305f43f8b1f43126693ba2db
-//   Copyright (c) Linden Research, Inc., originally LGPL 2.1 (see NOTICE.md).
+// The one block the template adds, ImprovedInstantMessage's EstateBlock,
+// follows OpenSim-NGC/OpenSim-Tranquillity
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   (SendInstantMessage) @ 7dbaf74dd6 (Pin10).
 // This file is a clean rewrite for the MIT relicense (Q406) and contains no
-// Aurora Viewer code.
+// Aurora Viewer code. Since Q409 nothing in the crate comes from the Second
+// Life viewer template.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! LLUDP messages generated from libopenmetaverse's template plus eight viewer tails.
+//! LLUDP messages generated from libopenmetaverse's template, plus the
+//! `EstateBlock` Tranquillity writes at the end of `ImprovedInstantMessage`.
 //!
 //! `build.rs` turns `message_template.msg` into one struct per message
 //! ([`msgs`]). This file holds what the generated code calls: the body
@@ -588,6 +591,73 @@ pub fn str_field(s: &str) -> Vec<u8> {
 pub fn field_str(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+/// Helper: read a variable-length field the way `Util.FieldToString` reads it
+/// (`OpenSim.Framework/Util.cs` 1680-1740 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, through the one-argument
+/// overload at 1659-1661 that passes an empty field name, so no line
+/// carries a prefix).
+///
+/// A field whose every byte is printable ASCII, tab, CR, LF or NUL decodes as
+/// UTF-8 minus its last byte — the terminator the viewer wrote — and then
+/// `CleanString` (2323-2331) cuts at the first NUL, CR or LF. A field with any
+/// other byte, which includes every non-ASCII UTF-8 name, becomes a hex dump
+/// of the whole field, terminator included: rows of sixteen bytes, each a pair
+/// of upper-case hex digits and a space with three spaces for a missing tail,
+/// then up to sixteen characters — the byte itself when it is in `0x20..0x7E`,
+/// a dot otherwise — and rows separated by the host's newline. An empty field
+/// decodes to the empty string.
+pub fn field_to_string(b: &[u8]) -> String {
+    if b.is_empty() {
+        return String::new();
+    }
+    let printable = b
+        .iter()
+        .all(|&c| (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0D | 0x0A | 0x00));
+    if printable {
+        // 1700: `Util.UTF8.GetString(bytes, 0, bytes.Length - 1)`, then
+        // `CleanString`. Every byte here is ASCII, so the decode is exact and
+        // the lossy conversion cannot replace anything.
+        let text = String::from_utf8_lossy(&b[..b.len() - 1]);
+        return match text.find(['\0', '\r', '\n']) {
+            Some(cut) => text[..cut].to_owned(),
+            None => text.into_owned(),
+        };
+    }
+    // 1703-1727: the hex dump. `Environment.NewLine` is the host's newline;
+    // the fixture is recorded at the Linux pin, so the port follows its own
+    // host the same way.
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(b.len() * 4 + 16);
+    let mut row = 0;
+    while row < b.len() {
+        if row != 0 {
+            out.push_str(newline);
+        }
+        for offset in 0..16 {
+            match row + offset {
+                index if index < b.len() => {
+                    out.push_str(&format!("{:02X} ", b[index]));
+                }
+                _ => out.push_str("   "),
+            }
+        }
+        for offset in 0..16 {
+            let index = row + offset;
+            if index >= b.len() {
+                break;
+            }
+            let byte = b[index];
+            out.push(if (0x20..0x7E).contains(&byte) {
+                byte as char
+            } else {
+                '.'
+            });
+        }
+        row += 16;
+    }
+    out
 }
 
 /// The scrub's agent placeholder.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Scenarios for `cargo xtask live run`. Each check uses a reply from the
 //! region. The caller starts and stops the region and supplies the accounts.
@@ -7,6 +7,7 @@
 mod animations;
 mod bakes;
 pub use animations::steps as animation_steps;
+pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
@@ -19,11 +20,16 @@ mod object_properties;
 mod observer;
 mod parcel_hide;
 mod parcel_properties;
+pub mod perm_deny;
 mod prim_arrival;
 mod rez_prim;
 mod rez_ray;
+mod script_teleport;
 #[path = "seated_cross.rs"]
 mod seated_cross;
+#[path = "seeded_sit.rs"]
+mod seeded_sit;
+mod set_appearance;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
 
@@ -146,6 +152,23 @@ pub struct Harness {
     /// Visual-parameter bytes the avatar service stored before login.
     /// `None` only requires a non-empty parameter block.
     pub stored_visual_params: Option<Vec<u8>>,
+    /// The home region is Ferroan (`--region ferroan`). `object-cross` then
+    /// stops at the eastbound arrival: the crossing back is P2.10c.
+    pub home_ferroan: bool,
+    /// The home region's remote console, which the grid harness sets for the
+    /// Ferroan side of `script-teleport`: the bot issues `teleport home`
+    /// through it once the scene has settled. The C# side is triggered by
+    /// the capture patch's probe module instead and leaves this `None`.
+    pub home_console: Option<RegionConsole>,
+}
+
+/// The home region's remote console: its HTTP base, the console user and the
+/// password. Both are synthetic test credentials the harness generates, and
+/// the scenario reads the command's answer line from `/ReadResponses`.
+pub struct RegionConsole {
+    pub url: String,
+    pub user: String,
+    pub pass: String,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.
@@ -198,6 +221,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::ObjectCross) => object_cross::run(&http, harness).await,
         Some(Bot::SeatedCross) => seated_cross::run(&http, harness).await,
+        Some(Bot::SeatedSit) => seeded_sit::run(&http, harness).await,
         Some(Bot::PrimArrival) => prim_arrival::run(&http, harness).await,
         Some(Bot::MaterialOverride) => material_override::run(&http, harness).await,
         Some(Bot::ObjectProperties) => object_properties::run(&http, harness).await,
@@ -207,6 +231,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::RezRay) => rez_ray::run(&http, harness).await,
         Some(Bot::EditTransform) => edit_transform::run(&http, harness).await,
         Some(Bot::EditLinkset) => edit_linkset::run(&http, harness).await,
+        Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
@@ -273,6 +298,14 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
             let line = bakes::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
+        Some(Bot::SetAppearance) => {
+            let line = set_appearance::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::ScriptTeleport) => {
+            let line = script_teleport::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
         Some(
             Bot::Login
             | Bot::Walk
@@ -286,6 +319,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         ) => run_selected(name, harness, &http).await,
         Some(
             Bot::ChildView
+            | Bot::ChildTeleport
             | Bot::ParcelTiming
             | Bot::ParcelProperties
             | Bot::ParcelOverlay
@@ -1775,17 +1809,44 @@ async fn wait_for_hop_landing(
 /// A UDP `TeleportFinish` is accepted as well. Nothing is logged out here.
 async fn cross_to(
     http: &reqwest::Client,
-    mut from: Session,
+    from: Session,
     handle: u64,
     parked: &mut Vec<Session>,
     landing: Option<&mut HopLanding>,
 ) -> Result<Session, String> {
-    let eq_url = from.caps().get("EventQueueGet").cloned();
+    cross_to_seeded(http, from, handle, parked, landing)
+        .await
+        .map(|(session, _)| session)
+}
+
+/// [`cross_to`], and the seed capability `TeleportFinish` named.
+async fn cross_to_seeded(
+    http: &reqwest::Client,
+    mut from: Session,
+    handle: u64,
+    parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
+) -> Result<(Session, String), String> {
     let request = world::teleport_to(from.agent(), handle, ARRIVE_AT);
     from.send(&request, true)
         .await
         .map_err(|error| error.to_string())?;
+    cross_arrival(http, from, handle, parked, landing).await
+}
 
+/// The wait half of [`cross_to_seeded`], shared with the server-initiated
+/// teleport: a region that starts the teleport itself sends the same
+/// transfer without a request, so `script-teleport` waits from the arrival
+/// onward and never sends one. The event-queue hint, the destination
+/// circuit and the root resume are the same in both.
+async fn cross_arrival(
+    http: &reqwest::Client,
+    mut from: Session,
+    handle: u64,
+    parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
+) -> Result<(Session, String), String> {
+    let eq_url = from.caps().get("EventQueueGet").cloned();
     let deadline = std::time::Instant::now() + CROSS;
     let mut ack = None;
     let mut dest: Option<Dest> = None;
@@ -1870,7 +1931,7 @@ async fn cross_to(
     // Starting the return hop before `AgentMovementComplete` aborts it.
     wait_for_arrival(&mut from, &mut next, deadline, landing).await?;
     parked.push(from);
-    Ok(next)
+    Ok((next, dest.seed))
 }
 
 /// Keep child circuits answering pings. A dead socket is dropped so the
@@ -2746,14 +2807,8 @@ mod tests {
 
     #[test]
     fn a_logout_log_line_counts_only_that_avatar() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-logout-{}-{}.log",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-logout");
+        let path = dir.path().join("logout.log");
         std::fs::write(
             &path,
             "[CLIENT]: Got a logout request for Test User in Ferroan Test\n\
@@ -2764,7 +2819,6 @@ mod tests {
         assert_eq!(logout_requests(&path, "Test User").unwrap(), 2);
         assert_eq!(logout_requests(&path, "Chat Bot").unwrap(), 1);
         assert_eq!(logout_requests(&path, "Other User").unwrap(), 0);
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

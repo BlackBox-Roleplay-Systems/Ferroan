@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned RaycastWorld (JoltScene.cs 2681-2690), DrainCameraRays
 // (2693-2705), AnswerCameraRay (2707-2724) and Dispose (3721-3724). The base
@@ -270,6 +270,11 @@ static class CameraOracle
             throw new InvalidOperationException("none hit " + replies[0]);
     }
 
+    // Past anything a run takes, the way RecordOracle.RecordingCameraBudgetMs
+    // is for the harness recordings: phase 2's deferred rays are answered in
+    // their Simulate whatever the host's speed is.
+    const float Phase2BudgetMs = 3_600_000f;
+
     static void Budget(StringBuilder text)
     {
         text.Append("\ncase budget\nphase 1\n");
@@ -285,6 +290,19 @@ static class CameraOracle
         if (queued != 2)
             throw new InvalidOperationException("budget queued " + queued.ToString(CultureInfo.InvariantCulture));
         text.Append("phase 2\n");
+        // The deferred rays must be answered in this Simulate whatever the
+        // host's speed is. DrainCameraRays reads the budget after each answer
+        // and leaves the rest for a later frame once the window has passed
+        // (JoltScene.cs 2693-2705), so under the 1 ms budget that phase 1's
+        // spin made binding, one answer taking longer than the window — a
+        // busy machine, a pause, a first-run JIT — moves the next ray to a
+        // later frame, and the recording would hold a late answer. Phase 2
+        // raises the budget past anything a run takes; the production default
+        // and the rollover phase 1 recorded are unchanged. The merge queue
+        // reddened on this shape with one of the two answers having spent
+        // the millisecond ("replies 1" at Finish); the finding is
+        // docs/found/Q689.md.
+        SetCameraBudget(scene, Phase2BudgetMs);
         backend.CameraFilters.Clear();
         int from = replies.Count;
         scene.Simulate(0.0909f);
@@ -389,10 +407,17 @@ static class CameraOracle
         typeof(JoltScene).GetProperty("RegionName").SetValue(scene, "fixture");
         Set(scene, "_regionSizeX", 256);
         Set(scene, "_regionSizeY", 256);
+        SetCameraBudget(scene, budgetMs);
+        return scene;
+    }
+
+    // The scene's [Jolt] CameraRayBudgetMs. DrainCameraRays reads it at every
+    // drain (JoltScene.cs 2693-2705), so a phase can move it between frames.
+    static void SetCameraBudget(JoltScene scene, float budgetMs)
+    {
         object config = typeof(JoltScene).GetField("_joltConfig", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(scene)
             ?? throw new InvalidOperationException("JoltScene has no config");
         config.GetType().GetField("CameraRayBudgetMs").SetValue(config, budgetMs);
-        return scene;
     }
 
     static RecordingBackend Backend(JoltScene scene, bool spin)

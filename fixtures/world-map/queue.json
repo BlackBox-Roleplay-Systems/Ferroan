@@ -1,0 +1,211 @@
+{
+  "module": "Source/OpenSim.Region.CoreModules/World/WorldMap/WorldMapModule.cs",
+  "queue_field": "m_mapBlockRequests",
+  "block_field": "spamBlocked",
+  "bound": 150,
+  "bound_proved_by": [
+    "queue-150",
+    "queue-151"
+  ],
+  "spam_block_ms": 30000,
+  "cases": [
+    {
+      "id": "queue-150",
+      "note": "150 requests fill the queue; nothing is blocked.",
+      "count": 150,
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "queued": 150,
+        "blocked": false,
+        "expired": false
+      },
+      "first": {
+        "min_x": 1,
+        "min_y": 2,
+        "max_x": 3,
+        "max_y": 4,
+        "flags": 0
+      },
+      "last": {
+        "min_x": 1,
+        "min_y": 2,
+        "max_x": 3,
+        "max_y": 4,
+        "flags": 0
+      }
+    },
+    {
+      "id": "queue-151",
+      "note": "The 151st request is dropped and spamBlocked gets now \u002B SPAMBLOCKTIMEms.",
+      "count": 151,
+      "agent": "00000000-0000-0000-0000-000000000002",
+      "state": {
+        "queued": 150,
+        "blocked": true,
+        "expired": false
+      },
+      "first": {
+        "min_x": 1,
+        "min_y": 2,
+        "max_x": 3,
+        "max_y": 4,
+        "flags": 0
+      },
+      "last": {
+        "min_x": 1,
+        "min_y": 2,
+        "max_x": 3,
+        "max_y": 4,
+        "flags": 0
+      }
+    },
+    {
+      "id": "two-agents-independent",
+      "note": "A blocked agent does not block another agent\u0027s request.",
+      "blocked": "00000000-0000-0000-0000-000000000014",
+      "other": "00000000-0000-0000-0000-000000000015",
+      "blocked_state": {
+        "queued": 150,
+        "blocked": true,
+        "expired": false
+      },
+      "other_state": {
+        "queued": 1,
+        "blocked": false,
+        "expired": false
+      }
+    },
+    {
+      "id": "block-drops-with-a-queue",
+      "note": "An expired block with a queued request still drops the new one and keeps the block.",
+      "drained": false,
+      "agent": "00000000-0000-0000-0000-000000000004",
+      "before": {
+        "queued": 1,
+        "blocked": true,
+        "expired": true
+      },
+      "after": {
+        "queued": 1,
+        "blocked": true,
+        "expired": true
+      },
+      "queued": {
+        "min_x": 1,
+        "min_y": 2,
+        "max_x": 3,
+        "max_y": 4,
+        "flags": 0
+      }
+    },
+    {
+      "id": "block-released-when-drained",
+      "note": "An expired block with an empty queue releases the agent and queues the request.",
+      "drained": true,
+      "agent": "00000000-0000-0000-0000-000000000003",
+      "before": {
+        "queued": 0,
+        "blocked": true,
+        "expired": true
+      },
+      "after": {
+        "queued": 1,
+        "blocked": false,
+        "expired": false
+      },
+      "queued": {
+        "min_x": 5,
+        "min_y": 6,
+        "max_x": 7,
+        "max_y": 8,
+        "flags": 2
+      }
+    },
+    {
+      "id": "expire-one-releases-one",
+      "note": "The first blocked agent holds no request: it is the one released, one per request.",
+      "drained": true,
+      "first": "00000000-0000-0000-0000-000000000005",
+      "second": "00000000-0000-0000-0000-000000000006",
+      "asker": "00000000-0000-0000-0000-000000000007",
+      "blocked_before": [
+        "00000000-0000-0000-0000-000000000005",
+        "00000000-0000-0000-0000-000000000006"
+      ],
+      "blocked_after": [
+        "00000000-0000-0000-0000-000000000006"
+      ],
+      "asker_state": {
+        "queued": 1,
+        "blocked": false,
+        "expired": false
+      }
+    },
+    {
+      "id": "expire-one-releases-none",
+      "note": "The first blocked agent still holds a request: nothing is released.",
+      "drained": false,
+      "first": "00000000-0000-0000-0000-000000000008",
+      "second": "00000000-0000-0000-0000-000000000009",
+      "asker": "00000000-0000-0000-0000-00000000000a",
+      "blocked_before": [
+        "00000000-0000-0000-0000-000000000008",
+        "00000000-0000-0000-0000-000000000009"
+      ],
+      "blocked_after": [
+        "00000000-0000-0000-0000-000000000008",
+        "00000000-0000-0000-0000-000000000009"
+      ],
+      "asker_state": {
+        "queued": 1,
+        "blocked": false,
+        "expired": false
+      }
+    },
+    {
+      "id": "client-logged-out",
+      "note": "A logged-out agent\u0027s queue is removed; a later request starts a new one.",
+      "agent": "00000000-0000-0000-0000-00000000000b",
+      "removed": {
+        "queued": 0,
+        "blocked": true,
+        "expired": true
+      },
+      "after": {
+        "queued": 1,
+        "blocked": false,
+        "expired": false
+      },
+      "queued": {
+        "min_x": 5,
+        "min_y": 6,
+        "max_x": 7,
+        "max_y": 8,
+        "flags": 2
+      }
+    },
+    {
+      "id": "client-logged-out-live",
+      "note": "A logged-out agent whose 30 seconds have not run out is still blocked: 921-931 refuses the request before it touches the queue, so the block and the empty queue are both left alone and the deadline does not move.",
+      "agent": "00000000-0000-0000-0000-00000000000c",
+      "removed": {
+        "queued": 0,
+        "blocked": true,
+        "expired": false
+      },
+      "refused": {
+        "queued": 0,
+        "blocked": true,
+        "expired": false
+      },
+      "deadline_moved": false,
+      "queued": {
+        "min_x": 0,
+        "min_y": 0,
+        "max_x": 0,
+        "max_y": 0,
+        "flags": 0
+      }
+    }
+  ]
+}

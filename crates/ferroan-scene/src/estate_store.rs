@@ -31,8 +31,11 @@
 // Source/OpenSim.Framework/{EstateSettings.cs, EstateBan.cs}
 // and Resources/EstateStore.migrations in those three data trees
 // at KanikaBreed/OpenSim-Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The create-side additions (Q689: `default_stored`, `estates_by_name`,
+// `create_new_estate`, `load_estate_by_id`) are ported from the same files at
+// Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Estate settings and the access lists on SQLite, MySQL and PostgreSQL.
 //!
@@ -47,10 +50,19 @@
 //! replaces `estate_map` for one region and is not part of the settings write.
 //! An `EstateID` of 0 is refused, and so is an id above `i32::MAX`. An id
 //! below 100 is stored as given. `load_estate` keeps the store's row order.
-//! The unit tests cover SQLite. `cargo xtask estate cross` is the MySQL and
-//! PostgreSQL evidence.
+//! The unit tests cover SQLite, and the two gated tests — skipped unless
+//! `FERROAN_ESTATE_ADO_MYSQL` or `FERROAN_ESTATE_ADO_POSTGRES` names a live
+//! backend already holding the `EstateStore` schema — run the create paths
+//! against MySQL and PostgreSQL each. `cargo xtask estate cross` is the MySQL
+//! and PostgreSQL evidence for the read, write, link and create paths: its
+//! create phase runs the store's own `CreateNewEstate(0)` on the throwaway
+//! containers and compares Ferroan's `create_new_estate`,
+//! `load_estate_by_id` and `estates_by_name` against the pin's reads of the
+//! row it created, the two creates' raw rows and the auto-increment's next
+//! id included (Q689's first-pass review).
 
 use ferroan_db::Pool;
+use sqlx::Acquire;
 use sqlx::QueryBuilder;
 use sqlx::Row;
 use uuid::Uuid;
@@ -202,6 +214,111 @@ pub async fn load_estate(pool: &Pool, region: Uuid) -> Result<Option<StoredEstat
         load_mysql(mysql, region).await
     } else if let Some(postgres) = pool.postgres() {
         load_postgres(postgres, region).await
+    } else {
+        Err(EstateError::Refused)
+    }
+}
+
+/// A fresh `EstateSettings`, the object `CreateNewEstate` starts from and
+/// `DoLoad` answers for a missing row: the field initialisers of
+/// `EstateSettings.cs` 45-246 at Pin10 `7dbaf74dd6`. The `DenyAnonymous` and
+/// `DenyMinors` getters (156-159, 236-239) read false because the stored flags
+/// start false under the `DoDeny*` fields' own true initialisers. Every list
+/// and the ban list are empty, and `regions` names no estate_map row yet.
+pub fn default_stored(estate_id: u32) -> StoredEstate {
+    StoredEstate {
+        estate_id,
+        regions: Vec::new(),
+        name: "My Estate".to_owned(),
+        owner: Uuid::nil(),
+        abuse_email: String::new(),
+        parent_estate_id: 1,
+        price_per_meter: 1,
+        redirect_grid_x: 0,
+        redirect_grid_y: 0,
+        billable_factor: 0.0,
+        sun_position: 0.0,
+        allow_landmark: true,
+        allow_parcel_changes: true,
+        allow_set_home: true,
+        use_global_time: false,
+        fixed_sun: false,
+        allow_voice: true,
+        allow_direct_teleport: true,
+        deny_anonymous: false,
+        deny_identified: false,
+        deny_transacted: false,
+        abuse_email_to_estate_owner: false,
+        block_dwell: false,
+        estate_skip_scripts: false,
+        reset_home_on_teleport: false,
+        tax_free: false,
+        public_access: true,
+        deny_minors: false,
+        allow_environment_override: false,
+        managers: Vec::new(),
+        users: Vec::new(),
+        groups: Vec::new(),
+        allowed_experiences: Vec::new(),
+        key_experiences: Vec::new(),
+        blocked_experiences: Vec::new(),
+        bans: Vec::new(),
+    }
+}
+
+/// `GetEstates(string)`: the ids of the estates whose `EstateName` matches —
+/// SQLite 413-435 and MySQL 466-492 compare exactly, PostgreSQL 472-495
+/// compares case-insensitively, each as its own query does. The pin takes
+/// `ids[0]` from the list; the order is the store's row order. More than
+/// [`LIST_ROWS`] matches is refused through the `estate.list-rows` bound.
+pub async fn estates_by_name(pool: &Pool, name: &str) -> Result<Vec<u32>, EstateError> {
+    if let Some(sqlite) = pool.sqlite() {
+        estates_by_name_sqlite(sqlite, name).await
+    } else if let Some(mysql) = pool.mysql() {
+        estates_by_name_mysql(mysql, name).await
+    } else if let Some(postgres) = pool.postgres() {
+        estates_by_name_postgres(postgres, name).await
+    } else {
+        Err(EstateError::Refused)
+    }
+}
+
+/// `CreateNewEstate()` for the row the create flow stores: `DoCreate` inserts
+/// the fresh settings row — SQLite 186-228 with `max(MAX(EstateID), 100)`
+/// plus one, MySQL 194-247 and PostgreSQL 201-243 with the store's own
+/// auto-increment — and the returned estate carries that id, the fresh
+/// defaults, and the empty lists the pin's `LoadBanList` and `LoadUUIDList`
+/// reads find for a row nothing has written yet. MySQL and PostgreSQL then run
+/// the `es.Save()` their `DoCreate` ends with, the [`write_estate`] of the new
+/// row; SQLite's `DoCreate` does not save.
+pub async fn create_new_estate(pool: &Pool) -> Result<StoredEstate, EstateError> {
+    if let Some(sqlite) = pool.sqlite() {
+        create_new_estate_sqlite(sqlite).await
+    } else if let Some(mysql) = pool.mysql() {
+        create_new_estate_mysql(mysql).await
+    } else if let Some(postgres) = pool.postgres() {
+        create_new_estate_postgres(postgres).await
+    } else {
+        Err(EstateError::Refused)
+    }
+}
+
+/// `LoadEstateSettings(int)`: the settings row by the estate's own id —
+/// SQLite 389-400, MySQL 411-425 and PostgreSQL 399-458 — with the region map
+/// and list reads the by-region load runs. `None` is a missing row: MySQL's
+/// pin answers null there, and the SQLite and PostgreSQL pins answer a fresh
+/// `EstateSettings` whose [`default_stored`] shape the caller's flow takes as
+/// the same thing (Q689 records the mapping).
+pub async fn load_estate_by_id(
+    pool: &Pool,
+    estate_id: u32,
+) -> Result<Option<StoredEstate>, EstateError> {
+    if let Some(sqlite) = pool.sqlite() {
+        load_sqlite_by_id(sqlite, estate_id).await
+    } else if let Some(mysql) = pool.mysql() {
+        load_mysql_by_id(mysql, estate_id).await
+    } else if let Some(postgres) = pool.postgres() {
+        load_postgres_by_id(postgres, estate_id).await
     } else {
         Err(EstateError::Refused)
     }
@@ -827,7 +944,7 @@ async fn link_postgres(
     Ok(())
 }
 
-const SQLITE_SELECT: &str = "SELECT \
+const SQLITE_COLUMNS: &str = "SELECT \
     CAST(s.EstateID AS TEXT), CAST(s.EstateName AS TEXT), \
     CAST(s.AllowLandmark AS TEXT), CAST(s.AllowParcelChanges AS TEXT), \
     CAST(s.AllowSetHome AS TEXT), CAST(s.ParentEstateID AS TEXT), \
@@ -841,17 +958,21 @@ const SQLITE_SELECT: &str = "SELECT \
     CAST(s.EstateSkipScripts AS TEXT), CAST(s.ResetHomeOnTeleport AS TEXT), \
     CAST(s.TaxFree AS TEXT), CAST(s.PublicAccess AS TEXT), \
     CAST(s.AbuseEmail AS TEXT), CAST(s.EstateOwner AS TEXT), \
-    CAST(s.DenyMinors AS TEXT), CAST(s.AllowEnviromentOverride AS TEXT) \
-    FROM estate_map AS m \
-    LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
-    WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1";
+    CAST(s.DenyMinors AS TEXT), CAST(s.AllowEnviromentOverride AS TEXT) ";
+/// The two tails [`SQLITE_COLUMNS`] completes. `concat!` only takes
+/// literals, so a query is `format!` of its column list and tail; the text is
+/// the same every call and the statement cache sees one query either way.
+const SQLITE_FROM_MAP: &str = "FROM estate_map AS m LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1";
+/// `SQLiteEstateData.LoadEstateSettings(int)` 389-400: the same row by the
+/// estate's own id, with no `estate_map` join.
+const SQLITE_FROM_ID: &str = "FROM estate_settings AS s WHERE s.EstateID = ?1";
 
 async fn load_sqlite(
     pool: &sqlx::SqlitePool,
     region: Uuid,
 ) -> Result<Option<StoredEstate>, EstateError> {
     sqlite_settings_text(pool, region).await?;
-    let row = sqlx::query(SQLITE_SELECT)
+    let row = sqlx::query(&format!("{SQLITE_COLUMNS}{SQLITE_FROM_MAP}"))
         .bind(uuid_text(region))
         .fetch_optional(pool)
         .await
@@ -878,7 +999,7 @@ async fn load_sqlite(
     .map(Some)
 }
 
-const SQLITE_TEXT_LENGTHS: &str = "SELECT coalesce(max(\
+const SQLITE_TEXT_LENGTH_EXPRS: &str = "SELECT coalesce(max(\
     ifnull(length(CAST(s.EstateID AS BLOB)), 0), \
     ifnull(length(CAST(s.EstateName AS BLOB)), 0), \
     ifnull(length(CAST(s.AllowLandmark AS BLOB)), 0), \
@@ -908,17 +1029,15 @@ const SQLITE_TEXT_LENGTHS: &str = "SELECT coalesce(max(\
     ifnull(length(CAST(s.DenyMinors AS BLOB)), 0), \
     ifnull(length(CAST(s.AllowEnviromentOverride AS BLOB)), 0)), 0), \
     coalesce((SELECT max(length(CAST(banTime AS BLOB))) FROM estateban AS b \
-              WHERE b.EstateID = s.EstateID), 0) \
-    FROM estate_map AS m \
-    LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
-    WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1";
+              WHERE b.EstateID = s.EstateID), 0) ";
 
 async fn sqlite_settings_text(pool: &sqlx::SqlitePool, region: Uuid) -> Result<(), EstateError> {
-    let row: Option<(i64, i64)> = sqlx::query_as(SQLITE_TEXT_LENGTHS)
-        .bind(uuid_text(region))
-        .fetch_optional(pool)
-        .await
-        .map_err(db)?;
+    let row: Option<(i64, i64)> =
+        sqlx::query_as(&format!("{SQLITE_TEXT_LENGTH_EXPRS}{SQLITE_FROM_MAP}"))
+            .bind(uuid_text(region))
+            .fetch_optional(pool)
+            .await
+            .map_err(db)?;
     if let Some((settings, ban_time)) = row {
         let longest = settings.max(ban_time);
         if longest > TEXT_BYTES {
@@ -1025,7 +1144,7 @@ async fn read_sqlite_bans(
         .collect()
 }
 
-const MYSQL_SELECT: &str = "SELECT \
+const MYSQL_COLUMNS: &str = "SELECT \
     CAST(s.EstateID AS CHAR), CAST(s.EstateName AS CHAR), \
     CAST(s.AllowLandmark AS CHAR), CAST(s.AllowParcelChanges AS CHAR), \
     CAST(s.AllowSetHome AS CHAR), CAST(s.ParentEstateID AS CHAR), \
@@ -1039,16 +1158,18 @@ const MYSQL_SELECT: &str = "SELECT \
     CAST(s.EstateSkipScripts AS CHAR), CAST(s.ResetHomeOnTeleport AS CHAR), \
     CAST(s.TaxFree AS CHAR), CAST(s.PublicAccess AS CHAR), \
     CAST(s.AbuseEmail AS CHAR), CAST(s.EstateOwner AS CHAR), \
-    CAST(s.DenyMinors AS CHAR), CAST(s.AllowEnviromentOverride AS CHAR) \
-    FROM estate_map AS m \
-    LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
-    WHERE s.EstateID IS NOT NULL AND m.RegionID = ?";
+    CAST(s.DenyMinors AS CHAR), CAST(s.AllowEnviromentOverride AS CHAR) ";
+const MYSQL_FROM_MAP: &str = "FROM estate_map AS m LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID WHERE s.EstateID IS NOT NULL AND m.RegionID = ?";
+/// `MySQLEstateData.LoadEstateSettings(int)` 411-425: the same row by the
+/// estate's own id. The pin answers null for a missing row there; the flow
+/// reads [`load_estate_by_id`]'s `None` the same way for every backend.
+const MYSQL_FROM_ID: &str = "FROM estate_settings AS s WHERE s.EstateID = ?";
 
 async fn load_mysql(
     pool: &sqlx::MySqlPool,
     region: Uuid,
 ) -> Result<Option<StoredEstate>, EstateError> {
-    let row = sqlx::query(MYSQL_SELECT)
+    let row = sqlx::query(&format!("{MYSQL_COLUMNS}{MYSQL_FROM_MAP}"))
         .bind(uuid_text(region))
         .fetch_optional(pool)
         .await
@@ -1111,7 +1232,7 @@ async fn read_mysql_bans(
     bounded_bans(rows)
 }
 
-const POSTGRES_SELECT: &str = "SELECT \
+const POSTGRES_COLUMNS: &str = "SELECT \
     s.\"EstateID\"::text, s.\"EstateName\"::text, \
     s.\"AllowLandmark\"::text, s.\"AllowParcelChanges\"::text, \
     s.\"AllowSetHome\"::text, s.\"ParentEstateID\"::text, \
@@ -1125,16 +1246,18 @@ const POSTGRES_SELECT: &str = "SELECT \
     s.\"EstateSkipScripts\"::text, s.\"ResetHomeOnTeleport\"::text, \
     s.\"TaxFree\"::text, s.\"PublicAccess\"::text, \
     s.\"AbuseEmail\"::text, s.\"EstateOwner\"::text, \
-    s.\"DenyMinors\"::text, s.\"AllowEnviromentOverride\"::text \
-    FROM estate_map AS m \
-    LEFT JOIN estate_settings AS s ON m.\"EstateID\" = s.\"EstateID\" \
-    WHERE s.\"EstateID\" IS NOT NULL AND m.\"RegionID\" = $1";
+    s.\"DenyMinors\"::text, s.\"AllowEnviromentOverride\"::text ";
+const POSTGRES_FROM_MAP: &str = "FROM estate_map AS m LEFT JOIN estate_settings AS s ON m.\"EstateID\" = s.\"EstateID\" WHERE s.\"EstateID\" IS NOT NULL AND m.\"RegionID\" = $1";
+/// `PGSQLEstateData.LoadEstateSettings(int)` 399-458: the same row by the
+/// estate's own id. A missing row loads as the pin's fresh `EstateSettings`,
+/// which is `None` here and the flow's [`default_stored`] shape.
+const POSTGRES_FROM_ID: &str = "FROM estate_settings AS s WHERE s.\"EstateID\" = $1";
 
 async fn load_postgres(
     pool: &sqlx::PgPool,
     region: Uuid,
 ) -> Result<Option<StoredEstate>, EstateError> {
-    let row = sqlx::query(POSTGRES_SELECT)
+    let row = sqlx::query(&format!("{POSTGRES_COLUMNS}{POSTGRES_FROM_MAP}"))
         .bind(region)
         .fetch_optional(pool)
         .await
@@ -1244,6 +1367,347 @@ fn bounded_bans(
             })
         })
         .collect()
+}
+
+// The create-side additions (Q689, P5.75): the three calls
+// `XmlRpcCreateRegionMethod` makes of the estate service beyond
+// [`write_estate`]/[`link_region`]/[`load_estate`], ported from the same
+// three data trees at Pin10 `7dbaf74dd6` — `GetEstates`, `CreateNewEstate`
+// with its `DoCreate`, and `LoadEstateSettings(int)`.
+
+async fn estates_by_name_sqlite(
+    pool: &sqlx::SqlitePool,
+    name: &str,
+) -> Result<Vec<u32>, EstateError> {
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS TEXT) AS id FROM estate_settings WHERE EstateName = ?1 \
+         LIMIT {LIST_FETCH}"
+    ))
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_name_mysql(
+    pool: &sqlx::MySqlPool,
+    name: &str,
+) -> Result<Vec<u32>, EstateError> {
+    // The `=` compares under the column's collation, as the pin's query does.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS CHAR) AS id FROM estate_settings WHERE EstateName = ? \
+         LIMIT {LIST_FETCH}"
+    ))
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_name_postgres(
+    pool: &sqlx::PgPool,
+    name: &str,
+) -> Result<Vec<u32>, EstateError> {
+    // `PGSQLEstateData.GetEstates` 475 compares with `lower` on both sides.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT \"EstateID\"::text AS id FROM estate_settings \
+         WHERE lower(\"EstateName\") = lower($1) LIMIT {LIST_FETCH}"
+    ))
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+fn bounded_estate_ids(rows: Vec<(Option<String>,)>) -> Result<Vec<u32>, EstateError> {
+    if rows.len() > LIST_ROWS {
+        return Err(list_limit(rows.len() as u64));
+    }
+    rows.into_iter()
+        .map(|(text,)| parse_u32(text.as_deref().unwrap_or_default(), SETTINGS, COLUMNS[0]))
+        .collect()
+}
+
+async fn create_new_estate_sqlite(pool: &sqlx::SqlitePool) -> Result<StoredEstate, EstateError> {
+    // `SQLiteEstateData.DoCreate` 186-228: the requested id is 0, below the
+    // 100 floor, so the row takes `MAX(EstateID)` with the floor raised to
+    // 100 and one added — the floor is the increment's input, so an empty or
+    // low table takes 101. A negative `MAX` cannot come from any writer this
+    // port or the pin has; it reads as the floor's input.
+    let current: Option<i64> = sqlx::query_scalar("SELECT MAX(EstateID) FROM estate_settings")
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    let mut next = current.unwrap_or_default().max(0);
+    if next < 100 {
+        next = 100;
+    }
+    next = next.saturating_add(1);
+    let id = u32::try_from(next).map_err(|_| EstateError::Refused)?;
+    let estate = default_stored(id);
+    let mut insert = QueryBuilder::new("INSERT INTO estate_settings (");
+    for (index, column) in COLUMNS.iter().enumerate() {
+        if index > 0 {
+            insert.push(", ");
+        }
+        insert.push(*column);
+    }
+    insert.push(") VALUES (");
+    for (index, column) in COLUMNS.iter().enumerate() {
+        if index > 0 {
+            insert.push(", ");
+        }
+        match *column {
+            "EstateID" => insert.push_bind(i64::from(id)),
+            "EstateName" => insert.push_bind(estate.name.clone()),
+            "ParentEstateID" => insert.push_bind(i64::from(parent_i32(estate.parent_estate_id)?)),
+            "PricePerMeter" => insert.push_bind(i64::from(estate.price_per_meter)),
+            "RedirectGridX" => insert.push_bind(i64::from(estate.redirect_grid_x)),
+            "RedirectGridY" => insert.push_bind(i64::from(estate.redirect_grid_y)),
+            "BillableFactor" => insert.push_bind(sqlite_billable(estate.billable_factor)),
+            "SunPosition" => insert.push_bind(estate.sun_position),
+            "AbuseEmail" => insert.push_bind(estate.abuse_email.clone()),
+            "EstateOwner" => insert.push_bind(uuid_text(estate.owner)),
+            _ => insert.push_bind(i64::from(flag_of(&estate, column)?)),
+        };
+    }
+    insert.push(")");
+    insert.build().execute(pool).await.map_err(db)?;
+    Ok(estate)
+}
+
+/// The bool column [`COLUMNS`] names, for the insert binds above. Every name
+/// here is one of the seventeen bool columns; a name that is not is a defect
+/// of this file, not of the store, and reads as refused.
+fn flag_of(estate: &StoredEstate, column: &'static str) -> Result<bool, EstateError> {
+    let value = match column {
+        "AllowLandmark" => estate.allow_landmark,
+        "AllowParcelChanges" => estate.allow_parcel_changes,
+        "AllowSetHome" => estate.allow_set_home,
+        "UseGlobalTime" => estate.use_global_time,
+        "FixedSun" => estate.fixed_sun,
+        "AllowVoice" => estate.allow_voice,
+        "AllowDirectTeleport" => estate.allow_direct_teleport,
+        "DenyAnonymous" => estate.deny_anonymous,
+        "DenyIdentified" => estate.deny_identified,
+        "DenyTransacted" => estate.deny_transacted,
+        "AbuseEmailToEstateOwner" => estate.abuse_email_to_estate_owner,
+        "BlockDwell" => estate.block_dwell,
+        "EstateSkipScripts" => estate.estate_skip_scripts,
+        "ResetHomeOnTeleport" => estate.reset_home_on_teleport,
+        "TaxFree" => estate.tax_free,
+        "PublicAccess" => estate.public_access,
+        "DenyMinors" => estate.deny_minors,
+        "AllowEnviromentOverride" => estate.allow_environment_override,
+        other => return Err(bad(SETTINGS, other)),
+    };
+    Ok(value)
+}
+
+async fn create_new_estate_mysql(pool: &sqlx::MySqlPool) -> Result<StoredEstate, EstateError> {
+    // `MySQLEstateData.DoCreate` 194-247: the id column is auto-increment, so
+    // the row goes in without it and `LAST_INSERT_ID()` — read on the same
+    // connection, inside the transaction that holds it — names the row. The
+    // column answers the store's unsigned bigint type and the pin reads it
+    // through `Convert.ToUInt32`, so the decode is `u64` and the `u32` below
+    // is the pin's conversion. The `es.Save()` the pin ends with is the
+    // [`write_estate`] REPLACE below.
+    let assigned: u64 = {
+        let estate = default_stored(0);
+        let mut conn = pool.acquire().await.map_err(db)?;
+        let mut tx = conn.begin().await.map_err(db)?;
+        let mut insert = QueryBuilder::new("INSERT INTO estate_settings (");
+        for (index, column) in COLUMNS.iter().enumerate().skip(1) {
+            if index > 1 {
+                insert.push(", ");
+            }
+            insert.push(*column);
+        }
+        insert.push(") VALUES (");
+        for (index, column) in COLUMNS.iter().enumerate().skip(1) {
+            if index > 1 {
+                insert.push(", ");
+            }
+            match *column {
+                "EstateName" => insert.push_bind(estate.name.clone()),
+                "ParentEstateID" => insert.push_bind(parent_i32(estate.parent_estate_id)?),
+                "PricePerMeter" => insert.push_bind(estate.price_per_meter),
+                "RedirectGridX" => insert.push_bind(estate.redirect_grid_x),
+                "RedirectGridY" => insert.push_bind(estate.redirect_grid_y),
+                "BillableFactor" => insert.push_bind(f64::from(estate.billable_factor)),
+                "SunPosition" => insert.push_bind(estate.sun_position),
+                "AbuseEmail" => insert.push_bind(estate.abuse_email.clone()),
+                "EstateOwner" => insert.push_bind(uuid_text(estate.owner)),
+                _ => insert.push_bind(i32::from(flag_of(&estate, column)?)),
+            };
+        }
+        insert.push(")");
+        insert.build().execute(&mut *tx).await.map_err(db)?;
+        let id: u64 = sqlx::query_scalar("SELECT LAST_INSERT_ID()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        id
+    };
+    let id = u32::try_from(assigned).map_err(|_| EstateError::Refused)?;
+    let estate = default_stored(id);
+    write_mysql(pool, &estate).await?;
+    Ok(estate)
+}
+
+async fn create_new_estate_postgres(pool: &sqlx::PgPool) -> Result<StoredEstate, EstateError> {
+    // `PGSQLEstateData.DoCreate` 201-243: the id column takes the store's
+    // sequence, so the row goes in without it. The pin reads the sequence's
+    // `lastval()` on the same connection afterwards; `RETURNING` names the id
+    // of the row this insert took, which is the value that read answers. The
+    // `es.Save()` the pin ends with is the [`write_postgres`] update below.
+    let estate0 = default_stored(0);
+    let mut insert = QueryBuilder::new("INSERT INTO estate_settings (");
+    for (index, column) in COLUMNS.iter().enumerate().skip(1) {
+        if index > 1 {
+            insert.push(", ");
+        }
+        insert.push('"');
+        insert.push(*column);
+        insert.push('"');
+    }
+    insert.push(") VALUES (");
+    for (index, column) in COLUMNS.iter().enumerate().skip(1) {
+        if index > 1 {
+            insert.push(", ");
+        }
+        match *column {
+            "EstateName" => insert.push_bind(estate0.name.clone()),
+            "ParentEstateID" => insert.push_bind(parent_i32(estate0.parent_estate_id)?),
+            "PricePerMeter" => insert.push_bind(estate0.price_per_meter),
+            "RedirectGridX" => insert.push_bind(estate0.redirect_grid_x),
+            "RedirectGridY" => insert.push_bind(estate0.redirect_grid_y),
+            "BillableFactor" => insert.push_bind(f64::from(estate0.billable_factor)),
+            "SunPosition" => insert.push_bind(estate0.sun_position),
+            "AbuseEmail" => insert.push_bind(estate0.abuse_email.clone()),
+            "EstateOwner" => insert.push_bind(estate0.owner),
+            _ => insert.push_bind(flag_of(&estate0, column)?),
+        };
+    }
+    insert.push(") RETURNING \"EstateID\"");
+    let row = insert.build().fetch_one(pool).await.map_err(db)?;
+    let assigned: i32 = row.try_get(0).map_err(|_| bad(SETTINGS, "EstateID"))?;
+    let id = u32::try_from(assigned).map_err(|_| EstateError::Refused)?;
+    let estate = default_stored(id);
+    write_postgres(pool, &estate).await?;
+    Ok(estate)
+}
+
+async fn load_sqlite_by_id(
+    pool: &sqlx::SqlitePool,
+    estate_id: u32,
+) -> Result<Option<StoredEstate>, EstateError> {
+    let row_id = estate_i32(estate_id)?;
+    let id = i64::from(row_id);
+    // The cell-length bound, keyed on the row itself (the region load's query
+    // is keyed on the map).
+    let row: Option<(i64, i64)> =
+        sqlx::query_as(&format!("{SQLITE_TEXT_LENGTH_EXPRS}{SQLITE_FROM_ID}"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db)?;
+    if let Some((settings, ban_time)) = row {
+        let longest = settings.max(ban_time);
+        if longest > TEXT_BYTES {
+            return Err(text_limit(longest as u64));
+        }
+    }
+    let row = sqlx::query(&format!("{SQLITE_COLUMNS}{SQLITE_FROM_ID}"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let (cells, billable, sun) = sqlite_cells(&row)?;
+    finish(
+        cells,
+        EstateLists {
+            regions: read_sqlite_ids(pool, "estate_map", "RegionID", row_id).await?,
+            managers: read_sqlite_ids(pool, "estate_managers", "uuid", row_id).await?,
+            users: read_sqlite_ids(pool, "estate_users", "uuid", row_id).await?,
+            groups: read_sqlite_ids(pool, "estate_groups", "uuid", row_id).await?,
+            allowed: read_sqlite_ids(pool, "estate_allowed_experiences", "uuid", row_id).await?,
+            keys: read_sqlite_ids(pool, "estate_key_experiences", "uuid", row_id).await?,
+            blocked: read_sqlite_ids(pool, "estate_blocked_experiences", "uuid", row_id).await?,
+            bans: read_sqlite_bans(pool, row_id).await?,
+        },
+        Some((billable, sun)),
+    )
+    .map(Some)
+}
+
+async fn load_mysql_by_id(
+    pool: &sqlx::MySqlPool,
+    estate_id: u32,
+) -> Result<Option<StoredEstate>, EstateError> {
+    let id = estate_i32(estate_id)?;
+    let row = sqlx::query(&format!("{MYSQL_COLUMNS}{MYSQL_FROM_ID}"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let cells = mysql_cells(&row)?;
+    finish(
+        cells,
+        EstateLists {
+            regions: read_mysql_ids(pool, "estate_map", "RegionID", id).await?,
+            managers: read_mysql_ids(pool, "estate_managers", "uuid", id).await?,
+            users: read_mysql_ids(pool, "estate_users", "uuid", id).await?,
+            groups: read_mysql_ids(pool, "estate_groups", "uuid", id).await?,
+            allowed: read_mysql_ids(pool, "estate_allowed_experiences", "uuid", id).await?,
+            keys: read_mysql_ids(pool, "estate_key_experiences", "uuid", id).await?,
+            blocked: read_mysql_ids(pool, "estate_blocked_experiences", "uuid", id).await?,
+            bans: read_mysql_bans(pool, id).await?,
+        },
+        None,
+    )
+    .map(Some)
+}
+
+async fn load_postgres_by_id(
+    pool: &sqlx::PgPool,
+    estate_id: u32,
+) -> Result<Option<StoredEstate>, EstateError> {
+    let id = estate_i32(estate_id)?;
+    let row = sqlx::query(&format!("{POSTGRES_COLUMNS}{POSTGRES_FROM_ID}"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let cells = postgres_cells(&row)?;
+    finish(
+        cells,
+        EstateLists {
+            regions: read_postgres_ids(pool, "estate_map", "RegionID", id).await?,
+            managers: read_postgres_ids(pool, "estate_managers", "uuid", id).await?,
+            users: read_postgres_ids(pool, "estate_users", "uuid", id).await?,
+            groups: read_postgres_ids(pool, "estate_groups", "uuid", id).await?,
+            allowed: read_postgres_ids(pool, "estate_allowed_experiences", "uuid", id).await?,
+            keys: read_postgres_ids(pool, "estate_key_experiences", "uuid", id).await?,
+            blocked: read_postgres_ids(pool, "estate_blocked_experiences", "uuid", id).await?,
+            bans: read_postgres_bans(pool, id).await?,
+        },
+        None,
+    )
+    .map(Some)
 }
 
 struct EstateLists {
@@ -1521,7 +1985,7 @@ mod tests {
         for statement in SCHEMA {
             sqlx::query(statement).execute(&raw).await.unwrap();
         }
-        raw.close().await;
+        ferroan_db::close_sqlx_pool(&raw).await;
         Pool::open(
             ferroan_db::Backend::Sqlite,
             &format!("Data Source={};Version=3", path.display()),
@@ -1531,6 +1995,124 @@ mod tests {
         .unwrap()
     }
 
+    /// The tables the estate runs write, in the order the recording's reset
+    /// empties them.
+    const RESET_TABLES: [&str; 9] = [
+        "estate_settings",
+        "estate_map",
+        "estateban",
+        "estate_managers",
+        "estate_users",
+        "estate_groups",
+        "estate_allowed_experiences",
+        "estate_key_experiences",
+        "estate_blocked_experiences",
+    ];
+
+    /// The revision the estate service fixtures record at; a fixture
+    /// regenerated at another pin must not pass these tests unread.
+    const FIXTURE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// The `<Key>value</Key>` fields of one recorded estate reply, in the
+    /// reply's order. The reply is flat — the XML declaration, the root
+    /// element and nothing nested — so a pair walk is exact where a general
+    /// parse would have nothing to add.
+    fn recorded_fields(reply: &str) -> Vec<(String, String)> {
+        let mut fields = Vec::new();
+        let mut rest = reply;
+        while let Some(open) = rest.find('<') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find('>') else { break };
+            let tag = &rest[..close];
+            rest = &rest[close + 1..];
+            if tag.is_empty() || tag.starts_with(['?', '!', '/']) {
+                continue;
+            }
+            let Some(end) = rest.find('<') else { break };
+            let value = &rest[..end];
+            if rest[end..].starts_with(&format!("</{tag}>")) {
+                fields.push((tag.to_owned(), value.to_owned()));
+            }
+        }
+        fields
+    }
+
+    /// The `region create` step's recorded reply fields of one estate service
+    /// fixture: the backend must be the one named, and the fixture the pin it
+    /// claims.
+    fn recorded_create(fixture: &str, backend: &str) -> Vec<(String, String)> {
+        let fixture: serde_json::Value = serde_json::from_str(fixture).expect("the fixture");
+        assert_eq!(fixture["backend"], backend);
+        assert_eq!(fixture["pin"], FIXTURE_PIN);
+        let step = fixture["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some("region create"))
+            .expect("the region create step");
+        let hex = step["reply"].as_str().expect("the reply");
+        let bytes: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("hex pairs"), 16)
+                    .expect("a hex byte")
+            })
+            .collect();
+        recorded_fields(&String::from_utf8(bytes).expect("the reply's utf8"))
+    }
+
+    /// The spelling the pinned handler writes a bool in.
+    fn yes_no(value: bool) -> String {
+        if value {
+            "True".to_owned()
+        } else {
+            "False".to_owned()
+        }
+    }
+
+    /// One recorded create field against the estate that holds it. Every key
+    /// the recording holds must be matched — 28 of them, one per scalar
+    /// [`StoredEstate`] holds — so a field the port drops, renames or miswrites
+    /// answers a refusal instead of passing quietly.
+    fn assert_recorded(stored: &StoredEstate, fields: &[(String, String)]) {
+        assert_eq!(fields.len(), 28);
+        for (key, want) in fields {
+            let got = match key.as_str() {
+                "EstateID" => stored.estate_id.to_string(),
+                "EstateName" => stored.name.clone(),
+                "AllowLandmark" => yes_no(stored.allow_landmark),
+                "AllowParcelChanges" => yes_no(stored.allow_parcel_changes),
+                "AllowSetHome" => yes_no(stored.allow_set_home),
+                "ParentEstateID" => stored.parent_estate_id.to_string(),
+                "BillableFactor" => stored.billable_factor.to_string(),
+                "PricePerMeter" => stored.price_per_meter.to_string(),
+                "RedirectGridX" => stored.redirect_grid_x.to_string(),
+                "RedirectGridY" => stored.redirect_grid_y.to_string(),
+                "UseGlobalTime" => yes_no(stored.use_global_time),
+                "FixedSun" => yes_no(stored.fixed_sun),
+                "SunPosition" => stored.sun_position.to_string(),
+                "AllowVoice" => yes_no(stored.allow_voice),
+                "AllowDirectTeleport" => yes_no(stored.allow_direct_teleport),
+                "DenyAnonymous" => yes_no(stored.deny_anonymous),
+                "DenyIdentified" => yes_no(stored.deny_identified),
+                "DenyTransacted" => yes_no(stored.deny_transacted),
+                "AbuseEmailToEstateOwner" => yes_no(stored.abuse_email_to_estate_owner),
+                "BlockDwell" => yes_no(stored.block_dwell),
+                "EstateSkipScripts" => yes_no(stored.estate_skip_scripts),
+                "ResetHomeOnTeleport" => yes_no(stored.reset_home_on_teleport),
+                "TaxFree" => yes_no(stored.tax_free),
+                "PublicAccess" => yes_no(stored.public_access),
+                "AbuseEmail" => stored.abuse_email.clone(),
+                "EstateOwner" => stored.owner.to_string(),
+                "DenyMinors" => yes_no(stored.deny_minors),
+                "AllowEnvironmentOverride" => yes_no(stored.allow_environment_override),
+                other => panic!("the recording holds a field this build does not: {other}"),
+            };
+            assert_eq!(&got, want, "{key}");
+        }
+    }
+
     #[test]
     fn sqlite_billable_is_the_double_nearest_to_the_shortest_text() {
         let stored = sqlite_billable(1.1f32);
@@ -1538,17 +2120,164 @@ mod tests {
         assert_ne!(stored.to_bits(), f64::from(1.1f32).to_bits());
     }
 
+    /// `SQLiteEstateData.DoCreate` 186-228 (Q689): the floor is the input of
+    /// the increment, so an empty store takes 101 and the next call 102, and
+    /// every column the fresh `EstateSettings` holds lands where a reload by
+    /// id reads it back.
+    #[tokio::test]
+    async fn create_new_estate_takes_the_next_id_and_stores_every_column() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create");
+        let path = dir.path().join("estate.db");
+        let pool = open_pool(&path).await;
+        let first = create_new_estate(&pool).await.unwrap();
+        assert_eq!(first.estate_id, 101);
+        assert_eq!(first.name, "My Estate");
+        let sqlite = pool.sqlite().unwrap();
+        assert_eq!(
+            count(sqlite, "SELECT COUNT(*) FROM estate_settings").await,
+            1
+        );
+        let second = create_new_estate(&pool).await.unwrap();
+        assert_eq!(second.estate_id, 102);
+        // The defaults the create starts from are exactly what the row holds.
+        let fresh = load_estate_by_id(&pool, 101)
+            .await
+            .unwrap()
+            .expect("the created row");
+        assert_eq!(fresh, default_stored(101));
+        // A written name and owner survive a reload by id.
+        let mut renamed = second.clone();
+        renamed.name = "BrandNewEstate".to_owned();
+        renamed.owner = Uuid::from_u128(0xf2);
+        write_estate(&pool, &renamed).await.unwrap();
+        let loaded = load_estate_by_id(&pool, 102)
+            .await
+            .unwrap()
+            .expect("the renamed row");
+        assert_eq!(loaded.name, "BrandNewEstate");
+        assert_eq!(loaded.owner, Uuid::from_u128(0xf2));
+        assert_eq!(loaded.estate_id, 102);
+    }
+
+    /// [`default_stored`] against the pin's own recorded create: the `region
+    /// create` step of `fixtures/estate-service/service.json` is the pinned
+    /// estate HTTP handler over `CreateNewEstate` on the SQLite backend, and
+    /// its reply holds every scalar the fresh `EstateSettings` carries — the
+    /// request names no name and no owner, so the reply is the create
+    /// defaults themselves. The comparison is against the recorded bytes, so
+    /// the defaults are pinned to the capture and not only to the constructor
+    /// the create writes from.
+    #[test]
+    fn default_stored_matches_the_recorded_pin_create() {
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service.json"),
+            "sqlite",
+        );
+        assert_recorded(&default_stored(101), &fields);
+    }
+
+    /// The MySQL create path against a live backend, in the pattern the estate
+    /// service tests use: skipped unless `FERROAN_ESTATE_ADO_MYSQL` names one.
+    /// The backend must already hold the `EstateStore` schema the recording
+    /// ran against (`fixtures/db/mysql/schema.sql`); the test empties it the
+    /// recording's reset does, runs [`create_new_estate`], and requires the
+    /// recorded create reply's fields and id, the auto-increment's next id,
+    /// the post-insert `es.Save()` leaving the row whole and readable by id,
+    /// and the name search finding the created estate.
+    #[tokio::test]
+    async fn mysql_create_new_estate_matches_the_pin_record() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_MYSQL") else {
+            eprintln!("FERROAN_ESTATE_ADO_MYSQL unset; MySQL estate create comparison skipped");
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Mysql, &connection, &["EstateStore"])
+            .await
+            .expect("the MySQL pool");
+        let db = pool.mysql().expect("the MySQL pool handle");
+        for table in RESET_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("ALTER TABLE estate_settings AUTO_INCREMENT = 101")
+            .execute(db)
+            .await
+            .unwrap();
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service-mysql.json"),
+            "mysql",
+        );
+        let created = create_new_estate(&pool).await.expect("the create");
+        assert_eq!(created.estate_id, 101);
+        assert_recorded(&created, &fields);
+        // The `es.Save()` MySQL's `DoCreate` ends with left the row whole.
+        let loaded = load_estate_by_id(&pool, 101).await.expect("the load");
+        assert_eq!(loaded.as_ref(), Some(&created));
+        // The name search finds the created estate while it is the only one.
+        let ids = estates_by_name(&pool, "My Estate")
+            .await
+            .expect("the search");
+        assert_eq!(ids, vec![101]);
+        // The next create takes the auto-increment's next id.
+        let second = create_new_estate(&pool).await.expect("the second create");
+        assert_eq!(second.estate_id, 102);
+        pool.close().await;
+    }
+
+    /// The PostgreSQL create path, as the MySQL test: skipped unless
+    /// `FERROAN_ESTATE_ADO_POSTGRES` names one. The backend must hold the
+    /// `EstateStore` schema (`fixtures/db/postgres/schema.sql`, the
+    /// `estate_settings_id` sequence start 100 and step 100); the test restarts
+    /// the sequence the recording's reset does, runs [`create_new_estate`], and
+    /// requires the recorded reply's fields and id, the sequence's next id
+    /// (200), the post-insert save's row, and the case-insensitive name search
+    /// its `GetEstates` query runs.
+    #[tokio::test]
+    async fn postgres_create_new_estate_matches_the_pin_record() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_POSTGRES") else {
+            eprintln!(
+                "FERROAN_ESTATE_ADO_POSTGRES unset; PostgreSQL estate create comparison skipped"
+            );
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Postgres, &connection, &["EstateStore"])
+            .await
+            .expect("the PostgreSQL pool");
+        let db = pool.postgres().expect("the PostgreSQL pool handle");
+        sqlx::query(&format!("TRUNCATE {}", RESET_TABLES.join(", ")))
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("ALTER SEQUENCE estate_settings_id RESTART WITH 100")
+            .execute(db)
+            .await
+            .unwrap();
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service-postgres.json"),
+            "postgres",
+        );
+        let created = create_new_estate(&pool).await.expect("the create");
+        assert_eq!(created.estate_id, 100);
+        assert_recorded(&created, &fields);
+        let loaded = load_estate_by_id(&pool, 100).await.expect("the load");
+        assert_eq!(loaded.as_ref(), Some(&created));
+        // The name search is case-insensitive, as its query lower()s both
+        // sides, and finds the created estate while it is the only one.
+        let ids = estates_by_name(&pool, "my estate")
+            .await
+            .expect("the search");
+        assert_eq!(ids, vec![100]);
+        // The sequence's step is 100, so the next id is 200.
+        let second = create_new_estate(&pool).await.expect("the second create");
+        assert_eq!(second.estate_id, 200);
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn a_missing_settings_row_is_reported_and_a_full_write_restores_every_field() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-write-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-write");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0001);
         let sqlite = pool.sqlite().unwrap();
@@ -1614,20 +2343,74 @@ mod tests {
         assert!(access.tax_free);
         assert!(access.allow_environment_override);
         assert_eq!(access.managers.len(), 2);
-        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The entry point startup calls: `open_stored_estate_on` opens its own
+    /// pool from the connection string instead of taking one the caller holds,
+    /// and its row is what `RegionInfoModel::new` reads. The narrower
+    /// `open_estate` above is the same shape, but this is the read the
+    /// `RegionInfo` packet's estate fields come from, and it had no test that
+    /// touched a real store.
+    #[tokio::test]
+    async fn open_stored_estate_on_reads_the_seeded_row_through_its_own_pool() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-open-on");
+        let path = dir.path().join("estate.db");
+        let region = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0001);
+        let estate = sample(region);
+        {
+            let pool = open_pool(&path).await;
+            let sqlite = pool.sqlite().unwrap();
+            sqlx::query("INSERT INTO estate_settings (EstateID) VALUES (?)")
+                .bind(i64::from(estate.estate_id))
+                .execute(sqlite)
+                .await
+                .unwrap();
+            write_estate(&pool, &estate).await.unwrap();
+            link_region(&pool, region, estate.estate_id).await.unwrap();
+            pool.close().await;
+        }
+        let connection = format!("Data Source={};Version=3", path.display());
+        let loaded = crate::estate::open_stored_estate_on(
+            &connection,
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+        )
+        .await
+        .unwrap()
+        .expect("the seeded row");
+        assert_eq!(loaded, estate);
+        // The three lists are the ones a short read would silently drop.
+        assert_eq!(loaded.managers, estate.managers);
+        assert_eq!(loaded.bans, estate.bans);
+        assert_eq!(loaded.regions, vec![region]);
+
+        // A region with no `estate_map` row is `None`, not an error.
+        let unmapped = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0002);
+        let none = crate::estate::open_stored_estate_on(
+            &connection,
+            crate::objects::ObjectStoreKind::Sqlite,
+            unmapped,
+        )
+        .await
+        .unwrap();
+        assert!(none.is_none());
+
+        // A missing SQLite file is `None`, decided before any pool is opened.
+        let absent = dir.path().join("absent.db");
+        let missing = crate::estate::open_stored_estate_on(
+            &format!("Data Source={};Version=3", absent.display()),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+        )
+        .await
+        .unwrap();
+        assert!(missing.is_none());
     }
 
     #[tokio::test]
     async fn an_unset_or_oversized_estate_id_is_refused() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-zero-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-zero");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let mut estate = sample(Uuid::from_u128(1));
         estate.estate_id = 0;
@@ -1641,20 +2424,21 @@ mod tests {
         let error = write_estate(&pool, &estate).await.unwrap_err();
         assert!(matches!(error, EstateError::Refused));
         drop(pool);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
+    // The counter lock is a test-only serializer, as in `settings.rs`: each
+    // `#[tokio::test]` runs on its own current-thread runtime and no other task
+    // on that thread asks for this lock, so holding the guard across the awaits
+    // cannot deadlock. This test raises `estate.text-bytes` and
+    // `estate.list-rows` many times, so without the lock it would also break
+    // the exact deltas in `a_refused_estate_row_reports_its_limit_id_on_load`.
+    #[allow(clippy::await_holding_lock)]
     async fn an_oversized_list_or_text_cell_is_refused_on_write_and_on_load() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-limit-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        // Serializes the two tests that raise the estate bound ids.
+        let _limits = crate::parcels::limits_lock();
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-limit");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0002);
         let sqlite = pool.sqlite().unwrap();
@@ -1772,6 +2556,483 @@ mod tests {
         ));
         assert!(!error.to_string().contains(bad_cell));
         drop(pool);
-        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A bound the estate row crosses reports its own limit id, which is the
+    /// half of [`EstateError::Limit`] the variant does not carry.
+    ///
+    /// Region start treats a refused row as "no row": the model keeps the C#
+    /// fresh `EstateSettings` defaults, the region starts rather than refusing,
+    /// and `crates/ferroan-region/src/main.rs` deliberately does not report the
+    /// same id a second time at that call site. So this counter is the only
+    /// readout that separates "the store has no row" from "a bound refused the
+    /// row", and the test the variant alone is checked in proves neither.
+    ///
+    /// The counter is process-global and cargo runs one binary's tests in
+    /// parallel, so the lock is held for the whole test and each assertion is
+    /// an equality: one refusal is due for the oversize cell and one for the
+    /// oversize list, and a second raiser of either id elsewhere in the binary
+    /// fails these loudly instead of satisfying a `>`.
+    #[tokio::test]
+    // The counter lock is a test-only serializer, as in `settings.rs`: each
+    // `#[tokio::test]` runs on its own current-thread runtime and no other task
+    // on that thread asks for this lock, so holding the guard across the awaits
+    // cannot deadlock. The other test in this module that raises both estate ids
+    // takes the same lock, so the two equalities below are exact.
+    #[allow(clippy::await_holding_lock)]
+    async fn a_refused_estate_row_reports_its_limit_id_on_load() {
+        let _limits = crate::parcels::limits_lock();
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-limit-id");
+        let path = dir.path().join("estate.db");
+        let pool = open_pool(&path).await;
+        let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0003);
+        let sqlite = pool.sqlite().unwrap();
+        let estate = sample(region);
+        let estate_id = i64::from(estate.estate_id);
+        // SQLite only updates a settings row and answers `Missing` when there
+        // is none, so the row is planted as the test above plants it.
+        sqlx::query("INSERT INTO estate_settings (EstateID, EstateName) VALUES (?1, ?2)")
+            .bind(estate_id)
+            .bind(estate.name.as_str())
+            .execute(sqlite)
+            .await
+            .unwrap();
+        // `write_estate` does not write `estate_map` either, and `load_estate`
+        // looks the region up there, so the link is what makes the read reach
+        // the row at all.
+        link_region(&pool, region, estate.estate_id).await.unwrap();
+
+        // The text cell, past `estate.text-bytes`. `sqlite_settings_text`
+        // measures the longest cell of the settings row and the ban time, so
+        // this is the one raise and the load stops there.
+        let text_before = crate::parcels::limit_hits(ferroan_diag::ESTATE_TEXT_BYTES, "refuse");
+        sqlx::query("UPDATE estate_settings SET EstateName = ?1 WHERE EstateID = ?2")
+            .bind("a".repeat(TEXT_BYTES as usize + 1))
+            .bind(estate_id)
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::ESTATE_TEXT_BYTES, "refuse"),
+            text_before + 1,
+            "the oversize cell reports estate.text-bytes exactly once"
+        );
+
+        sqlx::query("UPDATE estate_settings SET EstateName = ?1 WHERE EstateID = ?2")
+            .bind(estate.name.as_str())
+            .bind(estate_id)
+            .execute(sqlite)
+            .await
+            .unwrap();
+
+        // The list, past `estate.list-rows`. `sqlite_column_bytes` measures the
+        // longest cell and not the total, so 4097 short UUIDs stay under the
+        // text bound and the row count is what refuses.
+        let list_before = crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse");
+        for index in 0..=LIST_ROWS {
+            sqlx::query("INSERT INTO estate_users (EstateID, uuid) VALUES (?1, ?2)")
+                .bind(estate_id)
+                .bind(uuid_text(Uuid::from_u128(index as u128)))
+                .execute(sqlite)
+                .await
+                .unwrap();
+        }
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse"),
+            list_before + 1,
+            "the oversize list reports estate.list-rows exactly once"
+        );
+        drop(pool);
+    }
+}
+
+/// Q587: a deterministic, bounded fuzz of the estate row decoders.
+///
+/// `load_estate` reaches these conversions only after its SQL bounds have run:
+/// the 255-byte text preflight on every settings column and on `banTime`,
+/// `LIMIT 4097` on each list, and the `LIST_ROWS` count check. What is left is
+/// the conversion of each cell, and that is what this drives. A hand-edited or
+/// corrupt `estate_settings` row holds arbitrary text in all 28 columns, and
+/// none of it may panic: the store is opened at region start, so a panic here
+/// takes the region down on a row the database is allowed to hold.
+///
+/// Inputs come from a fixed-seed generator and a literal table of the texts a
+/// real row holds and the texts a corrupt one holds, so a failure names the
+/// same cells in every profile. The iteration count is fixed and each input is
+/// 28 short strings, so this runs in milliseconds. The SQL bounds themselves
+/// are covered by the store tests above and by `cargo xtask estate cross`.
+#[cfg(test)]
+mod row_fuzz {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// Iterations of the seeded cell fuzz.
+    const ITERATIONS: usize = 1_500;
+
+    /// Longest generated cell text, in bytes.
+    const MAX_CELL: usize = 96;
+
+    /// The reals each row is read with: the SQLite path supplies both from the
+    /// row, and the two non-finite cases are what a corrupt REAL column holds.
+    const REALS: [Option<(f64, f64)>; 4] = [
+        None,
+        Some((1.5, 0.25)),
+        Some((f64::NAN, 0.0)),
+        Some((f64::INFINITY, f64::NEG_INFINITY)),
+    ];
+
+    /// Runs `body`, turning a panic into an `Err` so the caller can name the
+    /// cells that caused it.
+    fn run<T>(body: impl FnOnce() -> T) -> Result<T, ()> {
+        catch_unwind(AssertUnwindSafe(body)).map_err(|_| ())
+    }
+
+    /// xorshift64* over a fixed seed. No dependency, no clock, no thread id.
+    struct Rng(u64);
+
+    impl Rng {
+        const fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut word = self.0;
+            word ^= word >> 12;
+            word ^= word << 25;
+            word ^= word >> 27;
+            self.0 = word;
+            word.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            debug_assert!(n > 0);
+            (self.next_u64() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.next_u64() % 100 < percent
+        }
+    }
+
+    /// Texts a real `estate_settings` row holds, and the texts a corrupt,
+    /// hand-edited or wrong-column-typed one holds. The numeric ones cover both
+    /// sides of every Rust integer boundary the columns are parsed into, the
+    /// spellings a .NET `TryParse` accepts and the ones it does not, the three
+    /// UUID forms, and the whitespace and non-ASCII characters `str::trim`
+    /// removes but .NET does not.
+    const CELL_FRAGMENTS: &[&str] = &[
+        "",
+        " ",
+        "0",
+        "1",
+        "-1",
+        "+7",
+        " 7 ",
+        "7 ",
+        "\t7",
+        "2147483647",
+        "-2147483648",
+        "2147483648",
+        "4294967295",
+        "4294967296",
+        "99999999999999999999999",
+        "1.5",
+        "-0.0",
+        "1e5",
+        "1e400",
+        "1e-400",
+        "inf",
+        "INF",
+        "Infinity",
+        "NaN",
+        "nan",
+        "true",
+        "TRUE",
+        "True",
+        "false",
+        "t",
+        "f",
+        "T",
+        "F",
+        "yes",
+        "0x10",
+        "1_000",
+        "1,5",
+        "12abc",
+        "abc12",
+        "00000000-0000-0000-0000-000000000000",
+        "00000000000000000000000000000000",
+        "{00000000-0000-0000-0000-000000000000}",
+        "urn:uuid:00000000-0000-0000-0000-000000000000",
+        "not-a-uuid",
+        "\u{e9}",
+        "\u{4e2d}",
+        "\u{feff}7",
+        "7\u{feff}",
+        "\u{a0}7",
+        "7\u{a0}",
+        "7\0",
+        "\u{200b}",
+    ];
+
+    fn generate_cell(rng: &mut Rng) -> String {
+        if rng.chance(25) {
+            return (*rng.pick(CELL_FRAGMENTS)).to_string();
+        }
+        let mut text = String::new();
+        let parts = 1 + rng.below(4);
+        for _ in 0..parts {
+            if text.len() >= MAX_CELL {
+                break;
+            }
+            text.push_str(rng.pick(CELL_FRAGMENTS));
+            if rng.chance(30) {
+                text.push(' ');
+            }
+        }
+        truncate_on_boundary(&mut text, MAX_CELL);
+        text
+    }
+
+    fn truncate_on_boundary(text: &mut String, limit: usize) {
+        if text.len() <= limit {
+            return;
+        }
+        let mut cut = limit;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+
+    fn empty_lists() -> EstateLists {
+        EstateLists {
+            regions: Vec::new(),
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed: Vec::new(),
+            keys: Vec::new(),
+            blocked: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// Every variant a cell can produce. `Database` is not here: it comes from
+    /// the driver, not from a row.
+    fn from_a_cell(error: &EstateError) -> bool {
+        matches!(
+            error,
+            EstateError::Refused
+                | EstateError::Missing
+                | EstateError::BadCell { .. }
+                | EstateError::Limit(_)
+        )
+    }
+
+    /// `finish` over 28 generated cells, with and without the SQLite reals.
+    /// Every column is converted in the order the row is read, so one input
+    /// reaches every helper.
+    #[test]
+    fn fuzz_finish_over_generated_cells() {
+        let mut rng = Rng::new(0x0587_0006);
+        let mut accepted = 0usize;
+        let total = ITERATIONS * REALS.len();
+        for iteration in 0..ITERATIONS {
+            // A third of the rows start from one that converts and corrupt a few
+            // columns of it. Without those, a generator of random cells reaches
+            // only the refusal path and the test would not prove the conversion
+            // side either.
+            let cells: [String; 28] = if rng.chance(40) {
+                let mut cells = valid_cells();
+                for _ in 0..rng.below(4) {
+                    cells[rng.below(cells.len())] = generate_cell(&mut rng);
+                }
+                cells
+            } else {
+                std::array::from_fn(|_| generate_cell(&mut rng))
+            };
+            for reals in REALS {
+                match run(|| finish(cells.clone(), empty_lists(), reals)) {
+                    Ok(Ok(_estate)) => accepted += 1,
+                    Ok(Err(error)) => assert!(
+                        from_a_cell(&error),
+                        "iteration {iteration}: an undocumented refusal {error:?} on {cells:?}"
+                    ),
+                    Err(()) => panic!("iteration {iteration}: finish panicked on {cells:?}"),
+                }
+            }
+        }
+        // A floor, not a target: the control that proves the converting path is
+        // `a_corrupted_column_is_refused_by_its_own_name`, which asserts a valid
+        // row converts and that every corrupted column is refused by its own
+        // name. This only proves the random rows reached both sides.
+        assert!(
+            accepted > ITERATIONS / 100,
+            "only {accepted} of {total} generated rows converted, so the fuzz reached \
+             only one side of the conversion"
+        );
+    }
+
+    /// One row every column of which converts: the values a written estate
+    /// holds, as `estate_settings` stores them. `EstateName` and `AbuseEmail`
+    /// are the two columns `finish` copies without converting.
+    fn valid_cells() -> [String; 28] {
+        let mut cells: [String; 28] = std::array::from_fn(|_| "1".to_string());
+        cells[0] = "120".to_string();
+        cells[1] = "An estate".to_string();
+        cells[5] = "0".to_string();
+        cells[6] = "1.0".to_string();
+        cells[7] = "10".to_string();
+        cells[12] = "0.0".to_string();
+        cells[24] = "abuse@example.invalid".to_string();
+        cells[25] = "00000000-0000-0000-0000-000000000120".to_string();
+        cells
+    }
+
+    /// The control for the fuzz above. A valid row converts, and corrupting one
+    /// column is refused naming **that** column and never a neighbour's. Without
+    /// this the fuzz would also pass if `finish` refused every row and named
+    /// nothing.
+    ///
+    /// The values are the ones this test writes, not ones read back from an
+    /// implementation, and the conformance of a stored estate to the C# schema
+    /// is the store tests above and `cargo xtask estate cross`, not this.
+    #[test]
+    fn a_corrupted_column_is_refused_by_its_own_name() {
+        let valid = valid_cells();
+        let estate = run(|| finish(valid.clone(), empty_lists(), None))
+            .expect("no panic")
+            .expect("a valid row was refused");
+        assert_eq!(estate.estate_id, 120);
+        assert_eq!(estate.name, "An estate");
+        assert_eq!(estate.price_per_meter, 10);
+        assert_eq!(estate.abuse_email, "abuse@example.invalid");
+
+        let mut refused = 0usize;
+        for index in 0..28 {
+            let mut cells = valid.clone();
+            cells[index] = "not-a-value".to_string();
+            match run(|| finish(cells, empty_lists(), None)) {
+                // EstateName and AbuseEmail are copied, not converted.
+                Ok(Ok(_)) => {}
+                Ok(Err(EstateError::BadCell { table, column })) => {
+                    assert_eq!(table, SETTINGS, "column {index} named table {table}");
+                    assert_eq!(
+                        column, COLUMNS[index],
+                        "column {index} was refused as {column}"
+                    );
+                    refused += 1;
+                }
+                Ok(Err(other)) => panic!("column {index}: {other:?}"),
+                Err(()) => panic!("column {index}: finish panicked"),
+            }
+        }
+        assert!(
+            refused >= 20,
+            "only {refused} of 28 corrupted columns were refused, so the control is weak"
+        );
+    }
+
+    /// Runs one conversion and requires that it either yields a value or
+    /// refuses with `BadCell` naming the column the caller handed it. Returns
+    /// whether it refused, so the caller can show the control fired.
+    fn conversion<T>(
+        helper: &str,
+        result: Result<Result<T, EstateError>, ()>,
+        column: &'static str,
+        where_: &str,
+    ) -> bool {
+        match result {
+            Ok(Ok(_)) => false,
+            Ok(Err(EstateError::BadCell {
+                table,
+                column: named,
+            })) => {
+                assert_eq!(table, SETTINGS, "{helper} refused with table {table}");
+                assert_eq!(named, column, "{helper} refused with {named} on {where_}");
+                true
+            }
+            Ok(Err(other)) => panic!("{helper} refused with {other:?} on {where_}"),
+            Err(()) => panic!("{helper} panicked on {where_}"),
+        }
+    }
+
+    /// Each conversion on its own, so a refusal names the helper and not the
+    /// column order inside `finish`. Every conversion here takes its table and
+    /// column from the caller, so a refusal that names a different column than
+    /// the one handed in is the wrong error and fails the test.
+    #[test]
+    fn fuzz_the_individual_conversions() {
+        let mut rng = Rng::new(0x0587_0007);
+        let mut refused = 0usize;
+        for iteration in 0..ITERATIONS {
+            let cell = generate_cell(&mut rng);
+            let column = COLUMNS[rng.below(COLUMNS.len())];
+            let where_ = format!("iteration {iteration}, column {column}, cell {cell:?}");
+            refused += usize::from(conversion(
+                "flag",
+                run(|| flag(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_u32",
+                run(|| parse_u32(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_i32",
+                run(|| parse_i32(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_f64",
+                run(|| parse_f64(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_uuid",
+                run(|| parse_uuid(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            let bits = rng.next_u64();
+            refused += usize::from(conversion(
+                "f32_factor",
+                run(|| f32_factor(f64::from_bits(bits))),
+                "BillableFactor",
+                &where_,
+            ));
+            let bits = rng.next_u64();
+            refused += usize::from(conversion(
+                "finite_sun",
+                run(|| finite_sun(f64::from_bits(bits))),
+                "SunPosition",
+                &where_,
+            ));
+        }
+        assert!(
+            refused >= ITERATIONS,
+            "only {refused} of {} conversions refused, so the control is weak",
+            ITERATIONS * 7
+        );
     }
 }

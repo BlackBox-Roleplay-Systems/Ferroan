@@ -1,0 +1,293 @@
+# NPC
+
+The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
+compares against, the create, appearance and delete verdicts Q628 compares
+against, the move, sit and stand verdicts Q629 compares against, the
+bot-session verdicts Q631 compares against, the say, shout and whisper
+verdicts Q630 compares against, and the bot navigation and follow
+verdicts Q634 compares against. The stack is .NET 10 (no patch
+recorded, see below), Nini
+0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
+pin, the two packages and the sender.
+
+`config.txt` holds one block per variant, each the escaped section text the
+pinned `NPCModule.Initialise` ran on and the fields read back out of it —
+`Enabled`, `NPCOptionFlags` as an int and as the four booleans the pin's own
+enum gives, and `m_MaxNumberNPCperScene`, the private cap field the create test
+at `NPCModule.cs` 162–166 reads — or the exception `Initialise` threw with its
+message. There are thirty-two blocks: thirty synthetic variants and two
+runs of the pin's shipped `RegionServerDefaults.ini`, `shipped-section` on the
+`[NPC]` block extracted from that file (2829–2850, every key commented) and
+`shipped-master` on the whole file. The two agree: `enabled true`, `flags 15`
+— the four option flags at `0x01`, `0x02`, `0x04` and `0x08`; `objectGroup`
+`0x10` is never set by `Initialise` — and `max 40`, the field initial. A
+missing section records `enabled false` with the flags at 0, `section-lower-miss`
+records the same for a section spelled `[npc]` — Nini matches the section name
+exactly as it matches the keys, and a keyless lowercase section is the one
+spelling that tells an exact-case test from a case fold, since `[npc]` carrying
+`Enabled = false` answers false either way — and
+`disabled-keeps-initial-cap` sets the cap to 7 and every flag false beside
+`Enabled = false` and still records `max 40`, because those reads sit inside
+`if (Enabled)` (60–75). Four variants record a throw: `ArgumentException` on an
+`Enabled` that is neither `true` nor `false` (including empty), `FormatException`
+on `MaxNumberNPCsPerScene = seven` and `OverflowException` on `2147483648`.
+
+The thirty synthetic variants are twenty configuration cases, four that
+clear exactly one option flag, and six cap-gate cases. The four flag cases exist
+because `flags-false` clears all four and every other variant sets them, so on
+those two alone the recorded int is 15 or 0 and a wrong bit position would still
+match; `flags-not-owned-false`, `flags-sense-false`, `flags-clone-false` and
+`flags-group-false` record 14, 13, 11 and 7, which pins each of the four bits of
+`NPCOptionsFlags` (`INPCModule.cs` 38–41) on its own.
+
+The six `gate-` variants go past `Initialise`: the oracle runs the pinned
+`CreateNPC` with a root-presence count recorded as `create_count`, and records
+`circuits` — how many circuits the create registered at `NPCModule.cs` 227, which
+the cap test at 162–166 returns before — and `avatar_exception`, whether the
+avatar constructor's catch logged (190–194). A refusal at the gate is therefore
+`circuits 0` with no exception, and a create the gate admitted is `circuits 1`.
+The returned id cannot carry that: the stub avatar draws none and the real
+constructor draws a random id. The six are cap 40 at count 40 and at 39, cap 7 at
+7 and at 6, and cap 0 and −1 each at 1000 — the last two are the row's "a
+configured 0 is unlimited, and so is a negative value", recorded rather than read
+off five lines, and the boundary pair at each of the two caps is what tells a `>`
+from a `>=`.
+
+`digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
+newline, `create-digest.txt` the same of `create.txt`,
+`move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
+`session-digest.txt` the same of `session.txt`, `say-digest.txt` the same of
+`say.txt`, `navigation-digest.txt` the same of `navigation.txt` and
+`movement-digest.txt` the same of `movement.txt`. The
+fixtures record
+no runtime line on purpose: neither a Nini read nor the module's field
+assignment nor a create verdict consults a runtime table, so a .NET 10 patch
+change alters no byte and `verify` stays green across one. The run is
+reproducible — two runs over the same pin write identical bytes, and regenerating
+over the committed files leaves `git status` clean.
+
+`create.txt` is Q628's: sixteen scenarios that run the pinned `CreateNPC`
+(151–244), `SetNPCAppearance` (121–149) and `DeleteNPC` (417–449) whole over the
+Q628 doubles — `Scene`'s `AddNewAgent`/`CloseAgent`/`RemoveClient`, the
+`ScenePresence` constructor and the two `CompleteMovement` facts the recording
+reads, `NPCAvatar`'s constructors and `Close`, the circuit manager — and record
+what each decided. The create scenarios hold the seat's identity (presence type,
+root after the arrival, the name), the stored owner, sense flag, born instant
+and active group, the group title stored after the arrival, the appearance copy
+the circuit data carries, the arrival's `ground false`, the attachments rez, the
+local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
+answer, the refusal log line's presence name and the untouched seat; the
+appearance scenarios record the delete–rez–send order — the send entry being
+the pair `AvatarFactoryModule.SendAppearance` runs, the appearance and then the
+animator's pack — the replaced look and the
+id `SendAppearance` carried; the delete scenarios record the cleanup — presence,
+circuit and client record gone, the kill of the seat's local id, the derez — and
+the record check that refuses an unknown or non-NPC id. Every value the module
+draws (agent ids, circuit codes, born instants) is recorded as a relation —
+nonzero, distinct, matching, below the bound — never as a value, so the bytes
+are stable across runs. The arrival's look and turn are not fixture keys: the
+pinned look chain is cited and its constants recorded in
+[DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
+constant and the formula's f32 result themselves.
+
+`move-sit-stand.txt` is Q629's: sixteen scenarios that run the pinned
+`MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over the Q628
+doubles and record the module's own verdicts — the record check, the presence
+check and the `IsSatOnObject || SitGround` refusal, each single-flag case apart
+so the disjunction is told from a conjunction; the four arguments the presence
+move is handed, each on its own line and with two mixed cases so a swapped pair
+cannot match; the zero offset the sit passes; and the three answers. The
+presence-level half of the row is not here: `ScenePresence.cs` is not compiled,
+so the clamp, the terrain lift, the fly rule, the sit pose and the stand pose
+are ported constants cited in the scene tests, as
+[DECISIONS.md](../../docs/DECISIONS.md) (D193) records.
+
+`session.txt` is Q631's: twenty-one scenarios that run the pinned `BotManager`
+(`CreateBot`'s two doors 423–431 and 434–446 over the shared body `CreateBotIn`
+486–556, `RemoveBot` 558–574, `IsBot` 576–580, `GetBotOwner` 590–594,
+`GetBotName` 582–588, `OutfitKey` 323–327, `SaveOutfitToDatabase` 1594–1625 and
+`RemoveRegion` 229–250) over the Q631 doubles, and record what each decided. The
+six `outfit-key` literals are the pinned `OutfitKey`'s own answers — the digest
+is the OpenMetaverse build's `Utils.MD5String` over UTF-8 and `UUID.Parse` reads
+32 hex characters as those bytes in the canonical 8-4-4-4-12 order — beside
+seven relations that tell the derivation apart from one that drops the owner,
+drops the name, skips the fold, hashes ASCII, expands U+0130 or applies the
+final sigma. The last two literals are the two characters that part the pin's
+`ToLowerInvariant` (326) from Rust's full special casing, and D220 records the
+measurement beside them. The create scenarios hold the seat's identity, the
+stored record (bot id, owner, script item, scene, path-event list),
+the sense flag, the appearance the resolution picked read back as the look's
+marker word, and the registration the `bot*` door gives the creating script; the
+appearance scenarios record which of the pin's four fallbacks ran
+(494–527) — a saved outfit, the owner's own look, the avatar service's stored
+appearance or the empty one — and that the owner's entry is keyed by the owner,
+so a second owner's create takes its own look and the first still gets what it
+saved. The refusal scenarios record the pin's three `reason` strings and the
+`UUID.Zero` answer for a manager with no scene, no NPC module and a scene at its
+cap. The remove scenarios record the gate's four clauses (276–282 against
+`NPCModule.cs` 451–467 and 482–486) — the owner, the bot's own id, a zero caller
+and a stranger — and the state each left: the presence, the record, the
+persistence notification, the velocity and the move-stop count. As everywhere
+else here, every value the pin draws is recorded as a relation, never as a
+value.
+
+`navigation.txt` is Q634's: thirty-two scenarios that run the pinned
+`BotManager`'s navigation and follow doors — `SetBotNavigationPoints` (620–647),
+`StartFollowingAvatar` (1082–1105) and the 500 ms poll's `NavPollTick`
+(749–837) — with the module's `MoveToTarget` (246–272) and `StopMoveToTarget`
+(274–292) under them, over the Q631 doubles extended with the doubled
+`ScenePresence` constructor's `AbsolutePosition = ControllingClient.StartPos`
+copy (`ScenePresence.cs` 1226–1227, without which every bot sits at the origin)
+and the group's `TestIntersection` fallthrough to an empty intersection
+(`SceneObjectGroup.cs` 2415–2460). Each stage records the record's navigation
+state — the points and the mode list, the pin's never-set list as `-1`, the
+index, the in-flight and waiting flags, the hold deadline as a relation, the
+current target and the resolved teleport-after milliseconds — the follow state
+(the target as relations, the lost and at-avatar flags, the jump counter, the
+resolved option group, the offset and the three distances) and the move the
+module received: its call count, the four arguments each on its own line, and
+the stop's call count. The pin's own timer is stopped by reflection and
+`NavPollTick` fired through `MethodInfo`, so a scenario drives exactly the
+polls it records; the wait stages hold a deadline in the future, and the zero,
+negative and NaN holds expire at the next poll. The extreme hold records its
+deadline far below the door's own reading — the pin's cast saturates past the
+range of long and its unchecked sum wraps — and the NaN hold's two deadline
+flags record `Math.Max(0f, X)` answering the zero seconds. The option's cast
+stages record the pin's whole past-int32 answers — MaxValue, MinValue, and
+zero for a NaN float — which Rust's `as` gives identically (docs/found/Q634.md). The jump scenarios block the climb
+with a group whose fixed intersection answers the doubled `TestIntersection`,
+set the doubled presence's `IsColliding` and `Appearance.AvatarHeight` and
+record the impulse the pin's actor would raise — a no-op on Ferroan's stand-in
+(docs/found/Q634.md). The sight scenario's zero-scale intersection records a
+part neither side's storage can hold: Ferroan's admission clamps it to the
+0.001 m nonphysical floor and the pin's load path would too, so the frame test
+skips that stage and `the_sight_height_test_is_strict` covers the strict
+comparison at the height the oracle sets.
+
+`movement.txt` is Q635's: twenty-two scenarios that run the pinned
+`BotManager`'s wander, pause, resume, speed and rotation doors — `WanderWithin`
+(1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement` (1280–1298),
+`SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with the private
+`NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed stamps and
+teleport fallback (761, 781–802) under them, over the Q634 doubles extended with
+a reflection write of `NavLastPoll` — the pin's own stamp, which no door sets
+from outside — and a doubled `ITerrainChannel` whose indexer answers the
+scenario's height. Each stage records the record's Q635 fields — the pause flag,
+the speed multiplier and the presence's own modifier, the wander flag with its
+resolved mode and wait, the origin and the box — beside the navigation state
+Q634's fixture records, the move and stop calls the module received, and, for the
+drawn point, its relation to the box it came from: within on each axis, clamped
+inside the region, and lifted onto the terrain only where the stage's ground is
+above it. The zero-distance stages carry the origin's own answer as literals,
+two zeros leaving nothing to relate, and the teleport stages record the pose
+written onto the bot and the velocity the stop zeroed. Four shapes work around
+the doubled presence, which has no move update and keeps the last argument across
+a stop: the terrain stage's origins stand two metres off the bot's axis, the
+new-path stage's bot stands one metre off the drawn point — inside the 1.5 m
+arrival window (778–780), outside the 0.5 m move window — the lifted stage
+records counts and flags only, the double's raw argument being the module's
+pre-lift target while Ferroan's move door applies the presence's own lift
+(`ScenePresence.cs` 3253–3260) on top, and the wait stage's float form puts the
+bot back on the seat the create gave it before it re-wanders. That last is the
+one shape whose divergence is a draw rather than a placement, and so the only
+one of the four that was a rare red rather than a certainty: the arrival leaves
+the bot standing on the first draw, the re-wander draws into the same 20 m box,
+and the two draws meet inside the move window about one run in 500. The seat is
+88 m off the box's nearest corner and nothing the stage records reads the
+position, so the recording is unchanged by the reset. The mode stage boxes
+the two in-range integers no other stage reaches — `1`, which the default
+answers but never from that input, and `2`, Run — so the one mode whose move
+carries `running` true (`BotManager.cs` 710–711) is recorded from its own
+input; before those two every `move_running` line in the file was false.
+The mode stage's fly
+scenario runs last
+for the same family of reasons: the fly rule keeps a bot already flying flying
+(3266–3272). The wall-clock stamps are pushed into the past on both sides and
+never recorded as values, so the 60 s default and the option's own bound are
+reached without waiting for them. A stamp the code writes therefore has to be
+carried by its consequence: the node start's reset (737–738) is recorded by the
+fallback scenario's second poll with no new push, which answers that the
+fallback does not run again and leaves the index, the in-flight flag, the current
+target and the module's move as they were, and the wander path's own reset of the
+bound (1368–1372) by a pair of stages in `wander-teleport-after` — the set
+carrying the option answers 2000 ms and the wander over it answers the default
+60000 — since a reset is distinguishable from a bound the wander never saw only
+beside the bound it replaced.
+
+The Rust side compares against these files, never a Ferroan round trip:
+`npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
+runs every resolvable section through the `[NPC]` resolver and compares
+`enabled`, the four flags, the flag int and the cap, requires `cap_allows` to
+answer what the pin's own cap test answered for the same count, asserts that the
+resolver stops startup where the pin threw, and asserts that `shipped-master` —
+which carries no section text, only the marker `<the pin's RegionServerDefaults.ini, embedded>` —
+is the one variant it skips, so nothing the pin recorded goes unchecked.
+`create_verdicts_match_the_create_oracle`,
+`set_appearance_verdicts_match_the_create_oracle` and
+`delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
+run their sixteen scenarios through the Ferroan doors and compare every recorded
+verdict that has a counterpart; the keys without one — the four log-wording
+lines, the object-identity appearance verdicts, and the pin's movement and
+module-call counts — are skipped with the reasons recorded at the tests.
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` does the same for
+`move-sit-stand.txt`. The frame-side behaviour the fixtures cannot show (the
+seat with no viewer circuit, the module-off refusal, the bounds and the
+attachments door order, and the sit and stand poses) is in
+`crates/ferroan-scene/src/frame.rs`. `session_verdicts_match_the_session_oracle` in `crates/ferroan-scene/src/frame.rs`
+runs the other nineteen scenarios through the Ferroan doors and compares every
+recorded verdict that has a counterpart. Two scenarios are not reproduced —
+`create-child-owner-service`, which needs an avatar-service door Ferroan does not
+hold, and `create-no-scene`, which needs a manager holding no region — and nine
+keys of the nineteen have no counterpart: `reason`, `circuits`,
+`record_scene_is_the_region`, the three `persistence_notified` keys,
+`velocity_zeroed`, `reset_move_calls` and `kill_calls`. `velocity_untouched`
+was Q631's tenth skip and Q634 made it comparable: the stop the remove door
+runs past the gate now writes the pose, and the test sets the velocity before
+the refused remove so the untouched pose is observable. Each key is skipped
+where it sits with the reason, and the doc comment on the test lists all nine.
+Three further keys are not looked up and are not among the nine:
+`npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
+and `service_asks` and `service_asked_for_the_owner`, which sit in
+`create-child-owner-service`, the scenario that is not reproduced.
+`say.txt` is Q630's: eighteen scenarios that run the pinned `Say` (294–312),
+`Shout` (314–327) and `Whisper` (348–362) over the same doubles, and record the
+module's answer and the call it handed the avatar — `callN_channel`,
+`callN_kind`, `callN_text` and `callN_text_bytes`, where `N` counts the calls one
+avatar received and `say-two-npcs` prefixes each of its two avatars' blocks with
+`first` and `second`. The text is the module's pass-through and is untrimmed, and
+the byte length beside it is what proves `say-text-verbatim`'s padding reached
+the avatar: ten bytes for `"  padded  "`. The kind is the double's, mirroring the
+one line each `NPCAvatar` method forwards to `SendOnChatFromClient` with
+(`NPCAvatar.cs` 143–156); what the pin decided is which of the three ran, and
+`shout-whisper-say-distinct` puts all three on one record and one channel in one
+order. `NPCAvatar.cs` is not compiled here, so the trim (260), the empty
+channel-0 drop (261–262) and the null-handler return (257–258) are cited lines
+and not recordings: `say-empty-text` records the module's side only, the call it
+made with an empty text on channel 0, which Ferroan drops at the avatar's step
+and asserts as `NpcChatRaised::EmptyChannelZero`. `broadcast-no-module-route`
+records by reflection over the two compiled pin types that neither declares a
+`Broadcast`, so the row's broadcast is `NPCAvatar.Broadcast` (158–161) and not a
+module route. Every key of the eighteen is compared by
+`say_verdicts_match_the_say_oracle`, including the two where Ferroan raises no
+line: `say-empty-text` reads the recorded channel, type and empty text, and
+`say-record-without-presence` reads the channel, type, text and byte length the
+module handed an avatar whose presence is gone.
+`navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `navigation.txt`, its skip list on the test naming the counts,
+the raw flight arguments, the impulses, the deadlines, the dictionaries and the
+one stage the clamp removes; six dedicated tests beside it cover the waypoint
+bound at the door, the frame tick's poll hook, the strict sight height, the
+runtime layer the sight walk reads, the extreme hold's wrapped deadline and
+the follow step's map extent.
+`movement_verdicts_match_the_movement_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `movement.txt`, its doc comment naming the three statements
+the doubles cannot record — the module's raw move argument kept across a stop,
+the `Rotation` setter's usability guard and the move's speed product — and two
+dedicated tests beside it cover the two guards the fixture cannot reach. The
+findings
+these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
+[docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
+[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
+[docs/found/Q634.md](../../docs/found/Q634.md) and
+[docs/found/Q635.md](../../docs/found/Q635.md).

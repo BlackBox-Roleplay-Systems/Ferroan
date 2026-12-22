@@ -18,23 +18,70 @@
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
     <!-- The Tranquillity tree this oracle builds. cargo xtask jolt passes the
-         OpenSim-Tranquillity-jolt clone (D157); the default is the main row's. -->
+         OpenSim-Tranquillity-jolt clone for the file job (D157) and the main
+         row's tree for the config job (D157's amendment); this default is the
+         main row's. -->
     <FerroanTranquillity Condition="'$(FerroanTranquillity)' == ''">$(FerroanRef)/OpenSim-Tranquillity</FerroanTranquillity>
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="!Exists('$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs')"
-           Text="Set FerroanTranquillity to the OpenSim-Tranquillity-jolt clone from oracle_reference::prepare_jolt. Missing JoltConfig.cs." />
+           Text="Set FerroanTranquillity to the pinned Tranquillity tree cargo xtask jolt prepares (the OpenSim-Tranquillity-jolt clone or the main row's tree). Missing JoltConfig.cs." />
   </Target>
 
   <ItemGroup>
     <!-- The harness recorder is a second project in this directory. It must not enter the no-native build. -->
-    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs" />
+    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs;HullCellsOracle.cs" />
+    <Compile Remove="LandingRayOracle.cs" />
+    <Compile Remove="RezRayOracle.cs" />
     <Compile Remove="RecordProgram.cs" />
     <Compile Remove="ToggleOracle.cs" />
     <Compile Remove="ResizeOracle.cs" />
     <Compile Remove="PoseOracle.cs" />
+    <Compile Remove="GrabOracle.cs" />
+    <Compile Remove="KeyframedOracle.cs" />
     <Compile Remove="CameraCastOracle.cs" />
+    <Compile Remove="MeshCacheOracle.cs" />
+    <Compile Remove="AvatarOracle.cs" />
+    <Compile Remove="TerrainSwapOracle.cs" />
+    <Compile Remove="TerrainLiftOracle.cs" />
+    <Compile Remove="ContactsOracle.cs" />
+    <Compile Remove="LinksetOracle.cs" />
+    <Compile Remove="LinksetCylOracle.cs" />
+    <Compile Remove="PrimCellsOracle.cs" />
+    <Compile Remove="LinksetCellsOracle.cs" />
+    <Compile Remove="ToggleCellsOracle.cs" />
+    <Compile Remove="CutRayOracle.cs" />
+    <Compile Remove="ConvexOracle.cs" />
+    <Compile Remove="MaterialsOracle.cs" />
+    <Compile Remove="HullFallbackOracle.cs" />
+    <Compile Remove="ResizeCellsOracle.cs" />
+    <Compile Remove="ComplexityOracle.cs" />
+    <Compile Remove="FloatOnWaterOracle.cs" />
+    <Compile Remove="RayBudgetsOracle.cs" />
+    <Compile Remove="SitRayOracle.cs" />
+    <Compile Remove="InertiaOracle.cs" />
+    <Compile Remove="FastBodyOracle.cs" />
+    <Compile Remove="ShapeTypeOracle.cs" />
+    <Compile Remove="ForcesOracle.cs" />
+    <Compile Remove="PushScaleOracle.cs" />
+    <Compile Remove="AngularLockOracle.cs" />
+    <Compile Remove="AngularTargetOracle.cs" />
+    <!-- The boat recorder (Q161). It runs the harness's own boat scenario and
+         reads the run's Summary; only the record project references the harness. -->
+    <Compile Remove="BoatOracle.cs" />
+    <Compile Remove="ScriptForceOracle.cs" />
+    <!-- The carturn recorder (Q162). Same reason: it runs the harness's carturn
+         scenario and reads the run's Summary. -->
+    <Compile Remove="CarTurnOracle.cs" />
+    <!-- The car recorder (Q165). Same reason: it runs the harness's car scenario
+         and reads the run's Summary, and the ground branch's own words off the
+         run's step provider while it is live. -->
+    <Compile Remove="CarOracle.cs" />
+    <!-- The attract recorders (Q164). Same reason: they run the harness's
+         attract scenarios and read the run's Summary. -->
+    <Compile Remove="AttractOracle.cs" />
+    <Compile Remove="CastRayTerrainOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
@@ -45,9 +92,12 @@
 
   <ItemGroup>
     <PackageReference Include="nini-core" Version="0.9.2.16" />
-    <!-- SculptMap draws with SkiaSharp 4.153.1. Linux native assets are a separate package. -->
-    <PackageReference Include="SkiaSharp" Version="4.153.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.153.1" />
+    <!-- SculptMap draws with SkiaSharp; 4.157.0 is what Pin10's Meshing module
+         references, and an equal or newer direct reference also serves the
+         Pin9 tree the file job builds. Linux native assets are a separate
+         package at the same version. -->
+    <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.157.0" />
     <!-- Calls the pinned module. FromConfig does not load joltc. Do not copy JoltConfig.cs. -->
     <ProjectReference Include="$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
       <Private>true</Private>

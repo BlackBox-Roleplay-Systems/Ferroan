@@ -30,7 +30,7 @@
 //   Source/OpenSim.Framework/TerrainTaintsArray.cs (Set, calclen)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! RAW32 terrain (`.r32`). `LoadStream` sizes a square from the byte length,
 //! in multiples of 256 and at least 256, then reads little-endian floats,
@@ -77,6 +77,24 @@ pub fn load_raw32(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
         }
     }
     Ok(Heightmap::from_cells(edge, edge, cells))
+}
+
+/// `RAW32.SaveStream` (RAW32.cs 159-174): one little-endian float per cell,
+/// Y outer and X inner — the order [`Heightmap`] stores — each the cell's own
+/// bits, as `(float)map[x, y]` writes them. The format carries no header and
+/// no dimensions; the square guess above is what reads the bytes back, so a
+/// save of a non-square map loads as a square of the same cell count.
+/// `TerrainModule.SaveToStream` (562-580) selects this loader for a `.r32` or
+/// `.f32` name once its gate passes; the OAR writer's `terrains/` member body
+/// is this same function under the archive's name (`crate::oar`'s
+/// `terrain_body` calls it — that path's D180 note is about the archive
+/// skipping the gate this dispatcher applies, not about different bytes).
+pub fn save_raw32(map: &Heightmap) -> Vec<u8> {
+    let mut body = Vec::with_capacity(map.cells().len() * 4);
+    for value in map.cells() {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body
 }
 
 /// `RAW32.LoadFile` for one section of a larger raw file.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The shared harness of the two rotation bits tests (Q338).
 //!
@@ -8,7 +8,7 @@
 //! and reads every result component back as big-endian float32 hex, in both
 //! builtin tables. `tests/expr_rot.rs` compares the host's arithmetic path
 //! against the recording of that path; `tests/expr_rot_scalar.rs` forces the
-//! scalar path and compares it against `rot-bits-scalar.txt`, so one host
+//! scalar path and compares it against `rot-first-bits-scalar.txt`, so one host
 //! exercises both of the pin's recordings. The script and the recording
 //! parser live here so the two tests cannot drift.
 //!
