@@ -2328,6 +2328,12 @@ pub(crate) enum Request {
         region_id: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// One arriving `CreateObject` (P2.10c, Q78). The reply is the bool the
+    /// region answers the sending POST with.
+    IncomingCreate {
+        job: Box<crate::arrival::IncomingCreate>,
+        reply: oneshot::Sender<crate::arrival::IncomingCreateOutcome>,
+    },
     /// Tests only: the stored override at one root and the forwards the
     /// hand-offs have made, so a `SetInertiaData` post's store and forward
     /// are observed rather than inferred from the get's answer. The run loop
@@ -5642,6 +5648,25 @@ impl TerrainFrame {
             .take()
     }
 
+    /// One arriving `CreateObject` (P2.10c, Q78): the gates
+    /// `EntityTransferModule.HandleIncomingSceneObject` and
+    /// `Scene.AddSceneObject` run on the frame thread, the group places through
+    /// the `AddRestoredSceneObject` rules and commits over the runtime layer
+    /// (Q71), and the answer is the bool the region posts back. A stopped
+    /// frame answers [`TerrainError::Stopped`]; the caller keeps the refusal
+    /// shape the sender reads as "the source stays".
+    pub fn incoming_create(
+        &self,
+        job: crate::arrival::IncomingCreate,
+    ) -> Result<Pending<crate::arrival::IncomingCreateOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::IncomingCreate {
+            job: Box::new(job),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `ObjectName`. One inbound slot, no answer.
     pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectName { agent, edits })
@@ -8686,6 +8711,10 @@ fn answer(
         Request::ImRegion { region_id, reply } => {
             scene.im_region_id = region_id;
             let _ = reply.send(());
+        }
+        Request::IncomingCreate { job, reply } => {
+            let outcome = scene.take_incoming(*job);
+            let _ = reply.send(outcome);
         }
         #[cfg(test)]
         Request::InertiaState { root, reply } => {
@@ -18350,7 +18379,7 @@ impl Scene {
             let decision = object_change::EditDecision {
                 can_edit: self.allows_edit(agent, edit.local_id),
                 can_move: self.allows_move(agent, edit.local_id),
-                can_entry: self.can_object_entry(edit.local_id, change.position),
+                can_entry: self.can_object_entry(edit.local_id, change.position, false),
             };
             let applied = self.objects.apply_change(edit.local_id, change, decision);
             if let Some(target) = applied.cross
@@ -28972,15 +29001,40 @@ impl Scene {
     /// A part whose block could not be built keeps the error shape every other
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
-        if plan.parts.is_empty() {
+        self.commit_new_group(&plan.parts, &plan.schedules, meta);
+        // `SceneGraph.DuplicateObject` 2202: the copy's root carries
+        // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
+        // creation and not from the region's start (Q707). The commit
+        // retires any entry under the fresh id first; the stamp lands after
+        // it. The stamp is the duplicate path's alone: the pin's incoming
+        // crossing — `EntityTransferModule.HandleIncomingSceneObject` into
+        // `Scene.AddSceneObject`, whose `AddRestoredSceneObject` placement
+        // sets no `Rezzed` — leaves an arriving group at the value its XML
+        // carried (Q78), so the shared commit helper does not stamp.
+        if let Some(root) = plan.parts.first() {
+            self.objects.stamp_rezzed(root.local_id);
+        }
+    }
+
+    /// Commit one freshly built group: every part is new to this scene, each
+    /// block is built from its part with the raw-tick CRC revised by the
+    /// scheduled steps, and the group installs as a solo or a linkset through
+    /// the runtime layer (Q71). The duplicate copy (Q71) and the arriving
+    /// crossing object (Q78) both commit this way.
+    fn commit_new_group(
+        &self,
+        parts: &[ObjectPart],
+        schedules: &[link::PartPlan],
+        meta: (Uuid, Option<String>),
+    ) {
+        if parts.is_empty() {
             return;
         }
-        let root = plan.parts[0].local_id;
-        let linkset = LinksetPermissions::from_parts(&plan.parts[0], &plan.parts[1..]);
-        let members: Vec<LinkMember> = plan
-            .parts
+        let root = parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&parts[0], &parts[1..]);
+        let members: Vec<LinkMember> = parts
             .iter()
-            .zip(&plan.schedules)
+            .zip(schedules)
             .map(|(part, scheduled)| {
                 let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
                     .and_then(|built| {
@@ -29009,16 +29063,211 @@ impl Scene {
                 return;
             };
             self.objects.commit_solo(member, meta);
-            // `SceneGraph.DuplicateObject` 2202: the copy's root carries
-            // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
-            // creation and not from the region's start (Q707). The commit
-            // retires any entry under the fresh id first; the stamp lands after
-            // it.
-            self.objects.stamp_rezzed(root);
             return;
         }
         self.objects.commit_link(members, meta);
-        self.objects.stamp_rezzed(root);
+    }
+
+    /// `EntityTransferModule.HandleIncomingSceneObject`
+    /// (`EntityTransferModule.cs` 3062–3145 at Pin10) over
+    /// `Scene.AddSceneObject` (`Scene.cs` 3239–3327), the
+    /// `AddRestoredSceneObject` placement (`SceneGraph.cs` 293–362) and the
+    /// `SceneGraph.AddSceneObject` gates (`SceneGraph.cs` 444–535), for one
+    /// arriving `CreateObject` (Q78). The gates run in the pin's order, the
+    /// group places and commits over the runtime layer (Q71), and the answer
+    /// is the bool `RespondWithBool` posts back; every refusal keeps the
+    /// sending region's source (`EntityTransferModule.cs` 2978–2988). One
+    /// gate has no pin counterpart: the region's object bound, spent before
+    /// the commit as every other runtime add path spends it (D42;
+    /// docs/found/Q71.md records the duplicate path's).
+    ///
+    /// Four divergences the pin does not have a Ferroan counterpart for:
+    /// the estate-ban gates (`EntityTransferModule.cs` 3073–3079,
+    /// `Scene.cs` 3248–3257) are not ported because no Ferroan path reads an
+    /// estate ban list; an attachment-shaped root is refused with or without
+    /// the owner's presence, where the pin attaches it or falls back to a
+    /// temporary object, because attaching a crossed prim is not wired yet;
+    /// the scripts the pin starts here (`EntityTransferModule.cs`
+    /// 3119–3134) stay with Phase 4, as every other add path; and
+    /// `StartParcelTracking`, `GiveArrivalAge` and
+    /// `TriggerOnIncomingSceneObject` are inert or have no counterpart, as
+    /// `docs/found/Q78.md` records.
+    fn take_incoming(
+        &mut self,
+        job: crate::arrival::IncomingCreate,
+    ) -> crate::arrival::IncomingCreateOutcome {
+        use crate::arrival::{IncomingCreateOutcome, attachment_shaped, clamp_position};
+
+        // The reader refuses a group with no `SceneObjectPart` elements
+        // (`SceneObjectSerializer.FromXml2Format` answers null and the
+        // handler turns that into a 500), so this never fires; the shape
+        // keeps the answer total.
+        let Some(root) = job.group.parts.first() else {
+            log::warn!("ferroan-scene: an arriving object carried no parts; refused");
+            return IncomingCreateOutcome::Refused;
+        };
+
+        // `HandleIncomingSceneObject` 3064–3070: a zero owner is denied.
+        if root.owner_id.is_nil() {
+            log::warn!(
+                "ferroan-scene: denied object {}({}) entry because the owner id is zero",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `HandleIncomingSceneObject` 3081–3089: an attachment whose owner
+        // is not in the region is denied. The pin takes an attachment whose
+        // owner is here into `Scene.AddSceneObject`'s attachment branch
+        // (3264–3306) and attaches it; Ferroan has no attachment mechanism,
+        // so both refusals answer false and the source keeps it.
+        if attachment_shaped(&job.group) {
+            if !self.presences.contains_key(&root.owner_id) {
+                log::warn!(
+                    "ferroan-scene: denied attachment {}({}) owner {} not in this region",
+                    root.name,
+                    root.uuid,
+                    root.owner_id
+                );
+            } else {
+                log::warn!(
+                    "ferroan-scene: refused attachment {}({}): attaching a crossed prim is not wired yet; the source keeps it",
+                    root.name,
+                    root.uuid
+                );
+            }
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `HandleIncomingSceneObject` 3091–3092: the entry position replaces
+        // the group's own when it is not zero. The clamp is
+        // `AddRestoredSceneObject`'s (SceneGraph.cs 302–347): a bound that
+        // moved the position zeroes the root's velocities, and the pin's loop
+        // writes the placed position to every part. A child's `GroupPosition`
+        // getter answers the root's anyway (SceneObjectPart.cs 893–896), so
+        // writing it here is what the persisted rows and the update blocks
+        // read; the pin's unclamped children keep their XML value in the
+        // field but answer the root's everywhere it is read.
+        let mut parts = job.group.parts.clone();
+        let mut position = parts[0].group_position;
+        if job.new_position != [0.0; 3] {
+            position = job.new_position;
+        }
+        let (placed, clamped) = clamp_position(position, REGION_SIZE, MIN_HEIGHT);
+        position = placed;
+        parts[0].group_position = position;
+        for part in parts[1..].iter_mut() {
+            part.group_position = position;
+        }
+        if clamped {
+            parts[0].velocity = [0.0; 3];
+            parts[0].angular_velocity = [0.0; 3];
+            parts[0].acceleration = [0.0; 3];
+        }
+
+        // `SceneGraph.AddSceneObject` 452–465: a zero uuid and an uuid the
+        // scene graph already holds are both refused, "the caller must not go
+        // on as if this one had been added". Ferroan's lookup is stricter
+        // than the pin's `Entities` map, which keys groups by their root uuid
+        // and avatars by theirs: `root_of_uuid` also answers for an uuid an
+        // admitted child holds, so a crossing whose root uuid collides with a
+        // child's is refused here and taken in there. The refusal keeps the
+        // source, and no two objects here claim one uuid.
+        if root.uuid.is_nil() {
+            log::warn!(
+                "ferroan-scene: tried to add arriving object {} with a zero uuid; refused",
+                root.name
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+        if self.objects.root_of_uuid(root.uuid).is_some() || self.presences.contains_key(&root.uuid)
+        {
+            log::warn!(
+                "ferroan-scene: the scene graph already contains object {} {}; refused",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // The region's object bound has no C# counterpart — the pin checks
+        // no capacity on its incoming path — but it is Ferroan's documented
+        // bound (D42, docs/LIMITS.md), and every other runtime add path
+        // spends it before it commits: a rez takes room for its parts and a
+        // duplicate counts its whole prim list (docs/found/Q71.md). An
+        // arriving group counts its whole part list the same way, refused
+        // before any local id is drawn, so the refusal keeps the sending
+        // region's source. The linkset bound needs no gate here: the reader
+        // that parsed the group already refused one past
+        // `region.linkset-prims` (`accept_parts` in xml_read.rs).
+        if !self.objects.room_for(parts.len() as u64, "cross-in") {
+            log::warn!(
+                "ferroan-scene: refused arriving object {}({}): the region's prims are at their bound; the source keeps it",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 470–487)
+        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 5040–5042)
+        // clamps the parts that receive an actor; `clamp_new_part` is that
+        // pair.
+        for part in parts.iter_mut() {
+            self.objects.clamp_new_part(part);
+        }
+
+        // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
+        // `AttachToScene` (SceneObjectGroup.cs 2377–2408) allocates fresh
+        // ones: the root first — its `ParentID` takes 0 for a
+        // non-attachment shape — then the children in `PartsInLinkOrder`'s
+        // stable order, each child's `ParentID` the new root's.
+        let mut order: Vec<usize> = (1..parts.len()).collect();
+        order.sort_by_key(|&index| parts[index].link_num);
+        let root_id = self.local_ids.allocate();
+        parts[0].local_id = root_id;
+        parts[0].parent_id = 0;
+        for &index in &order {
+            parts[index].local_id = self.local_ids.allocate();
+            parts[index].parent_id = root_id;
+        }
+
+        // `SceneGraph.AddSceneObject` 523–524 schedules the group's full
+        // update with the anim and material override, which
+        // `ScheduleGroupForUpdate` (SceneObjectGroup.cs 4096–4115) skips
+        // whole while no client is connected.
+        let clients = self.viewers.keys().any(|agent| self.is_open(agent));
+        let schedules = link::plan_arrival(&parts, clients);
+
+        // The commit installs the group over the runtime layer (Q71). The
+        // root takes the dirty mark `ForceInventoryPersistence` and
+        // `HasGroupChanged` leave (SceneGraph.cs 353–356), so the next backup
+        // persists the group where it stands.
+        let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
+        self.commit_new_group(&parts, &schedules, meta);
+
+        // `HandleIncomingSceneObject` 3102–3113: the pin deletes an object
+        // that fails `CanObjectEntry` at its placed position — a
+        // non-attachment check, and every group reaching here is one —
+        // through `DeleteSceneObject(so, false)`, the immediate delete
+        // without trash. The object was never offered, so the kills name ids
+        // no viewer holds, exactly as the pin's do.
+        if !self.can_object_entry(root_id, position, true) {
+            log::warn!(
+                "ferroan-scene: denied prim crossing because of parcel settings; {} {} is deleted again",
+                root.name,
+                root.uuid
+            );
+            self.delete_without_trash(root_id);
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // The scripts the pin starts here (3119–3134) stay with Phase 4, as
+        // every other add path: an arriving object crosses without scripts.
+        self.offer_scheduled(&parts, &schedules);
+        IncomingCreateOutcome::Added
     }
 
     /// One planned part as a commit member: the live block revised onto the
@@ -30131,9 +30380,12 @@ impl Scene {
         }
     }
 
-    /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
-    /// A group-member grant is not applied.
-    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
+    /// `PermissionsModule.CanObjectEntry` (`PermissionsModule.cs` 1582–1637
+    /// at Pin10). `entering_region` is the pin's parameter: the same-parcel
+    /// exemption runs only when the object did not enter the region, so a
+    /// crossing (true) is decided by the entry flag, the parcel owner and the
+    /// administrator. A group-member grant is not applied.
+    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3], entering_region: bool) -> bool {
         let size_x = REGION_SIZE[0] as f32;
         let size_y = REGION_SIZE[1] as f32;
         if new_point[0] < -1.0
@@ -30156,12 +30408,14 @@ impl Scene {
         if parcel.flags & ALLOW_A_PRIMITIVE_ENTRY != 0 {
             return true;
         }
-        let old = root.group_position;
-        if parcels
-            .at_metres(old[0], old[1])
-            .is_some_and(|from| from.local_id == parcel.local_id)
-        {
-            return true;
+        if !entering_region {
+            let old = root.group_position;
+            if parcels
+                .at_metres(old[0], old[1])
+                .is_some_and(|from| from.local_id == parcel.local_id)
+            {
+                return true;
+            }
         }
         if parcel.owner == root.owner_id {
             return true;
@@ -31392,6 +31646,7 @@ mod tests {
     mod http_refusal_pauses;
     mod http_throttle;
     mod identity_getters_replay;
+    mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
     mod inventory_names_replay;
