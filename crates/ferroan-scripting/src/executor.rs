@@ -6273,9 +6273,12 @@ pub unsafe extern "C" fn ferroan_limit_refuse(
     // under another row's name.
     let catalog_id: &'static str = match id.to_str() {
         Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
-        // The llListen counting seam's refusal past the per-script cap
-        // (executor.cpp's LISTEN_PER_SCRIPT_CAP), under the same id the
-        // ListenManager's own refusals report (listens.rs).
+        // The per-script listen cap. P4.6's counting seam raised its own
+        // refusal through this crossing until Q366 retired it, and the cap is
+        // the ListenManager's now, its refusals raised in Rust (listens.rs), so
+        // no C++ caller hands this id any more. The row stays because the
+        // crossing matches against the catalog rather than against its callers:
+        // dropping it would turn an id the catalog knows into a silent drop.
         Ok("script.listen-per-script") => SCRIPT_LISTEN_PER_SCRIPT,
         _ => return,
     };

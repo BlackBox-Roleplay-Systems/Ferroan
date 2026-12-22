@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q245's review fix: the `llListen` counting seam stops at the per-script
-//! listen cap, and the refusal is the pin's.
+//! Q245's review fix, re-homed onto the listen manager by Q366: the
+//! registration past the per-script cap is refused with the pin's -1 and no
+//! script error, the session's count stops at the cap, and the refusal is the
+//! pin's.
 //!
 //! The pin's `llListen` hands the registration to the listen manager and
 //! returns what `Add` answers (`LSLSystemAPI.cs` 5324-5353); `Add` refuses
@@ -17,42 +19,55 @@
 //! Q245's reset zeroes on a state change or a reset) counted without bound:
 //! a looping script drove the session's signed `active_listens` past its
 //! domain — overflow is undefined behaviour — and the count diverged from
-//! the pin's refused-past-cap behaviour. The seam now refuses at
-//! `LISTEN_PER_SCRIPT_CAP` with the pin's -1, reports the refusal under
-//! `script.listen-per-script` (the id the manager's own refusals report),
-//! and the count stops at the cap.
+//! the pin's refused-past-cap behaviour. Q245's review fix capped that seam
+//! at 65 with the pin's -1 and the refusal's readout.
+//!
+//! Q366 (P4.F3.3) retired the seam with the four generated listen bindings,
+//! which answer from the region frame's own `ListenManager` on the frame's
+//! thread (D39), so the cap, the -1 and the readout are the manager's now and
+//! the session's count follows the answers: `ferroan_session_listen_armed`
+//! counts the registrations the manager answered with a positive handle, and
+//! the -1 a cap, a text bound or a refused pattern answers counts for
+//! nothing. This run installs a bridge over a real [`ListenManager`] for the
+//! reason `tests/timer_run.rs` carries one — a run with no frame has its
+//! `llListen` refused at the scene call — and reads the cap through it, so
+//! the refusal is the manager's and not a stand-in's.
 //!
 //! This test runs a script that arms 70 listens in one `state_entry` on the
 //! script thread's bound engine and reads back what the script itself tallied
 //! — every call's answer as its own count, the first and last handle, and the
 //! session's live listen count — beside the five refusals' readouts under
 //! `script.listen-per-script`, the id the manager's own refusals report. A
-//! seam without the cap answers "armed 70 refused 0" and moves no counter;
+//! manager without the cap answers "armed 70 refused 0" and moves no counter;
 //! one at 64 answers "armed 64 refused 6"; an off-by-one bound answers
 //! "armed 66 refused 4". The recording of the pin's refused 65th listen
 //! (`fixtures/script-oracle/listens.txt`, P4.19c) is the manager's at the
-//! shipped 64; this is the seam's at the code default 65, the same rule the
+//! shipped 64; this is the manager's at the code default 65, the same rule the
 //! pin runs with no ini.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, ListenLimits, ListenManager, RegionNote, RegionSink,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, StartRouting,
+    scene_ids::SCENE_LISTEN,
 };
 use uuid::Uuid;
 
-/// The cap the seam stops at, from the crate's own constant (the pin's
-/// `DefaultMaxListensPerScript`). Keep this equal to `LISTEN_PER_SCRIPT_CAP`
-/// in `src/executor.cpp`; the runtime assertions below are what tie the shim
-/// to it.
+/// The cap the manager stops at, from the crate's own constant (the pin's
+/// `DefaultMaxListensPerScript`). P4.6's seam carried a `LISTEN_PER_SCRIPT_CAP`
+/// of its own beside it and Q366 retired the seam, so the manager's constant
+/// is the only one left; the runtime assertions below are what tie this run to
+/// it.
 const LISTEN_CAP: i64 = ferroan_scripting::DEFAULT_MAX_LISTENS_PER_SCRIPT;
 
 const _: () = assert!(
     LISTEN_CAP == 65,
-    "the per-script listen cap moved off the seam's LISTEN_PER_SCRIPT_CAP"
+    "the per-script listen cap moved off the manager's DEFAULT_MAX_LISTENS_PER_SCRIPT"
 );
 
 /// The frozen clock the session starts under, as the reset run freezes it.
@@ -62,7 +77,7 @@ const T0: u64 = 5_000;
 const CALLS: i32 = 70;
 
 /// The readouts of one limit id, counted from the diag metrics. Only this
-/// test runs in this binary, and only the seam's refusal raises
+/// test runs in this binary, and only the manager's refusal raises
 /// `script.listen-per-script` here, so the delta over its own run is sound
 /// with cargo's test threads — the same reasoning `tests/numeric.rs`'s
 /// `refuse_hits` carries for `script.perlin-octaves`.
@@ -78,6 +93,16 @@ fn refuse_hits(id: &str) -> u64 {
 /// The script's own tally of its 70 `llListen` calls: every answer counted
 /// as it arrives, the first and last handle kept, and the summary said on
 /// channel 0 where the read-back can see it.
+///
+/// The name varies per call, and it has to. The pin's `Add` hands back the
+/// handle of an active listen whose channel, host, key, regex bitfield, name
+/// and message all match *before* it reaches the cap
+/// (`PhloxListenManager.cs` 244-261 at Pin10 `7dbaf74dd6`), so 70 calls with
+/// one set of filters arm one listen and answer 1 seventy times. P4.6's seam
+/// counted a handle per call and never reused, which is how this script came
+/// to read 70 identical calls; with the seam retired the calls have to be
+/// distinct to reach the cap at all. The reuse ordering itself is
+/// `src/listens.rs`'s own cases, and this run reads the cap.
 const SCRIPT: &str = r#"
 integer armed;
 integer refused;
@@ -88,7 +113,7 @@ default {
         integer i;
         integer h;
         for (i = 0; i < CALLS; i++) {
-            h = llListen(7, "", NULL_KEY, "");
+            h = llListen(7, "n" + (string)i, NULL_KEY, "");
             if (h < 0) {
                 refused = refused + 1;
             } else {
@@ -115,11 +140,60 @@ fn routing() -> StartRouting {
     }
 }
 
-/// The seam answers the listen past the per-script cap with the pin's -1 and
-/// no script error, the count stops at the cap, and the handles run 1 up to
-/// the cap the way the pin's scan does.
+/// The scene-call bridge this run's `llListen` rides (Q366). The region frame
+/// installs one at startup and every scene call runs through it (Q432c); a run
+/// with no frame installs one of its own, and without one the generated
+/// binding's `scene_invoke` is refused with "scene call without a host" and the
+/// script faults where the pin's answered. P4.6 (Q240) stood an `llListen` seam
+/// beside the timer binding that counted the session's handles, Q245 capped it,
+/// and Q366 retired it with the four generated bindings; this bridge answers
+/// from a real [`ListenManager`] — the manager the frame's own handlers own and
+/// the one whose cap this test is about — so the call stays on the real path
+/// and the refusal, the handles and the readout are the manager's. It answers
+/// `llListen` alone: the script arms no other scene call, and anything else
+/// arriving is refused rather than answered from nowhere.
+struct ListenBridge(Mutex<ListenManager>);
+
+impl ListenBridge {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(
+            ListenManager::new(ListenLimits::default()),
+        )))
+    }
+}
+
+impl SceneBridge for ListenBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (Some(item), Some(channel)) = (call.item, call.args.ints.first()) else {
+            return SceneAnswer::Failed("llListen arrived without its item or its channel".into());
+        };
+        if call.func != SCENE_LISTEN || call.args.texts.len() != 3 {
+            return SceneAnswer::Failed("a run with no frame answers only llListen".into());
+        }
+        let host = match call.owner {
+            SceneOwner::Part(host) => host,
+            SceneOwner::Local(_) => Uuid::nil(),
+        };
+        SceneAnswer::Value(SceneValue::Int(listens.add(
+            item,
+            host,
+            *channel,
+            &String::from_utf8_lossy(&call.args.texts[0]),
+            Uuid::parse_str(&String::from_utf8_lossy(&call.args.texts[1])).unwrap_or_default(),
+            &String::from_utf8_lossy(&call.args.texts[2]),
+        )))
+    }
+}
+
+/// The manager answers the listen past the per-script cap with the pin's -1
+/// and no script error, the session's count stops at the cap, and the handles
+/// run 1 up to the cap the way the pin's scan does.
 #[test]
-fn the_listen_seam_refuses_past_the_cap_and_the_count_stops_there() {
+fn the_listen_manager_refuses_past_the_cap_and_the_count_stops_there() {
     let source = SCRIPT.replace("CALLS", &CALLS.to_string());
     let thread = ScriptThread::start().unwrap();
     let (tx, rx) = mpsc::channel::<RegionNote>();
@@ -130,6 +204,7 @@ fn the_listen_seam_refuses_past_the_cap_and_the_count_stops_there() {
     let asset = Uuid::from_u128(item.as_u128().wrapping_add(0x0090_0000));
     let hits_before = refuse_hits(ferroan_diag::SCRIPT_LISTEN_PER_SCRIPT);
     thread.set_region_clock(Some(T0)).unwrap();
+    thread.set_scene_bridge(ListenBridge::new()).unwrap();
     thread
         .region_start(
             item,

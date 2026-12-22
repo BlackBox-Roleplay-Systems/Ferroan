@@ -53,10 +53,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ferroan_scripting::scene_ids::SCENE_GET_TIME;
+use ferroan_scripting::scene_ids::{SCENE_GET_TIME, SCENE_LISTEN};
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HttpReleaseHook, RegionNote, RegionSink,
-    SceneAnswer, SceneBridge, SceneCall, SceneValue, ScriptThread, StartRouting,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HttpReleaseHook, ListenLimits,
+    ListenManager, RegionNote, RegionSink, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -142,17 +143,50 @@ const LATER_KILL_SCRIPT: &str = r#"default {
 /// The scene-call bridge the region path installs (Q432c, Q510), as the
 /// int-kill run's stands in for the frame: the kill script's one scene call
 /// is `llGetTime`, answered here as the pin's fresh-script reading stands in
-/// for the frame's, and any other call is a shape these tests do not run and
-/// answers the refusal.
-struct KillTimeBridge;
+/// for the frame's. The reset and state-change scripts arm a listen as the
+/// recording's scripts do, and Q366 (P4.F3.3) retired P4.6's counting seam
+/// with the generated `llListen` binding, so that call now reaches the scene
+/// too: a run with no frame would be refused "scene call without a host" and
+/// the script would fault before its `entry` say, which is the witness runs 1,
+/// 2, 5 and 6 rest on. It is answered from a real [`ListenManager`], the way
+/// the reset run's and the cap run's bridges answer it, and the handle these
+/// scripts ignore is the manager's. Any other call is a shape these tests do
+/// not run and answers the refusal.
+struct KillTimeBridge(Mutex<ListenManager>);
+
+impl KillTimeBridge {
+    fn new() -> Self {
+        Self(Mutex::new(ListenManager::new(ListenLimits::default())))
+    }
+}
 
 impl SceneBridge for KillTimeBridge {
     fn call(&self, call: SceneCall) -> SceneAnswer {
         if call.func == SCENE_GET_TIME {
-            SceneAnswer::Value(SceneValue::Float(0.0))
-        } else {
-            SceneAnswer::Failed(format!("the kill bridge has no {}", call.func).into())
+            return SceneAnswer::Value(SceneValue::Float(0.0));
         }
+        if call.func != SCENE_LISTEN || call.args.texts.len() != 3 {
+            return SceneAnswer::Failed(format!("the kill bridge has no {}", call.func).into());
+        }
+        let (Some(item), Some(channel)) = (call.item, call.args.ints.first()) else {
+            return SceneAnswer::Failed("llListen arrived without its item or its channel".into());
+        };
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let host = match call.owner {
+            SceneOwner::Part(host) => host,
+            SceneOwner::Local(_) => Uuid::nil(),
+        };
+        SceneAnswer::Value(SceneValue::Int(listens.add(
+            item,
+            host,
+            *channel,
+            &String::from_utf8_lossy(&call.args.texts[0]),
+            Uuid::parse_str(&String::from_utf8_lossy(&call.args.texts[1])).unwrap_or_default(),
+            &String::from_utf8_lossy(&call.args.texts[2]),
+        )))
     }
 }
 
@@ -224,7 +258,7 @@ impl Session {
             recorder.lock().unwrap().push((local, item));
         });
         runtime.set_http_release_hook(Some(hook));
-        thread.set_scene_bridge(Arc::new(KillTimeBridge)).unwrap();
+        thread.set_scene_bridge(Arc::new(KillTimeBridge::new())).unwrap();
         thread.set_region_clock(Some(T0)).unwrap();
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));

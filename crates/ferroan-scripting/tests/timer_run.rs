@@ -297,10 +297,6 @@ fn queue_phrase(queue: &[&'static str]) -> String {
     }
 }
 
-/// One section's run: the thread, its sink, and the collected says and
-/// events. Every command that can drive a session is synchronous, and the
-/// drive hands its notes over before its reply, so the notes of a drain are
-/// all in the channel when the drain returns.
 /// The scene-call bridge the recording's `llListen` rides (Q366). The region
 /// frame installs one at startup and every scene call runs through it (Q432c);
 /// a run with no frame installs one of its own. P4.6 (Q240) stood an `llListen`
@@ -349,6 +345,10 @@ impl SceneBridge for ListenBridge {
     }
 }
 
+/// One section's run: the thread, its sink, and the collected says and
+/// events. Every command that can drive a session is synchronous, and the
+/// drive hands its notes over before its reply, so the notes of a drain are
+/// all in the channel when the drain returns.
 struct Run {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
