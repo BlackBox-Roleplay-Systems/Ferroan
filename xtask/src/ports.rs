@@ -30,7 +30,10 @@ pub(crate) const ENV: &str = "FERROAN_LIVE_PORT_BASE";
 /// Width of one run's block. Adjacent bases this far apart never share a port.
 pub(crate) const SPAN: u16 = 32;
 
-const DYNAMIC: u8 = 18;
+/// Where dynamic allocations start. Offsets 18 to 20 are the second grid's
+/// (Q37a1a); the dynamic range keeps the whole tail of the block, so a fixed
+/// slot and a dynamic port can never collide inside one run.
+const DYNAMIC: u8 = 21;
 
 const CANONICAL_HOME: u16 = 9000;
 const CANONICAL_NEIGHBOUR: u16 = 9001;
@@ -62,6 +65,13 @@ pub(crate) enum Slot {
     LokiGrpc = 15,
     OtelGrpc = 16,
     OtelHttp = 17,
+    /// The second grid's HG Robust public port (Q37a1a). Added after every
+    /// slot that existed before; no existing offset moved.
+    HGRobustPublic = 18,
+    /// The second grid's HG Robust private port (Q37a1a).
+    HGRobustPrivate = 19,
+    /// The second grid's region port, HTTP and UDP alike (Q37a1a).
+    HGRegion = 20,
 }
 
 impl Slot {
@@ -69,7 +79,11 @@ impl Slot {
     fn carries_udp(self) -> bool {
         matches!(
             self,
-            Self::Home | Self::Neighbour | Self::StandalonePublic | Self::ConsolePublic
+            Self::Home
+                | Self::Neighbour
+                | Self::StandalonePublic
+                | Self::ConsolePublic
+                | Self::HGRegion
         )
     }
 
@@ -93,6 +107,9 @@ impl Slot {
             15 => Self::LokiGrpc,
             16 => Self::OtelGrpc,
             17 => Self::OtelHttp,
+            18 => Self::HGRobustPublic,
+            19 => Self::HGRobustPrivate,
+            20 => Self::HGRegion,
             _ => return None,
         })
     }
@@ -116,7 +133,12 @@ impl Slot {
             | Self::RobustMetrics
             | Self::StandalonePrivate
             | Self::ConsolePrivate
-            | Self::FerrobotHttp => return None,
+            | Self::FerrobotHttp
+            // The second grid records no fixture port yet (Q37a1a); its
+            // hypergrid scenarios are later rows and will name their own.
+            | Self::HGRobustPublic
+            | Self::HGRobustPrivate
+            | Self::HGRegion => return None,
         })
     }
 
@@ -740,6 +762,54 @@ mod tests {
         );
         assert!(Plan::parse(Some("25024"), None).is_ok());
         assert_eq!(Plan::from_raw(None).unwrap(), Plan::unset());
+    }
+
+    /// Q37a1a: the second grid's three slots sit after every slot that
+    /// existed before, the dynamic range starts behind them, and no existing
+    /// offset moved.
+    #[test]
+    fn the_second_grid_slots_follow_the_existing_ones() {
+        assert_eq!(Slot::HGRobustPublic as u8, 18);
+        assert_eq!(Slot::HGRobustPrivate as u8, 19);
+        assert_eq!(Slot::HGRegion as u8, 20);
+        // Every pre-existing slot keeps its offset.
+        assert_eq!(Slot::RobustPublic as u8, 0);
+        assert_eq!(Slot::RobustPrivate as u8, 1);
+        assert_eq!(Slot::PublicProxy as u8, 2);
+        assert_eq!(Slot::PrivateProxy as u8, 3);
+        assert_eq!(Slot::Home as u8, 4);
+        assert_eq!(Slot::Neighbour as u8, 5);
+        assert_eq!(Slot::RustService as u8, 6);
+        assert_eq!(Slot::RegionMetrics as u8, 7);
+        assert_eq!(Slot::RobustMetrics as u8, 8);
+        assert_eq!(Slot::StandalonePublic as u8, 9);
+        assert_eq!(Slot::StandalonePrivate as u8, 10);
+        assert_eq!(Slot::ConsolePublic as u8, 11);
+        assert_eq!(Slot::ConsolePrivate as u8, 12);
+        assert_eq!(Slot::FerrobotHttp as u8, 13);
+        assert_eq!(Slot::Loki as u8, 14);
+        assert_eq!(Slot::LokiGrpc as u8, 15);
+        assert_eq!(Slot::OtelGrpc as u8, 16);
+        assert_eq!(Slot::OtelHttp as u8, 17);
+        assert_eq!(Slot::from_offset(18), Some(Slot::HGRobustPublic));
+        assert_eq!(Slot::from_offset(19), Some(Slot::HGRobustPrivate));
+        assert_eq!(Slot::from_offset(20), Some(Slot::HGRegion));
+        assert_eq!(Slot::from_offset(21), None);
+        assert!(Slot::HGRegion.carries_udp());
+        assert!(!Slot::HGRobustPublic.carries_udp());
+        assert!(!Slot::HGRobustPrivate.carries_udp());
+        // No fixture records a second-grid port yet.
+        assert_eq!(Slot::HGRobustPublic.canonical(), None);
+        assert_eq!(Slot::HGRobustPrivate.canonical(), None);
+        assert_eq!(Slot::HGRegion.canonical(), None);
+        // The dynamic range starts behind the fixed slots, so a dynamic port
+        // and a fixed slot never share an offset in one run.
+        assert!(DYNAMIC > Slot::HGRegion as u8);
+        assert!(u16::from(DYNAMIC) < SPAN);
+        let based = Plan::parse(Some("25024"), None).unwrap();
+        assert_eq!(based.port_of(Slot::HGRobustPublic), Some(25042));
+        assert_eq!(based.port_of(Slot::HGRobustPrivate), Some(25043));
+        assert_eq!(based.port_of(Slot::HGRegion), Some(25044));
     }
 
     #[test]

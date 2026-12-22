@@ -712,6 +712,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live record-twice
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>]
+       cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check
