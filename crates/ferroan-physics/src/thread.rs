@@ -1478,6 +1478,16 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
     }
 
+    /// Test read-out: the arrival carry the record holds (`rec.Carry`), or
+    /// `None` when the scene holds no such character. Q149's carry proof reads
+    /// what `SetCharacterCarry` (3989-3997) stored through this rather than
+    /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
+    /// does for Q574's guard recording.
+    #[cfg(test)]
+    pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
+    }
+
     /// Test read-out: the controller's mass, the record's own `Mass` and its
     /// `Flying` flag for one character (4260-4262), or `None` when the scene
     /// holds no such character. The pin's mass probe reflects the same three

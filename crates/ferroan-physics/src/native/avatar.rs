@@ -1645,6 +1645,22 @@ impl RegionScene {
             .map(|entry| (entry.desired, entry.jump_requested, entry.flying))
     }
 
+    /// Test read-out: the velocity the record carries from an arrival
+    /// (`rec.Carry`), or `None` when the scene holds no such character.
+    /// `SetCharacterCarry` (3989-3997) writes it and `RelaxArrivalCarry`
+    /// (4008-4021) is the only other writer, so a test that reads it through
+    /// here meets what the port really stored and not a second derivation of
+    /// 3995 inside the test — the same reason [`Self::read_character_desired`]
+    /// exists for Q574's guard recording.
+    #[cfg(test)]
+    pub(crate) fn read_character_carry(&self, handle: u32) -> Option<[f32; 3]> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| entry.carry)
+    }
+
     /// Test read-out: the controller's mass (4260-4262's `ch.Mass`), the
     /// record's own `Mass` and its `Flying` flag, or `None` when the scene
     /// holds no such character. The pin's probe reflects the same three off
@@ -4268,6 +4284,194 @@ mod tests {
                     "the allowance, {where_}"
                 );
             }
+        }
+    }
+
+    /// A record with nothing but its carry set, for [`relax_arrival_carry`],
+    /// which reads and writes `Carry` alone (4009-4019). The entry's three
+    /// pointers stay null, as in `apply_pushes_matches_the_recording`'s record,
+    /// and that is the proof they are never touched: a dereference here would
+    /// fault rather than fail.
+    fn carry_entry(carry: [f32; 3]) -> CharacterEntry {
+        let mut entry = CharacterEntry {
+            handle: 0,
+            character: std::ptr::null_mut(),
+            wrapper: std::ptr::null_mut(),
+            inner: std::ptr::null_mut(),
+            marker: 0,
+            marker_handle: 0,
+            desired: [0.0; 3],
+            jump_requested: false,
+            flying: false,
+            push: [0.0; 3],
+            pending_push: [0.0; 3],
+            push_allowance: 0.0,
+            step_velocity: [0.0; 3],
+            moved_velocity: [0.0; 3],
+            jump_speed: 0.0,
+            mass: 0.0,
+            step_height: 0.0,
+            wants_contact_events: false,
+            carry: [0.0; 3],
+            resting: Vec::new(),
+            slot: std::ptr::null_mut(),
+            loose_at_side: false,
+            allow_outside: false,
+            buoyancy: 0.0,
+            stand_half: 0.0,
+            capsule_half_height: 0.0,
+            capsule_radius: 0.0,
+            support_radius: 0.0,
+            max_slope_angle: 0.0,
+            push_strength: 0.0,
+            user_data: 0,
+            last_extended: None,
+        };
+        entry.carry = carry;
+        entry
+    }
+
+    fn assert_carry_vector(case: &str, what: &str, got: [f32; 3], want: [f32; 3], exact: bool) {
+        for axis in 0..3 {
+            if exact {
+                assert_eq!(
+                    got[axis].to_bits(),
+                    want[axis].to_bits(),
+                    "{case}: {what} axis {axis}"
+                );
+            } else {
+                assert!(
+                    (got[axis] - want[axis]).abs() <= 1e-5,
+                    "{case}: {what} axis {axis}: {} vs {}",
+                    got[axis],
+                    want[axis]
+                );
+            }
+        }
+    }
+
+    /// Q149's arrival carry, and until this test the only place its law is
+    /// written down at all. `RelaxArrivalCarry` (4008-4021) runs from two
+    /// places in `StepCharacter`, both guarded by `entry.carry != [0.0; 3]`
+    /// (2083 in flight, 2134 on the ground), and nothing in this crate ever
+    /// writes a non-zero carry except this function itself: the harness's
+    /// scenarios send no momentum, so `SetCharacterCarry` (3989-3997) is never
+    /// called by a recording and the guard is false in every channel. Measured
+    /// before this test existed — two mutations of the function the row ports,
+    /// each applied to a clean tree and each followed by
+    /// `cargo test -p ferroan-physics --lib`: inverting the fade at 4011
+    /// (`-dt` to `dt`) and reading the carry as zero instead of `entry.carry`
+    /// both left it at **566 passed, 0 failed**.
+    ///
+    /// The expectations are the pin's own arithmetic and not this port's
+    /// output: `rel = Carry - intent` (4009); `rel *= MathF.Exp(-dt /
+    /// ArrivalCarryFadeSeconds)` on walkable ground only (4010-4011); below
+    /// `1e-4f` length squared the record is zeroed and the **intent** is
+    /// returned (4012-4016); otherwise `Carry = intent + rel` is written and
+    /// returned (4017-4019). `dt` is the literal `0.1` the pin's own constant
+    /// holds (4004), asserted below against the port's copy so a retune of
+    /// either reddens here rather than moving every expectation with it, which
+    /// makes the ground fade `exp(-1)` and each literal checkable by hand
+    /// against those lines.
+    ///
+    /// The two faded magnitudes carry a `1e-5` tolerance because `MathF.Exp`
+    /// and Rust's `f32::exp` may differ in the last ulp. Nothing else does:
+    /// the air case, both cleared cases and every zero component are compared
+    /// bit for bit, and both branch decisions sit far from the threshold — the
+    /// faded carry below it measures 3.4e-6 against `1e-4`, the one kept above
+    /// it 3.4e-4 — so no ulp can move a branch. The inverted fade moves the
+    /// kept case to 10.154845 against 3.103638 and the dropped carry to
+    /// 1.264241, six orders of magnitude outside the tolerance.
+    /// One case of [`relax_arrival_carry_is_the_pins_law`]: the record's carry,
+    /// the step's intent, whether the ground is walkable, what the pin's lines
+    /// say the call returns and writes back, and whether those are compared bit
+    /// for bit or within the last ulp of `exp`.
+    struct CarryCase {
+        name: &'static str,
+        carry: [f32; 3],
+        intent: [f32; 3],
+        walkable: bool,
+        returned: [f32; 3],
+        written: [f32; 3],
+        exact: bool,
+    }
+
+    #[test]
+    // The two faded expectations are the pin's f32 values written at full
+    // precision, so that the literal in this file is the number 4010-4011
+    // produces and not a truncation of it. Truncating would still sit inside
+    // the 1e-5 the comparison allows, but it would no longer be the derivable
+    // number the doc comment cites.
+    #[allow(clippy::excessive_precision)]
+    fn relax_arrival_carry_is_the_pins_law() {
+        // The pin's two literals, at 4004 and 4013.
+        assert_eq!(ARRIVAL_CARRY_FADE_SECONDS.to_bits(), 0.1_f32.to_bits());
+        assert_eq!(CARRY_SETTLED_LENGTH_SQ.to_bits(), 1e-4_f32.to_bits());
+        let dt = 0.1_f32;
+        let cases = [
+            CarryCase {
+                name: "the air keeps the carry",
+                carry: [5.0, -2.0, 0.0],
+                intent: [1.0, 1.0, 0.0],
+                walkable: false,
+                returned: [5.0, -2.0, 0.0],
+                written: [5.0, -2.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "the ground fades what is beyond the intent",
+                carry: [5.0, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [3.1036384105682373, 0.0, 0.0],
+                written: [3.1036384105682373, 0.0, 0.0],
+                exact: false,
+            },
+            CarryCase {
+                name: "a carry already at the intent is cleared",
+                carry: [2.0, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0, 0.0, 0.0],
+                written: [0.0, 0.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "a faded carry below the threshold is cleared",
+                carry: [2.005, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0, 0.0, 0.0],
+                written: [0.0, 0.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "a faded carry above the threshold is kept",
+                carry: [2.05, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0183939933776855, 0.0, 0.0],
+                written: [2.0183939933776855, 0.0, 0.0],
+                exact: false,
+            },
+        ];
+        for case in cases {
+            let mut entry = carry_entry(case.carry);
+            let returned = relax_arrival_carry(&mut entry, case.intent, case.walkable, dt);
+            assert_carry_vector(
+                case.name,
+                "the returned velocity",
+                returned,
+                case.returned,
+                case.exact,
+            );
+            assert_carry_vector(
+                case.name,
+                "the carry written back",
+                entry.carry,
+                case.written,
+                case.exact,
+            );
         }
     }
 

@@ -34176,6 +34176,144 @@ mod tests {
         );
     }
 
+    /// A physics thread and one character standing outside a 256 m region's
+    /// east edge, for the two Q149 doors no recording reaches. The field is
+    /// flat at 25 m and the character is created above it, so nothing steps
+    /// and no ground state enters either proof.
+    fn q149_character_outside() -> (crate::Physics, u32, [f32; 3]) {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let position = [260.0, 128.0, 25.0 + stand_half + 0.01];
+        let handle = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position,
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: 0.0,
+                subscribed_ms: 100,
+                user_data: 1,
+            }))
+            .expect("character");
+        (physics, handle, position)
+    }
+
+    /// Q149's drain and its `AllowOutsideRegion` argument
+    /// (`JoltCharacter.cs` 97, read at 223-224).
+    ///
+    /// The law is already the pin's: `character_oracle.rs` replays
+    /// `keep_in_region` off `fixtures/jolt-file/character/result.txt`, which
+    /// records the allow-outside return at its line 66 — `keep 1 1 256 256
+    /// BF800000 43960000 41200000 BF800000 43960000 41200000 0`, an avatar at
+    /// y 300 in a 256 m region left exactly where it was with no transform
+    /// written — and its line 65 records the ordinary clamp to
+    /// `256f - 0.01f` = 255.99000549316406 (`0x437FFD71`), the same margin
+    /// `avatar_run_mod_4_is_held_at_the_region_margin` closes against a run
+    /// recording. What no test reached was the **caller**: measured, replacing
+    /// `entry.allow_outside` with `false` at `drain_characters`'s call left
+    /// `cargo test -p ferroan-physics --lib` at 566 passed / 0 failed, so the
+    /// flag could be dropped on the way in and nothing would say.
+    #[test]
+    fn the_drain_holds_an_ordinary_avatar_and_passes_an_allowed_one() {
+        let _hold = hold_jolt();
+        let (physics, handle, position) = q149_character_outside();
+        // The pin's own recorded ordinary clamp, read off the fixture's line 65
+        // and not derived from the port's two constants.
+        let margin_bits = 0x437FFD71_u32;
+        let ordinary = physics.scene_character_drain().expect("drain");
+        assert_eq!(ordinary.len(), 1, "one character");
+        assert_eq!(
+            ordinary[0].position[0].to_bits(),
+            margin_bits,
+            "the ordinary avatar was not held at the pin's margin: {}",
+            ordinary[0].position[0]
+        );
+        assert_eq!(
+            ordinary[0].position[1..],
+            position[1..],
+            "the clamp moved an axis it does not own"
+        );
+        // The allowed one: `KeepInRegion` returns at 223-224 and writes no
+        // transform, so the drain leaves the pose it was given. The pose is put
+        // back because the first drain wrote the clamped one through
+        // `SetCharacterTransform` (3795-3807).
+        physics
+            .set_scene_character_allow_outside(handle, true)
+            .expect("allow outside");
+        physics
+            .set_scene_character_transform(handle, position, [0.0, 0.0, 0.0, 1.0])
+            .expect("transform");
+        let allowed = physics.scene_character_drain().expect("drain");
+        assert_eq!(
+            allowed[0].position.map(f32::to_bits),
+            position.map(f32::to_bits),
+            "the allowed avatar was clamped: {:?} against {:?}",
+            allowed[0].position,
+            position
+        );
+    }
+
+    /// Q149's carry writer, `SetCharacterCarry` (3989-3997), and until this
+    /// test the only place its three arms are written down: a non-finite
+    /// velocity is refused and counted and the stored carry stays (3990-3991),
+    /// a finite one stores X and Y and drops Z (3995, and 3985-3986's reason —
+    /// a flight's climb and descent follow its controls), and a handle the
+    /// backend does not hold is answered without storing anything
+    /// (3992-3994). Measured before this test and the read-out it uses
+    /// existed, nothing in the crate called the writer at all:
+    /// `set_scene_character_carry` had no caller and `relax_arrival_carry`'s
+    /// two call sites are both guarded by a carry no recording ever sets.
+    #[test]
+    fn the_carry_writer_stores_the_horizontal_part_and_refuses_a_non_finite() {
+        let _hold = hold_jolt();
+        let (physics, handle, _) = q149_character_outside();
+        // A fresh character carries nothing.
+        assert_eq!(
+            physics.scene_character_carry(handle).expect("read"),
+            Some([0.0; 3]),
+            "a new character already carried a velocity"
+        );
+        // The finite velocity: X and Y stored, Z dropped.
+        physics
+            .set_scene_character_carry(handle, [3.0, -4.0, 99.0])
+            .expect("carry");
+        assert_eq!(
+            physics.scene_character_carry(handle).expect("read"),
+            Some([3.0, -4.0, 0.0]),
+            "the stored carry is not 3995's X, Y and a dropped Z"
+        );
+        // The non-finite one: refused, counted, and the stored carry stays.
+        let refused = physics
+            .set_scene_character_carry(handle, [f32::NAN, 0.0, 0.0])
+            .expect_err("a NaN arrival momentum");
+        assert!(
+            matches!(refused, NativeError::Bounds),
+            "the non-finite carry answered {refused:?}, not the bounds refusal"
+        );
+        assert_eq!(
+            physics.scene_character_carry(handle).expect("read"),
+            Some([3.0, -4.0, 0.0]),
+            "the refused write moved the stored carry"
+        );
+        // A handle the scene does not hold: answered without storing anything,
+        // as 3992-3994's `TryGet` does.
+        physics
+            .set_scene_character_carry(u32::MAX, [7.0, 7.0, 7.0])
+            .expect("an unknown handle");
+        assert_eq!(
+            physics.scene_character_carry(u32::MAX).expect("read"),
+            None,
+            "the scene holds a character at a handle it was never given"
+        );
+    }
+
     /// Q574 (P3.87): the walk channel at the four non-default speed modifiers
     /// the row names, each one a full recording of the harness scenario of that
     /// name. `run_avatar_channel` closes every line of each — the terrain, the
