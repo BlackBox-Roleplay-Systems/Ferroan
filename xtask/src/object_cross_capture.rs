@@ -282,44 +282,51 @@ pub(in crate::grid) fn extract(run: &Path) -> Result<String, String> {
     ))
 }
 
-/// The eastbound POST and its paired answer, with each run's local ids
-/// replaced by names: the root's and child's `LocalId`, and the child's
-/// `ParentID`. The Pin10 sender's sample-age keys — which the Pin8 captures
-/// do not carry and whose values are measured per run — are dropped;
-/// everything else must match the capture byte for byte.
+/// One leg's POST, with each run's local ids replaced by names: the root's
+/// and child's `LocalId`, and the child's `ParentID`. Everything else must
+/// match the capture byte for byte, the sample-age keys included: the
+/// exemption [`strip_sample_age_keys`] carries belongs to one leg's sender
+/// alone and [`compare_leg`] applies it, so a key turning up in a POST whose
+/// sender does not write it fails the comparison rather than being dropped
+/// from both sides.
 fn normalized_post(request: &str) -> Result<String, String> {
     let message = Message::parse(request.as_bytes())?;
     let body: serde_json::Value =
         serde_json::from_str(&message.text()?).map_err(|e| e.to_string())?;
     let xml = body["sog"].as_str().ok_or("object POST lacks sog")?;
     let link = source_link(xml)?;
-    Ok(strip_sample_age_keys(
-        &request
-            .replace(
-                &format!("<LocalId>{}</LocalId>", link.root),
-                "<LocalId>ROOT</LocalId>",
-            )
-            .replace(
-                &format!("<LocalId>{}</LocalId>", link.child),
-                "<LocalId>CHILD</LocalId>",
-            )
-            .replace(
-                &format!("<ParentID>{}</ParentID>", link.root),
-                "<ParentID>ROOT</ParentID>",
-            ),
-    ))
+    Ok(request
+        .replace(
+            &format!("<LocalId>{}</LocalId>", link.root),
+            "<LocalId>ROOT</LocalId>",
+        )
+        .replace(
+            &format!("<LocalId>{}</LocalId>", link.child),
+            "<LocalId>CHILD</LocalId>",
+        )
+        .replace(
+            &format!("<ParentID>{}</ParentID>", link.root),
+            "<ParentID>ROOT</ParentID>",
+        ))
 }
 
-/// The Pin10 sender's sample-age keys, dropped from the comparison.
-/// `AddSampleAge` (`SimulationServiceConnector.cs` 548–561 at Pin10, called
-/// last from `CreateObject` 524) writes `sample_age_ms` as a real whenever
-/// the sending region's measured age is finite, plus `sample_cut_offset` as
-/// a three-real array and `sample_avatars_aboard` as a boolean when the
-/// engine cut the position back. The Pin8 captures carry none of the keys,
-/// and the age is a measurement that changes every run — the 2026-12-10
-/// live run measured 13.089… on the riderless westbound POST, whose receiver
-/// side is inert here (`docs/found/Q78.md` records both) — so the comparison
-/// drops each key and its value and keeps every other byte.
+/// The Pin10 sender's sample-age keys, dropped from the westbound leg's
+/// comparison alone. `AddSampleAge` (`SimulationServiceConnector.cs`
+/// 548–561 at Pin10, called last from `CreateObject` 524) writes
+/// `sample_age_ms` as a real whenever the sending region's measured age is
+/// finite, plus `sample_cut_offset` as a three-real array and
+/// `sample_avatars_aboard` as a boolean when the engine cut the position
+/// back. The Pin8 captures carry none of the keys, and the age is a
+/// measurement that changes every run — the 2026-12-10 live run measured
+/// 13.089… on the riderless westbound POST, whose receiver side is inert
+/// here (`docs/found/Q78.md` records both) — so that leg drops each key and
+/// its value and keeps every other byte. The leg is the westbound one
+/// alone because its POST is the C# neighbour's Pin10 sender's, while the
+/// eastbound POST is Ferroan's own: `pack_object`
+/// (`crates/ferroan-region/src/simulation_client.rs` 1399–1424) writes nine
+/// keys and none of these, its own doc saying no sample age is sent, so the
+/// eastbound comparison stays byte-exact and a key appearing there fails it
+/// instead of being dropped from both sides.
 fn strip_sample_age_keys(post: &str) -> String {
     let mut out = String::with_capacity(post.len());
     let mut rest = post;
@@ -573,6 +580,14 @@ fn differs_at(got: &str, want: &str) -> usize {
 
 /// One leg's exchange against the Pin8 capture, with the normalized request
 /// and the raw answer written beside the run's other evidence.
+///
+/// `drop_sender_keys` says whether this leg's POST comes from the C#
+/// neighbour's Pin10 sender, which appends the three sample-age keys the
+/// Pin8 captures cannot carry and whose values are measured per run. It is a
+/// parameter and not a property of the leg's name so that a third leg has to
+/// decide for itself, and so the exemption cannot reach a leg whose sender
+/// writes none of the keys: the eastbound POST is Ferroan's own and is
+/// compared byte for byte.
 fn compare_leg(
     dir: &Path,
     leg: &str,
@@ -580,6 +595,7 @@ fn compare_leg(
     response: &str,
     fixture: &Path,
     answer: &str,
+    drop_sender_keys: bool,
 ) -> Result<(), String> {
     let expected_request = String::from_utf8(bounded(
         &fixture.join(format!("{leg}.request.http")),
@@ -591,8 +607,18 @@ fn compare_leg(
         4096,
     )?)
     .map_err(|e| e.to_string())?;
-    let got = normalized_post(request)?;
-    let want = normalized_post(&expected_request)?;
+    // Both sides go through the same exemption, so a capture regenerated at
+    // Pin10 — which would carry the key with a measured value of its own —
+    // still compares against a sender that writes one.
+    let leg_post = |post: &str| -> String {
+        if drop_sender_keys {
+            strip_sample_age_keys(post)
+        } else {
+            post.to_string()
+        }
+    };
+    let got = normalized_post(&leg_post(request))?;
+    let want = normalized_post(&leg_post(&expected_request))?;
     write(
         &dir.join(format!("ferroan-{leg}.request.http")),
         got.as_bytes(),
@@ -709,10 +735,15 @@ pub(in crate::grid) fn compare_ferroan(run: &Path) -> Result<String, String> {
         &response,
         &fixture,
         "the C# neighbour's answer",
+        // Ferroan's own sender writes none of the three keys, so this leg is
+        // byte-exact against the Pin8 capture.
+        false,
     )?;
 
     // The return leg (Q78): the C# neighbour's POST to the Ferroan home,
-    // from the home-facing proxy, against the riderless P2.10a capture.
+    // from the home-facing proxy, against the riderless P2.10a capture. That
+    // sender is Pin10's, so it appends the three sample-age keys the Pin8
+    // capture cannot carry and this leg drops them.
     let home_http = read(&run.join("proxy-home.cap"))?;
     let (request, response) = exchange(&home_http, HOME_NAME)?;
     compare_leg(
@@ -722,6 +753,7 @@ pub(in crate::grid) fn compare_ferroan(run: &Path) -> Result<String, String> {
         &response,
         &fixture,
         "the Ferroan home's answer",
+        true,
     )?;
 
     neighbour_arrival(&read(&run.join("capture-udp-neighbour.cap"))?)?;
@@ -1144,9 +1176,11 @@ mod tests {
         );
     }
 
-    /// The keyed westbound POST must normalize to exactly the fixture's
-    /// text: the comparison the live run makes, against the bytes the live
-    /// run measured.
+    /// The keyed westbound POST, once the leg's own exemption is applied,
+    /// must normalize to exactly the fixture's text: the comparison the live
+    /// run makes, against the bytes the live run measured. The exemption is
+    /// applied here rather than inside `normalized_post` so the test says
+    /// which leg it stands for.
     #[test]
     fn the_westbound_post_with_the_pins_sample_age_key_normalizes_to_the_fixture() {
         let dir = crate::repo_root().join("fixtures/object-cross");
@@ -1164,10 +1198,64 @@ mod tests {
             keyed, westbound,
             "the keyed body must differ from the fixture"
         );
-        assert_eq!(
-            normalized_post(&keyed).expect("the keyed POST normalizes"),
-            normalized_post(&westbound).expect("the fixture normalizes")
-        );
+        let keyed_text = normalized_post(&keyed).expect("the keyed POST normalizes");
+        let fixture_text = normalized_post(&westbound).expect("the fixture normalizes");
+        assert_eq!(strip_sample_age_keys(&keyed_text), fixture_text);
+        // Without the exemption the two differ, and the key is the only
+        // difference: the capture carries none of the three.
+        assert_ne!(keyed_text, fixture_text);
+    }
+
+    /// The exemption belongs to one leg, and this is the only test that can
+    /// tell the two apart: both legs read the same two fixture files, both
+    /// carry none of the three keys, and the normalization they share is
+    /// identical, so the scoping shows only in what `compare_leg` does with a
+    /// key. The eastbound POST is Ferroan home's own sender's, which writes
+    /// none of them (`pack_object`'s nine keys), so a key there must fail the
+    /// byte comparison against the Pin8 capture; the westbound POST is the C#
+    /// neighbour's Pin10 sender's, which writes them, so the same key must
+    /// pass. Scoped to "always drop" the eastbound arm goes red, and to "never
+    /// drop" the westbound arm does.
+    #[test]
+    fn the_sender_key_exemption_belongs_to_the_westbound_leg_alone() {
+        let fixture = crate::repo_root().join("fixtures/object-cross");
+        let out = ferroan_testkit::TempDir::new("ferroan-object-cross-leg");
+        for (leg, drop_sender_keys) in [("eastbound", false), ("westbound", true)] {
+            let post = String::from_utf8(
+                bounded(&fixture.join(format!("{leg}.request.http")), MAX_CAPTURE).unwrap(),
+            )
+            .unwrap();
+            let response = String::from_utf8(
+                bounded(&fixture.join(format!("{leg}.response.http")), MAX_CAPTURE).unwrap(),
+            )
+            .unwrap();
+            // `AddSampleAge` runs last from `CreateObject` 524, so the key
+            // goes before the body's close, where the live run's was.
+            let (head, body) = post.split_once("\r\n\r\n").expect("the POST has a body");
+            let close = body.rfind('}').expect("the body is a JSON object");
+            let keyed = format!(
+                "{head}\r\n\r\n{},\"sample_age_ms\":13.089048981666565{}",
+                &body[..close],
+                &body[close..]
+            );
+            assert_ne!(keyed, post, "the keyed POST must differ from the capture");
+            let result = compare_leg(
+                out.path(),
+                leg,
+                &keyed,
+                &response,
+                &fixture,
+                "the answer",
+                drop_sender_keys,
+            );
+            if drop_sender_keys {
+                result.unwrap_or_else(|e| panic!("the westbound leg drops the sender's key: {e}"));
+            } else {
+                let e =
+                    result.expect_err("the eastbound leg is byte-exact, so the key must fail it");
+                assert!(e.contains("differs from the Pin8 capture"), "{e}");
+            }
+        }
     }
 
     #[test]
