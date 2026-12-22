@@ -38,7 +38,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! SQLite and MySQL backup of one region's prims and its default parcel.
+//! SQLite, MySQL and PostgreSQL backup of one region's prims and its default parcel.
 //!
 //! [`persists`] and [`periodic_due`] decide which groups a backup includes.
 //! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
@@ -49,8 +49,11 @@
 //!
 //! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
 //! runs the same batch through [`crate::persist_mysql`], which ports
-//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths; PostgreSQL is Q75b,
-//! split out of P2.9b, and every entry point refuses it.
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths, and a PostgreSQL pool
+//! through [`crate::persist_pgsql`], which ports `PGSQLSimulationData.cs`'s
+//! `UPDATE`-then-`INSERT` store paths (Q75b, the second half of P2.9b). The
+//! dispatcher below picks the backend from the pool, and the three entry points
+//! share the batch counts and the default parcel's fixture values.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -82,6 +85,13 @@ pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 pub(crate) const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
 pub(crate) const DEFAULT_PARCEL_AREA: i64 = 65_536;
 pub(crate) const DEFAULT_BITMAP_LEN: usize = 512;
+/// The fixture parcel's `LandData` constructor values, the set all three store
+/// paths spell. SQLite writes them as literals inside its own statement; MySQL
+/// and PostgreSQL bind them, so they live here once.
+pub(crate) const DEFAULT_PARCEL_NAME: &str = "Your Parcel";
+pub(crate) const DEFAULT_PARCEL_MEDIA_TYPE: &str = "none/none";
+/// `LandData.cs` 66's field initialiser, `(byte)OpenMetaverse.LandingType.Direct`.
+pub(crate) const DEFAULT_PARCEL_LANDING_TYPE: i64 = 2;
 
 /// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
 /// `PeriodicBackup` is the scene property, not an ini key. It starts true.
@@ -363,7 +373,9 @@ pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
 ///
 /// On MySQL the same batch runs as [`crate::persist_mysql`]'s `REPLACE INTO`
 /// of `MySQLSimulationData.StoreObject` plus each part's
-/// `StorePrimInventory` replacement, in one transaction (D72's write rule).
+/// `StorePrimInventory` replacement, in one transaction (D72's write rule). On
+/// PostgreSQL it runs as [`crate::persist_pgsql`]'s `UPDATE`-then-`INSERT`
+/// pair per part of `PGSQLSimulationData.StoreObject`, in one transaction.
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
@@ -373,9 +385,12 @@ pub async fn save_groups(
     if pool.mysql().is_some() {
         return crate::persist_mysql::save_groups(pool, region, groups).await;
     }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::save_groups(pool, region, groups).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
         return Err(ObjectError::Store(
-            "connection is not SQLite or MySQL".to_owned(),
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
         ));
     };
     let region_text = uuid_text(region);
@@ -410,14 +425,19 @@ pub async fn save_groups(
 /// On MySQL the three deletes run as [`crate::persist_mysql`]'s subquery
 /// triple, which reaches the same rows as the pin's collect-then-`IN`
 /// sequence and needs no region predicate, as `MySQLSimulationData.RemoveObject`
-/// itself has none.
+/// itself has none. On PostgreSQL the three deletes are
+/// [`crate::persist_pgsql`]'s, in `PGSQLSimulationData.RemoveObject`'s own
+/// order and with the same absence of a region predicate.
 pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
     if pool.mysql().is_some() {
         return crate::persist_mysql::remove_group(pool, group).await;
     }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::remove_group(pool, group).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
         return Err(ObjectError::Store(
-            "connection is not SQLite or MySQL".to_owned(),
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
         ));
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -431,8 +451,10 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
 /// this path writes no access row. The bitmap is the 256 m square.
 ///
 /// On MySQL the row is [`crate::persist_mysql`]'s `REPLACE INTO land` of
-/// `MySQLSimulationData.StoreLandObject` with the same fixture values. The
-/// access-list half of `StoreLandObject` stays unwritten here on both
+/// `MySQLSimulationData.StoreLandObject` with the same fixture values, and on
+/// PostgreSQL it is [`crate::persist_pgsql`]'s `RemoveLandObject`-then-`INSERT`
+/// of `PGSQLSimulationData.StoreLandObject` with the same values. The
+/// access-list half of `StoreLandObject` stays unwritten here on all three
 /// backends; non-default parcels and their access lists are P2.0e4.w1.
 pub async fn store_default_parcel_if_absent(
     pool: &Pool,
@@ -442,9 +464,12 @@ pub async fn store_default_parcel_if_absent(
     if pool.mysql().is_some() {
         return crate::persist_mysql::store_default_parcel_if_absent(pool, region, parcel).await;
     }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
         return Err(ObjectError::Store(
-            "connection is not SQLite or MySQL".to_owned(),
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
         ));
     };
     let region_text = uuid_text(region);
@@ -900,6 +925,20 @@ pub(crate) fn uuid_text(id: Uuid) -> String {
     id.as_hyphenated().to_string()
 }
 
+/// `FillPrimCommand`'s `LoopedSound` pair, shared by the MySQL and PostgreSQL
+/// store paths: the stored sound and gain when `SoundFlags & 1` says looped,
+/// the zero UUID and `0.0f` otherwise, whatever the stored id is. The two
+/// backends spell the UUID differently — MySQL's column is `char(36)` and takes
+/// [`uuid_text`], PostgreSQL's is `uuid` and takes the value — so the rule lives
+/// here once and each side formats it.
+pub(crate) fn looped_sound(part: &ObjectPart) -> (Uuid, f64) {
+    if part.sound_flags & 1 != 0 {
+        (part.sound, part.sound_gain)
+    } else {
+        (Uuid::nil(), 0.0)
+    }
+}
+
 fn store(error: sqlx::Error) -> ObjectError {
     ObjectError::Store(error.to_string())
 }
@@ -1241,6 +1280,31 @@ mod tests {
         assert_eq!(DEFAULT_PARCEL_FLAGS, 671_096_907);
         assert_eq!(DEFAULT_PARCEL_AREA, 65_536);
         assert_eq!(DEFAULT_BITMAP_LEN, 512);
+        assert_eq!(DEFAULT_PARCEL_NAME, "Your Parcel");
+        assert_eq!(DEFAULT_PARCEL_MEDIA_TYPE, "none/none");
+        assert_eq!(DEFAULT_PARCEL_LANDING_TYPE, 2);
+    }
+
+    /// `FillPrimCommand` keys `LoopedSound` on `SoundFlags & 1`, not on the
+    /// stored id: a flagged part keeps its gain even at the zero sound, and an
+    /// unflagged part stores the zero UUID and `0.0` whatever its id is. Both
+    /// the MySQL and the PostgreSQL store path read this one rule.
+    #[test]
+    fn the_looping_sound_follows_the_flag_not_the_id() {
+        let mut part = crate::xml::blank_part();
+        let sound = Uuid::from_u128(0x75);
+        part.sound = sound;
+        part.sound_gain = 0.25;
+
+        part.sound_flags = 0;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.0));
+
+        part.sound_flags = 1;
+        assert_eq!(looped_sound(&part), (sound, 0.25));
+
+        part.sound = Uuid::nil();
+        part.sound_gain = 0.5;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.5));
     }
 
     const REGION: &str = "00000000-0000-0000-0000-000000000074";

@@ -296,6 +296,12 @@ mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q549's bot create, remove and identity handlers, one `impl Scene` block in
+// its own file beside the Q795c modules rather than inside this file's: the
+// nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
+// Q795 move — nothing left this file — so the map above does not name it, and
+// docs/found/Q549.md records what it holds.
+mod scene_bot_identity;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -334,6 +340,7 @@ mod scene_attachments;
 // docs/found/Q795.md.
 mod scene_animation;
 mod scene_bot_nav;
+mod scene_camera_getters;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_getters;
@@ -2086,6 +2093,14 @@ pub(crate) enum Request {
         agent: Uuid,
         viewer: u32,
         ray: ferroan_physics::CameraReply,
+    },
+    /// One presence's kept camera words — the center and the rotation the
+    /// camera getters answer — for the camera getters' scene-call replay
+    /// test (Q480b). Test-only.
+    #[cfg(test)]
+    CameraState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
     },
     /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
     /// the frame reads the region's two stored terraforming limits and runs the
@@ -8052,6 +8067,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's kept camera words — the center and the rotation the
+    /// two camera getters answer — read the way the recording's direct
+    /// camera reads carry them (Q480b). Tests only: the camera getters'
+    /// replay drives the camera updates through the frame's own inbound and
+    /// compares the kept words back through the frame, on the frame thread,
+    /// after the script's run landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn camera_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<scene_camera_getters::AvatarCameraState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CameraState { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The script thread's handle, for the Time row's replay (Q510): the
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
@@ -8669,6 +8700,17 @@ fn answer(
             }
         }
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
+        #[cfg(test)]
+        Request::CameraState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| {
+                let motion = avatar.body.view();
+                scene_camera_getters::AvatarCameraState {
+                    camera_center: motion.camera_center,
+                    camera_rotation: motion.camera_rotation,
+                }
+            });
+            let _ = reply.send(state);
+        }
         Request::ChangeWaterHeight { height, reply } => {
             // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
             // and `…TerrainLowerLimit`, read off the live model the same way
@@ -19078,6 +19120,25 @@ impl Scene {
             SCENE_NPC_MOVE_TO_TARGET => self.scene_npc_move_to_target(call, map),
             SCENE_NPC_SET_ROT => self.scene_npc_set_rot(call),
             SCENE_NPC_STOP_MOVE_TO_TARGET => self.scene_npc_stop_move_to_target(call),
+            // Q549's nine `bot*` bodies (P4.G26.1), each one the pin's Phlox
+            // body over the session this crate's `BotSession` port carries.
+            // Two are deferred returns — `SysReturn(m_itemID, retVal, 2000)`
+            // at `LSLSystemAPI.cs` 18580 for the create and the null with
+            // 1000 at 18599 for the remove — and the other seven answer
+            // inline. None runs `scene_gate`: no `OsslCheck` sits in any of
+            // the pin's `bot*` bodies (18558-22470), so the nine entries of
+            // the `bot` table carry no gate key and the frame refuses none of
+            // them on a master switch. The handlers are in
+            // `scene_bot_identity.rs`.
+            SCENE_BOT_CREATE_BOT => self.scene_bot_create_bot(call),
+            SCENE_BOT_REMOVE_BOT => self.scene_bot_remove_bot(call),
+            SCENE_BOT_GET_OWNER => self.scene_bot_get_owner(call),
+            SCENE_BOT_IS_BOT => self.scene_bot_is_bot(call),
+            SCENE_BOT_GET_POS => self.scene_bot_get_pos(call),
+            SCENE_BOT_GET_NAME => self.scene_bot_get_name(call),
+            SCENE_BOT_CHANGE_OWNER => self.scene_bot_change_owner(call),
+            SCENE_BOT_GET_ALL_BOTS_IN_REGION => self.scene_bot_get_all_bots(call),
+            SCENE_BOT_GET_ALL_MY_BOTS_IN_REGION => self.scene_bot_get_all_my_bots(call),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -19092,6 +19153,13 @@ impl Scene {
             SCENE_GET_LOCAL_ROT => self.scene_get_local_rot(call),
             SCENE_GET_ROOT_POSITION => self.scene_get_root_position(call),
             SCENE_GET_ROOT_ROTATION => self.scene_get_root_rotation(call),
+            // Q480b's two camera getters (P4.G9.6b): the granting viewer's
+            // camera, behind the item's own grant gate. The bodies are the
+            // Phlox faces in `LSLSystemAPI.cs` 2155-2170 and 2171-2186, ported
+            // in `scene_camera_getters.rs`; the camera words they read are the
+            // frame's own kept camera state (`motion.rs`'s `handle_camera`).
+            SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
+            SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -32511,8 +32579,10 @@ mod tests {
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
+    mod bot_create_remove_identity_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
+    mod camera_getters_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
