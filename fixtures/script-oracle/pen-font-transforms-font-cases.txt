@@ -1,0 +1,6 @@
+size	osSetFontSize("f ", 24)
+size-negative	osSetFontSize("", -1)
+size-large	osSetFontSize("", 2147483647)
+name	osSetFontName("n ", "Arial")
+name-spaced	osSetFontName("", "My Font")
+chain	osSetFontName(osSetFontSize("", 12), "Tahoma")

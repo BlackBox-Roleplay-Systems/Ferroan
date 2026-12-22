@@ -41,7 +41,22 @@
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.CoreModules." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Tests.Common." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.ClientStack.LindenCaps." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing RegionServerDefaults.ini." />
   </Target>
+
+  <ItemGroup>
+    <!-- Q716 (P5.13f): the shipped defaults, copied into the build like the
+         estate-access oracle does. One of its registration rows reads
+         Cap_EstateChangeInfo from this file, so the row's "a stock region
+         grants no URL" claim is measured from the shipped file and not
+         transcribed: RegionServerDefaults.ini 925 carries the key commented
+         out beside 924's live Cap_EstateAccess. -->
+    <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini"
+             Link="data/RegionServerDefaults.ini" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- The pins come from docs/REFERENCES.md (D157). The observations run the
@@ -63,7 +78,32 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <!-- Q716 (P5.13f): the cap the estate flag write registers through. The
+         oracle instantiates the pin's own EstateChangeInfoCapModule and drives
+         its ProcessRequest through the handler RegisterCaps (123-130) put on a
+         Caps over a listener that never binds, so the assembly must be beside
+         the executable and not only on the compile path. It also brings
+         OpenSim.Capabilities and OpenSim.Framework.Servers.HttpServer, which
+         carry Caps, BaseHttpServer and ISimpleStreamHandler. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The scene commands module the estate debug request reaches through
+         ISceneCommandsModule (EstateManagementModule.cs 1646-1656), so the
+         recording registers the pin's own SceneCommandsModule with its
+         AddRegion and not a stand-in. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/OpenSim.Region.OptionalModules.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- Q622: the water write's gate reads Scene.PhysicsScene (747), so the
+         oracle installs a recording subclass of the pin's abstract PhysicsScene
+         and this is the assembly that carries it. SharedBase references only
+         OpenSim.Framework and OpenSim.Framework.Console, so it adds no engine. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.SharedBase/OpenSim.Region.PhysicsModules.SharedBase.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <PackageReference Include="nini-core" Version="0.9.2.16" />

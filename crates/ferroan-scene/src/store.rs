@@ -177,6 +177,13 @@ pub struct WorldMap {
     pub source: TerrainSource,
     /// `true` when this start wrote the `bakedterrain` row.
     pub stored_baked: bool,
+    /// The store's `bakedterrain` row when the store had one, before this
+    /// start wrote one (Q624). `None` is the pin's null `Scene.Bakedmap`:
+    /// the region's frame copies the loaded map into its baseline
+    /// (`TerrainModule.UpdateBakedMap`, `TerrainModule.cs` 752-758). The
+    /// region installs the row through `TerrainFrame::set_baked_terrain`
+    /// when this is `Some`.
+    pub baked: Option<Heightmap>,
 }
 
 /// `None` when the store has no terrain row. A damaged blob is an error.
@@ -485,6 +492,7 @@ pub async fn world_map(
         map,
         source,
         stored_baked,
+        baked,
     })
 }
 
@@ -513,6 +521,7 @@ pub async fn load_world_map(
                 map: initial.generate(width, height)?,
                 source: TerrainSource::GeneratedUnstored,
                 stored_baked: false,
+                baked: None,
             });
         }
     }

@@ -299,6 +299,7 @@ pub fn deed(current: &Parcel, ctx: &OwnershipContext<'_>, group: Uuid) -> Option
 pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     /// The estate owner the three operations return a parcel to.
     fn estate() -> Uuid {
@@ -945,7 +946,7 @@ pub(crate) mod tests {
             media_auto_scale: 0,
             media_id: Uuid::nil(),
             media_url: String::new(),
-            music_url: String::new(),
+            music_url: Arc::from(""),
             pass_hours: 0.0,
             pass_price: 0,
             snapshot: Uuid::nil(),

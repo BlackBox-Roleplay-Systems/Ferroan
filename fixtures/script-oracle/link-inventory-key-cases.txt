@@ -1,0 +1,6 @@
+full	iwGetLinkInventoryKey(0, "Q432dNote")
+copy	iwGetLinkInventoryKey(0, "Q432dCopy")
+nil	iwGetLinkInventoryKey(0, "Q432dNilAsset")
+own	iwGetLinkInventoryKey(0, "Q432dOwn")
+absent	iwGetLinkInventoryKey(0, "Q432dAbsent")
+oob	iwGetLinkInventoryKey(5, "Q432dNote")

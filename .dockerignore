@@ -4,7 +4,15 @@
 .github
 .scratch
 target
-fixtures
+# The terrain JPEG save embeds one fixture byte for byte: the production
+# `crates/ferroan-scene/src/terrain_image.rs` include_bytes!es
+# `fixtures/terrain-image/defaultstripe.png` (D263, TB391), so the image build
+# context must carry that one file or the release build cannot compile. The
+# staged exceptions let the file through and keep every other fixture out.
+fixtures/*
+!fixtures/terrain-image
+fixtures/terrain-image/*
+!fixtures/terrain-image/defaultstripe.png
 docs
 deploy
 *.md

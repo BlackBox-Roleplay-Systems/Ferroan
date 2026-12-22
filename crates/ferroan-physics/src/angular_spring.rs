@@ -75,9 +75,13 @@
 //! (the probe's outputs are the tests below), and `AngleBetween`'s dot is the
 //! left-to-right sum (`JoltPrim.AngularTarget.cs` 251-255).
 //!
-//! Axis locks are not ported: `STATUS_ROTATE_*` is P3.44 (Q125), nothing sets
-//! the body's locks at this seam, and `Free` and `LockedPart` (510-521) are
-//! the identity without them. The sleep rule (`ApplySleepRule`,
+//! The axis locks are ported in their controls (Q125, P3.44): the stored
+//! byte, the dominant-axis mapping and the body's infinite-inertia axes exist
+//! now. The spring's read of them does not: the plan the pin fills from
+//! `_bodyLockX/Y/Z` (`JoltPrim.AngularTarget.cs` 220-222) carries no lock
+//! fields here, so `Free` and `LockedPart` (510-521) stay the identity and
+//! the loss state stores `next` where the pin stores `Free(next, q)` (367) —
+//! `docs/found/Q125.md` records the deviation. The sleep rule (`ApplySleepRule`,
 //! `JoltPrim.Targets.cs` 336-347) is not ported either: this crate has no
 //! allow-sleeping seam, the approaching flags that feed it are read nowhere
 //! else, and the recording's awake flags come from the engine's own sleep.
@@ -425,7 +429,8 @@ pub fn step_angular_spring(
     }
 
     // The spring over this step, on the rotation vector from the target to the
-    // spring's rotation (461). `Free` is the identity without axis locks.
+    // spring's rotation (461). `Free` is the identity here: the plan carries
+    // no locks (Q125 left the spring's read; `docs/found/Q125.md`).
     let error = quat_multiply(state.ang_q, quat_conjugate(plan.goal));
     let r = rotation_vector(quat_normalize(error));
     let v0 = state.ang_w;
@@ -574,8 +579,11 @@ pub fn step_rot_look_halcyon(
         state.prev_cmd = next;
         state.prev_scale = scale;
     }
-    // `Free(next, q) + LockedPart(w, q)` (373): `next` and zero without axis
-    // locks.
+    // `Free(next, q) + LockedPart(w, q)` (373): `next` and zero — the plan
+    // carries no locks here, so `Free` is the identity and `LockedPart` the
+    // zero (Q125; `docs/found/Q125.md`). The pin's loss state stores
+    // `Free(next, q)` as `_prevCmd` (367); the line above stores `next`, the
+    // same value without locks.
     let max = plan.max_angular_speed;
     let len = vec_len(next);
     if len > max {

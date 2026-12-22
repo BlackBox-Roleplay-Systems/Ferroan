@@ -51,7 +51,7 @@
 //!   `GetHashCode`, so `List<BuddyInfo>.Contains` compares references and
 //!   every entry `ConvertFriendListItem` builds is a fresh one. The dedupe
 //!   never fires: two friends rows with the same identifier and the same two
-//!   flag sets both reach the reply. TB349 records it.
+//!   flag sets both reach the reply. TB384 records it.
 //! - The `-1` test at 782 runs before the identifier test at 785, and the
 //!   `BuddyInfo` the first builds at 784 is thrown away when the second
 //!   refuses. Neither is observable — both entries are skipped — but the
@@ -108,7 +108,7 @@ impl BuddyList {
     /// `AddNewBuddy` (1166–1172). The pin's `Contains` test is reference
     /// equality on a class with no `Equals` override, so it is always false
     /// for an entry this loop just built and every entry is added; see the
-    /// module note and TB349.
+    /// module note and TB384.
     pub fn add_new_buddy(&mut self, buddy: BuddyInfo) {
         self.buddies.push(buddy);
     }

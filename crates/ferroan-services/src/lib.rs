@@ -58,18 +58,20 @@ pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
 pub use dotnet::parse_i32;
+pub use dotnet::parse_u32;
 pub use dotnet::parse_u64;
 pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
-pub use groups::{GroupData, GroupsHttp, GroupsStore, MysqlGroupsStore};
+pub use groups::{GroupData, GroupsHttp, GroupsStore, GroupsStoreBackend, MysqlGroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
 pub use login::{LoginError, LoginHttp, LoginSetup};
 pub use mutelist::MuteListHttp;
 pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
+pub use profiles::{ProfilesError, ProfilesHttp};
 
 pub use asset::{
     Asset, AssetClock, AssetError, AssetHttp, AssetMetadata, AssetOptions, AssetStore, DeleteMode,

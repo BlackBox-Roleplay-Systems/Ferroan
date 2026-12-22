@@ -1,0 +1,1 @@
+[Ferrobot](https://github.com/BlackBox-Roleplay-Systems/Ferrobot) (GPL-3.0) is a separate test client ([D17](../docs/DECISIONS.md)). The live harness builds it in scratch and drives it over HTTP as its own process; no Ferroan crate links it or copies from it.

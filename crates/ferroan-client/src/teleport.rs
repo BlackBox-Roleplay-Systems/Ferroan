@@ -28,10 +28,13 @@
 //     (HandleTeleportLocationRequest, SendLocalTeleport, SendTeleportStart,
 //      SendTeleportFailed)
 //   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
-//     (Teleport)
+//     (Teleport, TeleportHome)
 //   Source/OpenSim.Framework/Util.cs (CompareRegionHandles, RegionHandleToWorldLoc)
 //   Source/OpenSim.Framework/RegionInfo.cs (DefaultLandingPoint)
 //   KanikaBreed/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
+// The TeleportHome flags and refusal sentences are rechecked at
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a (EntityTransferModule.cs
+//   1716-1753, Constants.cs 109-149).
 // SendLocalTeleport's task-queue ordering is f6cc9597ad. The circuit owns that
 // queue. A destination outside this region starts the circuit's source hop
 // when one is installed, and otherwise sends `Could not process the teleport`.
@@ -56,11 +59,24 @@ use ferroan_protocol::str_field;
 use glam::Vec3;
 use uuid::Uuid;
 
-/// `TeleportFlags.ViaLocation`.
+/// `TeleportFlags.SetLastToTarget` (`Constants.cs` 116): the home and landmark
+/// entries pass it with their `Via*` bit, and the viewer's own request does
+/// not.
+pub const SET_LAST_TO_TARGET: u32 = 1 << 1;
+/// `TeleportFlags.ViaLocation` (`Constants.cs` 122): the estate handler's
+/// pre-start passes this value as the bare literal 16
+/// (`EstateRequestHandler.cs` 162 and 196), and the pin's
+/// `LLClientView.SendTeleportStart` (2303) writes it to `Info.TeleportFlags`
+/// unchanged. `fixtures/estate-handler/teleport-flags.json` measures the
+/// member out of the pin's compiled enum, so the number is recorded rather
+/// than read off a comment.
 pub const VIA_LOCATION: u32 = 1 << 4;
+/// `TeleportFlags.ViaHome`.
+pub const VIA_HOME: u32 = 1 << 5;
 /// `TeleportFlags.Godlike`.
 pub const GODLIKE: u32 = 1 << 9;
-/// `TeleportFlags.IsFlying`.
+/// `TeleportFlags.IsFlying` (`Constants.cs` 140, measured by the same
+/// recording).
 pub const IS_FLYING: u32 = 1 << 13;
 /// `LLClientView.SendLocalTeleport` writes this location id.
 pub const LOCATION_ID: u32 = 2;
@@ -75,6 +91,17 @@ pub const FAIL_FROZEN: &str = "You are frozen";
 pub const FAIL_INCOMPLETE: &str = "Previous teleport process incomplete.  Please retry shortly.";
 /// A child agent is only a copy. The avatar is in its root region.
 pub const FAIL_CHILD: &str = "You are not in this region. Please try again in a moment.";
+/// `EntityTransferModule.TeleportHome`'s in-transit refusal (1716), its own
+/// sentence rather than [`FAIL_INCOMPLETE`]'s.
+pub const HOME_IN_TRANSIT: &str = "Already processing a teleport";
+/// `TeleportHome`'s missing-`GridUserInfo` refusal (1728).
+pub const HOME_NO_USER: &str = "Your home region not found";
+/// `TeleportHome`'s unset-home refusal (1738). The pin's sentence is missing
+/// its object — "Home set not" — and the viewer shows it verbatim, so this
+/// sends it verbatim; `docs/TRANQUILLITY_BUGS.md` carries the typo.
+pub const HOME_NO_HOME_SET: &str = "Home set not";
+/// `TeleportHome`'s unknown-home-region refusal (1749).
+pub const HOME_NO_REGION: &str = "Home region not found";
 
 /// Region rectangle and the avatar facts `TeleportAgentWithinRegion` reads.
 pub struct TeleportRegion {

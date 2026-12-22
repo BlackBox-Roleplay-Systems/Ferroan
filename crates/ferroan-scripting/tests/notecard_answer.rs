@@ -27,6 +27,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::scene_ids::SCENE_GET_NOTECARD_LINE;
 use ferroan_scripting::{
@@ -51,6 +52,13 @@ const SHOUT: &str = "Script error: Notecard 'card' could not be found.";
 /// The sleep the answer carries: the SL default's count miss the pin's
 /// `NotecardCountSleep` leaves (`LSLSystemAPI.cs` 337-352 at Pin10).
 const SLEEP_MS: u32 = 100;
+
+/// How long [`Run::settle`] waits for the script thread's scheduler loop to
+/// record the start's first-drive outcome, the bound `url_bounds.rs` and
+/// `region_trace.rs` give their own waits for that same loop. The wait is a
+/// bound on a failure, not a cost: a host that runs faster than the first
+/// drive's windows settles on the first poll.
+const SETTLE_WAIT: Duration = Duration::from_secs(20);
 
 /// The script: asks for one line and reports the key the answer carried,
 /// rendered back to its canonical text. The call ends the handler's work
@@ -119,7 +127,12 @@ impl SceneBridge for PlainBridge {
 /// stands at, and the notes collected so far. Every command that can
 /// drive a session is synchronous, and the drive hands its notes over
 /// before its reply, so the notes of a drain are all in the channel when
-/// the drain returns — as in the timer recording run's harness.
+/// the drain returns — as in the timer recording run's harness. The
+/// exception is the start's own first drive, which [`Run::settle`] waits
+/// out: a drive is bounded by interpreter work (`script.region-start-slices`,
+/// work-bounded since Q630a), and a start whose work outruns the drive's
+/// budget leaves the handler mid-flight and the script thread's scheduler
+/// loop drives the rest on its own.
 struct Run {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
@@ -201,12 +214,51 @@ impl Run {
                     }
                 }
                 RegionNote::Ran(ran) => {
-                    for event in ran {
+                    // Q245 gave the trace its second field, whether the event
+                    // ran or the pin dropped it. This run asserts the names the
+                    // pin's own trace spells and nothing else, so it reads the
+                    // first field and leaves the second to the rows that do
+                    // assert it (`reset_run.rs`, `timer_run.rs`).
+                    for (event, _ran_or_dropped) in ran {
                         self.ran.push(format!("{event}"));
                     }
                 }
                 other => panic!("the session handed {other:?}"),
             }
+        }
+    }
+
+    /// The bounded wait for the start's first-drive outcome, the shape
+    /// `url_bounds.rs` and `region_trace.rs` give their own starts. The
+    /// first drive runs at most `REGION_START_SLICES` windows of interpreter
+    /// work (`executor.rs`, work-bounded since Q630a), and a start whose work
+    /// outruns that budget can leave the handler mid-flight; the rest then
+    /// goes back on the run queue for the script thread's own scheduler loop
+    /// to drive (`thread.rs`'s module doc), and that loop hands the later
+    /// drives' notes over on its own thread. A single `try_recv` pass reads
+    /// the channel before they land, which is the loaded-host red this wait
+    /// removes. Settled reads the held record the way those waits read it:
+    /// the start finished, or a sleep or a park holds it — what the first
+    /// drive's answer leaves either way. The completing drive hands its
+    /// notes over before the held record takes that state, so the drain
+    /// beside each poll collects them.
+    fn settle(&mut self) {
+        let until = Instant::now() + SETTLE_WAIT;
+        loop {
+            let state = self
+                .thread
+                .region_state(self.item)
+                .expect("the state reads")
+                .expect("the session is held");
+            self.drain();
+            if state.finished || state.sleep > 0.0 || state.paused {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the start never settled after its first drive: {state:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -220,7 +272,7 @@ impl Run {
 #[test]
 fn a_delayed_answer_speaks_its_shout_and_leaves_the_sleep_it_names() {
     let mut run = Run::start(0x0375_0001, Arc::new(NotecardBridge));
-    run.drain();
+    run.settle();
     assert_eq!(
         run.says,
         vec![(DEBUG_CHANNEL, SHOUT.to_string())],
@@ -289,13 +341,15 @@ fn a_delayed_answer_speaks_its_shout_and_leaves_the_sleep_it_names() {
 }
 
 /// The control: a plain `Value` answer carries no pause — no shout is
-/// spoken, the handler runs to completion inside the call, and the session
+/// spoken, the handler runs to completion (inside the start's own call on a
+/// host that runs faster than its first drive's windows; [`Run::settle`]
+/// waits the scheduler loop's rest out when one does not), and the session
 /// never sleeps: waiting before and after the reading where a misapplied
 /// sleep would have parked it.
 #[test]
 fn a_plain_value_answer_carries_no_pause() {
     let mut run = Run::start(0x0375_0002, Arc::new(PlainBridge));
-    run.drain();
+    run.settle();
     assert_eq!(
         run.says,
         vec![(0, format!("asked {QUERY_KEY}"))],
@@ -304,7 +358,7 @@ fn a_plain_value_answer_carries_no_pause() {
     assert_eq!(
         run.ran,
         vec!["STATE_ENTRY".to_string()],
-        "the plain answer's handler did not complete inside the call"
+        "the plain answer's handler did not complete"
     );
     let state = run
         .thread

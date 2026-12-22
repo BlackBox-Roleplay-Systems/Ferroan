@@ -1,0 +1,5 @@
+# TB303
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB303 | 9 Dec 2026, Q29c | Pin10 `7dbaf74dd6`, `Source/OpenSim.Services.Interfaces/IGridService.cs` GridRegion dictionary constructor (326–409), the `sizeY` else-branch (344–345) | The `else` for a registration without a `sizeY` key assigns `RegionSizeX` instead of `RegionSizeY`. A register carrying `sizeX=512` and no `sizeY` stores sizeX 256 — the requested size is dropped — and sizeY 0, and the row's overlap box `locY + sizeY - 1` sits below `locY`. | The register callers that ship with the grid send both sizes, so only an incomplete hand-built register body reaches it; such a region then answers its own lookups with a zero-height row. | Match the pin: the else-branch in `from_cells` in `crates/ferroan-services/src/grid/wire.rs` assigns `region_size_x`, and the dispatch test `the_size_y_else_branch_keeps_the_pins_wire_result` pins the wire result, sizeX 256 and sizeY 0. | Not filed. |

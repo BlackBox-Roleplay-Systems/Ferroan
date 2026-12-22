@@ -1,0 +1,5 @@
+# `maptile.prim-count`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `maptile.prim-count` | 262,144 parts | `crates/ferroan-modules/src/prim_pass.rs` | hard | no | No matching cap: the pin's `DrawObjectVolume` (`MapImageModule.cs` 297 at Pin10) walks the scene's entities as they come and draws every part that passes its filters, however many the scene holds. Ferroan refuses a caller's part list past this bound before the filter loop spends it, and the refusal is reported. The bound is the member count one OAR restore can bring into a scene (`oar.members`); every part that passes the filters costs one `Drawn` of six faces by five projected points, one sort slot and one set entry, so the transient at the bound stays beside the tile bitmap's own 64 MiB maximum. A region above the bound is drawn by the pin and refused here: the recorded divergence in [found/Q673.md](../found/Q673.md), a memory guard on the caller's list and not a scene policy. The readout carries the configured and the observed part counts. |
