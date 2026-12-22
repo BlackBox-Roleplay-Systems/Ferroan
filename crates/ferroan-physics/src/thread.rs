@@ -711,6 +711,33 @@ impl Physics {
         })
     }
 
+    /// Stop the worker thread and wait for it to leave, keeping this handle.
+    ///
+    /// Every call the handle makes afterwards is refused with
+    /// [`Refusal::Stopped`], the answer a region that has stopped stepping gives
+    /// and the one the frame's placement record reads as "the worker holds
+    /// nothing I can vouch for" (`ferroan-scene`'s `sync_prim_bodies`).
+    ///
+    /// [`Drop`] stops the thread the same way and detaches, because a region's
+    /// handle is dropped with the region and nobody is left to read an answer.
+    /// This joins instead, so a caller that stops the worker and then posts
+    /// gets the refusal from the closed channel and not from a race with the
+    /// thread's exit: the thread drains what is already posted and leaves, and
+    /// the join is what makes the refusal after it deterministic. Calling this
+    /// twice, or after a drop has taken the handle, changes nothing.
+    ///
+    /// The frame loop does not call it. A region's handle is owned by the frame
+    /// thread and lives and dies with it, so the worker reaches this state only
+    /// by leaving on its own; the arms that read it are driven through this
+    /// method rather than left undrivable.
+    pub fn stop(&mut self) {
+        self.share.stopping.store(true, Ordering::Release);
+        self.share.poke();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
     /// The heartbeat passed to [`jolt_config::load`].
     pub fn heartbeat_seconds(&self) -> f32 {
         self.share.heartbeat_seconds
@@ -3431,6 +3458,45 @@ mod tests {
             refused_at.saturating_duration_since(started) < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    /// [`Physics::stop`] leaves the handle answering the refusal a stopped
+    /// region answers, and leaves it idempotent: the worker has joined, so the
+    /// post after it is the closed channel's refusal and not a race with the
+    /// thread's exit. The frame's placement record reads exactly this answer as
+    /// "the worker holds nothing I can vouch for", and a scene test drives that
+    /// arm through this method.
+    #[test]
+    fn a_stopped_handle_answers_the_refusal_and_stops_twice() {
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        // A live handle answers, and the call the frame's sync makes is the one
+        // this proves about.
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), Vec::new()),
+            Ok(0),
+            "a live worker answers the sync"
+        );
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "the stopped handle refuses the sync"
+        );
+        assert_eq!(
+            physics.scene_prim_states(&[1]).unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "and every other scene call with it"
+        );
+        // A second stop has no handle left to join and changes no answer.
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped)
         );
     }
 
