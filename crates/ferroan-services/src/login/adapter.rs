@@ -1670,15 +1670,17 @@ mod tests {
             let session = uuid_of(0x91);
             let secure = uuid_of(0x92);
 
-            assert!(harness
-                .stores
-                .presence_login_agent(&principal, session, secure)
-                .await
-                .expect("the login answers"));
+            assert!(
+                harness
+                    .stores
+                    .presence_login_agent(&principal, session, secure)
+                    .await
+                    .expect("the login answers")
+            );
 
             let agents = harness
                 .stores
-                .presence_agents(&[principal.clone()])
+                .presence_agents(std::slice::from_ref(&principal))
                 .await
                 .expect("the read answers")
                 .expect("the service never answers null");
@@ -1693,11 +1695,13 @@ mod tests {
                 .expect("the service never answers null");
             assert!(absent.is_empty());
 
-            assert!(harness
-                .stores
-                .presence_logout(session)
-                .await
-                .expect("the logout answers"));
+            assert!(
+                harness
+                    .stores
+                    .presence_logout(session)
+                    .await
+                    .expect("the logout answers")
+            );
 
             let after = harness
                 .stores
@@ -1725,14 +1729,18 @@ mod tests {
             // A serial the default does not carry, so the read-back proves the
             // stored row and not the empty-row-set default the absent case
             // below answers — the two would compare equal otherwise.
-            let mut appearance = AvatarAppearance::default();
-            appearance.serial = 4242;
+            let appearance = AvatarAppearance {
+                serial: 4242,
+                ..AvatarAppearance::default()
+            };
 
-            assert!(harness
-                .avatar
-                .set_appearance(principal, &appearance)
-                .await
-                .expect("the write answers"));
+            assert!(
+                harness
+                    .avatar
+                    .set_appearance(principal, &appearance)
+                    .await
+                    .expect("the write answers")
+            );
 
             let read = harness
                 .stores
@@ -1769,17 +1777,19 @@ mod tests {
             let harness = MethodHarness::new().await;
             let principal = uuid_of(0x95);
             let region = uuid_of(0x96);
-            assert!(harness
-                .stores
-                .logged_out(
-                    &principal.to_string(),
-                    Uuid::nil(),
-                    region,
-                    "<0.0, 0.0, 0.0>",
-                    "<0.0, 0.0, 0.0>",
-                )
-                .await
-                .expect("the write answers"));
+            assert!(
+                harness
+                    .stores
+                    .logged_out(
+                        &principal.to_string(),
+                        Uuid::nil(),
+                        region,
+                        "<0.0, 0.0, 0.0>",
+                        "<0.0, 0.0, 0.0>",
+                    )
+                    .await
+                    .expect("the write answers")
+            );
 
             let row = harness
                 .grid_user
