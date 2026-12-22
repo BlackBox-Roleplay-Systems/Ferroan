@@ -1745,15 +1745,23 @@ async fn open_refuses_a_configuration_that_is_not_the_inventory_service() {
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
 
+    // A provider that names none of the pin's three inventory plugins. MySQL
+    // and PostgreSQL are served since Q28g1, so the refusal is for a store this
+    // build has no plugin for, and the message names the three it does have.
     cfg.set(
         "InventoryService",
         "StorageProvider",
-        "OpenSim.Data.MySQL.dll",
+        "OpenSim.Data.Null.dll",
     );
     let Err(error) = InventoryHttp::open(&cfg).await else {
-        panic!("a MySQL provider was accepted");
+        panic!("a provider with no inventory plugin was accepted");
     };
-    assert!(error.to_string().contains("SQLite"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("SQLite, MySQL and PostgreSQL stores"),
+        "{error}"
+    );
     cfg.set(
         "InventoryService",
         "StorageProvider",

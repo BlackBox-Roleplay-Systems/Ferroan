@@ -58,18 +58,25 @@
 //! it; a pin move that publishes a trust context on an HTTP transport must
 //! revisit this, which `docs/found/Q28d.md` names.
 //!
-//! The pin loads its storage plugin from the provider's assembly path; the
-//! Q28a store speaks SQLite only, so this opens SQLite and refuses the other
-//! two backends rather than guessing at their dialects. MySQL and PostgreSQL
-//! are P1.5b and P1.5c.
+//! The pin loads its storage plugin from the provider's assembly path
+//! (`XInventoryService.cs` 101, `LoadPlugin<IXInventoryData>(dllName, …)`), and
+//! this opens one of the three implementations that interface has the same way:
+//! the configured `StorageProvider` names the backend, and
+//! [`InventoryData`](super::data::InventoryData) is what the service holds. A
+//! provider that is none of the three is refused, as it was when SQLite was the
+//! only store.
 //!
 //! This crate does not run the pin's migrations. A database must already be a
 //! Tranquillity `XInventoryStore`: SQLite version 3.
 
+use std::sync::Arc;
+
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 
+use super::data::InventoryData;
 use super::http::InventoryHttp;
+use super::pgsql::PostgresInventoryStore;
 use super::service::InventoryService;
 use super::store::{InventoryStore, StoreError};
 use crate::connector;
@@ -87,7 +94,15 @@ pub enum InventoryError {
 }
 
 const SECTION: &str = "InventoryService";
-const STORE: &str = "XInventoryStore";
+/// The SQLite schema's own name, at `XInventoryStore.migrations` version 3 and
+/// in `ferroan_db`'s catalogue for that backend.
+const SQLITE_STORE: &str = "XInventoryStore";
+/// The MySQL (`InventoryStore` version 8) and PostgreSQL (`InventoryStore`
+/// version 11) schema's name. Both plugins call it that and neither the SQLite
+/// one nor the pin's service reads a realm: `SQLiteXInventoryData` and
+/// `MySQLXInventoryData` name the two tables themselves and `PGSQLXInventoryData`
+/// does the same (Q28b, Q28c).
+const SQL_STORE: &str = "InventoryStore";
 
 /// The pin's `GridServer.ini.example` 110 names it under `[ServiceList]`,
 /// and `InventoryServiceInConnectorModule.cs` 96 loads a connector by the
@@ -98,12 +113,16 @@ impl InventoryHttp {
     /// Whether this process serves the connector (see [`crate::connector`]).
     ///
     /// The inventory connector is gated on the list the way the estate and
-    /// Experience ones are, and not on its section alone. A stock grid ini
-    /// carries `[InventoryService]` — the pin's own example does, at 310 — and
-    /// this build opens the SQLite store only, so a section-only gate would
-    /// refuse to start a grid whose `[DatabaseService]` names MySQL or
-    /// PostgreSQL, the two backends P1.5b and P1.5c have not ported. The section
-    /// this gate requires is the one the pin's connector reads:
+    /// Experience ones are, and not on its section alone. That is the manager's
+    /// decision, recorded in `docs/found/Q28d.md`, and it stands on a stock grid
+    /// ini carrying `[InventoryService]` — the pin's own example does, at 310 —
+    /// whatever the backend: the gate is about the connector being listed, not
+    /// about which store opens. It was taken while this build opened SQLite
+    /// only, when a section-only gate would have refused to start a grid whose
+    /// `[DatabaseService]` named MySQL or PostgreSQL; all three backends are
+    /// served now, so that reason is gone and the decision is left standing
+    /// rather than re-taken here, which `docs/found/Q28g1.md` raises. The
+    /// section this gate requires is the one the pin's connector reads:
     /// `XInventoryInConnector`'s `m_ConfigName` defaults to `InventoryService`
     /// (48) and only a list entry's `section@port` form replaces it (53-54),
     /// which it then looks up and throws on when it is absent (58-60).
@@ -142,32 +161,61 @@ impl InventoryHttp {
         let provider = nonempty(config, SECTION, "StorageProvider")
             .or_else(|| nonempty(config, "DatabaseService", "StorageProvider"))
             .ok_or(InventoryError::Config("No StorageProvider configured"))?;
-        if !provider.contains("SQLite") {
-            return Err(InventoryError::Config(
-                "this inventory service opens the SQLite store; MySQL and PostgreSQL are P1.5b and P1.5c",
-            ));
-        }
+        let backend = backend_of(provider)?;
         let connection = nonempty(config, SECTION, "ConnectionString")
             .or_else(|| nonempty(config, "DatabaseService", "ConnectionString"))
             .ok_or(InventoryError::Config("No ConnectionString configured"))?;
         // Every fallible config read runs before the pool opens. A `Pool` has no
         // `Drop`, and `close()` is the only deterministic end of its
         // connections, so an error returned after `Pool::open` would drop the
-        // pool with connections and pool tasks still alive. The one call that
-        // follows, `InventoryStore::open`, re-checks that the pool's backend is
-        // SQLite, and this opens it as `Backend::Sqlite` after the provider
-        // check above refused any other, so it cannot fail here and no path
-        // after the open drops an unclosed pool. A database that is not a
-        // migrated `XInventoryStore` is not read at the open; it surfaces as a
+        // pool with connections and pool tasks still alive. The two calls that
+        // follow re-check the pool's backend, and each is reached only for the
+        // backend `backend_of` resolved the provider to and `Pool::open` opened
+        // the pool as, so neither can fail here and no path after the open drops
+        // an unclosed pool. A database that is not a migrated inventory schema
+        // is refused by `Pool::open` itself, which closes the pool before it
+        // returns the error; one that is migrated but unreadable surfaces as a
         // `StoreError` on the first read, which the handler answers as Failure.
         let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
         let allow_delete = config_allow_delete(config)?;
-        let pool = Pool::open(Backend::Sqlite, connection, &[STORE]).await?;
-        let store = InventoryStore::open(pool)?;
+        let pool = Pool::open(backend, connection, &[store_name(backend)]).await?;
+        let store: Arc<dyn InventoryData> = match backend {
+            Backend::Sqlite | Backend::Mysql => Arc::new(InventoryStore::open(pool)?),
+            Backend::Postgres => Arc::new(PostgresInventoryStore::open(pool)?),
+        };
         Ok(Self::new(
             InventoryService::new(store, allow_delete),
             reject_shard_header,
         ))
+    }
+}
+
+/// The backend the configured `StorageProvider` names, read the way the
+/// offline IM, friends and mute-list opens read it: the substring the pin's
+/// assembly name carries, in the order the pin's own three plugins are named.
+/// SQLite keeps the reading it had before the other two were served, so a
+/// configuration this build opened yesterday opens the same store today.
+fn backend_of(provider: &str) -> Result<Backend, InventoryError> {
+    if provider.contains("SQLite") {
+        Ok(Backend::Sqlite)
+    } else if provider.contains("MySQL") {
+        Ok(Backend::Mysql)
+    } else if provider.contains("PGSQL") || provider.contains("Postgres") {
+        Ok(Backend::Postgres)
+    } else {
+        Err(InventoryError::Config(
+            "this inventory service opens SQLite, MySQL and PostgreSQL stores",
+        ))
+    }
+}
+
+/// The migration store name `Pool::open` requires for that backend: the SQLite
+/// schema is `XInventoryStore` and the two SQL ones are `InventoryStore`, each
+/// at the version `ferroan_db`'s catalogue expects.
+const fn store_name(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Sqlite => SQLITE_STORE,
+        Backend::Mysql | Backend::Postgres => SQL_STORE,
     }
 }
 
@@ -242,8 +290,9 @@ fn nonempty<'a>(config: &'a Config, section: &str, key: &str) -> Option<&'a str>
 #[cfg(test)]
 mod tests {
     use ferroan_config::Config;
+    use ferroan_db::Backend;
 
-    use super::{CONNECTOR, InventoryHttp};
+    use super::{CONNECTOR, InventoryHttp, backend_of, store_name};
 
     /// The connector string the pin writes, read from its own files and not
     /// from `CONNECTOR`: an expected value taken back from the code under test
@@ -339,5 +388,84 @@ mod tests {
             panic!("a listed connector with no section was accepted");
         };
         assert!(error.to_string().contains("InventoryService"), "{error}");
+    }
+
+    /// The provider string the pin loads each of its three inventory plugins by
+    /// (`XInventoryService.cs` 101), the backend it resolves to and the
+    /// migration store name `Pool::open` then requires. A mapping that sent
+    /// MySQL to the SQLite store would open the wrong dialect and fail on the
+    /// first statement, and one that mapped both SQL backends to
+    /// `XInventoryStore` would ask the SQLite catalogue for a schema it does
+    /// not carry, so each of the six is asserted against both readings.
+    #[test]
+    fn each_pins_provider_resolves_to_its_own_backend_and_store() {
+        for (provider, backend, store) in [
+            (
+                "OpenSim.Data.SQLite.dll",
+                Backend::Sqlite,
+                "XInventoryStore",
+            ),
+            (
+                "OpenSim.Data.SQLite.dll:SQLiteXInventoryData",
+                Backend::Sqlite,
+                "XInventoryStore",
+            ),
+            ("OpenSim.Data.MySQL.dll", Backend::Mysql, "InventoryStore"),
+            (
+                "OpenSim.Data.MySQL.dll:MySQLXInventoryData",
+                Backend::Mysql,
+                "InventoryStore",
+            ),
+            (
+                "OpenSim.Data.PGSQL.dll",
+                Backend::Postgres,
+                "InventoryStore",
+            ),
+            (
+                "OpenSim.Data.PGSQL.dll:PGSQLXInventoryData",
+                Backend::Postgres,
+                "InventoryStore",
+            ),
+        ] {
+            assert_eq!(backend_of(provider).unwrap(), backend, "{provider}");
+            assert_eq!(store_name(backend), store, "{provider}");
+        }
+    }
+
+    /// SQLite keeps the reading it had before the other two were served: the
+    /// substring test, taken first, so a provider naming two of them is still
+    /// the SQLite store it opened as yesterday. A reorder would move a grid's
+    /// inventory onto another engine's dialect with no refusal to show it.
+    #[test]
+    fn sqlite_keeps_the_reading_it_had() {
+        assert_eq!(
+            backend_of("OpenSim.Data.SQLite.dll").unwrap(),
+            Backend::Sqlite
+        );
+        assert_eq!(
+            backend_of("OpenSim.Data.MySQLSQLite.dll").unwrap(),
+            Backend::Sqlite
+        );
+        assert_eq!(store_name(Backend::Sqlite), "XInventoryStore");
+    }
+
+    /// A provider with no inventory plugin is refused, naming the three this
+    /// build opens. The pin's `LoadPlugin` answers null for one it cannot load
+    /// and the service then throws "Could not find a storage interface in the
+    /// given module" (`XInventoryService.cs` 103); this build refuses at the
+    /// open instead, the same end for the same configuration.
+    #[test]
+    fn a_provider_with_no_inventory_plugin_is_refused() {
+        for provider in ["OpenSim.Data.Null.dll", "OpenSim.Data.Grid.dll", ""] {
+            let Err(error) = backend_of(provider) else {
+                panic!("a provider with no inventory plugin was accepted");
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("SQLite, MySQL and PostgreSQL stores"),
+                "{error}"
+            );
+        }
     }
 }
