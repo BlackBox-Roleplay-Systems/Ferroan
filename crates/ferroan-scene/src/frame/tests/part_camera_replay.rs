@@ -43,29 +43,32 @@
 //! The two absences the row names are proved here and not only in the
 //! recording, and the two readers the write has to reach are proved beside
 //! them, because a packet, a saved column and a sit response are none of them
-//! a said line and no recording can carry one. Three tests past the six
-//! sections drive them, each over the same four writes the bridge sends:
+//! a said line and no recording can carry one. Four tests past the six
+//! sections drive them, three of them over the same four writes the bridge
+//! sends and the fourth over an owner the scene resolves no part for:
 //!
 //! - `a_part_camera_write_offers_the_viewer_nothing` is the packet absence. A
-//!   viewer is logged in, the arrival pass that leaves the linkset in the feed
-//!   is drained, and each of the four writes must answer the pin's void and
-//!   leave the feed with nothing at all — where the colour row's write of the
-//!   same shape offers a full update (`colour_replay.rs`'s
-//!   `a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not`,
-//!   the pin calling `SendFullUpdateToAllClients` unconditionally at
-//!   `LSLSystemAPI.cs` 7262). The part's stored fields are read back after the
-//!   four, so the absence is a setter that stores quietly and not one that
-//!   stored nothing.
+//!   viewer is logged in, the arrival pass is drained, a colour write of the
+//!   shape `colour_replay.rs` pins must offer a full update naming the part it
+//!   addressed over that same feed, and then each of the four writes must answer
+//!   the pin's void and leave the feed with nothing at all — the pin's colour
+//!   body calling `SendFullUpdateToAllClients` unconditionally at
+//!   `LSLSystemAPI.cs` 7262 while none of the four camera bodies does. The
+//!   part's stored fields are read back after the four, so the absence is a
+//!   setter that stores quietly and not one that stored nothing, and the control
+//!   is what keeps the four from passing on a feed that never carried an offer.
 //! - `a_part_camera_write_rides_the_groups_next_backup` is the save. The pin
 //!   stores a group only when `HasGroupChanged` (`SceneObjectGroup.cs` 3291)
 //!   and `isTimeToPersist` answers false without it (293-298), and none of the
 //!   four setters sets it, so a camera write causes no save of its own; what it
 //!   leaves behind is the field, and the writer reads the part's current values
 //!   when the group is next stored (`PGSQLSimulationData.cs` 1901-1912). The
-//!   test writes the four, dirty the group with an unrelated description edit,
-//!   and asserts the collected backup carries the written values on the stored
-//!   part together with that edit — which is what says the backup is of the
-//!   part as it stands and not of a queued delta.
+//!   test asserts the frame holds nothing to save as built, writes the four and
+//!   asserts the backup still holds nothing — the half an arm that marked the
+//!   group would fail — then dirties the group with an unrelated description
+//!   edit and asserts the collected backup carries the written values on the
+//!   stored part together with that edit, which is what says the backup is of
+//!   the part as it stands and not of a queued delta.
 //! - `a_part_camera_write_reaches_the_next_viewer_who_sits` is the seat.
 //!   `ScenePresence.cs` 3530-3533 reads the three fields off the seated part,
 //!   3541-3544 falls back to the linkset root's two offsets when the part's own
@@ -78,6 +81,13 @@
 //!   the code under test computes it — and once seating a child the script never
 //!   wrote, whose two offsets are both zero, which is the 3541-3544 arm taking
 //!   the root's written values.
+//! - `a_gone_host_answers_the_way_each_of_the_four_bodies_does` is the null
+//!   host, which is not one answer over the four: the three host forms
+//!   dereference `m_host` with no check (`LSLSystemAPI.cs` 3629, 3634 and 3693)
+//!   and so answer `Failed` as the pin's body throws, while `llSetLinkCamera`
+//!   reaches `GetLinkParts`, whose first statement is `m_host?.ParentGroup` with
+//!   a null break (7052-7053) and so answers Void. No section of the recording
+//!   rezzes into a part the scene let go, so nothing else holds that asymmetry.
 
 use super::*;
 use crate::terse::{ViewerFeed, ViewerUpdate};
@@ -815,11 +825,13 @@ fn the_changed_section_matches_the_phlox_recording() {
 }
 // ── The two absences, and the two readers ────────────────────────────────────
 
-/// The three ids the absence and reader proofs use, past every one the
-/// recording's own sections name.
+/// The four ids the absence, reader and null-host proofs use, past every one
+/// the recording's own sections name.
 const ABSENT_ROOT_UUID: u128 = 0x480d_0041;
 const ABSENT_CHILD_UUID: u128 = 0x480d_0042;
 const ABSENT_AGENT: u128 = 0x480d_0043;
+/// An owner no part carries: the pin's null host.
+const ABSENT_GHOST_UUID: u128 = 0x480d_0044;
 
 /// One viewer attached to the frame and its feed returned: the same attach,
 /// seeds, handshake, login, reuse and frame wait `colour_replay.rs`'s
@@ -861,6 +873,56 @@ fn part_camera_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer
         .expect("the frame is running");
     rx.recv_timeout(PART_CAMERA_WAIT)
         .expect("the frame did not answer")
+}
+
+/// The backup the frame would collect right now, under a forced periodic
+/// policy: the same arguments `persist.rs`'s own round-trip tests pass, so the
+/// selection is about what is dirty and not about the window.
+fn part_camera_backup(frame: &TerrainFrame) -> crate::persist::PreparedBackup {
+    frame.objects.collect_backup(
+        i64::MAX,
+        &crate::persist::BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        },
+        true,
+        true,
+        &mut || 0,
+    )
+}
+
+/// The linkset roots the frame would save right now, in the batch's order.
+fn part_camera_saved(frame: &TerrainFrame) -> Vec<Uuid> {
+    part_camera_backup(frame)
+        .batch
+        .save
+        .iter()
+        .map(|group| group.parts.first().map_or(Uuid::nil(), |part| part.uuid))
+        .collect()
+}
+
+/// What the viewer's feed was left holding, as the local ids of the full
+/// updates it names, draining it. A feed carrying any other kind of update
+/// fails here rather than in the caller, as `colour_replay.rs`'s
+/// `offered_fulls` does.
+fn part_camera_offered(feed: &ViewerFeed) -> Vec<u32> {
+    let mut ids = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, .. } => ids.push(part.local_id),
+            // `ViewerUpdate` implements no `Debug`, so the kind is named rather
+            // than printed.
+            ViewerUpdate::Probe { .. } => panic!("the feed holds a probe, not a full update"),
+            ViewerUpdate::Kill { .. } => panic!("the feed holds a kill"),
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {
+                panic!("the feed holds a terse block")
+            }
+        }
+    }
+    ids
 }
 
 /// The four writes of the row as the bridge sends them, all on one host: the
@@ -909,8 +971,20 @@ fn part_camera_calls(host: SceneOwner) -> [SceneCall; 4] {
 /// This is the half of the claim the recording cannot carry: a script oracle
 /// records what the script says and what the scene holds, and a packet is
 /// neither. The test drives the frame's own offer path instead — a viewer is
-/// logged in, the arrival pass that leaves the linkset in the feed is drained,
-/// and each of the four writes must leave the feed with nothing at all.
+/// logged in, the arrival pass is drained, a colour write of the shape
+/// `colour_replay.rs` pins must offer a full update naming the part it
+/// addressed over the same feed, and then each of the four writes must leave
+/// the feed with nothing at all.
+///
+/// The control is what keeps the four absences from passing on a feed that
+/// never carried an offer, and it is the only sound half of that pair: an empty
+/// arrival drain proves no audience. Measured here, the arrival pass leaves
+/// nothing in this viewer's feed at all — the same drain `colour_replay.rs`
+/// runs over the same `with_objects` frame and the same `blank_part` linkset at
+/// the same agent pose is empty — so a test that counted the drain and asserted
+/// it non-zero would be red for a reason that has nothing to do with this row,
+/// and one that asserted nothing would be vacuous. The control answers that: a
+/// feed that carried no offer reddens on the colour write and not on the four.
 #[test]
 fn a_part_camera_write_offers_the_viewer_nothing() {
     let root = Uuid::from_u128(ABSENT_ROOT_UUID);
@@ -920,11 +994,39 @@ fn a_part_camera_write_offers_the_viewer_nothing() {
         part_camera_part(child, 2, None),
     ]);
     let feed = part_camera_viewer(&frame, Uuid::from_u128(ABSENT_AGENT));
-    // The arrival pass leaves the linkset in the viewer's queue. The test is
-    // about what the writes add to it, so that pass is drained first.
+    // The arrival pass, drained: the test is about what the writes add to the
+    // feed, not about what the arrival left in it.
     while feed.take_update().is_some() {}
 
+    // The positive control, in the same test and over the same feed.
     let host = SceneOwner::Part(root);
+    let colour = SceneCall {
+        func: SCENE_SET_COLOUR,
+        owner: host,
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            ints: vec![0],
+            floats: Vec::new(),
+            vectors: vec![[0.25, 0.5, 0.75]],
+            ..SceneArgs::default()
+        },
+    };
+    assert_eq!(
+        part_camera_call_answer(&frame, colour),
+        SceneAnswer::Value(SceneValue::Void),
+        "the control colour write does not answer the pin's void"
+    );
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root)
+        .expect("the frame holds the root");
+    assert_eq!(
+        part_camera_offered(&feed),
+        vec![root_local],
+        "the control colour write did not offer the root's full update, so this feed carries no offer and the four absences below prove nothing"
+    );
+
     for (index, call) in part_camera_calls(host).into_iter().enumerate() {
         assert_eq!(
             part_camera_call_answer(&frame, call),
@@ -966,11 +1068,13 @@ fn a_part_camera_write_offers_the_viewer_nothing() {
 /// `GetCameraAtOffset` and `GetForceMouselook`), so the write rides that save
 /// and the reload reads it back (`objects.rs` 1056-1060 and 1971-1975).
 ///
-/// The test is the same rule on the Ferroan side: the four writes go through
-/// the frame, an unrelated edit dirties the group, and the backup the frame
-/// collects must carry the written values on the stored part — together with
-/// the edit that dirty it, which is what proves the backup is of the part as it
-/// stands and not of a queued delta.
+/// The test is the same rule on the Ferroan side, in both halves: the four
+/// writes go through the frame and must collect **no** group of their own — an
+/// arm that marked the group would collect one and fail here — and then an
+/// unrelated edit dirties the group and the backup must carry the written
+/// values on the stored part, together with the edit that dirty it, which is
+/// what proves the backup is of the part as it stands and not of a queued
+/// delta.
 #[test]
 fn a_part_camera_write_rides_the_groups_next_backup() {
     let root_uuid = Uuid::from_u128(ABSENT_ROOT_UUID);
@@ -979,6 +1083,13 @@ fn a_part_camera_write_rides_the_groups_next_backup() {
         part_camera_part(root_uuid, 1, None),
         part_camera_part(child_uuid, 2, None),
     ]);
+    // The frame as built must hold nothing to save, or the assertion after the
+    // writes would be measuring the admission rather than the row.
+    assert!(
+        part_camera_saved(&frame).is_empty(),
+        "the frame admits {} groups dirty, so this test cannot tell the camera writes' silence from an admission's",
+        part_camera_saved(&frame).len()
+    );
     for call in part_camera_calls(SceneOwner::Part(root_uuid)) {
         assert_eq!(
             part_camera_call_answer(&frame, call),
@@ -986,6 +1097,12 @@ fn a_part_camera_write_rides_the_groups_next_backup() {
             "a part-camera write does not answer the pin's void"
         );
     }
+    let alone = part_camera_saved(&frame);
+    assert!(
+        alone.is_empty(),
+        "the four camera writes collected {} groups into a save of their own; the pin's setters mark no group, so `ProcessBackup`'s `HasGroupChanged` gate (SceneObjectGroup.cs 3291) leaves them out",
+        alone.len()
+    );
     let root = frame
         .objects
         .local_id_of_uuid(root_uuid)
@@ -997,19 +1114,7 @@ fn a_part_camera_write_rides_the_groups_next_backup() {
         frame.objects.set_text(root, None, Some("Q480d".to_owned())),
         "the dirtying edit was refused"
     );
-    let prepared = frame.objects.collect_backup(
-        i64::MAX,
-        &crate::persist::BackupPolicy {
-            use_backup: true,
-            periodic: true,
-            every_n_frames: 200,
-            min_ticks: 1,
-            max_ticks: 1,
-        },
-        true,
-        true,
-        &mut || 0,
-    );
+    let prepared = part_camera_backup(&frame);
     let saved = prepared
         .batch
         .save
@@ -1125,4 +1230,50 @@ fn a_part_camera_write_reaches_the_next_viewer_who_sits() {
         vector_text(from_child.camera_at),
         vector_text(values.camera_at)
     );
+}
+
+/// **The null host, which is not one answer over the four.** The three host
+/// forms dereference `m_host` with no check — `m_host.SetCameraEyeOffset(offset)`
+/// (`LSLSystemAPI.cs` 3629), `m_host.SetCameraAtOffset(offset)` (3634) and
+/// `m_host.SetForceMouselook(mouselook != 0)` (3693) — so a gone part throws
+/// where the body runs and the engine stops the script, which is
+/// [`SceneAnswer::Failed`]; the scale and colour writes answer Void for the same
+/// case only because their bodies return or null-check first (2041 and 7256).
+/// `llSetLinkCamera` reaches `GetLinkParts`, whose first statement is
+/// `m_host?.ParentGroup` with a null break (7052-7053), so its gone host
+/// selects nothing and answers Void.
+///
+/// The asymmetry is the row's own behaviour and nothing else drives it: a port
+/// that answered Void for all four, or `Failed` for all four, would pass every
+/// test in the recording, because no section of the recording rezzes a script
+/// into a part the scene has let go. This one sends the four over an owner no
+/// part carries and holds each answer to its own side.
+#[test]
+fn a_gone_host_answers_the_way_each_of_the_four_bodies_does() {
+    let frame = part_camera_frame(vec![part_camera_part(
+        Uuid::from_u128(ABSENT_ROOT_UUID),
+        1,
+        None,
+    )]);
+    // An owner the scene resolves no part for: the pin's `m_host` is null.
+    let ghost = SceneOwner::Part(Uuid::from_u128(ABSENT_GHOST_UUID));
+    let answers: Vec<SceneAnswer> = part_camera_calls(ghost)
+        .into_iter()
+        .map(|call| part_camera_call_answer(&frame, call))
+        .collect();
+    for (index, answer) in answers.iter().enumerate() {
+        // Index 2 is `llSetLinkCamera`, the one form whose resolver is
+        // null-safe; the other three are the dereferencing host forms.
+        let want_void = index == 2;
+        assert_eq!(
+            *answer == SceneAnswer::Value(SceneValue::Void),
+            want_void,
+            "write {index} answered {answer:?}, but the pin's body {}",
+            if want_void {
+                "llSetLinkCamera reaches GetLinkParts, whose first statement is `m_host?.ParentGroup` with a null break (LSLSystemAPI.cs 7052-7053), so the selection is empty and the body returns"
+            } else {
+                "dereferences `m_host` with no check, so a gone part throws and the engine stops the script"
+            },
+        );
+    }
 }
