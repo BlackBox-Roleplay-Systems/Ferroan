@@ -145,6 +145,15 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// cache, which no Ferroan code performs: it answers null and
 /// `docs/found/Q36e.md` records the divergence.
 ///
+/// The literal's own parse is Rust's `IpAddr` parse, stricter than the
+/// runtime's `IPAddress.TryParse` (Util.cs 1844) at the exotic spellings it
+/// accepts beyond the dotted quad — the leading-zero octet read octal, the
+/// shorthand and hex forms, the bracketed and scope-id IPv6 — and keeping
+/// that stricter parse rather than reproducing the runtime's quirks is D206,
+/// the decision the sibling `client_ip_from_xff` parse records; the measured
+/// accept-set difference at this site is `docs/found/Q36g1.md`'s bullet, and
+/// the endpoint test carries the five classes' representatives.
+///
 /// A row with no internal endpoint port carries the pin's null internal
 /// endpoint, whose `.Port` read the getter evaluates before `getEndPoint`
 /// can answer — a throw into the pin's catch. Ferroan answers null and the
@@ -738,6 +747,11 @@ mod tests {
     /// that field null, and the pin throws into the catch at 691–696 while
     /// Ferroan answers null and the login proceeds. `endpoint_of`'s own doc
     /// names the corner and `docs/found/Q36g1.md` records it.
+    ///
+    /// The accept-set difference at the literal's parse is asserted below by
+    /// the five classes' representatives: each resolves an endpoint at the
+    /// pin and answers `None` here, D206 keeping Rust's stricter parse, and
+    /// the found doc's bullet carries the ninety-eight-text measurement.
     #[test]
     fn the_endpoint_resolves_the_literal_and_answers_the_pins_nulls() {
         let resolved = |host: &str, port: Option<i32>| endpoint_of(&grid_region(Some(host), port));
@@ -756,6 +770,19 @@ mod tests {
         // The host name that is not a literal: the pin's DNS lookup and its
         // 300 s cache, which no Ferroan code performs.
         assert_eq!(resolved("region.example.com", Some(9001)), None);
+        // The runtime's literal parse accepts five spellings beyond the
+        // dotted quad that Rust's refuses, and the pin resolves each: the
+        // leading-zero octet read octal (`010.1.1.1` answering `8.1.1.1`,
+        // not `10.1.1.1`), the shorthand form (`10` answering `0.0.0.10`),
+        // the hex octet, and the bracketed and scope-id IPv6. Measured on
+        // .NET 10.0.15 against rustc 1.100.0; D206 keeps the stricter parse
+        // and the found doc's bullet carries the full measurement, so a
+        // later widening of this parse reddens the five.
+        assert_eq!(resolved("010.1.1.1", Some(9001)), None);
+        assert_eq!(resolved("10", Some(9001)), None);
+        assert_eq!(resolved("0x7f.0.0.1", Some(9001)), None);
+        assert_eq!(resolved("[::1]", Some(9001)), None);
+        assert_eq!(resolved("fe80::1%eth0", Some(9001)), None);
     }
 
     /// The row conversion: the raw URI and the name the null cell leaves
