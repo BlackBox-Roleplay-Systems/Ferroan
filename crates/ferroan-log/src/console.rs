@@ -568,29 +568,42 @@ impl ConsoleState {
     /// The text is bounded before it is copied (`console.answer-bytes`). The pin
     /// bounds nothing here: `m_InputData` (116) holds whatever the post carries
     /// and `ReadLine` 297 hands all of it to the question.
+    ///
+    /// The slot goes out under the lock and the send happens outside it, the way
+    /// [`ConsoleState::stop`] and [`ConsoleState::release_session`] do it.
+    /// Leaving it in place would keep [`ConsoleState::question_open`] true until
+    /// `ask` woke and cleared it, and a post arriving in that window would come
+    /// back here, its `send` succeeding into a channel nobody reads again: the
+    /// text dropped and the post answered `200`. The pin does not drop it — a
+    /// post between 552 and the console thread's pop at 297 is appended to
+    /// `m_InputData` and the next `ReadLine` resolves it as a command, because
+    /// `m_expectingInput` only clears at 304, once the input is out. Taking the
+    /// slot here is that reading, and it puts the flag down before the handler
+    /// runs rather than after.
     fn answer(&self, text: &str) -> Fed {
         let observed = u64::try_from(text.len()).unwrap_or(u64::MAX);
         if observed > MAX_ANSWER_BYTES as u64 {
             return Fed::TooLong(observed);
         }
-        let mut prompts = self
-            .prompts
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let Some((_, sender)) = prompts.open.as_ref() else {
-            return Fed::Closed;
+        let taken = {
+            let mut prompts = self
+                .prompts
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            prompts.open.take()
         };
         // `m_DataEvent` is one event for the whole console and `m_InputData` one
         // list, so the answer reaches whichever question is open, whatever
-        // session posted it; 109–115 names the race and leaves it. A sender whose
-        // receiver is gone means the wait had already ended, the slot is stale
-        // and the text is not consumed.
+        // session posted it; 109–115 names the race and leaves it.
+        let Some((_, sender)) = taken else {
+            return Fed::Closed;
+        };
+        // A sender whose receiver is gone means the wait had already ended and
+        // the text is not consumed. The slot is out either way, so there is
+        // nothing left to clear and the post is resolved as a command.
         match sender.send(Reply::Answer(text.to_owned())) {
             Ok(()) => Fed::Answered,
-            Err(_) => {
-                prompts.open = None;
-                Fed::Closed
-            }
+            Err(_) => Fed::Closed,
         }
     }
 
@@ -1664,6 +1677,37 @@ mod tests {
         assert!(matches!(state.answer("y"), Fed::Closed));
         // The release still released: the handler is told which end it hit.
         assert!(matches!(receiver.try_recv(), Ok(Reply::SessionGone)));
+    }
+
+    /// The answer path takes the slot out the same way, and the same trick makes
+    /// it observable: with the receiver held and never read, nothing but `answer`
+    /// can clear the slot, so what it leaves behind is the whole observation and
+    /// not a race against a waking handler. The pin is the same shape — a post
+    /// between `HandleHttpSessionCommand` 552–557 and the pop at 297 is appended
+    /// to `m_InputData` and the next `ReadLine` resolves it, because
+    /// `m_expectingInput` only clears at 304.
+    #[tokio::test]
+    async fn an_answer_takes_the_slot_out_and_a_second_post_is_not_swallowed() {
+        let state = console();
+        let asker = session_id(&state).await;
+        let asker = Uuid::parse_str(&asker).expect("the id the console assigned");
+        let (sender, receiver) = channel::<Reply>();
+        state.prompts.lock().unwrap().open = Some((asker, sender));
+
+        assert!(matches!(state.answer("y"), Fed::Answered));
+        // The slot went with the answer, so the question is closed while the
+        // handler that asked is still finishing.
+        assert!(!state.question_open());
+        // The text reached the question exactly once, and nothing else did.
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Reply::Answer(text)) if text == "y"
+        ));
+        assert!(receiver.try_recv().is_err());
+        // A second post finds no question, so `session_command` resolves it as a
+        // command instead of dropping it into a channel nobody reads again.
+        assert!(matches!(state.answer("z"), Fed::Closed));
+        assert!(receiver.try_recv().is_err());
     }
 
     #[tokio::test]
