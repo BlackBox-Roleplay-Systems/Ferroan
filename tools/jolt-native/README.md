@@ -70,7 +70,7 @@ builds this library, overlays the result over the package's linux-x64
 `libjoltc.so` in the published region output and writes that key for a
 `--physics jolt` run: `Locate` (`JoltNative.cs` 236) checks
 `runtimes/<rid>/native/` first and the flat copy beside the assemblies second,
-and the harness publishes with `-r linux-x64` (`xtask/src/live.rs` 1783-1784),
+and the harness publishes with `-r linux-x64` (`xtask/src/live.rs` 1787-1788),
 which puts the file in the output folder itself. That overlay, its key, and the
 overlaid file's SHA-256 check against `PROVENANCE.txt` - which the unrecorded
 key makes the only check there is - are the live harness's work under P3.15b
