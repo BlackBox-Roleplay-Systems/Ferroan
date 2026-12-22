@@ -68,6 +68,14 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
     // unconditional group and before the section check below.
     grants.grant("DispatchRegionInfo", CapTarget::Local);
+    // WorldMapModule.OnRegisterCaps registers MapLayer on every agent's cap set
+    // at a random path (`WorldMapModule.cs` 272), in the same unconditional
+    // group: it is the module's own event, not a `[ClientStack.LindenCaps]`
+    // name. The grant is unconditional here because the module's enable test —
+    // `[Map]`/`[Startup] WorldMapModule` equal to `WorldMap` (142-144) — is not
+    // this row's, and Q645's block worker is ungated for the same reason.
+    // docs/found/Q646.md records the divergence.
+    grants.grant(crate::world_map::MAP_LAYER_CAP, CapTarget::Local);
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
