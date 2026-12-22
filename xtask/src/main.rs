@@ -657,6 +657,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask console-prompt generate|verify   (the console's confirm-prompt channel, Q804)
        cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -1403,6 +1404,12 @@ fn main() -> ExitCode {
         }
         ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
         ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["console-prompt", "generate"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", true)
+        }
+        ["console-prompt", "verify"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", false)
+        }
         ["terrain-formats", "generate"] => {
             access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
         }
