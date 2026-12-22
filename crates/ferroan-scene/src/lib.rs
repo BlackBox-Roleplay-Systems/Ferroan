@@ -132,6 +132,7 @@ pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
 pub mod land_id;
+pub mod light_share;
 mod link;
 pub mod linkset_store;
 mod llraw;

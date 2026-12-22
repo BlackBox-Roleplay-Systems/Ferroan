@@ -2273,6 +2273,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
+                // Q569d: the light-share push's `GenericMessage` rides the
+                // task outbox with the same payload the scene built; the
+                // circuit stamps the viewer's ids and forces plain coding.
+                ferroan_scene::AvatarPacket::GenericMessage(message) => {
+                    out.push(ferroan_client::AvatarPacket::GenericMessage(message));
+                }
             }
         }
         out

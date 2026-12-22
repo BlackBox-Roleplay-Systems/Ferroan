@@ -364,6 +364,12 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
+/// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
+/// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and
+/// `poll` (Q569d). `region.cap-body-bytes` covers every capability POST other
+/// than the seed; the two environment cap names the light-share push reads
+/// arrive in this body.
+pub const REGION_SEED_BODY_BYTES: &str = "region.seed-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
 pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
 pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
