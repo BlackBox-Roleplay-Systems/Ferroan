@@ -3138,7 +3138,7 @@ mod tests {
             ))
             .unwrap()
         };
-        let mut success = String::from_utf8(fixture("reply-success.xml")).unwrap();
+        let success = String::from_utf8(fixture("reply-success.xml")).unwrap();
         // Point the seed capability at loopback port 1: the entry stops in
         // run_until_ready directly after the record.
         let seed = success
