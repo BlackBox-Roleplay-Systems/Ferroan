@@ -772,10 +772,12 @@ struct BotCriRun {
     item: Uuid,
     now: u64,
     says: Vec<(i32, Vec<u8>)>,
-    /// The events the drive completed, in the pin's order, as the notecard
+    /// The events the drive reported, each with the flag its note carries —
+    /// whether its handler ran to completion or the pin dropped the event without
+    /// running it (`thread.rs` 441-449) — in the pin's order, as the notecard
     /// replay keeps them: the recording carries no event trace, and this is the
     /// one thing the notes say that the nine bodies' own behavior pins.
-    ran: Vec<String>,
+    ran: Vec<(String, bool)>,
 }
 
 impl BotCriRun {
@@ -802,13 +804,14 @@ impl BotCriRun {
                 }
                 // The drive's event completions. The region's delivery ignores
                 // these notes and a verification harness collects them, so the
-                // replay keeps the names and `bot_cri_compare` holds them to the
-                // one event a script's own state entry is: none of the nine
-                // bodies posts an event of its own, and `bot_update` is P5.47b's,
-                // which nothing fires yet.
+                // replay keeps the names and the flag each one carries, and
+                // `bot_cri_compare` holds them to the one event a script's own
+                // state entry is, run to completion: none of the nine bodies
+                // posts an event of its own, and `bot_update` is P5.47b's, which
+                // nothing fires yet.
                 RegionNote::Ran(ran) => {
-                    for (event, _ran_or_dropped) in ran {
-                        self.ran.push(format!("{event}"));
+                    for (event, ran_or_dropped) in ran {
+                        self.ran.push((format!("{event}"), ran_or_dropped));
                     }
                 }
                 other => panic!("the session handed {other:?}"),
@@ -1027,14 +1030,24 @@ fn bot_cri_compare(
         section.queue
     );
 
-    // The drive's own events: the script's state entry and nothing else. None of
-    // the nine bodies posts an event — `bot_update` is P5.47b's and nothing fires
-    // it yet — so a timer, a dataserver or a state change here would be this
-    // implementation's and not the pin's, and an empty trace would mean the run
-    // never reached its handler at all.
+    // The drive's own events: the script's state entry and nothing else, and it
+    // ran. None of the nine bodies posts an event — `bot_update` is P5.47b's and
+    // nothing fires it yet — so a timer, a dataserver or a state change here
+    // would be this implementation's and not the pin's, and an empty trace would
+    // mean the run never reached its handler at all. The flag is the second half
+    // of that last claim: an event the drive queued and dropped arrives on the
+    // same note carrying the dropped side (`thread.rs` 441-449 over 2435-2438),
+    // so the name alone cannot tell a run that reached its handler from one that
+    // never did. The lines above are the other witness — a dropped state entry
+    // says nothing, and fails `wait_says` and the count under it — and this is
+    // the one that names the cause.
     assert!(
-        !run.ran.is_empty() && run.ran.iter().all(|event| event == "STATE_ENTRY"),
-        "{name}: the drive completed {:?}, and only its own state entry is the pin's",
+        !run.ran.is_empty()
+            && run
+                .ran
+                .iter()
+                .all(|(event, completed)| *completed && event == "STATE_ENTRY"),
+        "{name}: the drive reported {:?}, and only its own state entry ran to completion",
         run.ran
     );
 }
