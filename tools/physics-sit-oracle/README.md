@@ -51,12 +51,17 @@ What it does, and where each piece comes from:
   allocates from a random start (`Scene.cs` 870); 3750's assignment is recorded
   as a relation instead.
 - **The grid.** Twelve cases: the four statuses `JoltSitAvatar` answers
-  (`JoltSitAvatar.cs` 39–44) over a root and over a linkset child, whose rows
-  pin the child's offset composition (3759); the part the callback names is
-  gone (3727–3729); both halves of 3681–3692, a `none` shape with no actor and
-  every other shape with no actor; and the manual sit a scripted-sit-only part
-  refuses (3579–3583), the other refusal, with the same words and no leading
-  space.
+  (`JoltSitAvatar.cs` 39–44) over a root and over a linkset child, whose rows pin
+  the child's composition (3757–3759) — the child carries a 90° pitch on its
+  `RotationOffset` and `0.5 0 0` on its `OffsetPosition`, so the callback's
+  `0 0 0.5` is turned onto −y and gains the part's own `0.5` back on x, and
+  `m_bodyRot` (3775) is the pitch and not the callback's identity. An identity
+  child would answer the callback's own figures for every one of those, so a host
+  that skipped the child's half would still match the row; the pitch is what stops
+  that. The part the callback names is gone (3727–3729); both halves of
+  3681–3692, a `none` shape with no actor and every other shape with no actor;
+  and the manual sit a scripted-sit-only part refuses (3579–3583), the other
+  refusal, with the same words and no leading space.
 
 Run it with `cargo xtask physics-sit generate` (writes
 `fixtures/physics-sit/responses.txt`) or `cargo xtask physics-sit verify`

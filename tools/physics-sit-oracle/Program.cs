@@ -49,6 +49,12 @@
 //   `none` value with the default on a root (1943-1944), so the refusal case
 //   takes a linkset child, sets it to `PhysShapeType.none` (`ExtraPhysicsData.cs`
 //   30-37) and clears its `PhysActor`, which is the state 3681-3685 reads.
+// - The child cases carry a rotation. 3757-3759 compose the child's own
+//   `RotationOffset` into the orientation and turn the seat offset by it before
+//   the root's, so with an identity child every one of those answers the
+//   callback's own figures and a host that skipped the child's half would still
+//   match. The 90° pitch is the one `fixtures/sit-pose` carries, so the
+//   convention is one that grid proved rather than a new one.
 // - Read-back inputs. Every figure is read off the pin's objects after the call,
 //   never echoed from the case: the seat offset is `sp.OffsetPosition`, the
 //   rotation `sp.Rotation`, the world position `sp.AbsolutePosition` (the seated
@@ -94,7 +100,9 @@ internal static class Program
         new("response-seated-root", KIND_RESPONSE, 1, false, false, false, false),
         new("response-wide-top-root", KIND_RESPONSE, 3, false, false, false, false),
         // The same four over a linkset child, which composes its own rotation
-        // and offset before the root's (3760-3778).
+        // and offset before the root's (3760-3778). The child carries a 90°
+        // pitch and a 0.5 0 0 offset, so both halves of that composition have
+        // an answer an identity child would leave free.
         new("response-ignore-child", KIND_RESPONSE, -1, true, false, false, false),
         new("response-no-surface-child", KIND_RESPONSE, 0, true, false, false, false),
         new("response-seated-child", KIND_RESPONSE, 1, true, false, false, false),
@@ -170,6 +178,22 @@ internal static class Program
         body.Append(
             "# (`Scene.cs` 870), so the number itself differs on every run and `verify` could never match it.\n");
         body.Append(
+            "# The `child` rows carry a 90° pitch on the part's `RotationOffset` and `0.5 0 0` on its\n");
+        body.Append(
+            "# `OffsetPosition`, and the root an identity. That is what 3757-3759 compose: the seat\n");
+        body.Append(
+            "# offset `0 0 0.5` turned by a +90° pitch about x lands on −y, plus the part's own puts\n");
+        body.Append(
+            "# `0.5` back on x, and `m_bodyRot` (3775) is the pitch rather than the callback's\n");
+        body.Append(
+            "# identity. An identity child would answer the callback's own figures for every one of\n");
+        body.Append(
+            "# those, so a host that skipped the child's half would still match. The pin's y and z\n");
+        body.Append(
+            "# carry that rotation's float noise, so a reader compares them by direction and the\n");
+        body.Append(
+            "# consuming test equalles them against the packet and the presence, not against decimals.\n");
+        body.Append(
             "# `sitting` is `part.GetSittingAvatarsCount()`. The two actor columns are different objects and\n");
         body.Append(
             "# both matter: `presence_actor` is `sp.PhysicsActor != null`, what 3738's\n");
@@ -236,7 +260,17 @@ internal static class Program
         root.RotationOffset = Quaternion.Identity;
         if (c.Child)
         {
-            part.RotationOffset = Quaternion.Identity;
+            // A real rotation rather than the identity. `PhysicsSitResponse`
+            // composes the child's own into the orientation before the root's
+            // (3757) and turns the seat offset by it (3758), and with an
+            // identity here both terms are free: the composed orientation is
+            // the callback's and the turned offset is the callback's again, so
+            // a host that skipped the child's half would record the same row.
+            // The 90° pitch is the one the `sit-pose` grid carries, so this is
+            // the convention that grid already proved rather than a new one.
+            part.RotationOffset = Quaternion.CreateFromAxisAngle(
+                new Vector3(1.0f, 0.0f, 0.0f),
+                (float)(Math.PI / 2.0));
             part.OffsetPosition = new Vector3(0.5f, 0.0f, 0.0f);
         }
         part.SitActiveRange = 0.0f;

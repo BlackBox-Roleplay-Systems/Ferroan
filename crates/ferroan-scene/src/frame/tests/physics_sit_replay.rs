@@ -35,10 +35,17 @@ use crate::prim_flags::{PHYS_NONE, PHYSICS};
 const ACCESS_BAN: u32 = 2;
 const USE_BAN_LIST: u32 = 1024;
 
-/// The seat's UUID, the agent's and the seat's world position, shared by every
-/// case so a mutation that moves the seat is visible in the assertion.
+/// The root's UUID, the linkset's child and the agent's, shared by every case
+/// so a mutation that moves the seat is visible in the assertion.
 const SEAT: u128 = 0x7199_0001;
+const CHILD: u128 = 0x7199_0002;
 const AGENT: u128 = 0x7199;
+
+/// The 90° pitch `tools/physics-sit-oracle` puts on a child's `RotationOffset`,
+/// which the recording's child rows carry back as their `m_bodyRot`: √2⁄2 as the
+/// f32 `Quaternion.CreateFromAxisAngle` produces for it. The two sides must name
+/// the same bits, or the composition below rounds differently from the pin's.
+const CHILD_PITCH: [f32; 4] = [0.7071068, 0.0, 0.0, 0.7071068];
 
 /// A seat part with the given shape type and flags, no sit target and no range
 /// limit, so the viewer's route takes the engine branch (3508–3517).
@@ -55,6 +62,35 @@ fn seat_part(shape: u8, flags: u32) -> crate::ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
         parts: vec![part],
+    }
+}
+
+/// A two-part linkset at the same position, whose seat is the child: the child
+/// carries the pitch and the `0.5 0 0` offset the recording's child rows are
+/// taken over, so 3757–3759's composition has figures an identity child would
+/// leave as the callback's own.
+fn linkset_seat() -> crate::ObjectGroup {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(SEAT);
+    root.group_position = [128.0, 128.0, 25.0];
+    root.shape.pcode = 1;
+    root.shape.scale = [2.0, 2.0, 1.0];
+    root.link_num = 1;
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(CHILD);
+    child.group_position = [128.0, 128.0, 25.0];
+    child.shape.pcode = 1;
+    child.shape.scale = [2.0, 2.0, 1.0];
+    child.link_num = 2;
+    child.offset = [0.5, 0.0, 0.0];
+    child.rotation = CHILD_PITCH;
+    child.physics_shape_type = 0;
+    child.flags = PHYSICS;
+    child.sit_active_range = 0.0;
+    crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root, child],
     }
 }
 
@@ -269,13 +305,10 @@ fn each_status_composes_what_the_pin_composes() {
                 "{row}: 3785–3788 pick the sit animation from the status"
             );
             assert_eq!(
-                [
-                    figure(&pin, FIXTURE_POS_X, row),
-                    figure(&pin, FIXTURE_POS_X + 1, row),
-                    figure(&pin, FIXTURE_POS_X + 2, row),
-                ],
+                figures::<3>(&pin, FIXTURE_POS_X, row),
                 [0.0, 0.0, 0.5],
-                "{row}: the seat offset the pin recorded is not the one Ferroan composes"
+                "{row}: a root's recorded seat offset is the callback's own, its \
+                 rotation being the identity"
             );
         }
         let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
@@ -312,8 +345,25 @@ fn each_status_composes_what_the_pin_composes() {
         assert_eq!(response.sit_object.id, Uuid::from_u128(SEAT));
         assert_eq!(
             response.sit_transform.sit_position.to_array(),
-            [0.0, 0.0, 0.5],
-            "the seat offset is the callback's, relative to the part"
+            figures::<3>(&pin, FIXTURE_POS_X, row),
+            "{row}: 3776's `m_pos` is the seat offset the pin recorded"
+        );
+        assert_eq!(
+            response.sit_transform.sit_rotation.to_array(),
+            figures::<4>(&pin, FIXTURE_ROT_X, row),
+            "{row}: 3781's packet rotation is the root-composed one the pin recorded"
+        );
+        assert_eq!(
+            scene.presences[&agent].pose.rotation,
+            figures::<4>(&pin, FIXTURE_ROT_X, row),
+            "{row}: 3775's `m_bodyRot` is the rotation the pin recorded, before \
+             the root's compose"
+        );
+        assert_eq!(
+            scene.presences[&agent].pose.position,
+            figures::<3>(&pin, FIXTURE_WORLD_X, row),
+            "{row}: the tracked world position is the seated `AbsolutePosition` \
+             the getter derives"
         );
         let AvatarPacket::Full(full) = &packets[1] else {
             panic!("expected the seated block, got {:?}", packets[1]);
@@ -326,6 +376,88 @@ fn each_status_composes_what_the_pin_composes() {
             "3785–3788 pick the sit animation from the status"
         );
     }
+}
+
+/// 3757–3759 and 3775–3778 over a linkset child: the child composes its own
+/// rotation into the callback's orientation, turns the callback's seat offset
+/// by that rotation and adds its own offset, before the root's. The recording's
+/// child rows carry a 90° pitch and a `0.5 0 0` offset, so every one of those
+/// has a figure an identity child would leave as the callback's own — which is
+/// what makes comparing against them a test rather than a restatement.
+#[test]
+fn a_child_seat_composes_its_own_rotation_and_offset() {
+    let (mut scene, feed, agent, root) = sit_scene(linkset_seat());
+    let child = scene
+        .objects
+        .local_of_uuid(Uuid::from_u128(CHILD))
+        .expect("the child is admitted");
+    assert_ne!(child, root, "the seat under test is the child, not the root");
+    scene.physics_sit_response(agent, seated_answer(child));
+    let packets = feed.take_avatar_packets(usize::MAX);
+
+    const ROW: &str = "response-seated-child";
+    let pin = recorded(ROW);
+    assert_eq!(pin[SEATED_COLUMN], "1", "the pin seated the presence");
+    // The recording's own figures, held against what the composition must do
+    // rather than against decimals: a +90° pitch about x sends the callback's
+    // `0 0 0.5` to −y, and the child's own `0.5 0 0` survives it on x. The
+    // pin's y and z carry the rotation's float noise, so they are bounded and
+    // not equalled here — the equality the row owes is against the packet and
+    // the presence below, which read the same figures back.
+    let pos = figures::<3>(&pin, FIXTURE_POS_X, ROW);
+    assert_ne!(
+        pos,
+        [0.0, 0.0, 0.5],
+        "{ROW}: 3758–3759 moved the seat off the callback's own offset"
+    );
+    assert_eq!(pos[0], 0.5, "{ROW}: 3759 added the child's own `0.5 0 0`");
+    assert!(
+        pos[1] < -0.49,
+        "{ROW}: 3758 turned the callback's `0 0 0.5` by a +90° pitch about x, \
+         which sends it to −y, got {pos:?}"
+    );
+    assert_ne!(
+        figures::<4>(&pin, FIXTURE_ROT_X, ROW),
+        [0.0, 0.0, 0.0, 1.0],
+        "{ROW}: 3757 composed the child's rotation into the callback's identity"
+    );
+
+    assert_eq!(packets.len(), 2, "the response and the block");
+    let AvatarPacket::SitResponse(response) = &packets[0] else {
+        panic!("expected the sit response, got {:?}", packets[0]);
+    };
+    assert_eq!(
+        response.sit_object.id,
+        Uuid::from_u128(SEAT),
+        "3780–3781 and 3557 name the linkset root, not the child"
+    );
+    assert_eq!(
+        response.sit_transform.sit_position.to_array(),
+        figures::<3>(&pin, FIXTURE_POS_X, ROW),
+        "{ROW}: 3776's `m_pos` is the pin's child composition"
+    );
+    assert_eq!(
+        response.sit_transform.sit_rotation.to_array(),
+        figures::<4>(&pin, FIXTURE_ROT_X, ROW),
+        "{ROW}: 3781's packet rotation is the root-composed one"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.rotation,
+        figures::<4>(&pin, FIXTURE_ROT_X, ROW),
+        "{ROW}: 3775's `m_bodyRot` keeps the child-composed rotation, before the \
+         root's compose"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position,
+        figures::<3>(&pin, FIXTURE_WORLD_X, ROW),
+        "{ROW}: the tracked position is the seated `AbsolutePosition` the getter \
+         derives"
+    );
+    assert_eq!(
+        scene.presences[&agent].body.sit_animation(),
+        "SIT",
+        "3785–3788 pick the animation from the status, as on a root"
+    );
 }
 
 /// 3727–3729: the seat the callback names is gone, and the callback returns
@@ -574,6 +706,8 @@ const FIXTURE_COLUMNS: usize = 26;
 const STATUS_COLUMN: usize = 2;
 const SEATED_COLUMN: usize = 7;
 const FIXTURE_POS_X: usize = 8;
+const FIXTURE_ROT_X: usize = 11;
+const FIXTURE_WORLD_X: usize = 15;
 const SIT_ANIMATION_COLUMN: usize = 22;
 const ALERT_PACKET_COLUMN: usize = 24;
 const ALERT_BYTES_COLUMN: usize = 25;
@@ -612,6 +746,11 @@ fn figure(columns: &[String], index: usize, row: &str) -> f32 {
             columns[index]
         )
     })
+}
+
+/// One recorded vector or quaternion field, in the file's column order.
+fn figures<const N: usize>(columns: &[String], first: usize, row: &str) -> [f32; N] {
+    std::array::from_fn(|axis| figure(columns, first + axis, row))
 }
 
 /// A recorded alert field decoded, with the one trailing NUL the pin's builder

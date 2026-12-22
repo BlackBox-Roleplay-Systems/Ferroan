@@ -67,12 +67,19 @@ What the grid pins that the frame's own tests cannot:
   linkset child: −1 answers nothing, 0 answers the modal alert, 1 and 3 seat and
   differ only in the sit animation they pick (3785–3788, `SIT` against
   `SIT_GROUND`).
-- **The child's offset composition** (3759): the seat offset a child row records
-  is the callback's `0 0 0.5` plus the child's own `0.5 0 0`, and the seated
-  world position is the root's `128 128 25` plus that, `128.5 128 25.5`. The
-  rotation half of 3757–3758 and 3778 is pinned by
-  [fixtures/sit-pose](../sit-pose/README.md)'s kind-2 rows, which carry real
-  root and child rotations through the same composition.
+- **The child's composition** (3757–3759 and 3775–3778): a child row's part
+  carries a 90° pitch on its `RotationOffset` and `0.5 0 0` on its
+  `OffsetPosition`, and the root an identity. So the callback's `0 0 0.5` is
+  turned by the pitch onto −y and gains the part's own `0.5` back on x, and
+  `m_bodyRot` is the pitch rather than the callback's identity. An identity child
+  would answer the callback's own figures for every one of those, so a host that
+  skipped the child's half would still match these rows — which is what the pitch
+  is for. The pin's y and z carry that rotation's float noise
+  (`-0.50000006`, `-5.9604645E-08`), so the consuming test bounds their direction
+  and equalles the packet and the presence against the recorded figures rather
+  than against decimals. 3778's root compose over a non-identity root rotation is
+  pinned by [fixtures/sit-pose](../sit-pose/README.md)'s kind-2 rows, which carry
+  a yaw root and a pitched child through the same term order.
 - **The seat the callback names is gone** (3727–3729): a row whose part id does
   not resolve records no alert, no seat and no parent, which is the difference
   between that return and the land refusal's.
@@ -89,13 +96,16 @@ What the grid pins that the frame's own tests cannot:
   leading space `0x20` and by the packet — nothing else in the field. A recording
   that carried the status alone could not tell them apart.
 
-The consuming tests are `the_recorded_alert_bytes_are_the_pins_own` and
-`each_status_composes_what_the_pin_composes` in
+The consuming tests are `the_recorded_alert_bytes_are_the_pins_own`,
+`each_status_composes_what_the_pin_composes` and
+`a_child_seat_composes_its_own_rotation_and_offset` in
 `crates/ferroan-scene/src/frame/tests/physics_sit_replay.rs`. The first decodes
 the three alert rows' fields and holds them against the two constants Ferroan
 sends, so a text that lost its leading space, its period or the whole sentence
 fails where the frame's own tests — which compare a constant against itself —
 cannot. The second holds each of the four root rows' status, seated flag, seat
-offset and sit animation against the literals its assertions use, so the
-composition is compared against the pin's readback and not against a
-transcription of it.
+offset, sit animation, seat rotation, body rotation and world position against
+the recording's own columns, so the composition is compared against the pin's
+readback and not against a transcription of it. The third does the same for the
+seated child row over a two-part linkset, and bounds the turned offset's
+direction instead of its decimals.

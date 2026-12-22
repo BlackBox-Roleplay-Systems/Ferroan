@@ -413,7 +413,7 @@ impl Scene {
         let body_rotation = if is_root {
             orientation
         } else {
-            crate::obb::quat_mul(part.rotation, orientation)
+            orientation
         };
         let values = crate::sit::sit_response_values(&part, &root, false, offset, orientation);
         Some(SeatGeometry {
