@@ -94,4 +94,5 @@ script-force
 carturn
 attract-roll
 attract-pitch
+airplane
 cast-ray-terrain

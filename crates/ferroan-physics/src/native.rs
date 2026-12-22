@@ -51664,6 +51664,1147 @@ mod tests {
         );
     }
 
+    // =================================================================
+    // Q167 (P3.23a): the airplane channel — the thrust's ramp and the
+    // release's glide, integrated airborne
+    // =================================================================
+
+    /// One heartbeat's sample of the airplane recording: the pose, the two
+    /// velocities, the rotation and the tilt the harness read after the step,
+    /// the sample's own time, what the engine's awake-body count said, and the
+    /// recording's `touching` - the actor's `IsColliding` (`Harness.cs` 2016),
+    /// which for a vehicle is its ground check. This run never touches: the
+    /// channel holds the airplane up with buoyancy 1 forty metres over level
+    /// ground, so every recorded `touching` word is 0 and a replay that let the
+    /// vehicle down would diverge there before the pose did.
+    #[derive(Clone, Copy, Debug)]
+    struct AirplaneSample {
+        time: f64,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
+        tilt: f32,
+        /// The centre's height above the ground under it: the recorded word on
+        /// the recording's samples (`Harness.cs` 2014), and the replay's own
+        /// read off the placed body's Z on its.
+        height: f32,
+        touching: bool,
+        awake: bool,
+    }
+
+    /// The airplane recording's readout: the run's inputs, the channel's
+    /// hold-up, the pin's own summary figures, the run's own tilt and height
+    /// figures and one sample per heartbeat
+    /// (`fixtures/jolt-record/airplane.txt`, written by
+    /// `tools/jolt-config-oracle/AirplaneOracle.cs`).
+    #[derive(Clone)]
+    struct AirplaneRun {
+        scenario: String,
+        vehicle_type: i32,
+        behaviour: String,
+        presets: String,
+        rate_hz: i32,
+        collision_steps: i32,
+        heartbeat: f32,
+        duration: f32,
+        hold: f32,
+        key_repeat: f32,
+        release_at: f32,
+        warm_up: bool,
+        stop_at_rest: bool,
+        water: f32,
+        terrain_level: f32,
+        terrain_rows: usize,
+        terrain_sha256: String,
+        box_size: [f32; 3],
+        box_position: [f32; 3],
+        box_rotation: [f32; 4],
+        density: f32,
+        friction: f32,
+        restitution: f32,
+        gravity_modifier: f32,
+        buoyancy: f32,
+        /// The controller's own `Buoyancy`, from the recording's
+        /// `vehicle_floats` line: the 1 the channel's Setup wrote over the
+        /// preset's 0, and the hold-up the airborne trace rides on.
+        vehicle_buoyancy: f32,
+        motor: [f32; 3],
+        angular_motor: [f32; 3],
+        angular_motor_held: bool,
+        motor_heartbeats: Vec<u32>,
+        motor_release_heartbeat: u32,
+        sample_count: usize,
+        frames: usize,
+        top_speed: f32,
+        release_t: f64,
+        release_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: bool,
+        steps: u64,
+        non_finite: u64,
+        turn_max_tilt: f32,
+        turn_peak_height: f32,
+        left_region_t: f64,
+        samples: Vec<AirplaneSample>,
+    }
+
+    /// `VehFloatParam.Buoyancy` (`VehicleParamCodes.cs` 95), the code the
+    /// channel's hold-up rides on.
+    const AIRPLANE_BUOYANCY: i32 = 27;
+
+    /// One `key=value` figure of the airplane recording's summary or turn line.
+    fn airplane_figure<'a>(words: &'a [&str], key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        words
+            .iter()
+            .find_map(|word| word.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the airplane recording has no {key}"))
+    }
+
+    fn airplane_hex_f64(text: &str) -> f64 {
+        f64::from_bits(u64::from_str_radix(text, 16).expect("a recorded double's bits"))
+    }
+
+    fn parse_airplane(text: &str) -> AirplaneRun {
+        let bits = |key: &str| hex_f32(fixture_word(text, key));
+        let mut words = fixture_word(text, "box_size")
+            .split_whitespace()
+            .map(hex_f32)
+            .collect::<Vec<_>>();
+        let box_size = [words.remove(0), words.remove(0), words.remove(0)];
+        let mut words = fixture_word(text, "box_position")
+            .split_whitespace()
+            .map(hex_f32)
+            .collect::<Vec<_>>();
+        let box_position = [words.remove(0), words.remove(0), words.remove(0)];
+        let mut words = fixture_word(text, "box_rotation")
+            .split_whitespace()
+            .map(hex_f32)
+            .collect::<Vec<_>>();
+        let box_rotation = [
+            words.remove(0),
+            words.remove(0),
+            words.remove(0),
+            words.remove(0),
+        ];
+        let mut words = fixture_word(text, "motor")
+            .split_whitespace()
+            .map(hex_f32)
+            .collect::<Vec<_>>();
+        let motor = [words.remove(0), words.remove(0), words.remove(0)];
+        let mut words = fixture_word(text, "angular_motor")
+            .split_whitespace()
+            .map(hex_f32)
+            .collect::<Vec<_>>();
+        let angular_motor = [words.remove(0), words.remove(0), words.remove(0)];
+        // The channel's hold-up, as the controller answers it: the Buoyancy
+        // word on the `vehicle_floats` line, read off the run rather than
+        // assumed, so the replay issues the call the recording says was made.
+        let vehicle_buoyancy = fixture_word(text, "vehicle_floats")
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("Buoyancy="))
+            .map(hex_f32)
+            .expect("the recording's effective set carries Buoyancy");
+        let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
+        let end_index = summary
+            .iter()
+            .position(|word| word.starts_with("end="))
+            .expect("the summary has an end");
+        let end = [
+            hex_f32(airplane_figure(&summary, "end")),
+            hex_f32(summary[end_index + 1]),
+            hex_f32(summary[end_index + 2]),
+        ];
+        let turn: Vec<&str> = fixture_word(text, "turn").split_whitespace().collect();
+        let samples = text
+            .lines()
+            .filter(|line| line.starts_with("i="))
+            .map(|line| {
+                let mut sample = AirplaneSample {
+                    time: f64::NAN,
+                    position: [0.0; 3],
+                    velocity: [0.0; 3],
+                    angular: [0.0; 3],
+                    rotation: [0.0; 4],
+                    tilt: f32::NAN,
+                    height: f32::NAN,
+                    touching: false,
+                    awake: false,
+                };
+                for token in line.split_whitespace().skip(1) {
+                    let Some((name, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    // The last byte of an `x`, `y`, `z` or `w` field names its
+                    // axis.
+                    let axis = match name.as_bytes().last().copied() {
+                        Some(b'x') => 0,
+                        Some(b'y') => 1,
+                        Some(b'w') => 3,
+                        _ => 2,
+                    };
+                    match name {
+                        "t" => sample.time = airplane_hex_f64(value),
+                        "px" | "py" | "pz" => sample.position[axis] = hex_f32(value),
+                        "vx" | "vy" | "vz" => sample.velocity[axis] = hex_f32(value),
+                        "wx" | "wy" | "wz" => sample.angular[axis] = hex_f32(value),
+                        "qx" | "qy" | "qz" | "qw" => sample.rotation[axis] = hex_f32(value),
+                        "tilt" => sample.tilt = hex_f32(value),
+                        "height" => sample.height = hex_f32(value),
+                        "touching" => sample.touching = value == "1",
+                        "awake_bodies" => sample.awake = value != "0",
+                        _ => {}
+                    }
+                }
+                sample
+            })
+            .collect();
+        AirplaneRun {
+            scenario: fixture_word(text, "scenario").to_owned(),
+            vehicle_type: fixture_word(text, "vehicle_type")
+                .parse()
+                .expect("the type"),
+            behaviour: fixture_word(text, "behaviour").to_owned(),
+            presets: fixture_word(text, "presets").to_owned(),
+            rate_hz: fixture_word(text, "rate_hz").parse().expect("the rate"),
+            collision_steps: fixture_word(text, "collision_steps")
+                .parse()
+                .expect("the collision steps"),
+            heartbeat: bits("heartbeat"),
+            duration: bits("duration"),
+            hold: bits("hold"),
+            key_repeat: bits("key_repeat"),
+            release_at: bits("release_at"),
+            warm_up: fixture_word(text, "warm_up") == "1",
+            stop_at_rest: fixture_word(text, "stop_at_rest") == "1",
+            water: bits("water"),
+            terrain_level: bits("terrain_level"),
+            terrain_rows: fixture_word(text, "terrain_rows")
+                .parse()
+                .expect("the rows"),
+            terrain_sha256: fixture_word(text, "terrain_sha256").to_owned(),
+            box_size,
+            box_position,
+            box_rotation,
+            density: bits("box_density"),
+            friction: bits("box_friction"),
+            restitution: bits("box_restitution"),
+            gravity_modifier: bits("box_gravity_modifier"),
+            buoyancy: bits("box_buoyancy"),
+            vehicle_buoyancy,
+            motor,
+            angular_motor,
+            angular_motor_held: fixture_word(text, "angular_motor_held") == "1",
+            motor_heartbeats: fixture_word(text, "motor_heartbeats")
+                .split_whitespace()
+                .map(|word| word.parse().expect("a motor heartbeat"))
+                .collect(),
+            motor_release_heartbeat: fixture_word(text, "motor_release_heartbeat")
+                .parse()
+                .expect("the release heartbeat"),
+            sample_count: fixture_word(text, "sample_count")
+                .parse()
+                .expect("the sample count"),
+            frames: fixture_word(text, "frames").parse().expect("the frames"),
+            top_speed: hex_f32(airplane_figure(&summary, "top_speed")),
+            release_t: airplane_figure(&summary, "release_t")
+                .parse()
+                .expect("the release time"),
+            release_speed: hex_f32(airplane_figure(&summary, "release_speed")),
+            steady_speed: hex_f32(airplane_figure(&summary, "steady_speed")),
+            steady_horizontal: hex_f32(airplane_figure(&summary, "steady_horizontal")),
+            distance_before_release: hex_f32(airplane_figure(&summary, "distance_before_release")),
+            distance_after_release: hex_f32(airplane_figure(&summary, "distance_after_release")),
+            time_to_rest: airplane_figure(&summary, "time_to_rest")
+                .parse()
+                .expect("the time to rest"),
+            end,
+            sleep_after: airplane_figure(&summary, "sleep_after")
+                .parse()
+                .expect("the sleep time"),
+            active_at_end: airplane_figure(&summary, "active_at_end") == "1",
+            steps: airplane_figure(&summary, "steps").parse().expect("the steps"),
+            non_finite: airplane_figure(&summary, "non_finite")
+                .parse()
+                .expect("non-finite"),
+            turn_max_tilt: hex_f32(airplane_figure(&turn, "max_tilt")),
+            turn_peak_height: hex_f32(airplane_figure(&turn, "peak_height")),
+            left_region_t: airplane_figure(&turn, "left_region_t")
+                .parse()
+                .expect("the region exit"),
+            samples,
+        }
+    }
+
+    /// The recording's box as a placed prim: the analytic box at the recorded
+    /// half extents and the recorded dynamics and material (`AirplaneOracle.cs`
+    /// reads them off the actor the scenario's `AddBox` built). The vehicle's
+    /// own buoyancy is not here: it is the type's preset until the channel's
+    /// hold-up overrides it through the vehicle call below, as the harness's
+    /// Setup does.
+    fn airplane_prim(run: &AirplaneRun, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    run.box_size[0] / 2.0,
+                    run.box_size[1] / 2.0,
+                    run.box_size[2] / 2.0,
+                ],
+            }),
+            position: run.box_position,
+            rotation: run.box_rotation,
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: run.density,
+                gravity_modifier: run.gravity_modifier,
+                buoyancy: run.buoyancy,
+            }),
+            link_root: local,
+            friction: run.friction,
+            restitution: run.restitution,
+            rotation_axis_locks: 0,
+        }
+    }
+
+    /// The pin's `Setup` as this channel asks for it (`Harness.cs` 1897, the
+    /// scenario's own at 996-1000 plus the channel's hold-up): the checks that
+    /// tie the run to the recording's own mode words and to the shipped
+    /// configuration, then the box placed, registered as the recording's
+    /// vehicle type and held up by the recorded buoyancy. The world is not
+    /// built here - `airplane_steps` builds it once, ahead of the warm-up, in
+    /// the order `Harness.Run` runs it (`InitialiseWithoutScene` 1873-1877,
+    /// the warm-up `Simulate` 1885-1896, then `Setup` 1897).
+    fn airplane_configure(
+        scene: &mut RegionScene,
+        run: &AirplaneRun,
+        local: u32,
+    ) -> Result<(), NativeError> {
+        let config = crate::jolt_config::JoltConfig::default();
+        let settings = crate::vehicle_laws::VehicleSettings::from_config(&config);
+        // The recording's two mode words are the C# run's own, read off the
+        // scene `Harness.Run` built (`AirplaneOracle.cs`), compared the way
+        // `carturn_configure` compares them against this crate's shipped
+        // configuration under the pin's own spelling.
+        assert_eq!(
+            run.behaviour,
+            crate::jolt_config_oracle::behaviour_name(settings.behaviour),
+            "the recording's behaviour against this crate's `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            run.presets,
+            crate::jolt_config_oracle::preset_name(settings.presets),
+            "the recording's preset set against this crate's effective `[Jolt] VehiclePresets`"
+        );
+        // The row's mode, named on both sides: the stock InWorldz behaviour
+        // and, under it with `[Jolt] VehiclePresets` unset, the legacy preset
+        // values - the set whose airplane parameters
+        // (`VehicleController.cs` 4024-4060) the recording's `vehicle_floats`
+        // and `vehicle_vecs` lines carry.
+        assert_eq!(run.behaviour, "InWorldz", "the row's vehicle behaviour");
+        assert_eq!(run.presets, "Legacy", "the row's preset set");
+        assert_eq!(
+            settings.behaviour,
+            crate::jolt_config::VehicleBehaviour::InWorldz,
+            "the shipped `[Jolt] VehicleBehaviour` the recording names"
+        );
+        assert_eq!(
+            settings.presets,
+            crate::jolt_config::VehiclePresetSet::Legacy,
+            "the effective preset set: `[Jolt] VehiclePresets` unset under InWorldz"
+        );
+        // The type code is the one the scenario's own `MakeVehicle` names
+        // (`Harness.cs` 998, `VEHICLE_TYPE_AIRPLANE`); the recording carries
+        // what the actor it placed kept, and `AirplaneOracle.cs` refuses any
+        // other.
+        assert_eq!(run.vehicle_type, 4, "the scenario's airplane type");
+        // The solver's steps the recording names are the ones this crate's
+        // shipped configuration carries, and `airplane_steps` runs them.
+        assert_eq!(
+            run.collision_steps, config.collision_steps,
+            "the recording's collision steps against this crate's `[Jolt] CollisionSteps`"
+        );
+        // The shipped ini's explicit vehicle keys, which the Rust defaults must
+        // carry: the thrust's clamp and the rest rule the release's glide
+        // settles against are those values' business.
+        for (name, got, want) in [
+            ("VehicleMaxLinearSpeed", settings.max_linear_speed, 200.0f32),
+            ("VehicleReferenceSpeed", settings.reference_speed, 30.0),
+            (
+                "VehicleMaxAngularSpeed",
+                settings.max_angular_speed,
+                12.566371,
+            ),
+            (
+                "VehicleAngularLimiterFloor",
+                settings.angular_limiter_floor,
+                0.1,
+            ),
+            ("VehicleMinTimescale", settings.min_timescale, 0.0156),
+            ("VehicleMaxTimescale", settings.max_timescale, 1000.0),
+            (
+                "VehicleMaxHoverTimescale",
+                settings.max_hover_timescale,
+                300.0,
+            ),
+            (
+                "VehicleMaxAttractTimescale",
+                settings.max_attract_timescale,
+                500.0,
+            ),
+            ("VehicleMaxMotorOffset", settings.max_motor_offset, 100.0),
+            ("VehicleMinHoverHeight", settings.min_hover_height, -128.0),
+            ("VehicleMaxHoverHeight", settings.max_hover_height, 10000.0),
+            ("VehicleSledAssist", settings.sled_assist, 0.045),
+            ("VehicleRestSpeed", settings.rest_speed, 0.1),
+        ] {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-6,
+                "{name}: the replay's vehicle settings carry {got}, the shipped ini's {want}"
+            );
+        }
+        // The channel's hold-up: the recording's effective set carries the
+        // buoyancy 1 the channel's Setup wrote over the preset's 0
+        // (`SetupBankingAirplane`'s own mechanism, `Harness.cs` 1639), and the
+        // replay issues the same vehicle call the harness's Setup made - after
+        // the type call that put the preset's 0 on the controller, as the
+        // harness's order runs it.
+        assert_eq!(
+            run.vehicle_buoyancy, 1.0,
+            "the recording's buoyancy is the channel's hold-up"
+        );
+        let prim = airplane_prim(run, local);
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the recording's box is placed"
+        );
+        assert!(
+            scene.set_prim_vehicle_type(local, run.vehicle_type),
+            "the box is registered as the recording's vehicle type"
+        );
+        assert!(
+            scene.set_prim_vehicle_float(local, AIRPLANE_BUOYANCY, run.vehicle_buoyancy),
+            "the channel's hold-up is a vehicle call"
+        );
+        assert!(
+            scene.vehicle_status(local).is_some(),
+            "the box is hosted as a vehicle"
+        );
+        Ok(())
+    }
+
+    /// The placed prim's body state, read as the harness read its sample
+    /// (`Harness.cs` 2007-2018), the tilt the harness's own formula gives and
+    /// the height over the ground under it.
+    fn airplane_sample(
+        scene: &RegionScene,
+        local: u32,
+        terrain: f32,
+    ) -> Result<AirplaneSample, NativeError> {
+        let states = scene.read_prims()?;
+        let (_, state, active) = states
+            .iter()
+            .find(|(found, _, _)| *found == local)
+            .copied()
+            .expect("the placed prim");
+        let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, state.rotation);
+        let tilt = (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0)
+            / std::f32::consts::PI;
+        Ok(AirplaneSample {
+            time: f64::NAN,
+            position: state.position,
+            velocity: state.velocity,
+            angular: state.angular,
+            rotation: state.rotation,
+            tilt,
+            // As the harness's own read (`Harness.cs` 2014): the centre's
+            // height above the ground under it.
+            height: state.position[2] - terrain,
+            touching: scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == local)
+                .is_some_and(|host| host.is_colliding),
+            awake: active,
+        })
+    }
+
+    /// The harness's loop over the recording (`Harness.cs` 1885-1922) as this
+    /// channel asks for it: the warm-up step at the clock it held then and
+    /// before `Setup` placed anything, `Setup` with the channel's hold-up,
+    /// then per heartbeat the clock and the motor the harness gave it - the
+    /// input half a heartbeat early, the step at the heartbeat's time - one
+    /// Update of the recording's collision steps and the sample read, with
+    /// `probe` over the scene after it. `HoldMotor` sends the linear motor at
+    /// every key repeat and zeroes it once at the hold
+    /// (`Harness.cs` 678-697); the scenario holds the forward key alone
+    /// (`Harness.cs` 1000), so the replay sends the linear motor only and a
+    /// zero the pin never sent is not fed here.
+    fn airplane_steps(
+        run: AirplaneRun,
+        local: u32,
+        heartbeats: usize,
+        settings: SceneSettings,
+        mut probe: impl FnMut(&mut RegionScene, usize, f32) + Send + 'static,
+    ) -> Vec<AirplaneSample> {
+        let map = level_map(run.terrain_level);
+        let heartbeat = run.heartbeat;
+        let steps = run.collision_steps;
+        let beat = 1.0 / f64::from(run.rate_hz);
+        run_scene_with(settings, move |scene| {
+            // The world, as `InitialiseWithoutScene` makes it (1877), and the
+            // clock the vehicle drive reads (1872) - both ahead of the
+            // warm-up.
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&map)?;
+            scene.set_water_height(run.water)?;
+            scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
+            // The warm-up step (1885-1896), with no body in the scene: `Setup`
+            // has not run, so nothing falls during it.
+            scene.update(heartbeat, steps)?;
+            // `Setup` (1897): the box, its vehicle and the channel's hold-up.
+            airplane_configure(scene, &run, local)?;
+            let mut out = Vec::with_capacity(heartbeats);
+            for index in 0..heartbeats {
+                let now = index as f64 * beat;
+                // The input lands half a heartbeat before the step and the
+                // step runs at the heartbeat's time (1910-1918).
+                scene.set_vehicle_ticks(harness_ticks(now - beat * 0.5));
+                if run.motor_heartbeats.contains(&(index as u32)) {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_LINEAR_MOTOR,
+                            run.motor
+                        ),
+                        "the motor is a vehicle call"
+                    );
+                }
+                if index as u32 == run.motor_release_heartbeat {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_LINEAR_MOTOR,
+                            [0.0; 3]
+                        ),
+                        "the release is a vehicle call"
+                    );
+                }
+                scene.set_vehicle_ticks(harness_ticks(now));
+                // `DrainPendingActivation` (2809) runs ahead of `StepVehicles`,
+                // so the placed body enters the step already awake.
+                scene.activate_more();
+                scene.update(heartbeat, steps)?;
+                out.push(airplane_sample(scene, local, run.terrain_level)?);
+                probe(scene, index, heartbeat);
+            }
+            Ok(out)
+        })
+    }
+
+    /// What the run measures, by the pin's own definitions (`Harness.Summarise`
+    /// 2097-2160): the top speed, the mean speed and horizontal speed over the
+    /// scenario's own steady window - the last two seconds of the run,
+    /// `LastSeconds(r, s, 2.0)` at `Harness.cs` 854, the scenario's relation at
+    /// 1002 - over the recorded sample times, the release's speed and the two
+    /// horizontal straight-line spans from the last sample at or past the
+    /// release (2147-2148), the rest and sleep times the stop rule derives
+    /// (`Harness.cs` 1817-1818: 0.1 m/s for 1 s after the release), the end,
+    /// and the run's own two figures - the largest tilt the samples carry (the
+    /// body's up axis against world up, in degrees, `Harness.cs` 2012-2013)
+    /// and the highest centre above the ground under it.
+    #[derive(Debug)]
+    struct AirplaneTrace {
+        top_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        steady_samples: usize,
+        release_speed: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: bool,
+        max_tilt: f32,
+        peak_height: f32,
+    }
+
+    fn airplane_trace(run: &AirplaneRun, samples: &[AirplaneSample]) -> AirplaneTrace {
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let release_at = f64::from(run.release_at);
+        let speeds: Vec<f32> = samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.velocity))
+            .collect();
+        let horizontals: Vec<f32> = samples
+            .iter()
+            .map(|sample| {
+                crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0])
+            })
+            .collect();
+        let top_speed = speeds.iter().copied().fold(0.0f32, f32::max);
+        // The steady window, on the recorded times: the harness reads `s.T`
+        // (`Harness.cs` 2121), and the replay's own sample times are the
+        // recording's - the loop reads the same bodies at the same heartbeats.
+        let mut steady_sum = 0.0f64;
+        let mut steady_h_sum = 0.0f64;
+        let mut steady_n = 0usize;
+        for (index, sample) in run.samples.iter().enumerate() {
+            if sample.time > f64::from(run.duration) - 2.0 {
+                steady_sum += f64::from(speeds[index]);
+                steady_h_sum += f64::from(horizontals[index]);
+                steady_n += 1;
+            }
+        }
+        let (steady_speed, steady_horizontal) = if steady_n > 0 {
+            (
+                (steady_sum / steady_n as f64) as f32,
+                (steady_h_sum / steady_n as f64) as f32,
+            )
+        } else {
+            (f32::NAN, f32::NAN)
+        };
+        // The rest rule, over the samples past the release (2124-2140).
+        let mut moved = false;
+        let mut rest_candidate = f64::NAN;
+        let mut time_to_rest = f64::NAN;
+        let mut max_tilt = 0.0f32;
+        let mut peak_height = f32::MIN;
+        for (index, sample) in samples.iter().enumerate() {
+            let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, sample.rotation);
+            let tilt = (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0)
+                / std::f32::consts::PI;
+            max_tilt = max_tilt.max(tilt);
+            peak_height = peak_height.max(sample.position[2] - run.terrain_level);
+            if run.samples[index].time <= release_at + 1e-9 {
+                continue;
+            }
+            if speeds[index] > 0.5 {
+                moved = true;
+            }
+            if moved && speeds[index] < 0.1 {
+                if rest_candidate.is_nan() {
+                    rest_candidate = run.samples[index].time;
+                }
+                if time_to_rest.is_nan() && run.samples[index].time - rest_candidate >= 1.0 - 1e-9 {
+                    time_to_rest = rest_candidate - release_at;
+                }
+            } else if time_to_rest.is_nan() {
+                rest_candidate = f64::NAN;
+            }
+        }
+        // The release sample is the last whose time is at or past the release,
+        // and the two spans are horizontal straight lines from it (2147-2148).
+        let split = ((release_at / beat).round() as usize)
+            .saturating_sub(1)
+            .min(samples.len().saturating_sub(1));
+        let horizontal = |a: [f32; 3], b: [f32; 3]| {
+            crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0])
+        };
+        let last = *samples.last().expect("a sample");
+        // Sleeping: from which sample on nothing is awake (2157-2162).
+        let mut asleep_from = samples.len();
+        while asleep_from > 0 && !samples[asleep_from - 1].awake {
+            asleep_from -= 1;
+        }
+        let sleep_after = if asleep_from < samples.len() {
+            (asleep_from as f64 + 1.0) * beat - release_at
+        } else {
+            f64::NAN
+        };
+        AirplaneTrace {
+            top_speed,
+            steady_speed,
+            steady_horizontal,
+            steady_samples: steady_n,
+            release_speed: speeds[split],
+            distance_before_release: horizontal(samples[split].position, samples[0].position),
+            distance_after_release: horizontal(last.position, samples[split].position),
+            time_to_rest,
+            end: last.position,
+            sleep_after,
+            active_at_end: last.awake,
+            max_tilt,
+            peak_height,
+        }
+    }
+
+    /// One sample's recorded fields as their bits, the shape the linux-x64 bit
+    /// compare takes.
+    fn airplane_bits(sample: &AirplaneSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4], u32) {
+        (
+            sample.position.map(f32::to_bits),
+            sample.velocity.map(f32::to_bits),
+            sample.angular.map(f32::to_bits),
+            sample.rotation.map(f32::to_bits),
+            sample.tilt.to_bits(),
+        )
+    }
+
+    fn airplane_fig_eq(got: f32, want: f32) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    fn airplane_fig_eq64(got: f64, want: f64) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    /// Q167's close, the channel: the thrust's ramp and the release's glide of
+    /// an airborne airplane, integrated under the stock InWorldz controller
+    /// inside the vehicle envelope - at most 2 percent on the steady linear
+    /// speed and 3 percent on the distance (`TASKS.md` P3.23a, the vehicle
+    /// integrals channel of `docs/plans/PHASE3-PHYSICS.md` section 3, against
+    /// the stock Linux x86_64 recording that runs `VehicleBehaviour =
+    /// InWorldz`).
+    ///
+    /// The replay is the harness's own loop over the recording and the pin's
+    /// own airplane scenario (`Harness.cs` 992-1004) as the channel asks for
+    /// it: `VEHICLE_TYPE_AIRPLANE` with the legacy presets the shipped section
+    /// effective-selects, held up by buoyancy 1 the way the harness's own
+    /// airborne airplane scenarios hold it (`SetupBankingAirplane`,
+    /// `Harness.cs` 1632-1644) - the preset's own buoyancy 0 leaves a level
+    /// airplane sinking to the ground inside the run (`VehicleGroundTests.cs`
+    /// 37), and the row does not accept a ground trace for its airborne one -
+    /// 40 m over level ground at (30, 128), the motor <15, 0, 0> held from the
+    /// first heartbeat and re-sent at every key repeat, zeroed once at the
+    /// 8 s hold, one physics step per heartbeat of six collision steps. Every
+    /// figure the recording's summary carries that measures this run is
+    /// compared - the speeds and distances, the rest and sleep times, the end,
+    /// the awake count and the step count - the run's own tilt and height
+    /// figures with them, every one of the samples within the row's own
+    /// envelope read per sample, and the airborne proof held on both sides:
+    /// the recording never touches and neither may the replay. The probe reads
+    /// the seam's count at every heartbeat, so the thrust and the glide
+    /// integrate over six collision steps and not one.
+    ///
+    /// The envelope is the row's criterion and what every host compares. On
+    /// linux-x64, where D150 pins a bit compare, the replay matches the
+    /// recording bit for bit at all 165 samples and in all the summary figures;
+    /// the measurements are on the row's evidence, in `docs/found/Q167.md`.
+    #[test]
+    fn the_airplane_thrust_and_release_stay_inside_the_vehicle_envelope() {
+        let _hold = hold_jolt();
+        let text = std::fs::read_to_string(fixture("jolt-record/airplane.txt"))
+            .expect("the airplane recording");
+        let run = parse_airplane(&text);
+        assert_eq!(
+            run.scenario, "airplane",
+            "the recording is the scenario under test"
+        );
+        assert_eq!(
+            run.samples.len() as u64,
+            run.steps,
+            "the recording's samples are its steps"
+        );
+        assert_eq!(
+            run.sample_count,
+            run.samples.len(),
+            "the recording's sample count is its samples"
+        );
+        assert_eq!(
+            run.frames,
+            run.samples.len(),
+            "the run carried every heartbeat of its window"
+        );
+        assert_eq!(run.non_finite, 0, "the recording is finite throughout");
+        assert_eq!(run.terrain_rows, 256 * 256, "the recording's field");
+        assert!(run.warm_up, "the harness warms the scene up");
+        assert!(
+            !run.stop_at_rest,
+            "the scenario has no stop rule of its own"
+        );
+        assert!(
+            !run.angular_motor_held && run.angular_motor == [0.0; 3],
+            "the scenario holds the forward key alone: no angular motor is held and the \
+             recorded one is zero, so the replay sends the linear motor only and a zero the \
+             pin never sent is not fed to the controller"
+        );
+        assert!(
+            (f64::from(run.heartbeat) - 1.0 / f64::from(run.rate_hz)).abs() < 1e-7,
+            "the heartbeat is one period of the rate"
+        );
+        assert_eq!(run.hold, run.release_at, "the channel releases at its hold");
+        assert!(
+            run.left_region_t.is_nan(),
+            "the airplane never left the region: {}",
+            run.left_region_t
+        );
+        // The airborne proof, on the recording's own word: buoyancy 1 holds
+        // the airplane up and the ground is forty metres below, so no sample
+        // carries a touch. A port that dropped the hold-up would fall onto the
+        // terrain and redden here before the pose did.
+        assert!(
+            run.samples.iter().all(|sample| !sample.touching),
+            "the recording is the airborne trace: every sample touches nothing"
+        );
+        assert!(
+            run.samples
+                .iter()
+                .all(|sample| (sample.position[2] - run.terrain_level) > 1.0),
+            "the airplane stays clear of the ground for the whole run"
+        );
+        // The replay's motor schedule is the recording's, derived from the
+        // recording's own repeat and hold - the one schedule `HoldMotor` runs
+        // for the linear motor alone.
+        let (presses, release) = hold_motor_schedule(run.rate_hz, run.hold, run.key_repeat);
+        assert_eq!(
+            presses, run.motor_heartbeats,
+            "the replay's motor schedule is the recording's"
+        );
+        assert_eq!(release, run.motor_release_heartbeat);
+        assert_eq!(
+            run.release_t,
+            f64::from(run.motor_release_heartbeat) / f64::from(run.rate_hz),
+            "the release time is the release heartbeat's"
+        );
+        assert_eq!(
+            run.release_speed, run.top_speed,
+            "the recording's peak speed is at the release"
+        );
+        // The steady window is the scenario's own: the last two seconds of the
+        // run (`LastSeconds(r, s, 2.0)`, `Harness.cs` 854 and 1002).
+        let steady_expected = run
+            .samples
+            .iter()
+            .filter(|sample| sample.time > f64::from(run.duration) - 2.0)
+            .count();
+        assert_eq!(steady_expected, 22, "the steady window's length");
+
+        // The replay's terrain is the recording's field: a flat 256 x 256 of
+        // the recorded level, whose digest the recording carries.
+        let map = level_map(run.terrain_level);
+        {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            for value in &map {
+                hasher.update(value.to_le_bytes());
+            }
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .fold(String::new(), |mut out, byte| {
+                    use std::fmt::Write;
+                    let _ = write!(out, "{byte:02X}");
+                    out
+                });
+            assert_eq!(
+                digest, run.terrain_sha256,
+                "the replay's field is the recording's"
+            );
+        }
+
+        let local = 1u32;
+        let steps = run.collision_steps as u64;
+        let samples = airplane_steps(
+            run.clone(),
+            local,
+            run.samples.len(),
+            SceneSettings::SHIPPED,
+            move |scene, index, _| {
+                // The drive per heartbeat: the provider ran once per collision
+                // step of this heartbeat, and not once per heartbeat, or the
+                // rest rule held it and ran none at all. The airborne vehicle
+                // never rests - `HoldsAtRest` needs a contact and there is
+                // none - and the recording carries it awake at every sample,
+                // so a rested heartbeat is a divergence.
+                let status = scene.vehicle_status(local).expect("the airplane is a vehicle");
+                assert!(
+                    status.attached,
+                    "heartbeat {index}: the provider is attached to its body"
+                );
+                assert!(
+                    !status.armed,
+                    "heartbeat {index}: the last collision step disarmed the provider"
+                );
+                match status.drive.branch {
+                    VehicleBranch::Stepped => assert_eq!(
+                        status.steps_run, steps,
+                        "heartbeat {index}: the drive ran the collision steps and no more"
+                    ),
+                    VehicleBranch::Rest => panic!(
+                        "heartbeat {index}: the drive rested, and an airborne vehicle never rests"
+                    ),
+                    branch => panic!(
+                        "heartbeat {index}: the drive ran {branch:?}, which this run never reaches"
+                    ),
+                }
+            },
+        );
+        assert_eq!(samples.len(), run.samples.len());
+
+        // The envelope, against the pin's own summary figures.
+        let trace = airplane_trace(&run, &samples);
+        assert_eq!(
+            trace.steady_samples, steady_expected,
+            "the steady window's length"
+        );
+        assert_eq!(
+            trace.active_at_end, run.active_at_end,
+            "the airplane's state at the end of the run"
+        );
+        let within = |got: f32, want: f32, percent: f32, what: &str| {
+            let ratio = got / want;
+            assert!(
+                (ratio - 1.0).abs() <= percent,
+                "{what}: got {got} recorded {want} ({ratio:.4} of it, the envelope allows \
+                 {:.0}%)",
+                percent * 100.0
+            );
+        };
+        within(trace.top_speed, run.top_speed, 0.02, "top speed");
+        within(
+            trace.steady_speed,
+            run.steady_speed,
+            0.02,
+            "steady speed",
+        );
+        within(
+            trace.steady_horizontal,
+            run.steady_horizontal,
+            0.02,
+            "steady horizontal speed",
+        );
+        within(
+            trace.release_speed,
+            run.release_speed,
+            0.02,
+            "the speed at the release",
+        );
+        within(
+            trace.distance_before_release,
+            run.distance_before_release,
+            0.03,
+            "distance before the release",
+        );
+        within(
+            trace.distance_after_release,
+            run.distance_after_release,
+            0.03,
+            "distance after the release",
+        );
+        for axis in 0..3 {
+            assert!(
+                (trace.end[axis] - run.end[axis]).abs() <= 0.05 * run.box_size[axis % 3] + 1e-6,
+                "the end position: got {:?} recorded {:?}",
+                trace.end,
+                run.end
+            );
+        }
+        // The run's own figures: the tilt band is the recording's own measure
+        // with room for a sample's rounding - this run's tilt is zero
+        // throughout, so the band is the rounding's - and the height's the
+        // box's half metre under it.
+        assert!(
+            (trace.max_tilt - run.turn_max_tilt).abs() <= 0.02 * run.turn_max_tilt + 0.02,
+            "the largest tilt: got {} recorded {}",
+            trace.max_tilt,
+            run.turn_max_tilt
+        );
+        assert!(
+            (trace.peak_height - run.turn_peak_height).abs() <= 0.5 * run.box_size[2] + 0.02,
+            "the peak height: got {} recorded {}",
+            trace.peak_height,
+            run.turn_peak_height
+        );
+        assert!(
+            airplane_fig_eq64(trace.time_to_rest, run.time_to_rest),
+            "the time to rest: got {} recorded {}",
+            trace.time_to_rest,
+            run.time_to_rest
+        );
+        assert!(
+            airplane_fig_eq64(trace.sleep_after, run.sleep_after),
+            "the sleep time: got {} recorded {}",
+            trace.sleep_after,
+            run.sleep_after
+        );
+
+        // Every sample within the row's own envelope read per sample. The
+        // position band is the box's own twentieth under it plus 3 percent of
+        // the distance the recording has travelled from the start; the velocity
+        // band is a millimetre per second under the recording's plus 3 percent
+        // of the recorded speed; the angular band is a milliradian per second
+        // floor under the recording's zero (this run never turns) plus 3
+        // percent of the recorded angular velocity; and the tilt band is 2
+        // percent of the recording's largest tilt plus a hundredth of a degree.
+        // Every band's scale is read off the capture and none off the replay,
+        // as the carturn channel's are.
+        let position_room = 0.05 * run.box_size[0];
+        let mut travelled = 0.0f32;
+        let mut worst_p = 0.0f32;
+        let mut worst_v = 0.0f32;
+        let mut worst_w = 0.0f32;
+        let mut worst_t = 0.0f32;
+        for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+            if index > 0 {
+                travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
+                    want.position,
+                    run.samples[index - 1].position,
+                ));
+            }
+            let room = position_room + 0.03 * travelled;
+            for axis in 0..3 {
+                assert!(
+                    (got.position[axis] - want.position[axis]).abs() <= room,
+                    "sample {index}: position axis {axis} was {} recorded {} (the band allows \
+                     {room:.3})",
+                    got.position[axis],
+                    want.position[axis]
+                );
+            }
+            let speed = 0.001 + 0.03 * crate::vehicle_math::len(want.velocity);
+            for axis in 0..3 {
+                assert!(
+                    (got.velocity[axis] - want.velocity[axis]).abs() <= speed,
+                    "sample {index}: velocity axis {axis} was {} recorded {} (the band allows \
+                     {speed:.3})",
+                    got.velocity[axis],
+                    want.velocity[axis]
+                );
+            }
+            let spin = 0.001 + 0.03 * crate::vehicle_math::len(want.angular);
+            for axis in 0..3 {
+                assert!(
+                    (got.angular[axis] - want.angular[axis]).abs() <= spin,
+                    "sample {index}: angular axis {axis} was {} recorded {} (the band allows \
+                     {spin:.3})",
+                    got.angular[axis],
+                    want.angular[axis]
+                );
+            }
+            assert!(
+                (got.tilt - want.tilt).abs() <= 0.02 * run.turn_max_tilt + 0.01,
+                "sample {index}: the tilt was {} recorded {} (the band allows {:.3})",
+                got.tilt,
+                want.tilt,
+                0.02 * run.turn_max_tilt + 0.01
+            );
+            assert!(
+                (got.height - want.height).abs() <= room,
+                "sample {index}: the height was {} recorded {} (the band allows {room:.3})",
+                got.height,
+                want.height
+            );
+            assert_eq!(
+                got.awake, want.awake,
+                "sample {index}: the body's awake state"
+            );
+            assert_eq!(
+                got.touching, want.touching,
+                "sample {index}: the ground check's word against the recording's `touching`"
+            );
+            let widest = |a: [f32; 3], b: [f32; 3]| {
+                (0..3)
+                    .map(|axis| (a[axis] - b[axis]).abs())
+                    .fold(0.0f32, f32::max)
+            };
+            worst_p = worst_p.max(widest(got.position, want.position));
+            worst_v = worst_v.max(widest(got.velocity, want.velocity));
+            worst_w = worst_w.max(widest(got.angular, want.angular));
+            worst_t = worst_t.max((got.tilt - want.tilt).abs());
+        }
+        assert!(
+            worst_p < 0.3 && worst_v < 0.01 && worst_w < 0.05 && worst_t < 2.0,
+            "the widest per-sample deviation is {worst_p} m, {worst_v} m/s, {worst_w} rad/s and \
+             {worst_t} deg"
+        );
+
+        // D150 pins the bit compare to linux-x64, as `assert_poses` does and
+        // the carturn and attract channels' are. The replay is the pin's own
+        // loop over the pin's own scenario, with the pin's own clock, water and
+        // terrain and the channel's own hold-up, so on the platform the
+        // recording was taken on every field of every sample the replay reads
+        // the recording's own bits; on another platform the envelope above is
+        // what the row sets.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+                assert_eq!(
+                    airplane_bits(got),
+                    airplane_bits(want),
+                    "sample {index}: the pose is the recording's, bit for bit"
+                );
+            }
+            // The pin's own figures, by the pin's own definitions. The trace is
+            // a deterministic function of the samples above, so on this
+            // platform the envelope's figures are the recording's bits and not
+            // merely inside its band.
+            let figures = [
+                ("the top speed", trace.top_speed, run.top_speed),
+                (
+                    "the steady speed",
+                    trace.steady_speed,
+                    run.steady_speed,
+                ),
+                (
+                    "the steady horizontal speed",
+                    trace.steady_horizontal,
+                    run.steady_horizontal,
+                ),
+                (
+                    "the speed at the release",
+                    trace.release_speed,
+                    run.release_speed,
+                ),
+                (
+                    "the distance before the release",
+                    trace.distance_before_release,
+                    run.distance_before_release,
+                ),
+                (
+                    "the distance after the release",
+                    trace.distance_after_release,
+                    run.distance_after_release,
+                ),
+                ("the largest tilt", trace.max_tilt, run.turn_max_tilt),
+                (
+                    "the peak height",
+                    trace.peak_height,
+                    run.turn_peak_height,
+                ),
+            ];
+            for (what, got, want) in figures {
+                assert!(
+                    airplane_fig_eq(got, want),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            let doubles = [
+                ("the time to rest", trace.time_to_rest, run.time_to_rest),
+                ("the sleep time", trace.sleep_after, run.sleep_after),
+            ];
+            for (what, got, want) in doubles {
+                assert!(
+                    airplane_fig_eq64(got, want),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            assert_eq!(
+                trace.end.map(f32::to_bits),
+                run.end.map(f32::to_bits),
+                "the end position is the recording's, bit for bit"
+            );
+        }
+    }
+
     /// Q162: the body params the vehicle type puts on and takes off -
     /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
     /// (`JoltPrim.cs` 2755-2767, 2794-2810): registration zeroes the body's
