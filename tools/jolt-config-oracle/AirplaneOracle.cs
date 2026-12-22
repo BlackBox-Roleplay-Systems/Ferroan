@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Q167 (P3.23a): the airplane recording. It runs the harness's own `airplane`
-// scenario (Harness.cs 992-1004: VEHICLE_TYPE_AIRPLANE with its presets, a
+// scenario (Harness.cs 990-1003: VEHICLE_TYPE_AIRPLANE with its presets, a
 // 3 x 3 x 0.5 m box 40 m above level ground at (30, 128), motor <15,0,0> held
 // for the whole run) at physics rate 0 - one physics step per 1/11 s heartbeat,
 // six solver collision steps inside each - on the deterministic linux-x64 joltc
@@ -61,7 +61,10 @@
 // call clamps where the preset's own write did not (the attract channel's
 // `HOVER_TIMESCALE` 300 against this recording's 1000, `VehicleController.cs`
 // 587 against 4039), so re-issuing the recorded words would put the replay on
-// a route the pin never took.
+// a route the pin never took. The replay reads its own controller's stored set
+// back and compares it with these words instead - every float, vector and the
+// flag word, bit for bit, as `attract_configure` does for the attract
+// channel - so the set is a witness and not inert text.
 //
 // What the recording carries beside the pose, per the row's "record the
 // measured numbers":
@@ -299,7 +302,7 @@ static partial class RecordOracle
         text.Append("source JoltConfig.cs 63 242 305-308\n");
         text.Append("source JoltPrim.cs 2528 2614-2679\n");
         text.Append("source Harness.cs 678-711\n");
-        text.Append("source Harness.cs 992-1004\n");
+        text.Append("source Harness.cs 990-1003\n");
         text.Append("source Harness.cs 1632-1644\n");
         text.Append("source Harness.cs 1847-1848\n");
         text.Append("source VehicleGroundTests.cs 30-44\n");

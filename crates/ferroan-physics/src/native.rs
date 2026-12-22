@@ -51729,6 +51729,14 @@ mod tests {
         /// `vehicle_floats` line: the 1 the channel's Setup wrote over the
         /// preset's 0, and the hold-up the airborne trace rides on.
         vehicle_buoyancy: f32,
+        /// The recording's whole effective parameter set as the controller
+        /// answers it - `name=hex` pairs for the thirteen documented floats,
+        /// one dash-joined triple per vector for the eleven, and the engine's
+        /// flag word - which `airplane_configure` holds the replay's own
+        /// controller to bit for bit, the route the attract channel takes.
+        floats: Vec<(String, f32)>,
+        vecs: Vec<(String, [f32; 3])>,
+        flags: u32,
         motor: [f32; 3],
         angular_motor: [f32; 3],
         angular_motor_held: bool,
@@ -51808,13 +51816,43 @@ mod tests {
             .map(hex_f32)
             .collect::<Vec<_>>();
         let angular_motor = [words.remove(0), words.remove(0), words.remove(0)];
-        // The channel's hold-up, as the controller answers it: the Buoyancy
-        // word on the `vehicle_floats` line, read off the run rather than
-        // assumed, so the replay issues the call the recording says was made.
-        let vehicle_buoyancy = fixture_word(text, "vehicle_floats")
+        // The effective parameter set, as the pin's controller answers it:
+        // `name=hex` pairs for the floats, one dash-joined triple per vector,
+        // in the order the pin's own enums declare them, and the engine's flag
+        // word. `airplane_configure` holds the replay's own controller to
+        // these words bit for bit, so the set is evidence with a witness and
+        // not inert text on a line.
+        let floats: Vec<(String, f32)> = fixture_word(text, "vehicle_floats")
             .split_whitespace()
-            .find_map(|word| word.strip_prefix("Buoyancy="))
-            .map(hex_f32)
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').expect("a float pair");
+                (name.to_owned(), hex_f32(value))
+            })
+            .collect();
+        let vecs = fixture_word(text, "vehicle_vecs")
+            .split_whitespace()
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').expect("a vector pair");
+                let mut parts = value.split('-');
+                (
+                    name.to_owned(),
+                    [
+                        hex_f32(parts.next().expect("the x")),
+                        hex_f32(parts.next().expect("the y")),
+                        hex_f32(parts.next().expect("the z")),
+                    ],
+                )
+            })
+            .collect();
+        let flags =
+            u32::from_str_radix(fixture_word(text, "vehicle_flags"), 16).expect("the flag word");
+        // The channel's hold-up is one of those words: the Buoyancy the
+        // controller answers, read off the run rather than assumed, so the
+        // replay issues the call the recording says was made.
+        let vehicle_buoyancy = floats
+            .iter()
+            .find(|(name, _)| name == "Buoyancy")
+            .map(|(_, value)| *value)
             .expect("the recording's effective set carries Buoyancy");
         let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
         let end_index = summary
@@ -51903,6 +51941,9 @@ mod tests {
             gravity_modifier: bits("box_gravity_modifier"),
             buoyancy: bits("box_buoyancy"),
             vehicle_buoyancy,
+            floats,
+            vecs,
+            flags,
             motor,
             angular_motor,
             angular_motor_held: fixture_word(text, "angular_motor_held") == "1",
@@ -51982,6 +52023,88 @@ mod tests {
             restitution: run.restitution,
             rotation_axis_locks: 0,
         }
+    }
+
+    /// The recording's thirteen documented float words against this crate's own
+    /// slots, in the order `VehicleProperties.cs` 83-104 declares them and the
+    /// `F_*` constants at `vehicle_params.rs` 153-165 number them - the same
+    /// thirteen the attract channel's table carries, under its own name so the
+    /// two rows do not share a constant.
+    const AIRPLANE_FLOAT_CODES: [(&str, usize); 13] = [
+        (
+            "AngularDeflectionEfficiency",
+            crate::vehicle_params::F_ANG_DEF_EFF,
+        ),
+        (
+            "AngularDeflectionTimescale",
+            crate::vehicle_params::F_ANG_DEF_TS,
+        ),
+        ("BankingEfficiency", crate::vehicle_params::F_BANK_EFF),
+        ("BankingMix", crate::vehicle_params::F_BANK_MIX),
+        ("BankingTimescale", crate::vehicle_params::F_BANK_TS),
+        ("Buoyancy", crate::vehicle_params::F_BUOY),
+        ("HoverEfficiency", crate::vehicle_params::F_HOVER_EFF),
+        ("HoverHeight", crate::vehicle_params::F_HOVER_H),
+        ("HoverTimescale", crate::vehicle_params::F_HOVER_TS),
+        (
+            "LinearDeflectionEfficiency",
+            crate::vehicle_params::F_LIN_DEF_EFF,
+        ),
+        (
+            "LinearDeflectionTimescale",
+            crate::vehicle_params::F_LIN_DEF_TS,
+        ),
+        (
+            "VerticalAttractionEfficiency",
+            crate::vehicle_params::F_ATTR_EFF,
+        ),
+        (
+            "VerticalAttractionTimescale",
+            crate::vehicle_params::F_ATTR_TS,
+        ),
+    ];
+
+    /// As `AIRPLANE_FLOAT_CODES`, for the recording's eleven vectors
+    /// (`VehicleProperties.cs` 111-125 and the `V_*` constants at
+    /// `vehicle_params.rs` 174-184).
+    const AIRPLANE_VEC_CODES: [(&str, usize); 11] = [
+        ("LinearFrictionTimescale", crate::vehicle_params::V_LIN_FRIC),
+        (
+            "AngularFrictionTimescale",
+            crate::vehicle_params::V_ANG_FRIC,
+        ),
+        ("LinearMotorDirection", crate::vehicle_params::V_LIN_DIR),
+        ("AngularMotorDirection", crate::vehicle_params::V_ANG_DIR),
+        ("LinearMotorOffset", crate::vehicle_params::V_LIN_OFF),
+        ("LinearMotorTimescale", crate::vehicle_params::V_LIN_TS),
+        ("AngularMotorTimescale", crate::vehicle_params::V_ANG_TS),
+        (
+            "LinearMotorDecayTimescale",
+            crate::vehicle_params::V_LIN_DECAY,
+        ),
+        (
+            "AngularMotorDecayTimescale",
+            crate::vehicle_params::V_ANG_DECAY,
+        ),
+        ("LinearWindEfficiency", crate::vehicle_params::V_LIN_WIND),
+        ("AngularWindEfficiency", crate::vehicle_params::V_ANG_WIND),
+    ];
+
+    /// The placed vehicle's controller, as it sits on the host between
+    /// updates - the route the attract channel's own read-back takes
+    /// (`attract_controller`), and the only one this crate has: the scene
+    /// exposes no accessor through its public API.
+    fn airplane_controller(
+        scene: &RegionScene,
+        local: u32,
+    ) -> &crate::vehicle_step::VehicleController {
+        &scene
+            .vehicles
+            .iter()
+            .find(|host| host.local == local)
+            .and_then(|host| host.detached.as_ref())
+            .expect("the vehicle host holds its controller between updates")
+            .controller
     }
 
     /// The pin's `Setup` as this channel asks for it (`Harness.cs` 1897, the
@@ -52107,6 +52230,56 @@ mod tests {
         assert!(
             scene.vehicle_status(local).is_some(),
             "the box is hosted as a vehicle"
+        );
+        // The effective set is the recording's, word for word: every documented
+        // float and vector param and the engine's flag word, as this crate's
+        // controller holds them after the type's legacy airplane preset and the
+        // channel's hold-up. The set is not re-issued - a set call clamps where
+        // the preset's own write did not (`VehicleController.cs` 587 against
+        // 4039) - so the replay reads back what its controller stored and
+        // compares, bit for bit, which is the attract channel's own route and
+        // the row's "controller outputs use the float rule" made a witness
+        // rather than inert text on three lines of the fixture.
+        assert_eq!(
+            run.floats.len(),
+            AIRPLANE_FLOAT_CODES.len(),
+            "the recording's float set is the documented one"
+        );
+        for (name, slot) in AIRPLANE_FLOAT_CODES {
+            let (_, want) = run
+                .floats
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = airplane_controller(scene, local).get_float_param(slot);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{name}: the replay's effective float is {got}, the recording's {want}"
+            );
+        }
+        assert_eq!(
+            run.vecs.len(),
+            AIRPLANE_VEC_CODES.len(),
+            "the recording's vector set is the documented one"
+        );
+        for (name, slot) in AIRPLANE_VEC_CODES {
+            let (_, want) = run
+                .vecs
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = airplane_controller(scene, local).get_vec_param(slot);
+            assert_eq!(
+                got.map(f32::to_bits),
+                want.map(f32::to_bits),
+                "{name}: the replay's effective vector is {got:?}, the recording's {want:?}"
+            );
+        }
+        assert_eq!(
+            airplane_controller(scene, local).flags() as u32,
+            run.flags,
+            "the engine's flag word: the legacy airplane preset's TorqueWorldZ and LimitRollOnly"
         );
         Ok(())
     }
@@ -52379,7 +52552,7 @@ mod tests {
     /// InWorldz`).
     ///
     /// The replay is the harness's own loop over the recording and the pin's
-    /// own airplane scenario (`Harness.cs` 992-1004) as the channel asks for
+    /// own airplane scenario (`Harness.cs` 990-1003) as the channel asks for
     /// it: `VEHICLE_TYPE_AIRPLANE` with the legacy presets the shipped section
     /// effective-selects, held up by buoyancy 1 the way the harness's own
     /// airborne airplane scenarios hold it (`SetupBankingAirplane`,
