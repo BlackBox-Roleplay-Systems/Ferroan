@@ -329,7 +329,7 @@ async fn insert_prim(
         .bind(i64::from(part.pay_price[4]))
         // [`crate::persist::looped_sound`] answers the id and the PostgreSQL
         // column is `uuid`, so this formats it for MySQL's `char(36)`.
-        .bind(&uuid_text(sound))
+        .bind(uuid_text(sound))
         .bind(gain)
         // The MySQL store keeps these two raw blobs; the SQLite store's
         // base64 text is `fillPrimRow`'s own spelling, not the column's.
