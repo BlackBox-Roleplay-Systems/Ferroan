@@ -128,8 +128,10 @@
 //! centre otherwise, at avatar height or ground height (6289-6302), and the
 //! region edge when no parcel is allowed (6259-6287). The march is
 //! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-318) over the
-//! cell grid, and the centre it walks toward is [`Scene::centre_point`], the
-//! same running average `UpdateGeometryValues` (1203-1331) stores.
+//! cell grid, and the centre it walks toward is [`Scene::centre_points`], the
+//! same running average `UpdateGeometryValues` (1203-1331) stores, folded for
+//! every parcel in one walk of the grid so the ranking reads a stored value
+//! and not a per-parcel re-walk.
 //!
 //! The divergences from the pin are recorded in
 //! [docs/found/Q653.md](../../../docs/found/Q653.md) and not hidden here. Five
@@ -886,7 +888,11 @@ impl Scene {
                 avatar.last_known_allowed,
             )
         };
-        let Some(index) = self.get_nearest_allowed_parcel(&parcels, agent, position) else {
+        // The centres the ranking reads and the centre leg marches toward,
+        // folded once per enforcement over the grid rather than per parcel.
+        let centres = self.centre_points(&parcels);
+        let Some(index) = self.get_nearest_allowed_parcel(&parcels, agent, position, &centres)
+        else {
             // 6196-6200: no allowed parcel, the region edge.
             return self.nearest_region_edge_position(agent, map);
         };
@@ -900,7 +906,8 @@ impl Scene {
         } else {
             None
         };
-        let nearest = nearest.or_else(|| self.nearest_point(&parcels, parcel, position));
+        let nearest =
+            nearest.or_else(|| self.nearest_point(&parcels, parcel, position, centres[index]));
         if let Some(point) = nearest {
             // 6179-6181: at avatar height or ground height.
             return self.position_at_avatar_height_or_ground(agent, map, point[0], point[1]);
@@ -917,12 +924,15 @@ impl Scene {
     /// is neither banned nor restricted, ranked by centre distance with a
     /// strict `<`, so the first in map order wins a tie. The pin's
     /// `AllParcels()` is the land dictionary's values (309-314); Ferroan's is
-    /// the map's local-id order.
+    /// the map's local-id order. The centres are [`Scene::centre_points`]'s
+    /// one fold of the grid, read by parcel order, so the ranking walks the
+    /// parcel list and not the cell grid per parcel.
     fn get_nearest_allowed_parcel(
         &self,
         parcels: &ParcelMap,
         agent: Uuid,
         position: [f32; 3],
+        centres: &[[f32; 2]],
     ) -> Option<usize> {
         let now = self.ban_now();
         let mut best: Option<(f32, usize)> = None;
@@ -931,7 +941,7 @@ impl Scene {
             if is_either_banned_or_restricted(parcels, parcel, agent, now, &facts) {
                 continue;
             }
-            let centre = self.centre_point(parcels, parcel);
+            let centre = centres[index];
             let dx = centre[0] - position[0];
             let dy = centre[1] - position[1];
             let distance = dx * dx + dy * dy;
@@ -1046,51 +1056,79 @@ impl Scene {
     /// `average * LandUnit + 2` (1276-1278). An empty parcel answers zero
     /// (1257-1260). The pin stores the average on the land object at load;
     /// Ferroan's map keeps the cells and not the average, so this recomputes
-    /// it — the same value, walked per call.
-    fn centre_point(&self, parcels: &ParcelMap, parcel: &Parcel) -> [f32; 2] {
+    /// it. One walk of the grid folds every parcel's cells at once, in the
+    /// grid's own x-outer, y-inner order, so each parcel's cells fold in the
+    /// sequence the pin's per-object walk gives it and the value is the same
+    /// one — but `GetNearestAllowedParcel` (6216-6248) ranks every parcel on
+    /// its centre, and walking the grid once per parcel there would be
+    /// O(parcels × cells) `at_cell` probes per enforcement (about a million
+    /// on a 256 m region of 4×4-cell parcels), so the averages are computed
+    /// in the single pass the grid costs and read back by parcel order.
+    fn centre_points(&self, parcels: &ParcelMap) -> Vec<[f32; 2]> {
         let (width, height) = parcels.extents();
-        let mut avg_x = 0.0f32;
-        let mut avg_y = 0.0f32;
-        // 1209: `tempArea`, the pin's `int`, carried as the float the two
-        // products (1245-1246) and the divisor (1246) make of it.
-        let mut count = 0.0f32;
-        let mut first = true;
+        let parcels_len = parcels.parcels().len();
+        // The pin's `avgx`/`avgy`, `tempArea` and `needFirst` (1209-1246),
+        // one set per parcel. `tempArea` is the pin's `int`, carried as the
+        // float the two products (1245-1246) and the divisor (1246) make of
+        // it.
+        let mut avg = vec![[0.0f32; 2]; parcels_len];
+        let mut count = vec![0.0f32; parcels_len];
+        let mut first = vec![true; parcels_len];
         for x in 0..width {
             for y in 0..height {
-                let holds = parcels
-                    .at_cell(x as usize, y as usize)
-                    .is_some_and(|found| found.local_id == parcel.local_id);
-                if !holds {
+                let Some(found) = parcels.at_cell(x as usize, y as usize) else {
+                    continue;
+                };
+                // `at_cell` reached this parcel by `local_id - 1` (373-379)
+                // and the load builds the vector in local-id order, so that
+                // is its index here; the guards keep a map that ever broke
+                // that order dropping the cell instead of indexing past the
+                // vector, with no unwrap on the id.
+                let Some(index) = usize::try_from(found.local_id)
+                    .ok()
+                    .and_then(|id| id.checked_sub(1))
+                else {
+                    continue;
+                };
+                if index >= parcels_len {
                     continue;
                 }
                 let (cx, cy) = (x as f32, y as f32);
-                if first {
-                    avg_x = cx;
-                    avg_y = cy;
-                    first = false;
+                if first[index] {
+                    avg[index] = [cx, cy];
+                    first[index] = false;
                 } else {
                     // 1244-1246: keeping the previous odd average.
-                    avg_x = (avg_x * count + cx) / (count + 1.0);
-                    avg_y = (avg_y * count + cy) / (count + 1.0);
+                    avg[index] = [
+                        (avg[index][0] * count[index] + cx) / (count[index] + 1.0),
+                        (avg[index][1] * count[index] + cy) / (count[index] + 1.0),
+                    ];
                 }
-                count += 1.0;
+                count[index] += 1.0;
             }
         }
-        if count == 0.0 {
-            return [0.0, 0.0];
-        }
         let half = LAND_UNIT / 2.0;
-        [avg_x * LAND_UNIT + half, avg_y * LAND_UNIT + half]
+        avg.into_iter()
+            .enumerate()
+            .map(|(index, average)| {
+                if count[index] == 0.0 {
+                    [0.0, 0.0]
+                } else {
+                    [average[0] * LAND_UNIT + half, average[1] * LAND_UNIT + half]
+                }
+            })
+            .collect()
     }
 
-    /// `LandObject.GetNearestPoint` (179-182): the march toward the centre.
+    /// `LandObject.GetNearestPoint` (179-182): the march toward the centre,
+    /// on the centre [`Scene::centre_points`] already folded for the pass.
     fn nearest_point(
         &self,
         parcels: &ParcelMap,
         parcel: &Parcel,
         position: [f32; 3],
+        centre: [f32; 2],
     ) -> Option<[f32; 2]> {
-        let centre = self.centre_point(parcels, parcel);
         self.nearest_point_along_direction(
             parcels,
             parcel,
