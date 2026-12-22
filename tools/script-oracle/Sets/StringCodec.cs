@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// stringcodec.txt: P4.F1.14's and P4.F1.14b's iwStringCodec recording (Q349,
-// Q350). Seventy-three cases, each one call made directly on a loaded, idle
-// script's own API object from this thread, as the script thread calls it, with
-// the engine clock frozen so the sleep a call sets reads exactly as
-// `NextWakeup - now`, and the chat throttle on, so an error's shout takes its
-// 15 ms and, a later sleep replacing an earlier one, replaces any length sleep
-// before it.
+// stringcodec.txt: P4.F1.14's, P4.F1.14b's and P4.F1.14c's iwStringCodec
+// recording (Q349, Q350, Q351). One hundred three cases, each one call made
+// directly on a loaded, idle script's own API object from this thread, as the
+// script thread calls it, with the engine clock frozen so the sleep a call sets
+// reads exactly as `NextWakeup - now`, and the chat throttle on, so an error's
+// shout takes its 15 ms and, a later sleep replacing an earlier one, replaces
+// any length sleep before it.
 //
 // How the lines read: `pin` and `engine` name the revision and the engine; each
 // case opens with `case N <name>` and its call as `case N in codec <hex> op <0
@@ -28,7 +28,7 @@
 // The Rust walk in `crates/ferroan-scripting/src/halcyon.rs`
 // (`the_codec_cases_match_the_phlox_recording`) replays every case and compares
 // each field above against the port; the inputs and the throws that leave the
-// call are the pin's own golden vectors where one matches. The five bound ids
+// call are the pin's own golden vectors where one matches. The six bound ids
 // the call is refused under are in `docs/limits/script.codec-*.md`.
 
 namespace Ferroan.ScriptOracle;
@@ -215,6 +215,58 @@ internal static partial class Program
         // same cap, so the two speak the same text; a buffer left at the 512-byte
         // convention cuts this one seven bytes short and `tests/codec_hashes.rs` goes red.
         new(73, "md5-bad-output-codec-long-shout", "md5", 1, "Hello, World!", null, 0, new object[] { "output codec", new string('x', 450) }),
+        // P4.F1.14c's gzip and ascii-zip arms (Q351). Each case answers a behavior
+        // the two arms share with a wrong implementation only by accident: the
+        // gzip arm's default output codec and the one a param names (the value
+        // not lowered, the key lowered), the first matching pair winning where the
+        // hash arm's last one does, the odd-length list whose scan is skipped, the
+        // empty input answering as it is before the codec scan runs, the lone
+        // surrogate the compressor's input replaces with U+FFFD, the astral pair
+        // the encoder holds as its two units, the corrupt-stream and null-alphabet
+        // throws with their Framework texts, the first-member-only and truncated
+        // stream answers, and the 15 ms a bad output codec's shout takes. The
+        // ascii-zip cases are the 15-bit packing in both directions: the escaped
+        // text a non-ASCII input becomes, the pair held as a pair and the lone
+        // surrogate escaped as text (no substitution on this arm), the operation
+        // the arm has no branch for answering empty, the empty input, and the
+        // three throws and odd answers a character the encode never wrote draws.
+        // The inputs and throws are the pin's own golden vectors where one
+        // matches; case 88 is the pin's 711 paired with 707's params, a case no
+        // golden vector holds.
+        new(74, "gzip-encode-base4096", "gzip", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(75, "gzip-decode-base4096", "gzip", 0, "\u1ff8\ubc38\ue030\ue030\ue030\ue034\ue03f\u3db0\u4e36\u5f38\ue07c\u2dfc\ue1b1\ue436\ue178\u6df0\u2c35\ue434\ued3a\u5cf0\u2e33\u2c30\ue03b\u8efe\u6f7f\u8c7a\ue030\ue030", null, 0, Array.Empty<object>()),
+        new(76, "gzip-encode-base64", "gzip", 1, "Hello, World!", null, 0, new object[] { "output codec", "base64" }),
+        new(77, "gzip-bad-output-codec", "gzip", 1, "Hello, World!", null, 0, new object[] { "output codec", "rot13" }),
+        new(78, "gzip-decode-null-alphabet", "gzip", 0, "@@@", null, 0, new object[] { "output codec", "base64" }),
+        new(79, "gzip-decode-bad-magic", "gzip", 0, "SGVsbG8=", null, 0, new object[] { "output codec", "base64" }),
+        new(80, "gzip-decode-bad-base4096", "gzip", 0, "hello", null, 0, Array.Empty<object>()),
+        new(81, "gzip-decode-bad-crc", "gzip", 0, "1f8b08000000000004004b63c8642862286628610000000000000a000000", null, 0, new object[] { "output codec", "base16" }),
+        new(82, "gzip-decode-bad-size", "gzip", 0, "1f8b08000000000004004b63c86428622866286100009bb8e48400000000", null, 0, new object[] { "output codec", "base16" }),
+        new(83, "gzip-decode-first-member", "gzip", 0, "1f8b08000000000004004b63c86428622866286100009bb8e4840a0000001f8b08000000000004002b6648654866c867c863486100001b6e61620c000000", null, 0, new object[] { "output codec", "base16" }),
+        new(84, "gzip-decode-truncated", "gzip", 0, "1f8b08000000000004004b63c86428622866286100009bb8e484", null, 0, new object[] { "output codec", "base16" }),
+        new(85, "gzip-first-output-codec-wins", "gzip", 1, "Hello", null, 0, new object[] { "Output Codec", "base64", "output codec", "base16" }),
+        new(86, "gzip-odd-params-skipped", "gzip", 1, "Hello", null, 0, new object[] { "output codec", "base64", "x" }),
+        new(87, "gzip-op-validate-empty", "gzip", 2, "Hello", null, 0, Array.Empty<object>()),
+        new(88, "gzip-empty-input-with-bad-codec", "gzip", 1, "", null, 0, new object[] { "output codec", "rot13" }),
+        new(89, "gzip-encode-lone-surrogate", "gzip", 1, "lone " + (char)0xD800 + " surrogate", null, 0, Array.Empty<object>()),
+        new(90, "gzip-decode-astral", "gzip", 0, "\u1ff8\ubc38\ue030\ue030\ue030\ue034\ue03b\u3efd\ucc77\ue13f\u8c72\u1e75\u2c79\u7cb1\u9ff2\u1e3b\u2c79\u3c31\ue039\u7d71\u6ff3\u5c70\ue030\ue030", null, 0, Array.Empty<object>()),
+        new(91, "azip-encode", "ascii-zip", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(92, "azip-decode", "ascii-zip", 0, "㑥䙬䞬⁗䟲䙤₠=", null, 0, Array.Empty<object>()),
+        new(93, "azip-encode-non-ascii", "ascii-zip", 1, "héllo wörld ✓ 日本語", null, 0, Array.Empty<object>()),
+        new(94, "azip-decode-non-ascii", "ascii-zip", 0, "䑜䪰⡥ⳬ䙯⁷㹵⠰䌶䥬䈠㹵⤷⢳⁜䪶⫥⫝̸䪶⮲䇜䪸䂹䊠=", null, 0, Array.Empty<object>()),
+        new(95, "azip-encode-astral", "ascii-zip", 1, "😀 emoji", null, 0, Array.Empty<object>()),
+        new(96, "azip-encode-lone-surrogate", "ascii-zip", 1, "lone " + (char)0xD800 + " surrogate", null, 0, Array.Empty<object>()),
+        new(97, "azip-op-validate-empty", "ascii-zip", 2, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(98, "azip-empty-input", "ascii-zip", 0, "", null, 0, Array.Empty<object>()),
+        new(99, "azip-op3", "ascii-zip", 3, "abc", null, 0, Array.Empty<object>()),
+        new(100, "azip-decode-lone-equals", "ascii-zip", 0, "=", null, 0, Array.Empty<object>()),
+        new(101, "azip-decode-odd", "ascii-zip", 0, "A", null, 0, Array.Empty<object>()),
+        new(102, "azip-decode-control", "ascii-zip", 0, "䩡䄉䝬ᕣ䤍", null, 0, Array.Empty<object>()),
+        // Case 103 pairs with 77 and holds the face no golden vector holds: the
+        // shout carries the output codec value verbatim, the scan having lowered
+        // the key only (169, 171). A port that lowered the value too would shout
+        // rot13 here and go red on this case alone.
+        new(103, "gzip-bad-output-codec-upper", "gzip", 1, "Hello", null, 0, new object[] { "output codec", "ROT13" }),
     };
 
     /// <summary>
