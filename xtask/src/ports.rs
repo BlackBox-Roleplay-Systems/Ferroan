@@ -812,6 +812,27 @@ mod tests {
         assert_eq!(based.port_of(Slot::HGRegion), Some(25044));
     }
 
+    /// Q37a1a: the dynamic tail is the block's whole remainder after the
+    /// fixed slots, and it outlasts the widest command that asks for dynamic
+    /// ports. `the_second_grid_slots_follow_the_existing_ones` pins the slot
+    /// offsets; this pins the tail those slots leave and the margin it keeps,
+    /// so moving the dynamic start or adding a slot past it reddens here.
+    #[test]
+    fn the_dynamic_tail_is_the_block_remainder_and_outlasts_the_widest_run() {
+        // The fixed slots are 0..=20 contiguous, so the tail starts at the
+        // first free offset and runs to the end of the block: eleven slots.
+        assert_eq!(DYNAMIC, Slot::HGRegion as u8 + 1);
+        let tail = SPAN - u16::from(DYNAMIC);
+        assert_eq!(tail, 11);
+        // The widest command that asks for dynamic ports, measured across the
+        // harness (the trace is in docs/LIVE.md's port-base paragraph and in
+        // docs/found/Q37a1a.md): `live compare presence` asks for five — two
+        // presence sequences and the shared report. The `live run` grid path,
+        // with or without `--hg`, asks for none; its ports are fixed slots.
+        const WIDEST_DYNAMIC_USER: u16 = 5;
+        assert!(WIDEST_DYNAMIC_USER < tail);
+    }
+
     #[test]
     fn a_base_in_the_ephemeral_range_is_refused() {
         let linux = Some((32_768, 60_999));
