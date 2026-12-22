@@ -983,3 +983,48 @@ fn update_attachment_position_marks_while_enabled() {
         "the disabled module writes nothing"
     );
 }
+
+/// `set_attached_pos`'s write arm (Q571b), the half the test above cannot
+/// reach: against a live part the root's `AttachedPos` takes the write and the
+/// call answers true. A rez places the part and the runtime layer holds it, as
+/// Q71 does, and `AttachedPos` has no store column (`objects.rs` 244), so the
+/// admitted snapshot keeps its zero and the live part is the only place an
+/// offset can exist. The frame's own door carries the same write —
+/// `update_attachment_position` (979–986) is `UpdateGroupPosition`'s
+/// attachment branch (SceneObjectGroup.cs 5861–5863) — so a mutation names the
+/// line it breaks: the store's write dropped reddens the read-back, a flipped
+/// answer reddens the `assert!`, and the frame's call dropped reddens the last.
+#[test]
+fn the_position_write_lands_on_the_live_part() {
+    let (mut scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
+    let root = scene.objects.groups[0].parts[0].local_id;
+    scene.add_attachment(agent, root, 4).unwrap();
+
+    let view = scene.objects.view(root).expect("view");
+    let part = view.part.as_ref().clone();
+    let linkset = LinksetPermissions::from_parts(&part, &[]);
+    let update = StoredPrimUpdate::from_rez(&part, &linkset, root, false);
+    let flags = crate::stored_scene::rezzed_update_flags(&part);
+    scene.objects.insert_runtime(part, update, flags, false);
+
+    let attached = |scene: &Scene| scene.objects.view(root).expect("view").part.attached_pos;
+    assert_eq!(
+        attached(&scene),
+        [0.0; 3],
+        "the rezzed part starts with no offset, so the read-back is not vacuous"
+    );
+    assert!(scene.objects.set_attached_pos(root, [1.0, 2.0, 3.0]));
+    assert_eq!(attached(&scene), [1.0, 2.0, 3.0]);
+
+    install_attachments_module(
+        &mut scene,
+        crate::attachments::AttachmentsModuleConfig::default(),
+        true,
+    );
+    scene.update_attachment_position(root, [4.0, 5.0, 6.0]);
+    assert_eq!(
+        attached(&scene),
+        [4.0, 5.0, 6.0],
+        "the frame's door writes it"
+    );
+}
