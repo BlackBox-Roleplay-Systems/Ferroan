@@ -1278,6 +1278,80 @@ fn detach_floats(text: &str) -> Vec<f32> {
         .collect()
 }
 
+/// The three ways the inventory delete at 891 can be dropped, and the report
+/// each leaves. Every other detach fixture hands the scene a live `delete_tx`
+/// and an unread receiver, so without these three the `None` arm and both
+/// `try_send` arms are never taken — and an unreachable branch reads as
+/// coverage it is not. The detach still completes in all three: a drop is
+/// reported, never a refusal.
+#[test]
+fn the_inventory_delete_reports_every_way_it_can_be_dropped() {
+    // No worker: the region has no inventory service URI, the shape
+    // `queue_save`'s closed channel takes for the row write.
+    let (mut scene, agent, _feed, _save_rx, delete_rx) = detach_scene();
+    drop(delete_rx);
+    scene.delete_tx = None;
+    let lines = capture_detach_logs(|| drop_post(&mut scene, agent, 1));
+    assert!(
+        lines.contains("the item-delete queue has no worker"),
+        "the report names the cause: {lines}"
+    );
+    assert!(
+        lines.contains(&agent.to_string()),
+        "the line names the agent"
+    );
+    assert!(
+        lines.contains(&worn_item().to_string()),
+        "the line names the item"
+    );
+    assert!(
+        !scene.objects.is_attachment(1),
+        "the detach completed anyway"
+    );
+
+    // A closed queue: the worker went away between the send and the channel.
+    let (mut scene, agent, _feed, _save_rx, delete_rx) = detach_scene();
+    drop(delete_rx);
+    let lines = capture_detach_logs(|| drop_post(&mut scene, agent, 1));
+    assert!(
+        lines.contains("the item-delete queue is closed"),
+        "the report names the cause: {lines}"
+    );
+    assert!(
+        lines.contains(&worn_item().to_string()),
+        "the line names the item"
+    );
+
+    // A full queue: the receiver reads none of the bound's worth of jobs, so
+    // the detach's own send is the one over the bound. Filled through the
+    // scene's own sender rather than through `post_item_delete`, which stays
+    // private to the module that calls it — widening it for a test would put
+    // the bound's own write on the crate's surface.
+    let (mut scene, agent, _feed, _save_rx, _delete_rx) = detach_scene();
+    let sender = scene.delete_tx.clone().expect("the delete channel");
+    for _ in 0..crate::item_delete::ITEM_DELETE_JOBS {
+        sender
+            .try_send(crate::item_delete::ItemDelete {
+                agent,
+                items: vec![worn_item()],
+            })
+            .expect("the queue has room at the bound");
+    }
+    let lines = capture_detach_logs(|| drop_post(&mut scene, agent, 1));
+    assert!(
+        lines.contains("the item-delete queue is full"),
+        "the report names the cause: {lines}"
+    );
+    assert!(
+        lines.contains(&worn_item().to_string()),
+        "the line names the item"
+    );
+    assert!(
+        !scene.objects.is_attachment(1),
+        "the detach completed anyway"
+    );
+}
+
 /// Runs `body` under a subscriber collecting every line, the capture
 /// `environment_module.rs`'s phase tests use.
 fn capture_detach_logs(body: impl FnOnce()) -> String {
