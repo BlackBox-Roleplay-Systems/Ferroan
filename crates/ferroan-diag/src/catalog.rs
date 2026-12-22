@@ -1133,6 +1133,8 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes an `iwStringCodec` gzip decode's stream may inflate per call.
+pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";

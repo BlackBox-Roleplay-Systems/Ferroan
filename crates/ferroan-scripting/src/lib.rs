@@ -127,6 +127,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_gzip;
 mod framework_text;
 mod functions;
 mod halcyon;
@@ -158,6 +159,7 @@ mod touchcollision;
 mod wallclock;
 mod write;
 mod xstate;
+mod zlib_deflate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
