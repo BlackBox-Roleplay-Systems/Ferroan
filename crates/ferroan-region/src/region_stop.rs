@@ -442,9 +442,15 @@ struct Parts {
 /// possible because every step is idempotent when it runs to its end:
 /// [`SimulationState::stop_accepting`] stores `false`
 /// (`crates/ferroan-region/src/simulation.rs` 938–940), `abort_every_admission`
-/// drains the map it aborts (788–802), `release_scene` assigns `None` (895–897)
-/// and [`TerrainFrame::stop`] sends a request the run loop answers once and
-/// refuses the next.
+/// drains the map it aborts (788–802), `release_scene` assigns `None` (895–897),
+/// [`TerrainFrame::stop`] sends a request the run loop answers once and refuses
+/// the next, and `StartChat::close` takes the route out of `self.route` before
+/// it touches it (`crates/ferroan-region/src/region_scripts.rs` 358–374, whose
+/// own doc says closing twice does nothing), so a retry's `close()` returns at
+/// once. That last one carries a residue worth naming rather than leaving to the
+/// next reader: a retry does not join the delivery thread a first call left
+/// running, because there is no route left to join from — the same residue the
+/// frame's own thread join has, for the same reason.
 ///
 /// Two legs are not idempotent when they are cut short, and both are recorded
 /// here rather than left to the next reader. The save is the first: a stop
@@ -456,11 +462,22 @@ struct Parts {
 /// `children.rs` 417–436), so a leg cut short — by its bound or by an abandoned
 /// caller — loses the closes not yet sent and no retry recovers them, the book
 /// being already empty. The loss is not silent: `region.stop-bound` reports the
-/// crossing with `staged-closes` as its route. Making it safe means re-staging
-/// what the leg did not reach, which changes a function origin/main's
-/// `stage_shutdown` calls unbounded and to completion
-/// (`crates/ferroan-region/src/startup.rs` 1897) and the book that belongs to
-/// another row, so it is recorded in
+/// crossing with `staged-closes` as its route.
+///
+/// An `admissions` crossing reaches the same loss by a route this module's own
+/// bound opened, and is recorded for the same reason. `abort_every_admission`
+/// drains the map of handles *before* it aborts and awaits them (788–802), so a
+/// crossing drops the only handles to those tasks and nothing can await them
+/// again; `take_ready` takes only a close that no admission task still owns
+/// (`children.rs` 415–436, whose own doc says an in-flight DELETE stays with its
+/// task), so a close a still-running task owns is left in the book this module
+/// is about to drain and is never sent. Neither repair available here is right:
+/// skipping the staged-close leg would lose the closes that *were* ready, and
+/// waiting longer for the admissions is an unbounded wait, which is what the
+/// bound exists to refuse. Making it safe means re-staging what the legs did not
+/// reach, which changes a function origin/main's `stage_shutdown` calls unbounded
+/// and to completion (`crates/ferroan-region/src/startup.rs` 1897) and the book
+/// that belongs to another row, so both are recorded in
 /// [docs/found/Q805.md](../../../docs/found/Q805.md) instead of changed here.
 ///
 /// The release is a Ferroan answer to an abortable caller and not the pin's:

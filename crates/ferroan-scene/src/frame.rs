@@ -42800,6 +42800,61 @@ mod tests {
         );
     }
 
+    /// Q805 first-pass review: a re-arrival does not move the login stamp, and
+    /// the guard that narrows the pin's unconditional write is the only thing
+    /// that makes it so.
+    ///
+    /// `Scene.AddNewAgent` writes `m_LastLogin` at `Scene.cs` 3476 outside that
+    /// method's `sp is null` branch, so the pin stamps a re-add too. Ferroan
+    /// narrows the write to an agent the scene did not already hold, because
+    /// `TerrainFrame::arrive`'s own doc says an existing record keeps its
+    /// position and a re-arrival is the same agent coming back rather than a new
+    /// login. The narrowing was carried by a comment and by
+    /// `the_frame_publishes_its_health_from_live_state` in
+    /// `crates/ferroan-region/src/region_stop.rs`, which arrives one agent once;
+    /// the tests that do arrive an agent twice go through `reuse` and assert on
+    /// the presence and the feed, and `crates/ferroan-client/src/circuit_tests.rs`
+    /// 15250 asserts only that a socket stamps no login. So the guard had no
+    /// witness: nothing in the workspace read the stamp after a second arrival of
+    /// the same agent. Deleting the guard reddens this test and leaves the one
+    /// above it, which witnesses the create's stamp, green.
+    ///
+    /// The three milliseconds between the two arrivals are what makes that
+    /// mutation witness real rather than lucky. `note_login` stores
+    /// `FrameHealth::now()`, a monotonic millisecond reading
+    /// (`crates/ferroan-scene/src/motion.rs` 191–200), so a re-arrival landing
+    /// in the same millisecond as the first would store the same number and a
+    /// deleted guard would pass. `u64::MAX` seeds the stamp so that the first
+    /// arrival's write is the claim and not the process's uptime, for the reason
+    /// the test above gives.
+    #[test]
+    fn a_re_arrival_does_not_move_the_login_stamp() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let health = frame.health();
+        let mut seeded = health.stamps();
+        seeded.last_login = u64::MAX;
+        health.set_stamps(seeded);
+
+        let agent = Uuid::from_u128(80502);
+        reuse(&frame, agent);
+        let first = health.stamps().last_login;
+        assert!(
+            first < u64::MAX,
+            "the first arrival never stamped, so nothing below could tell a \
+             stamp from the seed"
+        );
+
+        std::thread::sleep(Duration::from_millis(3));
+        reuse(&frame, agent);
+        assert_eq!(
+            health.stamps().last_login,
+            first,
+            "a re-arrival moved the login stamp, so the guard at `Request::Arrive` \
+             is gone and an agent coming back reads as a new login at `Scene.cs` \
+             6109"
+        );
+    }
+
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
     /// NPC count, and the only production source of that figure is
     /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
