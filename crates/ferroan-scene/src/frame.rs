@@ -296,6 +296,12 @@ mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q549's bot create, remove and identity handlers, one `impl Scene` block in
+// its own file beside the Q795c modules rather than inside this file's: the
+// nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
+// Q795 move — nothing left this file — so the map above does not name it, and
+// docs/found/Q549.md records what it holds.
+mod scene_bot_identity;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -19100,6 +19106,25 @@ impl Scene {
             SCENE_NPC_MOVE_TO_TARGET => self.scene_npc_move_to_target(call, map),
             SCENE_NPC_SET_ROT => self.scene_npc_set_rot(call),
             SCENE_NPC_STOP_MOVE_TO_TARGET => self.scene_npc_stop_move_to_target(call),
+            // Q549's nine `bot*` bodies (P4.G26.1), each one the pin's Phlox
+            // body over the session this crate's `BotSession` port carries.
+            // Two are deferred returns — `SysReturn(m_itemID, retVal, 2000)`
+            // at `LSLSystemAPI.cs` 18580 for the create and the null with
+            // 1000 at 18599 for the remove — and the other seven answer
+            // inline. None runs `scene_gate`: no `OsslCheck` sits in any of
+            // the pin's `bot*` bodies (18558-22470), so the nine entries of
+            // the `bot` table carry no gate key and the frame refuses none of
+            // them on a master switch. The handlers are in
+            // `scene_bot_identity.rs`.
+            SCENE_BOT_CREATE_BOT => self.scene_bot_create_bot(call),
+            SCENE_BOT_REMOVE_BOT => self.scene_bot_remove_bot(call),
+            SCENE_BOT_GET_OWNER => self.scene_bot_get_owner(call),
+            SCENE_BOT_IS_BOT => self.scene_bot_is_bot(call),
+            SCENE_BOT_GET_POS => self.scene_bot_get_pos(call),
+            SCENE_BOT_GET_NAME => self.scene_bot_get_name(call),
+            SCENE_BOT_CHANGE_OWNER => self.scene_bot_change_owner(call),
+            SCENE_BOT_GET_ALL_BOTS_IN_REGION => self.scene_bot_get_all_bots(call),
+            SCENE_BOT_GET_ALL_MY_BOTS_IN_REGION => self.scene_bot_get_all_my_bots(call),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -32533,6 +32558,7 @@ mod tests {
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
+    mod bot_create_remove_identity_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod capability_light_share;
