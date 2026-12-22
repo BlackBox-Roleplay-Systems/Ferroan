@@ -28,7 +28,7 @@
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
 //! fails unless every parallel live job succeeded, and a documentation-only
 //! run succeeds only when those jobs were skipped. On a `pull_request` the
-//! nine work jobs are skipped by design and the full harness runs in the
+//! eleven work jobs are skipped by design and the full harness runs in the
 //! merge queue and after the landing, so the gate takes a quick path: it
 //! succeeds when the scope job succeeded and every work job was skipped, and
 //! prints the note the job summary carries.
@@ -213,12 +213,16 @@ fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
 
 /// The direct dependencies of the required live gate, one entry per parallel
 /// work job. Q591c split the old `scenarios` job into `scenarios_region`,
-/// `scenarios_services` and `scenarios_harness`; the gate env names are the
-/// job ids upper-cased, which is the pairing
+/// `scenarios_services` and `scenarios_harness`, and Q591d split
+/// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
+/// `scenarios_parcel`; the gate env names are the job ids upper-cased, which
+/// is the pairing
 /// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
 /// checks against the workflow.
-const LIVE_JOBS: [&str; 9] = [
-    "SCENARIOS_REGION",
+const LIVE_JOBS: [&str; 11] = [
+    "SCENARIOS_ARCHIVES",
+    "SCENARIOS_TERRAIN",
+    "SCENARIOS_PARCEL",
     "SCENARIOS_SERVICES",
     "SCENARIOS_HARNESS",
     "FERROBOT",
@@ -248,7 +252,7 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
 }
 
 /// The note the pull-request quick path prints and puts in the job summary.
-const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the nine live jobs were skipped here.";
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the eleven live jobs were skipped here.";
 
 /// The quick path on a `pull_request`: the scope job must have succeeded and
 /// every work job must have been skipped, because a pull request never runs
@@ -696,16 +700,21 @@ mod tests {
         }
     }
 
-    /// The verify commands the split delivered to each area job at Q591c:
-    /// 34 to `scenarios_region` and 18 to `scenarios_services`, in the old
-    /// job's order. Each area job must still carry every one of them — the
-    /// assertion is coverage, not equality — so a new row adds its verify
-    /// command to its area job and edits neither list, and only retiring a
-    /// command edits them. That keeps this test from becoming the shared
-    /// list every oracle pull request would conflict on (the
-    /// script_oracle_digests.rs lesson) while still failing when a merge
-    /// resolution or an edit drops a command.
-    const REGION_VERIFY_BASELINE: [&str; 34] = [
+    /// The verify commands the region work must carry: the 34 Q591c gave to
+    /// `scenarios_region`, the 18 Q591c gave to `scenarios_services`, and the
+    /// 19 carries the region job took on after Q591c, so the region list is
+    /// the 53 commands Q591d redistributed over `scenarios_archives`,
+    /// `scenarios_terrain` and `scenarios_parcel`, in the old job's order.
+    /// Each area must still carry every one of them — the assertion is
+    /// coverage, not equality — so a new row adds its verify command to its
+    /// area job and edits neither list, and only retiring a command edits
+    /// them. That keeps this test from becoming the shared list every oracle
+    /// pull request would conflict on (the script_oracle_digests.rs lesson)
+    /// while still failing when a merge resolution or an edit drops a
+    /// command. Q591d grew the region list from 34 to 53 because its brief
+    /// names every command the old job ran: with the carries included, a
+    /// dropped line fails here too instead of riding a merge.
+    const REGION_VERIFY_BASELINE: [&str; 53] = [
         "cargo xtask sound verify",
         "cargo xtask jolt substeps-verify",
         "cargo xtask jolt config-verify",
@@ -721,25 +730,44 @@ mod tests {
         "cargo xtask linkset-data verify",
         "cargo xtask oar-parcels verify",
         "cargo xtask parcel-props verify",
+        "cargo xtask parcel-props-cap verify",
+        "cargo xtask dwell verify",
+        "cargo xtask parcel-divide verify",
+        "cargo xtask parcel-join verify",
+        "cargo xtask prim-count verify",
         "cargo xtask return verify",
+        "cargo xtask autoreturn verify",
         "cargo xtask parcel-info verify",
+        "cargo xtask parcel-select verify",
+        "cargo xtask god-land verify",
         "cargo xtask land-buy verify",
+        "cargo xtask access-list verify",
         "cargo xtask oar-assets verify",
         "cargo xtask oar-settings verify",
         "cargo xtask raw32 verify",
         "cargo xtask load-oar-options verify",
         "cargo xtask oar-save verify",
         "cargo xtask iar verify",
+        "cargo xtask iar-save verify",
+        "cargo xtask iar-save crosscheck",
         "cargo xtask terrain-member verify",
+        "cargo xtask terrain-brush verify",
         "cargo xtask maptile verify",
+        "cargo xtask terrain-image verify",
+        "cargo xtask terrain-terragen verify",
+        "cargo xtask llraw verify",
+        "cargo xtask terrain-formats verify",
         "cargo xtask object-media verify",
         "cargo xtask wind verify",
         "cargo xtask region-write verify",
         "cargo xtask estate-access verify",
         "cargo xtask map-refresh verify",
+        "cargo xtask estate-delta verify",
         "cargo xtask sit-oracle verify",
         "cargo xtask sit-height verify",
+        "cargo xtask sit-pose verify",
         "cargo xtask remote-admin verify",
+        "cargo xtask dynamic-texture verify",
     ];
     const SERVICES_VERIFY_BASELINE: [&str; 18] = [
         "cargo xtask oracle verify",
@@ -763,18 +791,26 @@ mod tests {
     ];
 
     /// Q591c split the old single `scenarios` job into `scenarios_region`,
-    /// `scenarios_services` and `scenarios_harness`. The split must keep
-    /// every check of the old job: each area job still covers the verify
-    /// commands the split delivered to it (the two baselines above), no
-    /// `cargo xtask` command runs twice across the family, the two live-run
-    /// steps and the CAPS polls stay together in the harness job in their
-    /// original order, and each job keeps the scope dependency, the
+    /// `scenarios_services` and `scenarios_harness`, and Q591d split
+    /// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
+    /// `scenarios_parcel`. The splits must keep every check of the old job:
+    /// each area job still covers the verify commands delivered to it (the
+    /// two baselines above — the region baseline is the 53 commands the old
+    /// region job ran, so no command can be dropped by the three-way split),
+    /// no `cargo xtask` command runs twice across the family, the two
+    /// live-run steps and the CAPS polls stay together in the harness job in
+    /// their original order, and each job keeps the scope dependency, the
     /// documentation-only guard and the pull-request guard Q793 added to it.
+    /// The two pairs that share a build directory stay in one job: the
+    /// region baseline coverage and the family-wide uniqueness below fail if
+    /// either member of a pair is dropped or split away from its partner.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
         for job in [
-            "scenarios_region",
+            "scenarios_archives",
+            "scenarios_terrain",
+            "scenarios_parcel",
             "scenarios_services",
             "scenarios_harness",
         ] {
@@ -802,7 +838,9 @@ mod tests {
             );
             assert!(head.contains("timeout-minutes:"), "{job} has no limit");
         }
-        let (_, rest) = workflow.split_once("\n  scenarios_region:\n").unwrap();
+        let (_, rest) = workflow
+            .split_once("\n  scenarios_archives:\n")
+            .expect("the archives job is gone from live.yml");
         let (family, _) = rest.split_once("\n  ferrobot:\n").unwrap();
         let commands: Vec<&str> = family
             .lines()
@@ -816,9 +854,10 @@ mod tests {
                 "the split runs {command} in more than one job"
             );
         }
-        // Each area job still carries every verify command the split
-        // delivered to it: a dropped line — a merge resolution that lost a
-        // side, an edit that meant to move rather than delete — fails here.
+        // The region area still carries every verify command the old region
+        // job ran — now the union of the three Q591d jobs — and the services
+        // job its own: a dropped line, a merge resolution that lost a side or
+        // an edit that meant to move rather than delete, fails here.
         let (region_block, after_region) = family
             .split_once("\n  scenarios_services:\n")
             .unwrap_or_else(|| panic!("the services job is gone from the family"));
@@ -839,7 +878,7 @@ mod tests {
         for want in REGION_VERIFY_BASELINE {
             assert!(
                 region_cmds.contains(&want),
-                "the region job lost its baseline verify {want}"
+                "the region jobs lost their baseline verify {want}"
             );
         }
         for want in SERVICES_VERIFY_BASELINE {
