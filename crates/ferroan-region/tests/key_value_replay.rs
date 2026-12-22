@@ -66,15 +66,17 @@
 //!   - `stored`, `stored-row`, `namespaces` and `namespace` are the stub's
 //!     own state at the section's end, compared byte for byte in the
 //!     recording's order (namespace ordinal, then key hex).
-//!   - `state` and `queue` are accounted, not compared: they are the pin's
-//!     settling witnesses (the interpreter's run state and its empty event
-//!     queue), and the frame's public API carries no per-item session read —
-//!     the thread-level replays read them because they hold the thread. The
-//!     replay witnesses the same settling its own way: every say accounted
-//!     for, the ran trace's count exact, no fault or kill note, and a quiet
-//!     window after the flow. Both lines are still read and required to hold
-//!     their settled values (`Waiting`, `0`), so a recording that moved them
-//!     fails here.
+//!   - `state` and `queue` are compared against Ferroan's own run, not merely
+//!     accounted: after the quiet window the replay reads the held session
+//!     back off the frame through [`TerrainFrame::script_session_state`] — the
+//!     run state by name and the posted queue's depth, the two facts
+//!     `ScriptThread::session_state` answers and the frame's thread-level
+//!     replays read by holding the thread (`grid_info_replay.rs`'s
+//!     `assert_run_settled`) — and compares both against the recording's
+//!     lines. All eight settle to `Waiting` and `0`. The replay's own
+//!     settling witnesses stand beside them: every say accounted for, the ran
+//!     trace's count exact, no fault or kill note, and the quiet window that
+//!     proves nothing more arrives.
 //!
 //! The knobs the stub runs with are read off the recording's own `knobs`
 //! line, so a recording whose knobs moved would fail the run; the one piece
@@ -806,6 +808,11 @@ struct Run {
     dataservers: usize,
     stored: Vec<(String, String, String)>,
     namespaces: Vec<String>,
+    /// Ferroan's own read-back of the settled run: the held session's run
+    /// state by name and its posted queue's depth, read off the frame through
+    /// [`TerrainFrame::script_session_state`] after the quiet window, and
+    /// compared against the recording's `state` and `queue` lines.
+    session: Option<(String, usize)>,
     // The keepalives in drop order: the stub and the services (which the
     // doors reach weakly) and the frame go before the runtime, so nothing
     // still holding the connector outlives the runtime its calls block on.
@@ -938,12 +945,22 @@ fn replay(name: &str) -> Run {
     let (says, dataservers) = collect(&rx, section.says.len(), section.answer_count);
     assert_quiet(&rx);
 
+    // Ferroan's own settled run, read back off the frame while it is still
+    // alive: the held session's run state and posted queue depth, the two
+    // facts the recording's `state` and `queue` lines carry. The read blocks
+    // on the frame and then on the script thread, off the tokio workers, in
+    // the order the frame's thread-level replays use.
+    let session = frame
+        .script_session_state(item)
+        .unwrap_or_else(|error| panic!("the frame did not answer the read-back: {error}"));
+
     let (stored, namespaces) = stub.dump();
     Run {
         says,
         dataservers,
         stored,
         namespaces,
+        session,
         _runtime: runtime,
         _services: services,
         _frame: frame,
@@ -1087,11 +1104,30 @@ fn compare(name: &str, section: &Section, run: &Run) {
         "the namespaces reached differ"
     );
 
-    // The accounted tail: the pin's settling witnesses, required to hold
-    // their settled values (the module doc names why the frame-level replay
-    // compares them no further).
-    assert_eq!(section.state, "Waiting", "the script did not end waiting");
-    assert_eq!(section.queue, 0, "the pin's event queue was not empty");
+    // The settling tail, compared and not merely accounted: Ferroan's own
+    // read-back of the held session answers the recording's `state` and
+    // `queue` lines — the run state by name, the leftover queue depth by
+    // count — as the frame's thread-level replays read the same two facts
+    // (`grid_info_replay.rs`'s `assert_run_settled`, whose `Waiting` and `0`
+    // these eight sections carry). A run Ferroan left holding its session in
+    // another state, or with events still queued, fails here; so does a run
+    // that released a session the recording still holds.
+    let (runstate, queue) = run.session.as_ref().unwrap_or_else(|| {
+        panic!(
+            "the {} section's Ferroan run left no held session, and the recording holds one",
+            name
+        )
+    });
+    assert_eq!(
+        runstate, &section.state,
+        "the {} section's Ferroan run state is not the recorded one",
+        name
+    );
+    assert_eq!(
+        *queue, section.queue,
+        "the {} section's Ferroan run left a different queue depth",
+        name
+    );
 }
 
 // ── The tests ────────────────────────────────────────────────────────────────
