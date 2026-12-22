@@ -170,8 +170,10 @@ pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
 /// service cleanup, so never let the next scenario log in before both services
 /// settle. Standalone keeps using the bot's ordinary scenario runner.
 /// `context` is the run's settle context (Q808): the settles after each
-/// scenario recover at most one lost C# region logout per user, and each
-/// cleared row adds its report line after that scenario's line.
+/// scenario recover at most one lost C# region logout per user, and a
+/// cleared row stays in the ledger — the invocation's report drains it
+/// once beside the summary count ([`recovery_readout`]), so a counted
+/// recovery always has its naming line, from any bot run of the invocation.
 /// `settle_window` is one settle's overall budget; production passes
 /// [`SERVICE_DEADLINE`], and a test drives the same loop with a short window
 /// so the recovery path stays fast.
@@ -217,17 +219,16 @@ where
                 )
                 .await?;
             }
-            Ok::<_, String>((line, cleared_lines(&context.ledger)))
+            Ok::<_, String>(line)
         }
         .await;
         match result {
-            Ok((line, recovered)) => {
+            Ok(line) => {
                 lines.push(
                     line.strip_suffix("\nlive: run passed")
                         .unwrap_or(&line)
                         .to_owned(),
                 );
-                lines.extend(recovered);
             }
             Err(error) => {
                 lines.push(format!("{name}: fail ({error})"));
@@ -543,18 +544,34 @@ fn settle_error(grid_offline: bool, presence_empty: bool) -> String {
     )
 }
 
-/// The report lines for the cleared rows taken from the ledger since the
-/// last call (Q808): one line per lost C# region logout the harness cleared.
+/// The report lines for the cleared rows taken from the ledger (Q808): one
+/// line per lost C# region logout the harness cleared. The invocation's
+/// report drains the ledger once through [`recovery_readout`]; a test also
+/// reads the rows back this way.
 pub fn cleared_lines(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Vec<String> {
     ledger.drain_cleared().iter().map(cleared_line).collect()
 }
 
 /// The summary line when the run recovered at least one lost C# region
-/// logout (Q808); `None` when it recovered none. The count is the run's
-/// ledger's, so a second run in the same invocation counts with the first.
+/// logout (Q808); `None` when it recovered none. The count is the
+/// invocation's ledger's, so a second bot run counts with the first.
 pub fn recovery_summary(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Option<String> {
     let count = ledger.recovered_count();
     (count > 0).then(|| format!("presence logouts recovered from a lost C# region POST: {count}"))
+}
+
+/// The recovery readout the invocation's report ends with (Q808): every
+/// cleared row's naming line the shared ledger still holds — including one
+/// a second bot run recorded, whose own report lines its caller may replace
+/// — then the summary count that reconciles with them. Both the success and
+/// the failure report end with it, so a counted recovery always has its
+/// line beside it.
+pub fn recovery_readout(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Vec<String> {
+    let mut lines = cleared_lines(ledger);
+    if let Some(summary) = recovery_summary(ledger) {
+        lines.push(summary);
+    }
+    lines
 }
 
 /// One report line naming a lost C# region logout the harness cleared
@@ -2268,10 +2285,12 @@ mod tests {
     }
 
     /// The end-to-end wiring: `run_scenarios` settles after the scenario,
-    /// recovers the lost logout at its window's deadline, and the cleared
-    /// row's line lands in the report beside the run's summary count.
+    /// recovers the lost logout at its window's deadline, and leaves the
+    /// cleared row in the shared ledger, where the invocation's report
+    /// drains it beside the summary count — so a counted recovery always
+    /// has its naming line, from any bot run of the invocation.
     #[tokio::test]
-    async fn run_scenarios_reports_the_cleared_row_and_the_summary_counts_it() {
+    async fn run_scenarios_leaves_the_cleared_row_for_the_readout() {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_000a);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
@@ -2300,21 +2319,33 @@ mod tests {
         .await
         .unwrap();
         assert!(output.contains("login: pass"), "{output}");
-        assert!(
-            output.contains(
-                "harness: cleared the presence row a lost C# region logout left for Test User"
-            ),
-            "{output}"
-        );
-        assert!(
-            output.contains(&format!("(session {}...", &left.to_string()[..8])),
-            "{output}"
-        );
         assert!(output.contains("live: run passed"), "{output}");
         assert_eq!(ledger.recovered_count(), 1);
+        let readout = recovery_readout(&ledger);
+        assert_eq!(readout.len(), 2, "{readout:?}");
+        assert!(
+            readout[0].contains(
+                "harness: cleared the presence row a lost C# region logout left for Test User"
+            ),
+            "{readout:?}"
+        );
+        assert!(
+            readout[0].contains(&format!("(session {}...", &left.to_string()[..8])),
+            "{readout:?}"
+        );
+        assert!(
+            !readout[0].contains(&left.to_string()),
+            "the full session id reached the report: {}",
+            readout[0]
+        );
         assert_eq!(
-            recovery_summary(&ledger).as_deref(),
-            Some("presence logouts recovered from a lost C# region POST: 1")
+            readout[1],
+            "presence logouts recovered from a lost C# region POST: 1"
+        );
+        assert_eq!(
+            recovery_readout(&ledger),
+            vec!["presence logouts recovered from a lost C# region POST: 1".to_string()],
+            "the naming line drained once; the count is the ledger's and stays"
         );
         let seen = state.lock().unwrap().seen.clone();
         assert!(
@@ -2323,6 +2354,25 @@ mod tests {
         );
         stub.abort();
         let _ = stub.await;
+    }
+
+    /// The readout is empty while nothing was recovered, so the report adds
+    /// neither a naming line nor a count.
+    #[test]
+    fn the_recovery_readout_is_empty_until_a_recovery_is_counted() {
+        let ledger = ferroan_bot::session_ledger::SessionLedger::new();
+        assert!(recovery_readout(&ledger).is_empty());
+        ledger.mark_recovered(owner(), session(0x808_0000_0000_0000_0000_0000_0000_000e));
+        let readout = recovery_readout(&ledger);
+        assert_eq!(readout.len(), 2, "{readout:?}");
+        assert!(
+            readout[0].starts_with("harness: cleared the presence row"),
+            "{readout:?}"
+        );
+        assert_eq!(
+            readout[1],
+            "presence logouts recovered from a lost C# region POST: 1"
+        );
     }
 
     /// The report line names the account and carries a prefix of the session

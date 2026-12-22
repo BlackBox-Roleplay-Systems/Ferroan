@@ -1820,13 +1820,14 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push('\n');
                 report.lines.push_str(&line);
             }
-            // Q808: the invocation's summary counts every recovery, including
-            // one a second bot run recorded — that run's own report lines are
-            // replaced by its fixed "second login" line above, so the count
-            // is what stays of it.
-            if let Some(summary) = login_probe::recovery_summary(&ledger) {
+            // Q808: the report drains the invocation's shared ledger once —
+            // every cleared row's naming line, including one a second bot run
+            // recorded (that run's own report lines are replaced by its fixed
+            // "second login" line above) — then the summary count they
+            // reconcile with.
+            for line in login_probe::recovery_readout(&ledger) {
                 report.lines.push('\n');
-                report.lines.push_str(&summary);
+                report.lines.push_str(&line);
             }
             report
         }
@@ -1846,11 +1847,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .flatten()
             .collect::<Vec<_>>();
             // Q808: a recovery recorded before the failure stays visible —
-            // the cleared rows the settles had not taken yet, then the count.
-            parts.extend(login_probe::cleared_lines(&ledger));
-            if let Some(summary) = login_probe::recovery_summary(&ledger) {
-                parts.push(summary);
-            }
+            // the ledger's cleared rows and the count, through the same
+            // readout the success report ends with.
+            parts.extend(login_probe::recovery_readout(&ledger));
             if !diag_note.is_empty() {
                 parts.push(diag_note);
             }
@@ -2418,17 +2417,6 @@ fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
         .map_err(|_| format!("the rust avatar URI has no port: {uri}"))
 }
 
-/// Append the report lines the clears recorded in `ledger` since the last
-/// call (Q808): one per lost C# region logout the harness cleared. The
-/// invocation's summary count is appended once at the end of the run.
-#[cfg(target_os = "linux")]
-fn append_cleared_lines(ledger: &ferroan_bot::session_ledger::SessionLedger, report: &mut String) {
-    for line in login_probe::cleared_lines(ledger) {
-        report.push('\n');
-        report.push_str(&line);
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
@@ -2521,12 +2509,11 @@ fn run_bot(
             .await?;
             Ok::<_, String>(observed)
         })?;
-        let mut lines = format!(
+        let lines = format!(
             "child view: home root walked and logged out; neighbour avatar {}, stored prim {}",
             evidence.avatar.is_some(),
             evidence.prim.is_some()
         );
-        append_cleared_lines(&harness.login_sessions, &mut lines);
         return Ok(BotReport {
             lines,
             http: Vec::new(),
@@ -2558,8 +2545,7 @@ fn run_bot(
             .await?;
             Ok::<_, String>(seen)
         })?;
-        let mut lines = ferroan_bot::scenario::child_teleport::line(&seen)?;
-        append_cleared_lines(&harness.login_sessions, &mut lines);
+        let lines = ferroan_bot::scenario::child_teleport::line(&seen)?;
         return Ok(BotReport {
             lines,
             http: Vec::new(),
@@ -2590,8 +2576,7 @@ fn run_bot(
             .await?;
             Ok::<_, String>(trace)
         })?;
-        let mut lines = trace.line.clone();
-        append_cleared_lines(&harness.login_sessions, &mut lines);
+        let lines = trace.line.clone();
         return Ok(BotReport {
             lines,
             http: Vec::new(),
