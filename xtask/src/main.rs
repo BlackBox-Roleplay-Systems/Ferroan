@@ -108,6 +108,13 @@
 //! test, so the running-total refusal has an automated leg on that backend.
 //! No HTTP and no live harness.
 //!
+//! `inventory service-replay mysql` and `inventory service-replay postgres` post
+//! every step of the committed inventory fixture to the `POST /xinventory`
+//! router on a throwaway container of that engine and compare each answer and
+//! each table snapshot with the recording, which is the pin's answer over
+//! SQLite. The differences Q28b and Q28c record are stated as rules the run must
+//! cover and every one of which must fire; `docs/found/Q28g1.md` states them.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -463,6 +470,7 @@ mod http_oracle;
 mod iar_save_crosscheck;
 mod inventory_pg;
 mod inventory_probe;
+mod inventory_replay;
 mod inventory_service;
 mod jolt;
 mod licence;
@@ -591,6 +599,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask inventory service-replay mysql|postgres
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -657,6 +666,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask console-prompt generate|verify   (the console's confirm-prompt channel, Q804)
        cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -1303,6 +1313,7 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
@@ -1403,6 +1414,12 @@ fn main() -> ExitCode {
         }
         ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
         ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["console-prompt", "generate"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", true)
+        }
+        ["console-prompt", "verify"] => {
+            access_oracle::run("console-prompt", "ConsolePromptOracle", false)
+        }
         ["terrain-formats", "generate"] => {
             access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
         }
