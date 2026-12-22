@@ -5760,6 +5760,171 @@ mod tests {
         assert!(rust_service_address(Some("http://192.0.2.1:80"), 36725).is_err());
     }
 
+    /// A loopback stub that answers every post with one body and records what
+    /// landed on it — the request path and the body. The body answers all
+    /// three of `provision_remote_account`'s content checks at once: it
+    /// carries the seed's uuid and the words `Success` and `True`, and never
+    /// the password.
+    #[cfg(target_os = "linux")]
+    struct ProvisionStub {
+        port: u16,
+        taken: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ProvisionStub {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ProvisionStub {
+        /// Binds `address` on an OS-assigned port and serves until dropped.
+        fn bind(address: &str, uuid: &str) -> ProvisionStub {
+            use std::io::{Read, Write};
+            use std::net::{Shutdown, TcpListener};
+            use std::sync::atomic::Ordering;
+
+            let listener = TcpListener::bind(address).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let body = format!("True Success {uuid}");
+            let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let records = std::sync::Arc::clone(&taken);
+            let flag = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let mut bytes = [0_u8; 4096];
+                            let read = stream.read(&mut bytes).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                            let (head, request_body) =
+                                text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+                            let path = head
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("")
+                                .to_string();
+                            records
+                                .lock()
+                                .unwrap()
+                                .push((path, request_body.to_string()));
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.shutdown(Shutdown::Both);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            ProvisionStub {
+                port,
+                taken,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        /// The posts recorded so far, as `(path, body)` pairs.
+        fn posts(&self) -> Vec<(String, String)> {
+            self.taken.lock().unwrap().clone()
+        }
+    }
+
+    /// Q28g: the redirect's witness at the call site. The test above pins
+    /// `rust_service_address` alone; this drives `provision_remote_account`
+    /// over loopback stubs and asserts where the `CREATEUSERINVENTORY` post
+    /// actually lands — the Rust service's address when the inventory URI is
+    /// set, Robust's private port when it is not. A call site that kept
+    /// Robust's hardcoded address reddens here, where the suite alone did not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_inventory_provisioning_post_lands_on_the_rust_service_or_on_robusts_private_port() {
+        let uuid = "3f1a9c2e-7b4d-4e8a-9c1f-2d6b5a8e0f34";
+        let seed = AccountSeed {
+            first: "Probe",
+            last: "One",
+            password: "a-password-no-body-carries",
+            email: "probe.one@invalid.test",
+            uuid,
+        };
+
+        // The inventory URI set: the account and auth posts share one stub,
+        // the inventory post has its own, and Robust's private port carries a
+        // third stub that the redirect must leave alone.
+        let shared = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let inventory = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared.port),
+            Some(&format!("http://127.0.0.1:{}", shared.port)),
+            Some(&format!("http://127.0.0.1:{}", inventory.port)),
+            robust.port,
+            seed,
+        )
+        .unwrap();
+        let inventory_posts = inventory.posts();
+        assert_eq!(
+            inventory_posts.len(),
+            1,
+            "the Rust inventory service took exactly the one provisioning post; it took {:?}",
+            inventory_posts
+        );
+        assert_eq!(inventory_posts[0].0, "/xinventory");
+        assert!(inventory_posts[0].1.contains("METHOD=CREATEUSERINVENTORY"));
+        assert!(inventory_posts[0].1.contains(uuid));
+        assert!(
+            robust.posts().is_empty(),
+            "the redirect left Robust's private port alone, but it took {:?}",
+            robust.posts()
+        );
+
+        // The inventory URI unset: the same post stays on Robust's private
+        // port, where `XInventoryInConnector` has always answered it.
+        let shared_unset = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust_unset = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared_unset.port),
+            None,
+            None,
+            robust_unset.port,
+            seed,
+        )
+        .unwrap();
+        let robust_posts = robust_unset.posts();
+        let landed = robust_posts
+            .iter()
+            .find(|(path, _)| path == "/xinventory")
+            .unwrap_or_else(|| {
+                panic!("the unset URI left the post on Robust, which took {robust_posts:?}")
+            });
+        assert!(landed.1.contains("METHOD=CREATEUSERINVENTORY"));
+        assert!(landed.1.contains(uuid));
+        assert!(
+            shared_unset
+                .posts()
+                .iter()
+                .all(|(path, _)| path != "/xinventory"),
+            "the unset URI did not reach the Rust service"
+        );
+    }
+
     #[test]
     fn a_rust_grid_uri_points_login_and_accounts_at_the_connector() {
         // Q29f: the remote section carries `GridServerURI` alone, the
