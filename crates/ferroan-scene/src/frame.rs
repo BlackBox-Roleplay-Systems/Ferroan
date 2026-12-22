@@ -2053,6 +2053,14 @@ pub(crate) enum Request {
         viewer: u32,
         ray: ferroan_physics::CameraReply,
     },
+    /// One presence's kept camera words — the center and the rotation the
+    /// camera getters answer — for the camera getters' scene-call replay
+    /// test (Q480b). Test-only.
+    #[cfg(test)]
+    CameraState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
+    },
     /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
     /// the frame reads the region's two stored terraforming limits and runs the
     /// same write. The reply is the same as [`Request::WriteWater`]'s.
@@ -2089,14 +2097,6 @@ pub(crate) enum Request {
     ControlState {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
-    },
-    /// One presence's kept camera words — the center and the rotation the
-    /// camera getters answer — for the camera getters' scene-call replay
-    /// test (Q480b). Test-only.
-    #[cfg(test)]
-    CameraState {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -8537,6 +8537,17 @@ fn answer(
             }
         }
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
+        #[cfg(test)]
+        Request::CameraState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| {
+                let motion = avatar.body.view();
+                scene_camera_getters::AvatarCameraState {
+                    camera_center: motion.camera_center,
+                    camera_rotation: motion.camera_rotation,
+                }
+            });
+            let _ = reply.send(state);
+        }
         Request::ChangeWaterHeight { height, reply } => {
             // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
             // and `…TerrainLowerLimit`, read off the live model the same way
@@ -8626,17 +8637,6 @@ fn answer(
                 ignored_controls: avatar.controls.ignored_controls,
                 last_commands: avatar.controls.last_commands,
                 pose_control_flags: avatar.pose.control_flags,
-            });
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::CameraState { agent, reply } => {
-            let state = scene.presences.get(&agent).map(|avatar| {
-                let motion = avatar.body.view();
-                scene_camera_getters::AvatarCameraState {
-                    camera_center: motion.camera_center,
-                    camera_rotation: motion.camera_rotation,
-                }
             });
             let _ = reply.send(state);
         }
