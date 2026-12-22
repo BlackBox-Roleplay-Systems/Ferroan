@@ -42,7 +42,7 @@
 //   bound and the struct mirrors having moved together. A scene marker
 //   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
 //   rotation and `l` list arguments (at most four `s` and `k` between them,
-//   five `i`, three `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   five `i`, four `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
 //   holds that many), and the counts are the tuple the generated arm
 //   checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
@@ -123,9 +123,12 @@ const MAX_SCENE_TEXT_ARGS: usize = 4;
 const MAX_SCENE_INT_ARGS: usize = 5;
 
 // The most float slots `FerroanSceneArgs` holds. Q530's
-// `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
-// holds three; the cap stayed at two until that row named the first consumer.
-const MAX_SCENE_FLOAT_ARGS: usize = 3;
+// `osSetInertiaAsCylinder` takes three (mass, radius, length) and Q469's
+// `llSetPhysicsMaterial` takes four (mask, gravity multiplier, restitution,
+// friction, density of which the four floats are the last), so the block
+// holds four; the cap stayed at two until the first row named a consumer, and
+// at three until Q469 named the next.
+const MAX_SCENE_FLOAT_ARGS: usize = 4;
 
 // The most vector slots `FerroanSceneArgs` holds.
 const MAX_SCENE_VECTOR_ARGS: usize = 2;
@@ -214,10 +217,27 @@ pub enum SceneMark {
     Write,
 }
 
-// What one marker is. The two kinds never mix: a pure marker names the Rust
+// Which lane the pin's shim routes a lane call to (Q370), the marker's `lane`
+// key: `service` for the `Defer` shims that may reach a service, `async` for
+// the `RunAsync` ones. `ferroan_scripting::LaneKind` is the runtime's own
+// pair; this is the declaration's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneMark {
+    // `Defer` with the needs-service argument true (`SyscallShim.cs`
+    // 6350-6356 and 7148-7155 at Pin10): the deadline, the failure value and
+    // the sweep.
+    Service,
+    // `RunAsync` (`SyscallShim.cs` 2331-2343 and 2345-2357): no deadline, and
+    // the failure value is never used.
+    Async,
+}
+
+// What one marker is. The three kinds never mix: a pure marker names the Rust
 // body the dispatch calls, a scene marker names the frame's handler the
-// request path calls, and the generators, the enums and the dispatches are
-// per kind.
+// request path calls, and a lane marker names the one C entry every deferred
+// call shares and the lane the pin's shim routes it to, so the generated
+// registration is a `register_lane` and the file carries no trampoline. The
+// generators, the enums and the dispatches are per kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkerKind {
     Pure {
@@ -227,6 +247,11 @@ pub enum MarkerKind {
     },
     Scene {
         mark: SceneMark,
+        args: Vec<SceneArg>,
+        result: SceneResult,
+    },
+    Lane {
+        lane: LaneMark,
         args: Vec<SceneArg>,
         result: SceneResult,
     },
@@ -289,7 +314,7 @@ pub struct BindingFile {
 // `gate` — whose two values are `none` and `handler` — is refused on a pure
 // marker and off the `ossl` table, the only kind whose generated arm would
 // otherwise carry a test to suppress.
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "id",
     "name",
     "rust",
@@ -299,8 +324,17 @@ const KEYS: [&str; 10] = [
     "cfn",
     "tables",
     "scene",
+    "lane",
     "gate",
 ];
+
+// The two tables a lane marker may name (Q370). The generated registration
+// derives the LSL name the lane looks its body up by — the name the engine's
+// `builtins.txt` declares and the compiler imports — by prefixing the marker's
+// stripped `lsl` with `ll`, which is right on both of these and wrong on an
+// `iw` or `ossl` table, where the prefix is the table's own. A row that needs
+// one extends this list and the derivation with it.
+const LANE_TABLES: [&str; 2] = ["ll", "llcompat"];
 
 // Parses one marker line and validates its fields. `text` is the whole line
 // as it stands in the file and `line` its one-based number, both for the
@@ -329,6 +363,32 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
             .ok_or_else(|| format!("line {line}: marker lacks `{key}`"))
     };
     let is_scene = fields.contains_key("scene");
+    // A lane marker is its own kind and carries none of the others' keys
+    // (Q370): the lane's one C entry serves every deferred call, so there is
+    // no per-function trampoline to name, no Rust body to dispatch and no
+    // generated master-switch test to suppress.
+    if fields.contains_key("lane") {
+        if is_scene {
+            return Err(format!(
+                "line {line}: a lane marker carries `scene`; a lane call runs on the lane's worker and the frame does not answer it"
+            ));
+        }
+        if fields.contains_key("rust") {
+            return Err(format!(
+                "line {line}: a lane marker carries `rust`; a lane call's body is registered per session and the dispatch does not name it"
+            ));
+        }
+        if fields.contains_key("cfn") {
+            return Err(format!(
+                "line {line}: a lane marker carries `cfn`; the lane's one C entry `ferroan_lane_call` serves every deferred call and the generated registration names it by the LSL name, so there is no per-function trampoline"
+            ));
+        }
+        if fields.contains_key("gate") {
+            return Err(format!(
+                "line {line}: a lane marker carries `gate`; the generated arm runs no master-switch test for a lane call"
+            ));
+        }
+    }
     let kind = match fields.get("scene").copied() {
         Some(scene) => {
             if fields.contains_key("rust") {
@@ -342,6 +402,11 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
                 result: parse_scene_result(need("result")?, line)?,
             }
         }
+        None if fields.contains_key("lane") => MarkerKind::Lane {
+            lane: parse_lane_mark(need("lane")?, line)?,
+            args: parse_scene_args(need("args")?, line)?,
+            result: parse_scene_result(need("result")?, line)?,
+        },
         None => {
             if fields.contains_key("gate") {
                 return Err(format!(
@@ -390,16 +455,59 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
         }
         None => Gate::Checked,
     };
-    Ok(Marker {
+    // A lane marker carries no trampoline, so it carries no `cfn` either: the
+    // scan refuses the key above and the generated registration names the
+    // lane's one C entry itself (Q370).
+    let cfn = match &kind {
+        MarkerKind::Lane { .. } => String::new(),
+        _ => parse_word(need("cfn")?, line, "cfn", Word::Any)?,
+    };
+    let marker = Marker {
         line,
         id: parse_id(need("id")?, line)?,
         name: parse_word(need("name")?, line, "name", Word::Caps)?,
         kind,
         lsl: parse_word(need("lsl")?, line, "lsl", Word::Any)?,
-        cfn: parse_word(need("cfn")?, line, "cfn", Word::Any)?,
+        cfn,
         tables,
         gate,
-    })
+    };
+    validate_lane(&marker, line)?;
+    Ok(marker)
+}
+
+// The shape a lane marker's own keys admit (Q370): the tables the generated
+// registration can derive an LSL name for, the argument kinds the lane's wire
+// carries (`LaneArg` is text, key and integer and nothing else) and the answer
+// kinds the lane can push back (`LaneAnswer` is void, string, key and integer).
+fn validate_lane(marker: &Marker, line: usize) -> Result<(), String> {
+    let MarkerKind::Lane { args, result, .. } = &marker.kind else {
+        return Ok(());
+    };
+    for table in &marker.tables {
+        if !LANE_TABLES.contains(&table.as_str()) {
+            return Err(format!(
+                "line {line}: a lane marker names the table `{table}`; the generated registration derives the LSL name by prefixing `ll`, which is right on {} and wrong elsewhere",
+                LANE_TABLES.join("` and `")
+            ));
+        }
+    }
+    for arg in args {
+        if !matches!(arg, SceneArg::Text | SceneArg::Int | SceneArg::Key) {
+            return Err(format!(
+                "line {line}: a lane marker's `args` carries an argument the lane's wire does not; the lane parses text, key and integer and nothing else"
+            ));
+        }
+    }
+    if !matches!(
+        result,
+        SceneResult::Void | SceneResult::Int | SceneResult::Text | SceneResult::Key
+    ) {
+        return Err(format!(
+            "line {line}: a lane marker's `result` is not one the lane can answer; the lane pushes void, text, key and integer and nothing else"
+        ));
+    }
+    Ok(())
 }
 
 fn parse_id(value: &str, line: usize) -> Result<i64, String> {
@@ -581,6 +689,17 @@ fn parse_scene_args(value: &str, line: usize) -> Result<Vec<SceneArg>, String> {
     Ok(args)
 }
 
+// The marker's `lane` value: which of the pin's two lanes runs the call.
+fn parse_lane_mark(value: &str, line: usize) -> Result<LaneMark, String> {
+    match value {
+        "service" => Ok(LaneMark::Service),
+        "async" => Ok(LaneMark::Async),
+        other => Err(format!(
+            "line {line}: lane `{other}` is not `service` or `async`, the pin's two lanes"
+        )),
+    }
+}
+
 fn parse_scene_result(value: &str, line: usize) -> Result<SceneResult, String> {
     match value {
         "void" => Ok(SceneResult::Void),
@@ -697,6 +816,14 @@ pub fn validate(files: &[BindingFile]) -> Result<(), String> {
                     file.file, marker.line, marker.name
                 ));
             }
+            // A lane marker has no trampoline of its own: the lane's one C
+            // entry serves every deferred call and the generated registration
+            // names it, so there is nothing here to collide (Q370). The id and
+            // the name above are still checked, which is what reserves the
+            // band.
+            if is_lane(marker) {
+                continue;
+            }
             // One file holds one trampoline; its markers may serve several
             // ids of it (the `iw` arity dispatch does).
             match file_cfn {
@@ -760,6 +887,13 @@ fn is_scene(marker: &Marker) -> bool {
     matches!(marker.kind, MarkerKind::Scene { .. })
 }
 
+// Whether a marker is a lane marker: the generators, the enums and the
+// registration are per kind, and the one scan tells them apart by the `lane`
+// key alone (Q370).
+fn is_lane(marker: &Marker) -> bool {
+    matches!(marker.kind, MarkerKind::Lane { .. })
+}
+
 // Whether the marker is an `ossl`-table scene marker whose pin body opens
 // with the gate: the generated arm runs the master-switch test in front of
 // it (Q530's shape), and the entry's frameless path runs the same test
@@ -772,7 +906,8 @@ fn ossl_gate_checked(marker: &Marker) -> bool {
     marker.tables.iter().any(|table| table == "ossl") && marker.gate == Gate::Checked
 }
 
-// The marker's scene fields, for a scene marker; `None` for a pure one.
+// The marker's scene fields, for a scene marker; `None` for a pure or a lane
+// one, neither of which has a frame handler.
 fn scene_fields(marker: &Marker) -> Option<(&SceneMark, &[SceneArg], &SceneResult)> {
     match &marker.kind {
         MarkerKind::Scene {
@@ -780,7 +915,7 @@ fn scene_fields(marker: &Marker) -> Option<(&SceneMark, &[SceneArg], &SceneResul
             args,
             result,
         } => Some((mark, args, result)),
-        MarkerKind::Pure { .. } => None,
+        MarkerKind::Pure { .. } | MarkerKind::Lane { .. } => None,
     }
 }
 
@@ -850,7 +985,7 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
          enum : int32_t {\n",
     );
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) {
+        if is_scene(marker) || is_lane(marker) {
             continue;
         }
         out.push_str(&format!(
@@ -872,6 +1007,26 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
         }
         out.push_str(&format!(
             "    FERROAN_SCENE_{} = {},\n",
+            marker.name, marker.id
+        ));
+    }
+    out.push_str("};\n");
+    out.push_str(
+        "\n// The lane call ids (Q370), matching the band the item took. No\n\
+         // dispatch reads them: a lane call is looked up by its LSL name on\n\
+         // the script thread's registration map, and the one C entry that\n\
+         // carries it across the boundary serves every deferred call. The\n\
+         // scan reserves them the way it reserves the other two kinds', so a\n\
+         // repeated id still fails the build and a row's band is still the\n\
+         // row's own.\n\
+         enum : int32_t {\n",
+    );
+    for (marker, _) in markers_by_id(files) {
+        if !is_lane(marker) {
+            continue;
+        }
+        out.push_str(&format!(
+            "    FERROAN_LANE_{} = {},\n",
             marker.name, marker.id
         ));
     }
@@ -916,6 +1071,83 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
     out.push_str("    }\n");
     out.push_str("    lua_pop(L, 1);\n");
     out.push_str("}\n");
+    out.push_str("\n// The lane entries of the scan (Q370), as a list and not as a\n");
+    out.push_str("// function: `register_lane` is defined below this include, at a scope\n");
+    out.push_str("// the generated function could not see, so executor.cpp expands the\n");
+    out.push_str("// list once at that scope. A lane call has no per-function trampoline:\n");
+    out.push_str("// `register_lane` pushes the one `ferroan_lane_call` entry with the LSL\n");
+    out.push_str("// name as its upvalue, the name the lane looks its body up by on the\n");
+    out.push_str("// script thread, and the argument read is the wire's own. Two markers of\n");
+    out.push_str("// one LSL name — the two `llTargetedEmail` overloads — are one entry\n");
+    out.push_str("// here, and the body reads the arity off the wire.\n");
+    let entries = lane_entries(files);
+    if entries.is_empty() {
+        // The semicolon is the form's: `register_lane_bindings` in
+        // `executor.cpp` expands the macro as a bare statement with no
+        // semicolon after it, so every form terminates its own replacement —
+        // the list's lines each end in one, and this one has to as well or a
+        // tree with no lane marker does not compile.
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) ((void)(L));\n");
+    } else {
+        let mut lines: Vec<String> = Vec::new();
+        for (table, list) in &entries {
+            for (lsl, short) in list {
+                lines.push(format!(
+                    "    register_lane((L), \"{table}\", \"{lsl}\", \"{short}\");"
+                ));
+            }
+        }
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) \\\n");
+        // Every line but the last ends in the continuation, which is what keeps
+        // the expansion one statement list rather than one statement per line.
+        let last = lines.len() - 1;
+        for (index, line) in lines.iter().enumerate() {
+            if index == last {
+                out.push_str(line);
+                out.push('\n');
+            } else {
+                out.push_str(line);
+                out.push_str(" \\\n");
+            }
+        }
+    }
+    out
+}
+
+// The distinct (table, LSL name) pairs the lane markers register, tables in
+// order and entries within a table by the smallest id among the markers that
+// produced the pair. The full name the lane looks up is the marker's stripped
+// `lsl` prefixed with `ll`, which is what `LANE_TABLES` admits.
+fn lane_entries(files: &[BindingFile]) -> Vec<(String, Vec<(String, String)>)> {
+    let mut kept: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for (marker, _) in markers_by_id(files) {
+        if !is_lane(marker) {
+            continue;
+        }
+        for table in &marker.tables {
+            kept.entry((table.clone(), marker.lsl.clone()))
+                .and_modify(|id| *id = (*id).min(marker.id))
+                .or_insert(marker.id);
+        }
+    }
+    let mut tables: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for ((table, lsl), id) in &kept {
+        tables
+            .entry(table.clone())
+            .or_default()
+            .push((*id, lsl.clone()));
+    }
+    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (table, mut entries) in tables {
+        entries.sort_by_key(|entry| entry.0);
+        out.push((
+            table,
+            entries
+                .into_iter()
+                .map(|(_, lsl)| (format!("ll{lsl}"), lsl))
+                .collect(),
+        ));
+    }
     out
 }
 
@@ -930,7 +1162,7 @@ pub fn generate_ids(files: &[BindingFile]) -> String {
          // marker scan, so the two mirrors cannot drift.\n",
     );
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) {
+        if is_scene(marker) || is_lane(marker) {
             continue;
         }
         out.push_str(&format!(
@@ -1189,7 +1421,9 @@ fn registration_entries(
     // the markers that produced it.
     let mut kept: BTreeMap<(String, String, String), i64> = BTreeMap::new();
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) != scene {
+        // A lane marker has no trampoline and is not registered here: the
+        // generated `register_lane_bindings` below carries it (Q370).
+        if is_lane(marker) || is_scene(marker) != scene {
             continue;
         }
         for table in &marker.tables {

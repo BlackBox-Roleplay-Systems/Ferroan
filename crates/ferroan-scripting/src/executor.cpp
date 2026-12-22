@@ -80,6 +80,50 @@
 // The licence text ships at licenses/slua-MIT.txt; NOTICE.md records
 // the port. The ported sections keep their upstream notice at the
 // section header below.
+//
+// The F1.4 rotation family (Q338) follows three sources and keeps their
+// notices. It ports Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1389-1478
+// (`llRot2Euler` through `llAxisAngle2Rot`) at OpenSim-NGC/OpenSim-Tranquillity
+// @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a — the same Halcyon
+// BSD-3-Clause source noticed above, whose full terms are also in
+// licenses/Halcyon.txt — and the `Vector3` and `Quaternion` arithmetic of
+// OpenMetaverse.Types/Vector3.cs (operator* with a Quaternion, Length,
+// LengthSquared, Normalize, Cross and Dot) and OpenMetaverse.Types/
+// Quaternion.cs (LengthSquared, Normalize and CreateFromAxisAngle) at
+// OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b,
+// the OpenMetaverse build the pin ships (NuGet UtopiaSkye.OpenMetaverse
+// 1.2.9), whose header reads:
+//
+// Copyright (c) 2006-2016, openmetaverse.co
+// All rights reserved.
+//
+// - Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice, this
+//   list of conditions and the following disclaimer.
+// - Neither the name of the openmetaverse.co nor the names
+//   of its contributors may be used to endorse or promote products derived from
+//   this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// The full OpenMetaverse terms are also in
+// licenses/OpenMetaverse-BSD-3-Clause.txt.
+//
+// Ferroan changes: the translation is new C++ code, not a copy of the C# —
+// each body is the same formula with the same float32 and double steps and
+// the same narrowing casts, and docs/found/Q338.md records the comparison.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -108,6 +152,13 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/ParseResult.h"
 #include "Luau/Script.h"
+
+#if defined(_M_IX86) || defined(_M_X64)
+// MSVC's CPUID for the rotation arithmetic probe below. MSVC defines
+// _M_IX86 on the x86 target only; the x64 target defines _M_X64 (and
+// _M_AMD64), and ARM64 defines neither, where the probe answers false.
+#include <intrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -2243,7 +2294,7 @@ struct FerroanSceneArgs {
     int32_t text_count;
     int32_t ints[5];
     int32_t int_count;
-    float floats[3];
+    float floats[4];
     int32_t float_count;
     float vectors[2][3];
     int32_t vector_count;
@@ -3452,10 +3503,11 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     }
 }
 
-// The generated host bindings of Q432b and Q432c: the function ids, the
-// trampolines from src/bindings/ and register_pure and register_scene, from
-// the one marker scan build.rs runs. A binding row adds a file under
-// src/bindings/ and edits nothing here; the file is regenerated under
+// The generated host bindings of Q432b, Q432c and Q370's lane kind: the
+// function ids, the trampolines from src/bindings/, register_pure and
+// register_scene, and the lane entry list `register_lane_bindings` below
+// expands, from the one marker scan build.rs runs. A binding row adds a file
+// under src/bindings/ and edits nothing here; the file is regenerated under
 // OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
 
@@ -3987,6 +4039,15 @@ void register_iw(lua_State *L) {
     scene_set(L, "SearchLinkInventory", iw_search_link_inventory);
     scene_set(L, "SearchLinksByName", iw_search_links_by_name);
     scene_set(L, "SearchLinksByDesc", iw_search_links_by_desc);
+    // Q561's two P4.G27.5 calls — the notecard maker and the pinned remote
+    // script load — on Q375's and Q558's convention: each marker names the
+    // `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched
+    // LSL compiler imports and this function carries the cut name an SLua
+    // script calls. The frame's scene handlers answer both (D39); the
+    // trampolines are in the generated include above.
+    scene_set(L, "MakeNotecard", iw_make_notecard);
+    scene_set(L, "RemoteLoadScriptPin", iw_remote_load_script_pin);
     lua_setglobal(L, "iw");
 }
 
@@ -5949,6 +6010,481 @@ void populate_listaccess(IEnvironment &environment, lua_State *L) {
     register_listaccess(L, "llcompat");
 }
 
+// The F1.4 rotation family (Q338). Phlox declares the eight calls at
+// LSLSystemAPI.cs 1389-1478 of Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the Vector3 and Quaternion
+// they use are the OpenMetaverse types of the build the pin ships
+// (libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b, NuGet
+// UtopiaSkye.OpenMetaverse 1.2.9): Vector3.cs 1557-1582 (operator* with a
+// Quaternion), 195-222 (Length, LengthSquared), 816-845 (Normalize),
+// 708-714 (Cross) and 746-749 (Dot); Quaternion.cs 1077-1103 (Normalize),
+// 769-779 (CreateFromAxisAngle) and 1468 (Identity). The engine declares all
+// eight in builtins.txt but implements none of them, so these install into
+// the `ll` and `llcompat` tables.
+//
+// The arithmetic follows the C# line for line: float32 wherever the C# type
+// is float, double wherever the C# local is double, and the narrowing casts
+// where the C# casts. The OpenMetaverse types the bodies call branch on
+// Sse41.IsSupported, and the branch decides the normalize arithmetic, so the
+// port answers the same question the same way and runs the branch the host
+// takes. The SSE4.1 path divides each component by the square root, and
+// Quaternion's Normalize sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, which differs from a left-to-right sum by an
+// ulp near a unit length. The scalar path multiplies by 1/sqrt and sums the
+// squares left to right (Vector3.cs 835-844 and 251-267, Quaternion.cs
+// 1092-1102 and 256-257). Vector3's length sums (x*x + y*y) + z*z on both
+// paths: its fourth lane is zero, so the SSE4.1 dot product collapses to the
+// order the scalar expression reads. Both paths answer a failed guard the
+// same way, the zero vector for a Vector3 and Identity for a Quaternion.
+// The oracle records each branch from the pin into
+// fixtures/script-oracle/rot-bits-sse41.txt and rot-bits-scalar.txt, and
+// tests/expr_rot.rs compares against the recording of the branch the port
+// runs. Every rounding point is its own statement so no compiler can
+// contract a multiply into an FMA add and change the bits.
+// docs/found/Q338.md records the fuzz compare of this port against compiled
+// pinned C#: 4000 random inputs per family, no value difference, NaN
+// payloads the only exception (both engines say "NaN" for every payload).
+
+namespace {
+
+// The pin's Sse41.IsSupported answer for this host. C# reads it from the
+// CPU once per process; the port reads it the same way and caches it.
+// x86 and x86-64 probe the CPU; every other architecture answers false, as
+// Sse41.IsSupported does there, and the pin runs its scalar path.
+bool rot_detect_sse41() {
+#if defined(__x86_64__) || defined(__i386__)
+    // GCC and Clang, the Linux, macOS and Windows Gnu builds: the CPU
+    // indicator answers; its constructor initializes it.
+    return __builtin_cpu_supports("sse4.1") != 0;
+#elif defined(_M_IX86) || defined(_M_X64)
+    // MSVC, the x86 and the x64 target: CPUID leaf 1, ECX bit 19, the bit
+    // Sse41.IsSupported reads. The x64 target defines _M_X64 and not
+    // _M_IX86, so a probe gated on _M_IX86 alone ran the x64 build scalar
+    // while the pinned C# on the same CPU took its SSE4.1 branch.
+    int info[4] = {0, 0, 0, 0};
+    __cpuid(info, 1);
+    return (info[2] & (1 << 19)) != 0;
+#else
+    return false;
+#endif
+}
+
+// -1 answers from the host, 0 forces the scalar path and 1 forces the
+// SSE4.1 path, which tests/expr_rot_scalar.rs does so one host exercises
+// both recordings. Relaxed: every read answers one of the two valid
+// selections, and the selector is a plain int.
+std::atomic<int> rot_arithmetic_force{-1};
+
+bool rot_use_sse41() {
+    int forced = rot_arithmetic_force.load(std::memory_order_relaxed);
+    if (forced >= 0) {
+        return forced != 0;
+    }
+    // The magic static initializes the host answer once, on first use,
+    // whichever thread gets there first.
+    static const bool host = rot_detect_sse41();
+    return host;
+}
+
+}  // namespace
+
+extern "C" int ferroan_executor_rotation_arithmetic(void) { return rot_use_sse41() ? 1 : 0; }
+
+extern "C" void ferroan_executor_rotation_arithmetic_force(int path) {
+    rot_arithmetic_force.store((path == 0 || path == 1) ? path : -1, std::memory_order_relaxed);
+}
+
+struct RotVec {
+    float x;
+    float y;
+    float z;
+};
+
+struct RotQuat {
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+// Vector3 operator*(Vector3, Quaternion), Vector3.cs 1557-1582: every
+// product and sum is float32, left to right, and the quaternion is used as
+// it is, without normalizing.
+RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
+    float x2 = r.x + r.x;
+    float y2 = r.y + r.y;
+    float z2 = r.z + r.z;
+    float wx2 = r.w * x2;
+    float wy2 = r.w * y2;
+    float wz2 = r.w * z2;
+    float xx2 = r.x * x2;
+    float xy2 = r.x * y2;
+    float xz2 = r.x * z2;
+    float yy2 = r.y * y2;
+    float yz2 = r.y * z2;
+    float zz2 = r.z * z2;
+
+    float a = 1.0f - yy2;
+    a = a - zz2;
+    float t1 = v.x * a;
+    float b = xy2 - wz2;
+    float t2 = v.y * b;
+    float c = xz2 + wy2;
+    float t3 = v.z * c;
+    float rx = t1 + t2;
+    rx = rx + t3;
+
+    float d = xy2 + wz2;
+    float u1 = v.x * d;
+    float e = 1.0f - xx2;
+    e = e - zz2;
+    float u2 = v.y * e;
+    float g = yz2 - wx2;
+    float u3 = v.z * g;
+    float ry = u1 + u2;
+    ry = ry + u3;
+
+    float h = xz2 - wy2;
+    float w1 = v.x * h;
+    float i = yz2 + wx2;
+    float w2 = v.y * i;
+    float j = 1.0f - xx2;
+    j = j - yy2;
+    float w3 = v.z * j;
+    float rz = w1 + w2;
+    rz = rz + w3;
+
+    return RotVec{rx, ry, rz};
+}
+
+// Vector3.LengthSquared and Length (Vector3.cs 208-222): the squares sum
+// left to right in float32 on both branches. The SSE4.1 path loads a fourth
+// zero lane, so its pairwise sum is this same order, and the scalar path
+// (Vector3.cs 221) reads in this order.
+float rot_len_sq(RotVec v) {
+    float p = v.x * v.x;
+    float q = v.y * v.y;
+    float s = v.z * v.z;
+    return (p + q) + s;
+}
+
+float rot_len(RotVec v) {
+    return std::sqrt(rot_len_sq(v));
+}
+
+// Vector3.Normalize (Vector3.cs 816-845), the static the bodies call and the
+// instance at 225-268 with the same arithmetic: both branches guard a length
+// squared above 1e-6 and answer the zero vector when it fails, which a NaN
+// length squared also takes. The SSE4.1 path (818-834) divides each
+// component by the square root; the scalar path (835-844) computes
+// 1/sqrt and multiplies it into each component, and the instance form
+// (251-267) multiplies the components in place. Which branch runs is the
+// host's Sse41 answer, as in C#.
+RotVec rot_vec_normalize(RotVec v) {
+    float ls = rot_len_sq(v);
+    if (ls > 1e-6f) {
+        float s = std::sqrt(ls);
+        if (rot_use_sse41()) {
+            return RotVec{v.x / s, v.y / s, v.z / s};
+        }
+        float f = 1.0f / s;
+        return RotVec{v.x * f, v.y * f, v.z * f};
+    }
+    return RotVec{0.0f, 0.0f, 0.0f};
+}
+
+// Quaternion.Normalize (Quaternion.cs 1077-1103): both branches guard above
+// 1e-6 and return Identity (Quaternion.cs 1468) when the guard fails. The
+// SSE4.1 path (1079-1090) sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, and divides by the square root. The scalar
+// path (1092-1102) sums them left to right through LengthSquared
+// (Quaternion.cs 256-257) — ((x*x + y*y) + z*z) + w*w, an ulp from the
+// pairwise sum near a unit length — computes 1/sqrt and multiplies it into
+// each component.
+RotQuat rot_quat_normalize(RotQuat q) {
+    float px = q.x * q.x;
+    float py = q.y * q.y;
+    float pz = q.z * q.z;
+    float pw = q.w * q.w;
+    if (rot_use_sse41()) {
+        float ls = (px + py) + (pz + pw);
+        if (ls > 1e-6f) {
+            float s = std::sqrt(ls);
+            return RotQuat{q.x / s, q.y / s, q.z / s, q.w / s};
+        }
+        return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    }
+    float ls = ((px + py) + pz) + pw;
+    if (ls > 1e-6f) {
+        float f = 1.0f / std::sqrt(ls);
+        return RotQuat{q.x * f, q.y * f, q.z * f, q.w * f};
+    }
+    return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+// Quaternion.CreateFromAxisAngle (Quaternion.cs 769-779): the angle halves
+// in float32, the axis runs through the instance Normalize (Vector3.cs
+// 225-268: the same 1e-6 guard, the branch the host takes, and the zero
+// vector on failure), the normalized axis scales by the sine of the half
+// angle, and the cosine of the half angle is the w. .NET's MathF and the
+// platform sin and cos agree bit for bit on the fuzz set
+// (docs/found/Q338.md). The float arguments take <cmath>'s float
+// overloads: std::sin(float) and std::cos(float) are what the C++ standard
+// declares, where std::sinf and std::cosf are not, and the region image's
+// Bookworm headers reject them (docs/found/Q338.md).
+RotQuat rot_create_from_axis_angle(RotVec axis, float angle) {
+    angle = angle * 0.5f;
+    float s = std::sin(angle);
+    axis = rot_vec_normalize(axis);
+    float ax = axis.x * s;
+    float ay = axis.y * s;
+    float az = axis.z * s;
+    float c = std::cos(angle);
+    return RotQuat{ax, ay, az, c};
+}
+
+// Math.Max(-1.0, Math.Min(1.0, x)) as llRotBetween writes it: .NET's
+// Math.Min and Math.Max answer NaN when either argument is NaN (measured on
+// .NET 10.0.114), which std::min and std::max do not - std::max(-1.0, NaN)
+// is -1.0 - so the clamp is written out to carry .NET's semantics.
+double rot_clamp_unit(double x) {
+    if (std::isnan(x)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    double smaller = (x < 1.0) ? x : 1.0;
+    return (smaller > -1.0) ? smaller : -1.0;
+}
+
+int ll_rot2euler(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1389-1401): rotate <0,0,1>; the length is a
+    // float32 square root widened to double; a zero length answers
+    // Vector3.Zero. The x angle clamps to 0 when the sine of the pitch is
+    // within 1e-6 of +-1, then the pitch and yaw come from the twice
+    // counter-rotated <1,0,0>. Every Math call runs on the double and the
+    // results narrow with the C# casts.
+    RotVec v = rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r);
+    double m = rot_len(v);
+    if (m == 0.0) {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        return 1;
+    }
+    float neg_y = -v.y;
+    double x = std::atan2((double)neg_y, (double)v.z);
+    double sin = (double)v.x / m;
+    if (sin < -0.999999 || sin > 0.999999) {
+        x = 0.0;
+    }
+    double y = std::asin(sin);
+    RotQuat q1{(float)std::sin(-x / 2.0), 0.0f, 0.0f, (float)std::cos(-x / 2.0)};
+    RotQuat q2{0.0f, (float)std::sin(-y / 2.0), 0.0f, (float)std::cos(-y / 2.0)};
+    RotVec t = rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r);
+    t = rot_vec_mul_quat(t, q1);
+    t = rot_vec_mul_quat(t, q2);
+    lua_pushvector(L, (float)x, (float)y, (float)std::atan2((double)t.y, (double)t.x));
+    return 1;
+}
+
+int ll_euler2rot(lua_State *L) {
+    const float *vv = luaL_checkvector(L, 1);
+    RotVec v{vv[0], vv[1], vv[2]};
+    // Phlox (LSLSystemAPI.cs 1404-1411): each half angle is a float32
+    // division widened to double, the cos and sin run on the double, the
+    // half-angle product sums in double and narrows per component, then
+    // Quaternion.Normalize.
+    double c1 = std::cos((double)(v.x / 2.0f));
+    double c2 = std::cos((double)(v.y / 2.0f));
+    double c3 = std::cos((double)(v.z / 2.0f));
+    double s1 = std::sin((double)(v.x / 2.0f));
+    double s2 = std::sin((double)(v.y / 2.0f));
+    double s3 = std::sin((double)(v.z / 2.0f));
+    double p = s1 * c2;
+    p = p * c3;
+    double q = c1 * s2;
+    q = q * s3;
+    double t0 = p + q;
+    p = c1 * s2;
+    p = p * c3;
+    q = s1 * c2;
+    q = q * s3;
+    double t1 = p - q;
+    p = s1 * s2;
+    p = p * c3;
+    q = c1 * c2;
+    q = q * s3;
+    double t2 = p + q;
+    p = c1 * c2;
+    p = p * c3;
+    q = s1 * s2;
+    q = q * s3;
+    double t3 = p - q;
+    RotQuat rot{(float)t0, (float)t1, (float)t2, (float)t3};
+    rot = rot_quat_normalize(rot);
+    luaSL_pushquaternion(L, rot.x, rot.y, rot.z, rot.w);
+    return 1;
+}
+
+int ll_axes2rot(lua_State *L) {
+    const float *fv = luaL_checkvector(L, 1);
+    RotVec fwd{fv[0], fv[1], fv[2]};
+    const float *lv = luaL_checkvector(L, 2);
+    RotVec left{lv[0], lv[1], lv[2]};
+    const float *uv = luaL_checkvector(L, 3);
+    RotVec up{uv[0], uv[1], uv[2]};
+    // Phlox (LSLSystemAPI.cs 1414-1442): the trace is the first two float
+    // sums widened and +1.0 added in double; the tr >= 1 branch and the
+    // three branch cuts below it are as written, with the 0.5/s and 0.25/s
+    // divisions in float32 and the square roots in double.
+    float sum = (fwd.x + left.y) + up.z;
+    double tr = (double)sum + 1.0;
+    if (tr >= 1.0) {
+        float s = 0.5f / (float)std::sqrt(tr);
+        float m1 = left.z - up.y;
+        float m2 = up.x - fwd.z;
+        float m3 = fwd.y - left.x;
+        luaSL_pushquaternion(L, m1 * s, m2 * s, m3 * s, 0.25f / s);
+        return 1;
+    }
+    float maxv = (left.y > up.z) ? left.y : up.z;
+    if ((double)maxv < (double)fwd.x) {
+        float inner = fwd.x - (left.y + up.z);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float x = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = up.x + fwd.z;
+        float m3 = left.z - up.y;
+        luaSL_pushquaternion(L, x, m1 * s, m2 * s, m3 * s);
+        return 1;
+    }
+    if ((double)maxv == (double)left.y) {
+        float inner = left.y - (up.z + fwd.x);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float y = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = left.z + up.y;
+        float m3 = up.x - fwd.z;
+        luaSL_pushquaternion(L, m1 * s, y, m2 * s, m3 * s);
+        return 1;
+    }
+    float inner = up.z - (fwd.x + left.y);
+    float s = (float)std::sqrt((double)inner + 1.0);
+    float z = s * 0.5f;
+    s = 0.5f / s;
+    float m1 = up.x + fwd.z;
+    float m2 = left.z + up.y;
+    float m3 = fwd.y - left.x;
+    luaSL_pushquaternion(L, m1 * s, m2 * s, z, m3 * s);
+    return 1;
+}
+
+int ll_rot2fwd(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1444-1448): rotate <1,0,0> and normalize. A
+    // zero quaternion leaves the vector unrotated, so this answers <1,0,0>.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2left(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1450-1454): rotate <0,1,0> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 1.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2up(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1456-1460): rotate <0,0,1> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rotbetween(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec a{av[0], av[1], av[2]};
+    const float *bv = luaL_checkvector(L, 2);
+    RotVec b{bv[0], bv[1], bv[2]};
+    // Phlox (LSLSystemAPI.cs 1462-1472): the dot is a float32 dot widened;
+    // the magnitude product is the product of two float32 lengths widened;
+    // a zero product and a NaN axis answer Quaternion.Identity. The NaN
+    // axis branch is reachable: a cross product that overflows to
+    // <inf, 0, 0> passes the 1e-6 guard on the infinite length squared,
+    // and the normalize answers <NaN, 0, 0> — inf/inf on the SSE4.1
+    // branch, inf * (1/inf) on the scalar one — and the branch answers
+    // Identity. The recording's rotbetween_inf_cross pins it on both
+    // branches. The angle clamps in double, the axis normalizes in float32
+    // and narrows with the C# cast.
+    float p1 = a.x * b.x;
+    float p2 = a.y * b.y;
+    float p3 = a.z * b.z;
+    double dot_product = (double)((p1 + p2) + p3);
+    float q1 = a.y * b.z;
+    float q2 = b.y * a.z;
+    float q3 = a.z * b.x;
+    float q4 = b.z * a.x;
+    float q5 = a.x * b.y;
+    float q6 = b.x * a.y;
+    RotVec cross{(q1 - q2), (q3 - q4), (q5 - q6)};
+    double mag_product = (double)(rot_len(a) * rot_len(b));
+    if (mag_product == 0.0) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    double angle = std::acos(rot_clamp_unit(dot_product / mag_product));
+    RotVec axis = rot_vec_normalize(cross);
+    if (std::isnan(axis.x)) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    RotQuat r = rot_create_from_axis_angle(axis, (float)angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+int ll_axisangle2rot(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec axis{av[0], av[1], av[2]};
+    float angle = (float)luaL_checknumber(L, 2);
+    // Phlox (LSLSystemAPI.cs 1474-1478): the axis normalizes (the guard's
+    // failure, and a NaN axis, is the zero vector) and CreateFromAxisAngle
+    // runs on it. The angle narrows to float32 as the C# parameter does.
+    RotQuat r = rot_create_from_axis_angle(rot_vec_normalize(axis), angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+void register_rotations(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_rot2euler, "Rot2Euler");
+        lua_rawsetfield(L, -2, "Rot2Euler");
+        lua_pushcfunction(L, ll_euler2rot, "Euler2Rot");
+        lua_rawsetfield(L, -2, "Euler2Rot");
+        lua_pushcfunction(L, ll_axes2rot, "Axes2Rot");
+        lua_rawsetfield(L, -2, "Axes2Rot");
+        lua_pushcfunction(L, ll_rot2fwd, "Rot2Fwd");
+        lua_rawsetfield(L, -2, "Rot2Fwd");
+        lua_pushcfunction(L, ll_rot2left, "Rot2Left");
+        lua_rawsetfield(L, -2, "Rot2Left");
+        lua_pushcfunction(L, ll_rot2up, "Rot2Up");
+        lua_rawsetfield(L, -2, "Rot2Up");
+        lua_pushcfunction(L, ll_rotbetween, "RotBetween");
+        lua_rawsetfield(L, -2, "RotBetween");
+        lua_pushcfunction(L, ll_axisangle2rot, "AxisAngle2Rot");
+        lua_rawsetfield(L, -2, "AxisAngle2Rot");
+    }
+    lua_pop(L, 1);
+}
+
 // The F1.5 rotation family, the `ll` half (Q339). Phlox at Pin10
 // 7dbaf74dd6 has its own bodies for the three at LSLSystemAPI.cs 1480-1516:
 // YEngine's double-precision formulas, not OpenMetaverse's
@@ -6046,12 +6582,14 @@ void register_rotation(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The F1.3 family (Q337) and the F1.5 rotation family (Q339) install where
-// the F1.2 family does: both builtin tables, at the default-script run, the
-// region start and the quanta sessions.
+// The F1.3 family (Q337), the F1.4 rotation family (Q338) and the F1.5
+// rotation family (Q339) install where the F1.2 family does: both builtin
+// tables, at the default-script run, the region start and the quanta sessions.
 void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "ll");
     register_vector(L, "llcompat");
+    register_rotations(L, "ll");
+    register_rotations(L, "llcompat");
     register_rotation(L, "ll");
     register_rotation(L, "llcompat");
 }
@@ -9975,12 +10513,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -11124,6 +11663,17 @@ void register_lane(lua_State *L, const char *table, const char *lsl_name, const 
     lua_pop(L, 1);
 }
 
+// Q370's lane entries, expanded from the list the marker scan generated above
+// this include site. It is a call and not a generated function because
+// `register_lane` is defined here, below the include, and at a scope the
+// generated one could not see; the list is a macro precisely so that this —
+// the one place that names `register_lane` for a bound file — is where the
+// expansion happens. A tree with no lane marker gets the empty form and this
+// function registers nothing.
+void register_lane_bindings(lua_State *L) {
+    FERROAN_LANE_ENTRIES(L)
+}
+
 int ll_start_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -11753,12 +12303,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
@@ -11769,6 +12320,14 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q370's three calls, from their own binding files under src/bindings/
+    // rather than from the hand-written list above: `llEmail` on the async lane
+    // as `Shim_llEmail` routes it (SyscallShim.cs 2331-2343), and both
+    // `llTargetedEmail` forms on the service lane as their two `Defer` shims do
+    // (6350-6356 and 7148-7155). The generated list carries one registration
+    // per LSL name, so the two overloads of `llTargetedEmail` share the
+    // engine's one name and the body reads the arity off the wire.
+    register_lane_bindings(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -16945,12 +17504,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
