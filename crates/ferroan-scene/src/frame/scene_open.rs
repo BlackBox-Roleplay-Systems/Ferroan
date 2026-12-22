@@ -393,6 +393,8 @@ impl TerrainFrame {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
