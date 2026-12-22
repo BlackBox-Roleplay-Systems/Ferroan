@@ -772,9 +772,18 @@ fn verify_hg_account(database: &Path) -> Result<(), String> {
                 "the second grid's store has no account row for {HG_ESTATE_OWNER}"
             ));
         };
-        let first: String = row.get("FirstName");
-        let last: String = row.get("LastName");
-        let email: Option<String> = row.get("Email");
+        // The fallible accessor: a database row is outside input, so an
+        // absent or undecodable column answers as an error, the way every
+        // other step in this function does, instead of panicking the run.
+        let first: String = row
+            .try_get("FirstName")
+            .map_err(|error| format!("could not read the account row's FirstName: {error}"))?;
+        let last: String = row
+            .try_get("LastName")
+            .map_err(|error| format!("could not read the account row's LastName: {error}"))?;
+        let email: Option<String> = row
+            .try_get("Email")
+            .map_err(|error| format!("could not read the account row's Email: {error}"))?;
         conn.close()
             .await
             .map_err(|error| format!("could not close the second grid's account store: {error}"))?;
@@ -983,5 +992,92 @@ mod tests {
         );
         let bytes = hg_log_bytes(&path, 8).unwrap();
         assert_eq!(bytes, b"12345");
+    }
+
+    /// Seeds four stores — the run's provisioned account, a mismatch, an
+    /// absent row and an invalid-UTF-8 blob where the check reads a String —
+    /// and requires the check to answer each one: accept, refuse as a
+    /// mismatch, refuse as absent, and refuse as a decode error rather than
+    /// panic. The setup runtime ends before the check builds its own, so no
+    /// runtime nests inside another.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_second_grid_account_check_answers_what_the_store_holds() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-hg-account");
+        let matching = dir.path().join("matching.db");
+        let mismatch = dir.path().join("mismatch.db");
+        let empty = dir.path().join("empty.db");
+        let blob_first = dir.path().join("blob.db");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            async fn seed(path: &std::path::Path, insert: &str) {
+                use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+                // The store does not exist yet: sqlx's default refuses to
+                // create one, and the harness's other sites connect to files
+                // the C# side or a fixture copy already made.
+                let mut conn = SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(path)
+                        .create_if_missing(true),
+                )
+                .await
+                .unwrap();
+                // The pin's read names these three columns; the table carries
+                // no NOT NULL, so the undecodable case has a way in.
+                conn.execute(
+                    "CREATE TABLE UserAccounts (PrincipalID TEXT PRIMARY KEY, FirstName TEXT, LastName TEXT, Email TEXT)",
+                )
+                .await
+                .unwrap();
+                if !insert.is_empty() {
+                    conn.execute(insert).await.unwrap();
+                }
+                conn.close().await.unwrap();
+            }
+            seed(
+                &matching,
+                &format!(
+                    "INSERT INTO UserAccounts (PrincipalID, FirstName, LastName, Email) VALUES ('{HG_ESTATE_OWNER}', '{HG_ACCOUNT_FIRST}', '{HG_ACCOUNT_LAST}', '{HG_ACCOUNT_EMAIL}')"
+                ),
+            )
+            .await;
+            seed(
+                &mismatch,
+                &format!(
+                    "INSERT INTO UserAccounts (PrincipalID, FirstName, LastName, Email) VALUES ('{HG_ESTATE_OWNER}', '{HG_ACCOUNT_FIRST}', '{HG_ACCOUNT_LAST}', 'other@example.invalid')"
+                ),
+            )
+            .await;
+            seed(&empty, "").await;
+            // X'DE89' is a blob, and a TEXT-affinity column keeps blobs as
+            // blobs, so the check reads a non-UTF-8 value where it reads a
+            // String — the decode refusal sqlx-sqlite actually reaches (its
+            // NULL decodes to an empty string rather than erroring).
+            seed(
+                &blob_first,
+                &format!(
+                    "INSERT INTO UserAccounts (PrincipalID, FirstName, LastName, Email) VALUES ('{HG_ESTATE_OWNER}', X'DE89', '{HG_ACCOUNT_LAST}', '{HG_ACCOUNT_EMAIL}')"
+                ),
+            )
+            .await;
+        });
+        drop(runtime);
+
+        verify_hg_account(&matching).unwrap();
+
+        let error = verify_hg_account(&mismatch).unwrap_err();
+        assert!(error.contains("account row is"), "{error}");
+
+        let error = verify_hg_account(&empty).unwrap_err();
+        assert!(error.contains("no account row"), "{error}");
+
+        // The blob answers as the decode refusal the fallible accessor
+        // returns; the panicking `row.get` would fail this test instead.
+        let error = verify_hg_account(&blob_first).unwrap_err();
+        assert!(error.contains("FirstName"), "{error}");
     }
 }
