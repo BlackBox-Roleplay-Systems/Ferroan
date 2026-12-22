@@ -13,13 +13,14 @@
 //! the client; docs/found/Q735.md records it), and that the frame tick
 //! itself drives the resend the
 //! way the pin's heartbeat subscription does (`XferModule.cs` 79, 111-144).
-//! The last test re-seeds the module's clocks through the test-only gate
-//! seam, because the pin's first tick waits 30.75 s on the wall clock (70).
+//! The frame-tick test shifts the module's tick clock forward through the
+//! test-only seam, so the pin's wall-clock waits — the 30.75 s first tick
+//! (70), the 750 ms gate (119) and the resend's two seconds (403, 457-486) —
+//! land on the next frame instead of racing the host's clock.
 
 use super::*;
 use crate::xfer::XferChunk;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 const AGENT: Uuid = Uuid::from_u128(0x7335_0000_0000_0000_0000_0000_0000_0001);
 const OTHER: Uuid = Uuid::from_u128(0x7335_0000_0000_0000_0000_0000_0000_0002);
@@ -233,11 +234,6 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
     let frame = TerrainFrame::start_without_map().unwrap();
     let feed = rooted(&frame, AGENT);
     frame.xfer_initialise().unwrap();
-    // Re-seed the module's clocks 31 s back so the frame loop's own tick —
-    // the `OnRegionHeartbeatEnd` subscription the pin makes at 79 — reaches
-    // its resend inside the test instead of after the pin's 30.75 s first
-    // tick (70). The gate math stays the module's.
-    frame.xfer_gate_to(scene_now_ms()).unwrap();
     frame
         .xfer_add_file("terrain-ish".to_owned(), file_bytes(2_500))
         .unwrap();
@@ -253,37 +249,74 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
         .unwrap();
     settle(&frame);
     // Drain the request's own start packet, so what arrives next can only
-    // be the resend.
+    // be the resend. Until the seam below, no sweep can run at all: the
+    // pin's `Initialise` (70) holds the tick gate 30 s out, so every frame
+    // so far found the module shut.
     let start = xfer_chunks(&feed);
     assert_eq!(start.len(), 1);
 
-    // The transfer's resend deadline is the start plus the ping-slack and
-    // the five-ping timeout clamped to 1 s (457-478): no viewer acks here,
-    // so the sweep fires within a couple of seconds and re-sends the walk
-    // from packet 0 — `StartSend` leaves both walk counters at -1 (386-387),
-    // so the un-acked span `checkTime` re-bases the burst to (476-477) is one
-    // packet, and `SendBurst` (395-404) sends from `lastAckPacket + 1` (397).
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut resent = Vec::new();
-    while resent.is_empty() && Instant::now() < deadline {
-        resent.extend(xfer_chunks(&feed));
-        if resent.is_empty() {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
+    // The resend is the pin's wall-clock work, and a test that waited it out
+    // on the wall clock raced the host — the timing shape past reviews
+    // rejected, and the loaded-host flake class this branch's found doc
+    // records: the sweep needs the 750 ms tick gate (119) and the transfer's
+    // own two seconds (`SendBurst`'s slack at 403 plus the clamped
+    // five-ping timeout, 464-468) to pass while the frame thread runs. The
+    // test-only seam shifts the reading the frame tick hands the module 60 s
+    // forward instead — past the tick gate, past the 30 s first tick and
+    // past the transfer's deadline at once, and short of the expiry sweep's
+    // 330 s (71, 184) — so the very next frame runs the sweep and delivers
+    // the resend. The two frames of `settle` are the whole wait; there is no
+    // wall-clock budget to lose and no poll to race.
+    frame.xfer_clock_shift(60_000).unwrap();
+    settle(&frame);
+    let resent = xfer_chunks(&feed);
     assert!(!resent.is_empty(), "the frame tick never drove the resend");
-    let packets: Vec<(u32, usize)> = resent
+
+    // The resend's invariant, not an exact chunk list read out of a window:
+    // the walk starts at `lastAckPacket + 1` (397), and nothing has acked,
+    // so packet 0 goes out first, carrying the total length. `StartSend`
+    // leaves both walk counters at -1 (386-387), so `checkTime` re-bases the
+    // burst to the one un-acked packet (476-477) and `SendBurst` (395-404)
+    // sends packets 0 and 1. A second sweep cannot join the drain — its gate
+    // needs 750 ms of frames and its deadline another second — but every
+    // check holds on any prefix of one walk, so the list is cut at a
+    // restarted packet 0 rather than guessed at.
+    let restart = resent[1..]
         .iter()
-        .map(|chunk| (chunk.packet, chunk.offset))
-        .collect();
-    assert_eq!(
-        packets,
-        vec![(0, 0), (1, 1_000)],
-        "the first resend re-sends the un-acked span"
-    );
+        .position(|chunk| (chunk.packet & !LAST_PACKET_BIT) == 0)
+        .map_or(resent.len(), |at| at + 1);
+    let bytes = file_bytes(2_500);
+    let mut offset = 0;
+    for chunk in &resent[..restart] {
+        assert_eq!(
+            chunk.xfer_id, 120,
+            "the resend rides the transfer's own id"
+        );
+        assert_eq!(chunk.agent, AGENT);
+        assert_eq!(
+            chunk.packet & !LAST_PACKET_BIT,
+            (offset / 1_000) as u32,
+            "the walk runs packet by packet from 0"
+        );
+        assert_eq!(
+            chunk.offset, offset,
+            "the walk's offsets follow its packets"
+        );
+        let expected = if chunk.offset == 0 {
+            [&2_500_u32.to_le_bytes(), &bytes[0..chunk.len]].concat()
+        } else {
+            bytes[chunk.offset..chunk.offset + chunk.len].to_vec()
+        };
+        assert_eq!(
+            chunk.payload(),
+            expected,
+            "the resend carries the file's bytes at the walk's offset"
+        );
+        offset += chunk.len;
+    }
     assert!(
-        resent.iter().all(|chunk| chunk.xfer_id == 120),
-        "the resend rides the transfer's own id"
+        offset >= 2_000,
+        "the first resend re-sends the un-acked span, packets 0 and 1"
     );
 }
 

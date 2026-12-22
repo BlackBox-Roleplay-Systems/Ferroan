@@ -511,13 +511,15 @@ pub(super) enum Inbound {
     XferAbort {
         xfer_id: u64,
     },
-    /// Tests only (Q735): re-seed the download machine's clocks so a short
-    /// test reaches the frame loop's own tick instead of waiting out the
-    /// pin's 30.75 s first tick (70, 119). The gate math is the module's;
-    /// this only moves its reading back.
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward, so a short test reaches the frame loop's own resend
+    /// instead of waiting out the pin's wall-clock waits — the 30.75 s first
+    /// tick (70), the 750 ms gate (119) and the resend's two seconds
+    /// (403, 457-486). The gate math is the module's; this only moves its
+    /// reading.
     #[cfg(test)]
-    XferGateTo {
-        now_ms: i64,
+    XferClockShift {
+        ms: i64,
     },
 }
 
@@ -1059,14 +1061,14 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             scene.xfer.abort_xfer(xfer_id);
         }
         #[cfg(test)]
-        Inbound::XferGateTo { now_ms } => {
-            // The first tick waits 30 s past the open (70) and the gate is
-            // 750 ms (119): seeding the clocks 31 s back opens both for the
-            // next frame. It does not open the sweep's gate — `initialise` puts
-            // that 210 s out (71), so 31 s back leaves it 179 s ahead — and the
-            // sweep would remove nothing anyway, its zero-reference condition
-            // being unreachable through the pin's own API.
-            scene.xfer.initialise(now_ms.saturating_sub(31_000));
+        Inbound::XferClockShift { ms } => {
+            // The first tick waits 30 s past the open (70), the gate is
+            // 750 ms (119), and a stalled transfer's resend waits out its own
+            // deadline against the stamp `SendBurst` left in real time (403,
+            // 457-486): shifting the tick's reading forward opens all three on
+            // the next frame. The expiry sweep's gate stays shut for a shift
+            // under its 330 s (71 plus the 120 s gate, 184).
+            scene.xfer.shift_tick_clock(ms);
         }
     }
 }

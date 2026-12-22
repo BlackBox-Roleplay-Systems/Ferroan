@@ -5181,19 +5181,20 @@ impl TerrainFrame {
         self.push(Inbound::XferAbort { xfer_id })
     }
 
-    /// Tests only (Q735): re-seed the module's clocks so the frame loop's own
-    /// tick reaches its resend instead of waiting out the pin's 30.75 s first
-    /// tick. The gate math is the module's; this only moves its reading back
-    /// by 31 s, which opens the 750 ms gate (119) and not the sweep's:
-    /// `initialise` puts that one 210 s out, so 31 s back leaves it 179 s ahead
-    /// and `expired_due` shut for the run. Nothing is lost by it, because the
-    /// sweep is the pin's dead branch — its zero-reference condition is
-    /// unreachable through the module's own API — and
-    /// `expire_files_gates_at_120_seconds_and_no_reference_reaches_zero` and the
-    /// fixture's `expiry_sweep_refs_survive` cover the gate as it stands.
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward by `ms`, so a stalled transfer's resend fires on the
+    /// very next frame instead of after the wall clock's waits — the pin's 30 s
+    /// first tick (70), the 750 ms gate (119) and `checkTime`'s deadline
+    /// (457-486) against the real-time stamp `SendBurst` (403) left it. The
+    /// gate math is the module's; only the reading moves, and the request's
+    /// own stamps stay at real time, which is what puts the shifted reading
+    /// past them. Keep the shift under the expiry sweep's 330 s (71 plus the
+    /// 120 s gate, 184) or that sweep opens with it;
+    /// `expire_files_gates_at_120_seconds_and_no_reference_reaches_zero` and
+    /// the fixture's `expiry_sweep_refs_survive` cover that gate as it stands.
     #[cfg(test)]
-    pub fn xfer_gate_to(&self, now_ms: i64) -> Result<(), TerrainError> {
-        self.push(Inbound::XferGateTo { now_ms })
+    pub fn xfer_clock_shift(&self, ms: i64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferClockShift { ms })
     }
 
     /// `DeRezObject` Delete for roots this agent may delete. With trash the

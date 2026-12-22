@@ -375,6 +375,13 @@ pub struct XferModule {
     /// False until [`XferModule::initialise`] has run, as the pin's two
     /// fields start at 0 (47-48) and only `Initialise` (68-72) sets them.
     initialised: bool,
+    /// Tests only (Q735): the milliseconds [`XferModule::on_time_tick`] adds
+    /// to the reading the frame loop hands it, so a frame-driven test can put
+    /// the tick past its gates without waiting out the pin's wall clock. Zero
+    /// wherever the field exists, and a production build does not carry it at
+    /// all.
+    #[cfg(test)]
+    clock_shift_ms: i64,
 }
 
 /// `XferDownLoad` (316-487): one transfer.
@@ -686,7 +693,13 @@ impl XferModule {
     /// `Monitor.TryEnter` guard (114-116) exist only to keep two heartbeats from
     /// running the work twice, which one frame thread cannot do, so both are
     /// gone.
+    ///
+    /// Tests only: [`XferModule::shift_tick_clock`] shifts the reading this
+    /// sweeps against, and the frame-driven wiring test posts it through
+    /// `TerrainFrame::xfer_clock_shift`. A production build carries neither.
     pub fn on_time_tick(&mut self, now_ms: i64) -> TickOutcome {
+        #[cfg(test)]
+        let now_ms = now_ms.saturating_add(self.clock_shift_ms);
         let mut outcome = TickOutcome::default();
         if !self.initialised {
             return outcome;
@@ -709,6 +722,23 @@ impl XferModule {
         outcome.expired = self.expire_files(now_ms);
         self.last_time_tick = now_ms;
         outcome
+    }
+
+    /// Tests only (Q735): shift the clock [`XferModule::on_time_tick`] reads
+    /// forward by `ms`. The frame-driven wiring test posts this through
+    /// `TerrainFrame::xfer_clock_shift`, so the module's 750 ms tick gate
+    /// (119), the pin's 30 s first tick (70) and a stalled transfer's resend
+    /// deadline — `checkTime` (457-486) against the real-time stamp
+    /// `SendBurst` (403) left it — all open on the very next frame, instead
+    /// of a test racing the host's clock against a fixed wall-clock budget.
+    /// The gate math is the module's; only the reading moves, and the
+    /// request's own stamps stay at real time, which is what puts the shifted
+    /// reading past them. A shift must stay under the expiry sweep's 330 s
+    /// (71 plus the 120 s gate, 184) or that sweep opens with it; the
+    /// wiring test's 60 s does not.
+    #[cfg(test)]
+    pub fn shift_tick_clock(&mut self, ms: i64) {
+        self.clock_shift_ms = ms;
     }
 
     /// `expireFiles` (184): whether the 120-second sweep gate is open.
