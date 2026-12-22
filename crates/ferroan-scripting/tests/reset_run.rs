@@ -1327,15 +1327,15 @@ fn a_throttled_reset_reads_its_sleep_as_run_time() {
 /// here is the pin's reuse branch instead — `HANDLE_SCRIPT` arms one set of
 /// filters in every state, so `Add` finds the active listen the item already
 /// holds and hands its handle back ahead of the cap check
-/// (`PhloxListenManager.cs` 244-253) — and for this script the two coincide at
-/// 1. The session's count is the seam's observation re-homed and the one the
-/// recording reads: `ferroan_session_listen_armed` counts the answers, the
-/// drive loop zeroes it on a reset and a state change, and `listens armed 1`
-/// and `listens after 0` are those readings. What the pin's `Remove(itemID)`
-/// would additionally drop — a registration whose filters differ from the
-/// fresh state's, which the reuse branch does not catch — Ferroan does not
-/// release on a reset, the frame's manager being scene state on the frame's
-/// thread and the reset running on the script thread (D6, D39);
+/// (`PhloxListenManager.cs` 244-253) — and for this script the two coincide on
+/// the same handle. The session's count is the seam's observation re-homed and
+/// the one the recording reads: `ferroan_session_listen_armed` counts the
+/// answers, the drive loop zeroes it on a reset and a state change, and
+/// `listens armed 1` and `listens after 0` are those readings. What the pin's
+/// `Remove(itemID)` would additionally drop — a registration whose filters
+/// differ from the fresh state's, which the reuse branch does not catch —
+/// Ferroan does not release on a reset, the frame's manager being scene state
+/// on the frame's thread and the reset running on the script thread (D6, D39);
 /// `docs/found/Q366.md` records the gap and what closing it would take.
 #[test]
 fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
