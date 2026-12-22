@@ -327,6 +327,8 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,

@@ -1,0 +1,709 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
+//     (the refresh calls the module's stores make at 256 and 327)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (SendRegionHandshake's `ViewerFlags |= ViewerFlags.SentTPBR` latch
+//      972-982, and GetViewerCaps' preservation of it at 13783)
+//   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
+//     (WindlightRefreshEvent 453-458, the entry the sink enqueues)
+//   at OpenSim-NGC/OpenSim-Tranquillity
+//    7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the walk itself lives in `ferroan-scene` (the frame
+// runs it on its own thread, D6) and the entry in `ferroan-client`; this
+// module is the region's side of both — the three sources the spec closes
+// over, the two store-then-refresh completions, and the handshake's latch.
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q569d's region seam (P5.80d): the dispatch the light-share push group
+//! reaches through, the two completions the environment module's store
+//! halves name, and the handshake's `SentTPBR` latch.
+//!
+//! The pin runs `WindlightRefresh` inline on the module's own thread and
+//! reads three things it owns: the caps (`m_scene.CapsModule`), the event
+//! queue (`m_eventQueue`) and the light-share block (`MakeLightShareData`
+//! over `m_scene.RegionEnvironment`). Ferroan splits those across crates —
+//! the registry is `ferroan-client`'s, the block the scene module's — so the
+//! walk takes them as the spec's closures and this module is where the
+//! region answers them: [`viewer_caps`] from the registry's latched seed
+//! flags, [`refresh_sink`] over [`ferroan_client::windlight_refresh_event`]
+//! and `CapsRegistry::enqueue_for`, and the module's own
+//! `make_light_share_data` under a short lock.
+//!
+//! The completions run in the pin's order — the store answers first, then
+//! the refresh the store asked for: [`reset_environment`] is
+//! `ResetEnvironmentSettings`'s 250-257 and 256, and [`from_light_share`]
+//! is 318-328. Both completions honour the 252-253 and 320-321 guards
+//! first: a disabled module's store methods answer before their refreshes,
+//! so a disabled completion walks nobody, sends nothing and answers the
+//! empty report. The cap handlers that call the push group at the module's
+//! other five sites (427, 435, 630, 641 and 781, with the second arguments
+//! P5.80f's row maps) and the LSL and OSSL entries reach the same dispatch;
+//! the AdvEnv branch's estate call is pending under P5.13b whatever the
+//! caller, and the report's `estate_pending` counts it.
+
+use std::sync::{Arc, atomic::Ordering};
+
+use ferroan_client::{CapsRegistry, windlight_refresh_event};
+use ferroan_db::Pool;
+use ferroan_scene::{
+    EnvironmentModule, TerrainError, TerrainFrame,
+    light_share::{
+        RefreshReport, RefreshSpec, RegionLightShareData, ViewerCapsBits, ViewerCapsState,
+    },
+};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+/// `LLClientView.SendRegionHandshake`'s latch (972-982), for the viewer one
+/// handshake packet was built for: the handshake that sends the PBR terrain
+/// set leaves `ViewerFlags.SentTPBR` in the stored word, and `GetViewerCaps`
+/// preserves it at 13783 so a later rebuild never drops it.
+///
+/// The pin's `SupportTerrainPBR` (351, private set) is latched by
+/// `GetViewerCaps` itself at 13779 from the caps' `CapsFlags.TPBR`, and
+/// Q621's `terrain_handshake_for` reads the registry's same flag for the
+/// terrain set's choice; this latches from that flag, the two readings being
+/// one. The latch is latch-only-true: nothing here clears it, as no pin path
+/// clears the property bit either.
+pub fn note_handshake_pbr(caps: &CapsRegistry, agent: Uuid) {
+    let Some(flags) = caps.seed_flags(agent) else {
+        return;
+    };
+    if flags.supports_terrain_pbr.load(Ordering::Acquire) {
+        flags.sent_tpbr.store(true, Ordering::Release);
+    }
+}
+
+/// One viewer's registration as the walk's word reads it
+/// (`GetViewerCaps` 13755-13781): the registry's latched seed flags in the
+/// pin's `CapsFlags` positions (`Caps.cs` 118-131), or the null cap's state
+/// when the viewer has no seed here — 13755's guard, under which every OR
+/// skips.
+pub fn viewer_caps(caps: &CapsRegistry, agent: Uuid) -> ViewerCapsState {
+    match caps.seed_flags(agent) {
+        None => ViewerCapsState::none(),
+        Some(flags) => ViewerCapsState {
+            caps: Some(ViewerCapsBits {
+                seeds_sent: flags.seeds_sent.load(Ordering::Acquire),
+                object_anim: flags.object_animations.load(Ordering::Acquire),
+                wl_env: flags.wl_env.load(Ordering::Acquire),
+                adv_env: flags.adv_env.load(Ordering::Acquire),
+                pbr: flags.supports_pbr.load(Ordering::Acquire),
+                tpbr: flags.supports_terrain_pbr.load(Ordering::Acquire),
+            }),
+            sent_tpbr: flags.sent_tpbr.load(Ordering::Acquire),
+        },
+    }
+}
+
+/// `m_eventQueue.WindlightRefreshEvent(interpolate, agentId)` (280, 310): the
+/// entry [`ferroan_client::windlight_refresh_event`] builds — the pin's
+/// `EventQueueGetHandlers.cs` 453-458 — enqueued on the viewer's own queue,
+/// which the `EventQueueGet` poll returns. The answer is whether the queue
+/// took it: the pin ignores a refused enqueue and moves to the next client,
+/// and the walk's report counts the refusals.
+pub fn refresh_sink(caps: CapsRegistry) -> Arc<dyn Fn(Uuid, i32) -> bool + Send + Sync> {
+    Arc::new(move |agent, interpolate| {
+        caps.enqueue_for(agent, windlight_refresh_event(interpolate))
+            .is_ok()
+    })
+}
+
+/// One light-share refresh through the region's own sources: the walk
+/// [`TerrainFrame::windlight_refresh`] runs on the frame thread, with the
+/// caps the registry holds, the event the queue takes, and the block the
+/// module's stored row makes — `MakeLightShareData`'s answer, built once for
+/// the whole walk because the pin's `ls ??=` (284, 313) builds it once
+/// however many legacy viewers the walk reaches.
+///
+/// `interpolate` and `for_region` are the pin's two arguments (259): the
+/// refresh the module's stores ask for passes `0` and the default `true`,
+/// and the parcel-delete site at 435 passes `false`. The forced form
+/// (`WindlightRefreshForced`, 290-316) is the scene's, for one presence; the
+/// region's push group reaches it through the same spec's `forced`.
+pub async fn windlight_refresh(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    interpolate: i32,
+    for_region: bool,
+) -> Result<RefreshReport, TerrainError> {
+    // The block is a sync read of the stored row, so the lock is dropped
+    // before the frame posts; only the two completions hold it across an
+    // await.
+    let light_share = {
+        let module = environment.lock().await;
+        module.make_light_share_data()
+    };
+    let caps = caps.clone();
+    let sink_caps = caps.clone();
+    let spec = RefreshSpec {
+        forced: None,
+        interpolate,
+        for_region,
+        caps: Arc::new(move |agent| viewer_caps(&caps, agent)),
+        event_sink: refresh_sink(sink_caps),
+        light_share,
+    };
+    frame.windlight_refresh(spec)?.wait().await
+}
+
+/// `ResetEnvironmentSettings`'s completion (250-257, then 256): the store
+/// half P5.80c ported, then the refresh it asks for — `WindlightRefresh(0)`
+/// with the pin's default `forRegion`. The observable is what the viewers
+/// receive afterwards: `WindlightReset` for a region whose stored row the
+/// reset just removed, and the walk's three branches for one that still has
+/// a viewer registered for the light share.
+///
+/// The store is the module's own async method, and the environment's guard
+/// is tokio's — Q5.80d switched the simulation's field for exactly this —
+/// so this future holds the guard across the pool await and stays `Send`:
+/// a consumer that spawns can await the completion whole. The pin's order
+/// is the store's answer and then 256's refresh, with nothing between the
+/// two reading the row.
+///
+/// The 252-253 guard is the completion's first answer: the pin's
+/// `ResetEnvironmentSettings` returns before the store and 256's refresh,
+/// so a disabled module neither walks nor sends. The guard is read under
+/// the store's own lock — `enabled` cannot move while the lock is held,
+/// because no other caller can take it — and a refused completion answers
+/// the empty report, the walk that did not run.
+pub async fn reset_environment(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    pool: &Pool,
+    region_uuid: Uuid,
+) -> Result<RefreshReport, TerrainError> {
+    // 252-253 answers before the store and 256's refresh, so the guard is
+    // read under the store's own lock: a disabled module neither walks nor
+    // sends, and the empty report is the walk that did not run.
+    let store_ran = {
+        let mut module = environment.lock().await;
+        if !module.enabled() {
+            false
+        } else {
+            module.reset_environment_settings(pool, region_uuid).await;
+            true
+        }
+    };
+    if !store_ran {
+        return Ok(RefreshReport::default());
+    }
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// `FromLightShare`'s completion (318-328): the legacy word stored as the
+/// region environment, then the refresh 327 asks for. The refresh's block is
+/// the stored row's — the word converted back through `ToLightShare` (330-348)
+/// and written by `MakeLightShareData` — so a viewer with no light-share
+/// caps receives the environment the script or cap handler just set, and the
+/// report's counts are the walk's.
+///
+/// The lock, the order and the `Send` shape are
+/// [`reset_environment`]'s: the store answers under the guard, then 327's
+/// refresh runs. The 320-321 enabled guard answers here as 252-253 does
+/// there: a disabled module's `FromLightShare` returns before the store
+/// and 327's refresh, so the completion reads the guard under the store's
+/// lock and a refused one answers the empty report.
+pub async fn from_light_share(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    pool: &Pool,
+    light_share: &RegionLightShareData,
+) -> Result<RefreshReport, TerrainError> {
+    // 320-321 answers before the store and 327's refresh, as 252-253 does
+    // for the reset: the guard is read under the store's own lock, and the
+    // empty report is the walk that did not run.
+    let store_ran = {
+        let mut module = environment.lock().await;
+        if !module.enabled() {
+            false
+        } else {
+            module.from_light_share(pool, light_share).await;
+            true
+        }
+    };
+    if !store_ran {
+        return Ok(RefreshReport::default());
+    }
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// The fixture-backed store the completion tests open: a copy of the
+/// region's own seed store, so the schema is the one `store_on_region`
+/// writes. The copy lives in a temp dir that removes itself with the test.
+#[cfg(test)]
+fn copied_store() -> (ferroan_testkit::TempDir, String) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-region-light-share");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join("regionstore/objects.db");
+    std::fs::copy(source, dir.path().join("store.db"))
+        .unwrap_or_else(|error| panic!("the seed store copied: {error}"));
+    let connection = format!(
+        "Data Source={};Version=3",
+        dir.path().join("store.db").display()
+    );
+    (dir, connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::{
+        AvatarLook, AvatarPacket, DeleteRights, Presence, ViewerLink, terse::ViewerFeed,
+    };
+
+    const REGION: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_00aa);
+    const WL_AGENT: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_0001);
+    const ADV_AGENT: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_0002);
+    const LEGACY_AGENT: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_0003);
+    const TPBR_AGENT: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_0004);
+
+    /// An enabled module over the test region: `Initialise` on the stock
+    /// config's cap value, as the region's loader runs it.
+    fn module() -> EnvironmentModule {
+        let mut module = EnvironmentModule::new(REGION, "Q569d seam".to_owned());
+        module.initialise(Some("localhost"));
+        assert!(module.enabled(), "the cap gate enables on localhost");
+        module
+    }
+
+    /// A registry with the four test agents registered, as the login flow
+    /// leaves them: no flags set, which is the pin's own state before a
+    /// viewer's seed request answers.
+    fn registry() -> CapsRegistry {
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        for agent in [WL_AGENT, ADV_AGENT, LEGACY_AGENT, TPBR_AGENT] {
+            caps.register_agent(&format!("/CAPS/{}/0000/", agent.as_simple()), agent)
+                .unwrap();
+        }
+        caps
+    }
+
+    /// One agent's flags set through the closure the seed handler runs for
+    /// the names that viewer asked for.
+    fn seed(caps: &CapsRegistry, agent: Uuid, seed: impl FnOnce(&ferroan_client::SeedFlags)) {
+        seed(&caps.seed_flags(agent).unwrap());
+    }
+
+    /// Seat one viewer the way the login flow leaves it: a feed attached with
+    /// an open circuit, and a root presence at the region's middle.
+    ///
+    /// The seat is `Arrive`, the door the login flow's own arrival runs.
+    /// `Pose` — `post_login` — inserts a presence too, but with the actor
+    /// flag clear until an arrival packet samples it (`frame.rs` 8106-8113),
+    /// and `is_child` is `child || !actor`, so a pose-seated presence is not
+    /// a root the walk reaches.
+    async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            rights: DeleteRights::default(),
+            viewer_god: false,
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Seam".to_string(),
+                last_name: "Test".to_string(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        feed
+    }
+
+    /// The `GenericMessage` packets a feed holds, in queue order.
+    fn generic_messages(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::GenericMessage> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::GenericMessage(message) => Some(*message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A frame with no map and no viewers, the shape the dispatch tests seat
+    /// into.
+    fn frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().unwrap())
+    }
+
+    /// The latch is wired into the installed builder: `serve`'s builder
+    /// closure notes it before it builds the packet, the way the pin latches
+    /// while it sends. The Q621 wiring test reads the same file for the
+    /// builder's own line; this reads it for the latch's, so a deletion of
+    /// either line reddens a test.
+    #[test]
+    fn serve_notes_the_latch_inside_the_installed_builder() {
+        let source = include_str!("startup.rs");
+        let open = source
+            .find("frame.set_handshake_builder(Arc::new(move |agent, terrain| {")
+            .expect("the builder install");
+        let close = source[open..]
+            .find("})) {")
+            .map(|at| open + at)
+            .expect("the builder closure");
+        let closure = &source[open..close];
+        let note = closure
+            .find("note_handshake_pbr(&handshake_caps, agent)")
+            .expect("the closure notes the latch");
+        let build = closure
+            .find("terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)")
+            .expect("the closure builds the packet");
+        assert!(
+            note < build,
+            "the latch is noted before the packet is built, as the pin latches \
+             while it sends"
+        );
+    }
+
+    /// The handshake latch (972-982): the viewer whose seed flags carry
+    /// `CapsFlags.TPBR` latches the stored bit, one with no registration
+    /// leaves it alone, and nothing here clears a latch that is already set.
+    #[test]
+    fn the_handshake_latch_stores_the_sent_tpbr_bit() {
+        let caps = registry();
+        seed(&caps, TPBR_AGENT, |flags| {
+            flags.supports_terrain_pbr.store(true, Ordering::Release);
+        });
+        note_handshake_pbr(&caps, TPBR_AGENT);
+        assert!(
+            caps.seed_flags(TPBR_AGENT)
+                .unwrap()
+                .sent_tpbr
+                .load(Ordering::Acquire),
+            "the viewer the PBR terrain set was built for carries the bit"
+        );
+        note_handshake_pbr(&caps, LEGACY_AGENT);
+        assert!(
+            !caps
+                .seed_flags(LEGACY_AGENT)
+                .unwrap()
+                .sent_tpbr
+                .load(Ordering::Acquire),
+            "a viewer that answered no terrain PBR caps does not"
+        );
+        let unregistered = caps.seed_flags(Uuid::from_u128(999));
+        note_handshake_pbr(&caps, Uuid::from_u128(999));
+        assert!(unregistered.is_none(), "no seed, no flags to latch");
+        // Latch-only-true: a later handshake for a viewer whose flags no
+        // longer carry TPBR leaves the bit set, as no pin path clears it.
+        seed(&caps, TPBR_AGENT, |flags| {
+            flags.supports_terrain_pbr.store(false, Ordering::Release);
+        });
+        note_handshake_pbr(&caps, TPBR_AGENT);
+        assert!(
+            caps.seed_flags(TPBR_AGENT)
+                .unwrap()
+                .sent_tpbr
+                .load(Ordering::Acquire)
+        );
+    }
+
+    /// The caps source: the registry's flags in the pin's `CapsFlags`
+    /// positions, the sent bit from the latch, and the null cap's state for a
+    /// viewer with no registration (13755's guard).
+    #[test]
+    fn the_caps_source_maps_the_registry_flags() {
+        let caps = registry();
+        seed(&caps, WL_AGENT, |flags| {
+            flags.seeds_sent.store(true, Ordering::Release);
+            flags.wl_env.store(true, Ordering::Release);
+            flags.supports_pbr.store(true, Ordering::Release);
+            flags.sent_tpbr.store(true, Ordering::Release);
+        });
+        let state = viewer_caps(&caps, WL_AGENT);
+        assert_eq!(
+            state.caps,
+            Some(ViewerCapsBits {
+                seeds_sent: true,
+                object_anim: false,
+                wl_env: true,
+                adv_env: false,
+                pbr: true,
+                tpbr: false,
+            })
+        );
+        assert!(state.sent_tpbr);
+        let legacy = viewer_caps(&caps, LEGACY_AGENT);
+        assert!(
+            legacy.caps.is_some(),
+            "a registration is a cap object, flags and all"
+        );
+        assert!(!legacy.sent_tpbr);
+        let none = viewer_caps(&caps, Uuid::from_u128(999));
+        assert_eq!(none, ViewerCapsState::none());
+    }
+
+    /// The sink's contract: the queue's own answer, true when it took the
+    /// entry and false when it refused. The refusal the walk counts is the
+    /// queue-closed and full cases `enqueue_for` answers; what the walk does
+    /// with a `false` is the scene crate's
+    /// `a_refused_enqueue_counts_and_the_walk_runs_on`.
+    #[test]
+    fn the_sink_answers_the_queues_own_answer() {
+        let caps = registry();
+        let sink = refresh_sink(caps.clone());
+        assert!(sink(WL_AGENT, 1), "the open queue takes the entry");
+        caps.clear_agent(WL_AGENT);
+        assert!(
+            !sink(WL_AGENT, 0),
+            "the closed queue's refusal is the sink's false"
+        );
+    }
+
+    /// The WLEnv branch end to end through the region's own sink: the
+    /// dispatch leaves the pin's entry on the viewer's queue, byte for byte
+    /// the encoding the client crate's builder produces, which is what the
+    /// `EventQueueGet` poll returns (Q569d's closing list, first observable).
+    #[tokio::test]
+    async fn the_dispatch_puts_the_event_on_the_viewers_own_queue() {
+        let frame = frame();
+        seated(&frame, WL_AGENT).await;
+        let caps = registry();
+        seed(&caps, WL_AGENT, |flags| {
+            flags.wl_env.store(true, Ordering::Release);
+        });
+        let environment = Arc::new(Mutex::new(module()));
+        let report = windlight_refresh(&frame, &caps, &environment, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(report.walked, 1);
+        assert_eq!(report.events, 1, "the sink took the entry");
+        assert_eq!(report.events_refused, 0);
+        assert_eq!(report.light_share, 0, "the event viewer gets no block");
+        let queued = caps.queued_events(WL_AGENT).unwrap();
+        assert_eq!(queued.len(), 1, "one element on the queue");
+        let encoded = ferroan_llsd::to_xml_builder(&windlight_refresh_event(1));
+        let expected = encoded[6..encoded.len() - 7].to_vec();
+        assert_eq!(
+            queued[0], expected,
+            "the queued element is the entry the poll returns"
+        );
+    }
+
+    /// The legacy branch's observable with no stored row: the walk answers
+    /// `WindlightReset` (908-914's null arm), the reset send with the empty
+    /// parameter list. The block the row makes is
+    /// `the_from_light_share_completion_stores_then_refreshes`'s.
+    #[tokio::test]
+    async fn the_legacy_branch_answers_the_reset_for_a_null_environment() {
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(module()));
+        let report = windlight_refresh(&frame, &caps, &environment, 0, true)
+            .await
+            .unwrap();
+        assert_eq!(report.light_share_reset, 1);
+        assert_eq!(report.light_share, 1);
+        let messages = generic_messages(&feed);
+        assert_eq!(messages.len(), 1);
+        // The method field carries the pin writer's NUL, counted in the
+        // length it returns (`LLClientView.cs` 1351-1352 through
+        // `Util.cs` 3063-3067), so the reset arm's is 15 over 14 bytes.
+        assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
+        assert!(messages[0].param_list.is_empty());
+    }
+
+    /// The AdvEnv branch: the estate call is recorded as pending under P5.13b
+    /// and nothing rides any wire, for a viewer the walk reaches with
+    /// `forRegion` true.
+    #[tokio::test]
+    async fn the_advenv_branch_records_the_estate_call() {
+        let frame = frame();
+        let feed = seated(&frame, ADV_AGENT).await;
+        let caps = registry();
+        seed(&caps, ADV_AGENT, |flags| {
+            flags.adv_env.store(true, Ordering::Release);
+        });
+        let environment = Arc::new(Mutex::new(module()));
+        let report = windlight_refresh(&frame, &caps, &environment, 0, true)
+            .await
+            .unwrap();
+        assert_eq!(report.walked, 1);
+        assert_eq!(report.estate_pending, 1);
+        assert_eq!(report.events, 0);
+        assert_eq!(report.light_share, 0);
+        assert!(generic_messages(&feed).is_empty());
+    }
+
+    /// The reset completion (250-257 then 256): the store removes the row and
+    /// the refresh the viewers receive answers `WindlightReset`, in that
+    /// order — a refresh that ran first would still carry the row's block.
+    #[tokio::test]
+    async fn the_reset_completion_stores_then_refreshes() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(module()));
+        // A stored row first, so the reset has something to remove.
+        {
+            let word = RegionLightShareData {
+                sun_moon_position: 0.25,
+                ..Default::default()
+            };
+            let mut module_guard = environment.lock().await;
+            module_guard.from_light_share(&pool, &word).await;
+        }
+        assert!(
+            environment.lock().await.region_environment().is_some(),
+            "the row is stored before the reset"
+        );
+        let report = reset_environment(&frame, &caps, &environment, &pool, REGION)
+            .await
+            .unwrap();
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "250-257 removed the row"
+        );
+        assert_eq!(
+            report.light_share_reset, 1,
+            "256's refresh answered the reset"
+        );
+        let messages = generic_messages(&feed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
+        pool.close().await;
+    }
+
+    /// The `FromLightShare` completion (318-328): the word stored, then the
+    /// refresh carrying the stored row's block — the word converted back
+    /// through `ToLightShare` (330-348), not the one that went in, because
+    /// 327's refresh reads the row back.
+    #[tokio::test]
+    async fn the_from_light_share_completion_stores_then_refreshes() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(module()));
+        let word = RegionLightShareData {
+            sun_moon_position: 0.25,
+            ..Default::default()
+        };
+        let report = from_light_share(&frame, &caps, &environment, &pool, &word)
+            .await
+            .unwrap();
+        assert_eq!(report.light_share, 1);
+        assert_eq!(report.light_share_reset, 0, "the row is there");
+        let expected = {
+            let module_guard = environment.lock().await;
+            ferroan_scene::light_share::light_share_block(&module_guard.to_light_share()).to_vec()
+        };
+        let messages = generic_messages(&feed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
+        assert_eq!(messages[0].param_list.len(), 1);
+        assert_eq!(messages[0].param_list[0].parameter, expected);
+        pool.close().await;
+    }
+
+    /// A disabled module's two completions (252-253 and 320-321 answering
+    /// before the store and the refresh): the guard is the pin's first
+    /// word, so a refused completion walks nobody, sends nothing, stores
+    /// nothing and answers the empty report — the walk that did not run.
+    #[tokio::test]
+    async fn the_disabled_module_completions_walk_nobody_and_send_nothing() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let mut disabled = EnvironmentModule::new(REGION, "Q569d seam".to_owned());
+        disabled.initialise(Some("localhost.example"));
+        assert!(
+            !disabled.enabled(),
+            "the cap gate disables on another value"
+        );
+        let environment = Arc::new(Mutex::new(disabled));
+        let report = reset_environment(&frame, &caps, &environment, &pool, REGION)
+            .await
+            .unwrap();
+        assert_eq!(
+            report,
+            RefreshReport::default(),
+            "252-253 answered before 256"
+        );
+        let report = from_light_share(
+            &frame,
+            &caps,
+            &environment,
+            &pool,
+            &RegionLightShareData::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            RefreshReport::default(),
+            "320-321 answered before 327"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "neither store half ran"
+        );
+        assert!(
+            generic_messages(&feed).is_empty(),
+            "the disabled module sends nothing"
+        );
+        pool.close().await;
+    }
+}

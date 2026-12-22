@@ -364,6 +364,12 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
+/// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
+/// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and
+/// `poll` (Q569d). `region.cap-body-bytes` covers every capability POST other
+/// than the seed; the two environment cap names the light-share push reads
+/// arrive in this body.
+pub const REGION_SEED_BODY_BYTES: &str = "region.seed-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
 pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
 pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
@@ -597,6 +603,13 @@ pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
 pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
+/// The joined text one `iwMakeNotecard` body may carry
+/// (`object.notecard-text-units`, Q561): the pin's own `MAX_LENGTH` cap in
+/// UTF-16 units. The pin refuses past it without a word and its own memory
+/// wall keeps a pin script from reaching the boundary; on Ferroan a source
+/// literal carries the over-cap text inside the engine's accounting, so the
+/// refusal answers the pin's five seconds and reports here.
+pub const OBJECT_NOTECARD_TEXT_UNITS: &str = "object.notecard-text-units";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 /// The bulk-update packet's text fields, cut the way

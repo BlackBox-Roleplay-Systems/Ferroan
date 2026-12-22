@@ -2729,7 +2729,10 @@ impl StoredScene {
     /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
     /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
     /// group is enumerated per sit rather than per viewer update.
-    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+    pub(crate) fn group_parts(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -4657,6 +4660,45 @@ impl StoredScene {
         }
         runtime.sale.insert(root, (sale_type, sale_price));
         self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// `SceneObjectGroup.HasGroupChanged = true` (SceneObjectGroup.cs
+    /// 232–269) for the group that contains `local_id`: stamps
+    /// `timeLastChanged`, the first-change and backup windows and the dirty
+    /// marks the way the other edits do, and changes no data. The pin's
+    /// setter also fires `FireChangeBackup` while `Backup` is on (238–239);
+    /// the backup policy's fan-out is Ferroan's persist row's, and a stamp
+    /// here joins the windows the other edits stamp. A hidden or unknown
+    /// address answers false and changes nothing. (Q571b)
+    pub(crate) fn mark_changed(&self, local_id: u32) -> bool {
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        if self.hidden(root) {
+            return false;
+        }
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// The root's `AttachedPos` on its live part —
+    /// `SceneObjectGroup.UpdateGroupPosition`'s attachment branch
+    /// (SceneObjectGroup.cs 5861–5863). A hidden, unknown or admitted-only
+    /// root answers false: an admitted root has no attached-position overlay,
+    /// and attachments are runtime rezzes at this part (Q571a), so the
+    /// branch's write has a live part to take. (Q571b)
+    pub(crate) fn set_attached_pos(&self, root: u32, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        let Some(prim) = runtime.parts.get_mut(&root) else {
+            return false;
+        };
+        prim.part.attached_pos = pos;
         true
     }
 
@@ -6929,6 +6971,54 @@ impl StoredScene {
         local_id: u32,
         spec: &crate::notecard::NotecardSpec,
     ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        )
+    }
+
+    /// Q561's `iwMakeNotecard` variant of [`Self::add_notecard_item`]: the
+    /// same write — the same scan, the same serial step, the same revised
+    /// blocks and stamp — with the item's three permission fields all at
+    /// `PermissionMask.All` (581632): the pin's initializer sets `Base-
+    /// Permissions`, `CurrentPermissions` and `NextPermissions` alike to
+    /// `All` (`LSLSystemAPI.cs` 5748-5751 at Pin10), Export included in none
+    /// of them, where the os item carries `All|Export` for base and current.
+    /// The description differs the same way — the caller passes the pin's
+    /// capitalized `Script Generated Notecard` (5724, 5743) in the spec — and
+    /// with it every other field, the two bodies sharing no line at the pin
+    /// (`docs/found/Q537.md` records the trap the name similarity is).
+    pub(crate) fn add_iw_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+        )
+    }
+
+    /// The shared item write the two notecard adds run, the three permission
+    /// fields the callers' pins differ on: next, current and base in the
+    /// order the pin's initializer sets them. Everything else — the hidden
+    /// and gone refusals, the views and edit clones, the next-free-name scan,
+    /// the serial step, the revised blocks, the runtime write and the stamp —
+    /// is the two bodies' own and identical between them.
+    fn add_notecard_item_with_masks(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+        next_permissions: u32,
+        current_permissions: u32,
+        base_permissions: u32,
+    ) -> Option<crate::notecard::AddedNotecard> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
         }
@@ -6965,9 +7055,9 @@ impl StoredScene {
             owner_id,
             last_owner_id: Uuid::nil(),
             group_id,
-            next_permissions: ferroan_types::PERM_ALL,
-            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions,
+            current_permissions,
+            base_permissions,
             everyone_permissions: 0,
             group_permissions: 0,
             flags: 0,

@@ -1,15 +1,22 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The EnvironmentModule observations behind Q569c (P5.80c): the cap gate
-// (Initialise 76-92), the four disable gates (RegionLoaded 123-149), the
-// default day asset (151-170) and the pin's three default-asset UUIDs
-// (64-69) the head carries, the stored row and its WindLight migration
-// (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257),
-// the lookups (987-1010) and the day-cycle getters (1013-1133), all recorded
-// from the pin's own EnvironmentModule.cs at the revision the fixture header
-// carries. The Rust port (crates/ferroan-scene/src/environment_module.rs)
-// replays fixtures/environment-module/module.json against these observations.
+// The EnvironmentModule observations behind Q569c (P5.80c) and Q569d
+// (P5.80d), in one program because the two rows read one module: Q569c's are
+// the cap gate (Initialise 76-92), the four disable gates (RegionLoaded
+// 123-149), the default day asset (151-170) and the pin's three default-asset
+// UUIDs (64-69) the head carries, the stored row and its WindLight migration
+// (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257), the
+// lookups (987-1010) and the day-cycle getters (1013-1132); Q569d's are the
+// light-share surface — MakeLightShareData (857-906), SendLightShare (908-914)
+// and the wire method field its sender writes, FromLightShare/ToLightShare
+// (318-328 and 330-348), the refresh the two store halves make at 256 and 327,
+// the default-asset bodies and ids (809-855) and ViewerEnvironment.ToLightShare's
+// (ushort)sky.max_y cast (313). All are recorded from the pin's own
+// EnvironmentModule.cs at the revision the fixture header carries. The Rust
+// port (crates/ferroan-scene/src/environment_module.rs, and the walk's packet
+// in crates/ferroan-scene/src/frame/scene_capability_light_share.rs) replays
+// fixtures/environment-module/module.json against these observations.
 //
 // The rig is the scene the module reads through: a FixtureScene over a
 // RegionInfo, the gate dependencies as dispatch proxies (an estate module,
@@ -57,6 +64,7 @@
 // usage: EnvironmentModuleOracle generate|verify <directory> --revision <40 hex>
 
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -194,7 +202,8 @@ static class Program
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, json);
-            Console.WriteLine($"environment-module: {cases.Length} cases generated into {path}");
+            Console.WriteLine(
+                $"environment-module: {cases.Length} cases generated into {path} on {Runtime}");
             return 0;
         }
         if (!File.Exists(path))
@@ -208,9 +217,20 @@ static class Program
             Console.Error.WriteLine($"environment-module: fixture differs from the pinned observation: {difference}");
             return 1;
         }
-        Console.WriteLine($"environment-module: {cases.Length} cases {args[0]} passed");
+        Console.WriteLine(
+            $"environment-module: {cases.Length} cases {args[0]} passed on {Runtime}");
         return 0;
     }
+
+    /// <summary>
+    /// The runtime this run answers on. The cast case's sixteen rows are the
+    /// CLR's own float-to-`int32` answers, and the CLR fixes none of them for
+    /// an out-of-range or NaN input, so the run that produced them has to name
+    /// itself: a `verify` on another runtime is a measurement of that runtime,
+    /// and the fixture is what would then differ.
+    /// </summary>
+    static string Runtime =>
+        $"{RuntimeInformation.FrameworkDescription}, {RuntimeInformation.OSArchitecture}";
 
     /// <summary>The cases, in fixture order.</summary>
     static CaseSpec[] Cases() =>
@@ -302,7 +322,7 @@ static class Program
                 new() { X = 5, Y = 0, Cell = CellA },
                 new() { X = 9, Y = 0 },
             ] },
-        // The getters (1013-1133). Deterministic probes answer the same at
+        // The getters (1013-1132). Deterministic probes answer the same at
         // any clock: the clamp's NaN arm (a zero day length), the
         // single-frame and static-track arms, the refusal defaults, and the
         // scalar environment, region and position forms. The blend arm's
@@ -372,6 +392,96 @@ static class Program
                 new() { Probe = "pos-sunrot", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-moondir", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-moonrot", X = 5, Y = 0, Z = 500, Deterministic = true },
+            ] },
+        // Q569d's light-share surface (P5.80d): the block
+        // MakeLightShareData (857-906) writes for one fixed environment and
+        // answers null for no row, the two sends SendLightShare (908-914)
+        // makes, the round trip FromLightShare and ToLightShare (318-348)
+        // runs on the pin's own default word, the same round trip runs again
+        // at exponent 10, off the coincidence that hides the fog-density pair
+        // (TB406), and the default-asset bodies GetDefaultAssetData
+        // (809-844) and GetDefaultAsset (846-855) answer. The block is
+        // recorded as hex and the word field by field, because the replay
+        // compares the port's own bytes and fields
+        // against them and not against a restatement. The send's invoice is
+        // a UUID.Random() per send, so the recording carries the flag that
+        // it is not the zero UUID and not the value.
+        new() { Name = "lightshare-no-row", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "block" },
+                new() { Kind = "send-null" },
+            ] },
+        new() { Name = "lightshare-fresh-row", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "store-fresh" },
+                new() { Kind = "block" },
+                new() { Kind = "send" },
+            ] },
+        new() { Name = "lightshare-cell-row", Stored = SingleFrameCell, PresetFramets = true, LightShare =
+            [
+                new() { Kind = "block" },
+                new() { Kind = "send" },
+            ] },
+        new() { Name = "lightshare-roundtrip", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "roundtrip" },
+            ] },
+        // TB406's pair, recorded off the coincidence: the same round trip at
+        // an exponent whose density is neither of the two sqrt and log2 agree
+        // on. Every environment the fixture carried before this case sat on a
+        // coincidence point — the default word's exponent 4 raises 16, and
+        // sqrt(16) equals log2(16) — so nothing before it could tell the
+        // pin's `MathF.Sqrt` at ViewerEnvironment.cs 281 from a `Log2` port.
+        // Exponent 10 raises 1024, and the recording tells them apart: 32
+        // against 10, in the frame's own density, the word and the block.
+        new() { Name = "lightshare-water-fog-density", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "water-fog-density" },
+            ] },
+        // The `(ushort)sky.max_y` cast at ViewerEnvironment.cs 313 over the
+        // sixteen shapes, run through the pin's own compiled ToLightShare:
+        // the answers the port's `csharp_ushort` is compared against, recorded
+        // at the pin's runtime and re-derived by `verify` rather than carried
+        // as a table from a scratch run.
+        new() { Name = "lightshare-max-altitude-cast", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "max-altitude-cast" },
+            ] },
+        new() { Name = "lightshare-send-empty", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "send-empty" },
+            ] },
+        // The reset's light-share answer: the row the reset removes, so the
+        // block 256's refresh would carry is the null (859-860) and
+        // SendLightShare answers WindlightReset for it.
+        new() { Name = "lightshare-after-reset", PresetFramets = true, Ops =
+            [
+                new() { Kind = "store", DayLength = 111, DayOffset = 222 },
+                new() { Kind = "reset" },
+            ], LightShare =
+            [
+                new() { Kind = "block" },
+            ] },
+        new() { Name = "default-asset-sky", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 0 },
+                new() { Kind = "asset-id", AssetType = 0 },
+            ] },
+        new() { Name = "default-asset-water", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 1 },
+                new() { Kind = "asset-id", AssetType = 1 },
+            ] },
+        new() { Name = "default-asset-day", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 2 },
+                new() { Kind = "asset-id", AssetType = 2 },
+            ] },
+        new() { Name = "default-asset-other", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "asset-data", AssetType = 3 },
+                new() { Kind = "asset-id", AssetType = 3 },
+                new() { Kind = "asset-id", AssetType = 7 },
             ] },
     ];
 
@@ -443,6 +553,30 @@ static class Program
                     return Unexpected("ISimulationDataService", m);
             }
         }));
+
+        // The walk's and SendLightShare's client: a dispatch proxy answering
+        // the four members the light-share surface reads. The invoice the
+        // pin's own SendLightShare draws is random, so the recording carries
+        // the non-zero flag and not the value, and beside the call's text the
+        // wire field the pin's own writer makes of the method name — see
+        // SendText, which is the recording that tells a NUL-terminated field
+        // from the bare word.
+        var clientCalls = new List<(string Sent, string MethodField)>();
+        IClientAPI client = InputProxy.For<IClientAPI>((m, a) =>
+        {
+            switch (m)
+            {
+                case "get_IsActive":
+                    return true;
+                case "get_AgentId":
+                    return ClientId;
+                case "SendGenericMessage":
+                    clientCalls.Add(SendText(a));
+                    return null;
+                default:
+                    return Unexpected("IClientAPI", m);
+            }
+        });
 
         var module = new EnvironmentModule();
         logs.Clear();
@@ -580,6 +714,13 @@ static class Program
             });
         }
 
+        var lightShare = new JsonArray();
+        foreach (LightShareProbe probe in spec.LightShare)
+        {
+            logs.Clear();
+            lightShare.Add(RunLightShareProbe(module, probe, client, clientCalls));
+        }
+
         return new JsonObject
         {
             ["spec"] = JsonSerializer.SerializeToNode(spec, SerializerOptions),
@@ -591,6 +732,7 @@ static class Program
                 ["ops"] = ops,
                 ["lookups"] = lookups,
                 ["getters"] = getters,
+                ["light_share"] = lightShare,
             },
         };
     }
@@ -867,6 +1009,305 @@ static class Program
 
     static Vector3 Position(GetterSpec getter) => new(getter.X, getter.Y, getter.Z);
 
+    // ---- the light-share surface (Q569d) ----
+
+    static readonly UUID ClientId = new("44444444-4444-4444-4444-444444444444");
+
+    /// <summary>
+    /// The sixteen shapes <c>ViewerEnvironment.ToLightShare</c>'s
+    /// <c>(ushort)sky.max_y</c> (313) has to answer: NaN, both infinities,
+    /// both float extremes, the four values past <c>int32</c>'s range and the
+    /// in-range, truncation and <c>ushort</c>-boundary cases between them.
+    /// Each is run through the pin's own compiled <c>ToLightShare</c> and
+    /// recorded, so the port's table is a replay of the pin's runtime and not
+    /// a transcription of a scratch run.
+    /// </summary>
+    static readonly float[] MaxAltitudeCastShapes =
+    [
+        float.NaN,
+        float.PositiveInfinity,
+        float.NegativeInfinity,
+        70000f,
+        -1f,
+        1e20f,
+        float.MaxValue,
+        float.MinValue,
+        65536f,
+        -0.5f,
+        2.5f,
+        1605f,
+        65535.9f,
+        4294967296f,
+        1e10f,
+        8421504.5f,
+    ];
+
+    /// <summary>
+    /// One light-share probe. The block and the word are recorded as the pin
+    /// wrote them — hex for the bytes, field by field for the word — and the
+    /// sends as the text the fake client's own arguments carried, beside the
+    /// wire method field the pin's writer produced for them.
+    /// </summary>
+    static JsonObject RunLightShareProbe(
+        EnvironmentModule module,
+        LightShareProbe probe,
+        IClientAPI client,
+        List<(string Sent, string MethodField)> clientCalls)
+    {
+        switch (probe.Kind)
+        {
+            case "block":
+                return new JsonObject
+                {
+                    ["kind"] = probe.Kind,
+                    ["block"] = Blocks(module.MakeLightShareData()),
+                };
+            case "store-fresh":
+                module.StoreOnRegion(new ViewerEnvironment());
+                return new JsonObject { ["kind"] = probe.Kind, ["stored"] = true };
+            case "send":
+                module.SendLightShare(client, module.MakeLightShareData());
+                return Send(probe, clientCalls);
+            case "send-null":
+                module.SendLightShare(client, null);
+                return Send(probe, clientCalls);
+            case "send-empty":
+                module.SendLightShare(client, new List<byte[]>());
+                return Send(probe, clientCalls);
+            case "roundtrip":
+                {
+                    RegionLightShareData word = new();
+                    module.FromLightShare(word);
+                    RegionLightShareData back = module.ToLightShare();
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["word_in"] = WordJson(word),
+                        ["word_out"] = WordJson(back),
+                        ["block"] = Blocks(module.MakeLightShareData()),
+                    };
+                }
+            case "water-fog-density":
+                {
+                    // TB406's pair, recorded off the coincidence. The exponent
+                    // is a constant of the case, as the cast shapes are: 10
+                    // raises the water fog density to 1024 with the pin's own
+                    // `MathF.Pow(2.0f, ...)` at 217 — neither of the two
+                    // densities sqrt and log2 agree on (4 and 16) — and
+                    // `ToLightShare`'s `MathF.Sqrt` at 281 answers it back as
+                    // 32, where a `Log2` port answers 10. The recorded density
+                    // is the water frame's own answer, read out of the stored
+                    // row after the pin's `FromLightShare` ran, so the `Pow`
+                    // step is recorded and not computed by the reader; the
+                    // guard aborts the run when the water lookup at 275-279
+                    // would miss, so no recorded answer is one the `Sqrt` at
+                    // 281 did not produce.
+                    RegionLightShareData word = new();
+                    word.waterFogDensityExponent = 10f;
+                    module.FromLightShare(word);
+                    DayCycle cycle = (DayCycle)CycleField.GetValue(module.GetRegionEnvironment());
+                    if (cycle.waterTrack.Count == 0
+                        || !cycle.waterframes.TryGetValue(cycle.waterTrack[0].frameName, out WaterData water))
+                        throw new InvalidOperationException(
+                            "the water track ToLightShare reads is empty, so the density would not run");
+                    RegionLightShareData back = module.ToLightShare();
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["word_in"] = WordJson(word),
+                        ["density"] = (double)water.waterFogDensity,
+                        ["word_out"] = WordJson(back),
+                        ["block"] = Blocks(module.MakeLightShareData()),
+                    };
+                }
+            case "max-altitude-cast":
+                {
+                    // The cast the port mirrors is ViewerEnvironment.cs 313's
+                    // `(ushort)sky.max_y`, reached through the pin's own
+                    // compiled `ToLightShare` (270-329) and not through the
+                    // module: `StoreOnRegion` writes the environment to LLSD
+                    // first, and a NaN or an infinity in `max_y` would put
+                    // that write — a separate observation the fixture already
+                    // carries — between the cast and its answer. Each shape is
+                    // placed in the sky frame the pin's own lookup at 296-299
+                    // reads, and the guard aborts the run when that lookup
+                    // would miss, so no row can carry an answer the cast at 313
+                    // did not produce.
+                    var rows = new JsonArray();
+                    foreach (float value in MaxAltitudeCastShapes)
+                    {
+                        ViewerEnvironment environment = new();
+                        environment.FromLightShare(new RegionLightShareData());
+                        DayCycle cycle = (DayCycle)CycleField.GetValue(environment);
+                        if (cycle.skyTrack0.Count == 0
+                            || !cycle.skyframes.TryGetValue(cycle.skyTrack0[0].frameName, out SkyData sky))
+                            throw new InvalidOperationException(
+                                "the sky track ToLightShare reads is empty, so the cast would not run");
+                        sky.max_y = value;
+                        RegionLightShareData word = environment.ToLightShare();
+                        rows.Add(new JsonObject
+                        {
+                            // The value's own IEEE-754 bits as a number, so
+                            // the replay compares the exact float and not a
+                            // decimal spelling of it: NaN and both infinities
+                            // have no JSON number form, and a spelling would
+                            // be a second transcription of the value.
+                            ["input_bits"] = ((uint)BitConverter.SingleToInt32Bits(value))
+                                .ToString("X8"),
+                            // The int32 step the cast takes first, recorded
+                            // beside the answer it lands in: the four shapes
+                            // past int32's range are where a saturating and an
+                            // indefinite conversion part company.
+                            ["as_int"] = (int)value,
+                            ["max_altitude"] = (double)word.maxAltitude,
+                        });
+                    }
+                    return new JsonObject { ["kind"] = probe.Kind, ["rows"] = rows };
+                }
+            case "asset-data":
+                {
+                    byte[] body = module.GetDefaultAssetData(probe.AssetType);
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["type"] = probe.AssetType,
+                        ["body"] = body is null ? null : (JsonNode)Encoding.UTF8.GetString(body),
+                    };
+                }
+            case "asset-id":
+                return new JsonObject
+                {
+                    ["kind"] = probe.Kind,
+                    ["type"] = probe.AssetType,
+                    ["asset"] = module.GetDefaultAsset(probe.AssetType).ToString(),
+                };
+            default:
+                throw new InvalidOperationException($"unknown light-share probe {probe.Kind}");
+        }
+    }
+
+    static JsonNode Blocks(List<byte[]> blocks) =>
+        blocks is null ? null : Arr(blocks.Select(block => (JsonNode)Convert.ToHexString(block)));
+
+    static JsonObject Send(
+        LightShareProbe probe, List<(string Sent, string MethodField)> clientCalls)
+    {
+        (string sent, string methodField) = clientCalls.Count == 0
+            ? (null, null)
+            : clientCalls[^1];
+        clientCalls.Clear();
+        return new JsonObject
+        {
+            ["kind"] = probe.Kind,
+            ["sent"] = sent,
+            ["method_field_hex"] = methodField,
+        };
+    }
+
+    /// <summary>
+    /// One <c>SendGenericMessage</c> call as the fake client sees it, beside
+    /// the wire field the pin's own writer makes of the method name.
+    ///
+    /// The text half is the call's arguments and nothing more, which is why it
+    /// cannot tell a NUL-terminated field from the bare word: the name arrives
+    /// as a <c>string</c> and the encoding is the sender's, not the caller's.
+    /// So the second half runs the pinned writer the sender runs.
+    /// <c>LLClientView.SendGenericMessage</c> (1335-1408) writes the method
+    /// with <c>Util.osUTF8Getbytes(method, data, pos + 1, 255, true)</c> at
+    /// 1351 and stores the length that call returns at 1352, and that
+    /// overload's <c>NullTerm</c> arm (<c>Util.cs</c> 3063-3067) appends a 0
+    /// when the last byte is not already 0 and counts it in the length it
+    /// returns. This calls the same pinned overload with the same arguments
+    /// into a buffer of its own, at offset 1 so that offset 0 holds the length
+    /// byte 1352 writes, and records the whole field — length byte, name and
+    /// terminator — as hex. The recorded bytes are therefore the pin's:
+    /// <c>Windlight</c> is a 10 over <c>57696e646c6967687400</c> and
+    /// <c>WindlightReset</c> a 15 over its own sixteen. The parameter block is
+    /// not terminated and stays out of this: 1374-1399 copies each block raw,
+    /// cut at 255, which is what the <c>params=</c> hex above already records.
+    /// </summary>
+    static (string Sent, string MethodField) SendText(object[] a)
+    {
+        string method = (string)a[0];
+        UUID invoice = (UUID)a[1];
+        string payload = a[2] switch
+        {
+            List<byte[]> blocks =>
+                "params=[" + string.Join(",", blocks.Select(block => Convert.ToHexString(block))) + "]",
+            List<string> texts => "texts=[" + string.Join(",", texts) + "]",
+            null => "params=null",
+            object other => "params=" + other.GetType().Name,
+        };
+        // The pin's own writer at the arguments 1351 passes. The buffer is
+        // longer than the 256 the call needs so that 2979's room check — the
+        // one that answers 0 when pos + maxdstlen overruns — cannot be what a
+        // recorded field measures.
+        byte[] data = new byte[300];
+        int len = Util.osUTF8Getbytes(method, data, 1, 255, true);
+        if (len == 0 && method.Length != 0)
+        {
+            throw new InvalidOperationException(
+                $"Util.osUTF8Getbytes answered 0 for {method} at the pin's own arguments");
+        }
+        data[0] = (byte)len;
+        return (
+            $"{method} invoice_nonzero={invoice != UUID.Zero} {payload}",
+            Convert.ToHexString(data, 0, len + 1));
+    }
+
+    /// <summary>
+    /// The legacy word field by field, in the pin's declaration order
+    /// (ViewerEnvironment.cs 35-74). The replay compares the port's word
+    /// against this and not against the port's own defaults.
+    /// </summary>
+    static JsonObject WordJson(RegionLightShareData word) => new()
+    {
+        ["water_color"] = Vec3(word.waterColor),
+        ["water_fog_density_exponent"] = Num(word.waterFogDensityExponent),
+        ["underwater_fog_modifier"] = Num(word.underwaterFogModifier),
+        ["reflection_wavelet_scale"] = Vec3(word.reflectionWaveletScale),
+        ["fresnel_scale"] = Num(word.fresnelScale),
+        ["fresnel_offset"] = Num(word.fresnelOffset),
+        ["refract_scale_above"] = Num(word.refractScaleAbove),
+        ["refract_scale_below"] = Num(word.refractScaleBelow),
+        ["blur_multiplier"] = Num(word.blurMultiplier),
+        ["big_wave_direction"] = Vec2(word.bigWaveDirection),
+        ["little_wave_direction"] = Vec2(word.littleWaveDirection),
+        ["normal_map_texture"] = word.normalMapTexture.ToString(),
+        ["horizon"] = Vec4(word.horizon),
+        ["haze_horizon"] = Num(word.hazeHorizon),
+        ["blue_density"] = Vec4(word.blueDensity),
+        ["haze_density"] = Num(word.hazeDensity),
+        ["density_multiplier"] = Num(word.densityMultiplier),
+        ["distance_multiplier"] = Num(word.distanceMultiplier),
+        ["max_altitude"] = (double)word.maxAltitude,
+        ["sun_moon_color"] = Vec4(word.sunMoonColor),
+        ["sun_moon_position"] = Num(word.sunMoonPosition),
+        ["ambient"] = Vec4(word.ambient),
+        ["east_angle"] = Num(word.eastAngle),
+        ["sun_glow_focus"] = Num(word.sunGlowFocus),
+        ["sun_glow_size"] = Num(word.sunGlowSize),
+        ["scene_gamma"] = Num(word.sceneGamma),
+        ["star_brightness"] = Num(word.starBrightness),
+        ["cloud_color"] = Vec4(word.cloudColor),
+        ["cloud_xy_density"] = Vec3(word.cloudXYDensity),
+        ["cloud_coverage"] = Num(word.cloudCoverage),
+        ["cloud_scale"] = Num(word.cloudScale),
+        ["cloud_detail_xy_density"] = Vec3(word.cloudDetailXYDensity),
+        ["cloud_scroll_x"] = Num(word.cloudScrollX),
+        ["cloud_scroll_x_lock"] = word.cloudScrollXLock,
+        ["cloud_scroll_y"] = Num(word.cloudScrollY),
+        ["cloud_scroll_y_lock"] = word.cloudScrollYLock,
+        ["draw_classic_clouds"] = word.drawClassicClouds,
+    };
+
+    static JsonArray Vec2(Vector2 value) => new() { (double)value.X, (double)value.Y };
+
+    static JsonArray Vec3(Vector3 value) => Vec(value);
+
+    static JsonArray Vec4(Vector4 value) =>
+        new() { (double)value.X, (double)value.Y, (double)value.Z, (double)value.W };
+
     // ---- the module's private state ----
 
     static readonly FieldInfo DefaultEnvField = typeof(EnvironmentModule).GetField(
@@ -951,6 +1392,23 @@ static class Program
         public OpSpec[] Ops { get; init; } = [];
         public LookupSpec[] Lookups { get; init; } = [];
         public GetterSpec[] Getters { get; init; } = [];
+        public LightShareProbe[] LightShare { get; init; } = [];
+    }
+
+    /// <summary>
+    /// One light-share probe (Q569d): a call into the module's light-share
+    /// surface and what the pin answered. The kinds are the row's closing
+    /// list — the 249-byte block, the two sends, the round trip and the
+    /// default-asset bodies — plus the sixteen shapes of
+    /// <c>ViewerEnvironment.ToLightShare</c>'s <c>(ushort)sky.max_y</c> cast,
+    /// which the port's table replays, and the fog-density round trip at an
+    /// exponent off the coincidence, which records the pin's <c>Sqrt</c>
+    /// answer where a <c>Log2</c> port would differ (TB406).
+    /// </summary>
+    sealed class LightShareProbe
+    {
+        public required string Kind { get; init; }
+        public int AssetType { get; init; }
     }
 
     sealed class OpSpec
