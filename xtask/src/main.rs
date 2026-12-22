@@ -145,6 +145,13 @@
 //! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
 //! by the pin's own store reader and writer and the region-write fixture's
 //! `flags` lines.
+//! `regionstore mysql-writes` writes the Q75 object-write swap fixture: the
+//! raw cells the pin's own MySQL store path leaves for one region of the
+//! fixture group. `regionstore cross` re-runs that write, compares it with
+//! the committed cells, writes a second region through Ferroan in a second
+//! database on the same container — the schema keys `prims`, `primshapes`
+//! and `land` on the object UUID alone — and compares the cells, the pin's
+//! load of both regions and both removals.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -651,6 +658,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore inertia-verify
        cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
+       cargo xtask regionstore mysql-writes
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
@@ -1389,6 +1397,7 @@ fn main() -> ExitCode {
         ["regionstore", "inertia-verify"] => regionstore::inertia(false),
         ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
+        ["regionstore", "mysql-writes"] => regionstore::mysql_writes(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
