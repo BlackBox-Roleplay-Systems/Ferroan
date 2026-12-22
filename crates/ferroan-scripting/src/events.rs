@@ -608,8 +608,22 @@ pub struct LinkMessagePost {
     /// is a reference count, so the walk's cost stays in the items and the
     /// bound fixes what one fan-out can hold.
     pub text: Arc<[u8]>,
-    /// The call's `id`, the zero key when the pin's caller passed none.
-    pub key: [u8; 16],
+    /// The call's `id` as its text: the key argument's own text, the form the
+    /// scene boundary crossed it in (`executor.cpp`'s `scene_key` reader — a
+    /// compressed key's canonical 36-character spelling, an LSL-mode key's raw
+    /// text) and bounded by [`POST_KEY_BYTES`] under `script.scene-key-bytes`.
+    /// The pin coalesces only a null (`id ?? UUID.Zero.ToString()`,
+    /// `LSLSystemAPI.cs` 3082), and a script's key argument never reaches the
+    /// post as null: `NULL_KEY` crosses as its canonical zero text and the
+    /// delivery's push compresses it back to the zero key, while a text the
+    /// engine does not compress — `"token"`, the empty text, a spelling whose
+    /// dash slots hold another character — crosses whole, as the pin delivers
+    /// it. The push at delivery is the engine's string-to-key cast
+    /// (`luaSL_pushuuidlstring`, in `push_link_message_args`), which compresses
+    /// the canonical spelling and keeps every other text as the LSL-mode key
+    /// the pin's own delivery makes. Shared, not owned, as the `str` is: the
+    /// fan-out offers one post to every LSL item of a targeted prim.
+    pub key: Arc<[u8]>,
 }
 
 /// The cap on a posted `link_message` event's `str` bytes. Ferroan's own
@@ -621,7 +635,9 @@ pub struct LinkMessagePost {
 /// (`script.json-bytes`, `script.scene-list-bytes`), and it is the bound a
 /// string built at runtime already answers to on every other boundary. A post
 /// past it is refused before the command queues and reported under
-/// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
+/// `script.link-message-bytes`. The `id`'s key text is a different bound and
+/// a different id: at most [`POST_KEY_BYTES`] bytes under
+/// `script.scene-key-bytes`, refused on the same post and reported there.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 
 /// The three values one posted `linkset_data` event carries: the store's
@@ -2603,14 +2619,15 @@ mod tests {
 
     /// The pin's `llMessageLinked` post (Q243): the sender's link number,
     /// `num`, `str` and the key, as `LSLSystemAPI.cs` 3081-3082 builds them at
-    /// Pin10. The key is the recording's own — every byte of
-    /// `42424242-4242-4242-4242-424242424242` is `0x42`.
+    /// Pin10. The key is the recording's own — the Q243 recording's id text,
+    /// `42424242-4242-4242-4242-424242424242`, which crosses whole and whose
+    /// delivery cast compresses back to the sixteen `0x42` bytes.
     fn link_message(sender_link: i32, num: i32, text: &[u8]) -> SessionPost {
         SessionPost::LinkMessage(LinkMessagePost {
             sender_link,
             num,
             text: Arc::from(text.to_vec()),
-            key: [0x42; 16],
+            key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
         })
     }
 
@@ -2669,7 +2686,7 @@ mod tests {
                 sender_link: 1,
                 num: 42,
                 text: Arc::from(b"hello".to_vec()),
-                key: [0x42; 16],
+                key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
             })),
             "the front is not the queued link message with its arguments"
         );
