@@ -14,13 +14,20 @@ landing shape P3.15's build half took (the dispatch's instruction as
 docs/found/Q801.md records it on 20 December 2026): a public repository's
 history keeps the recipe and its hash, not the artifact.
 
-These are the two commits docs/REFERENCES.md and the Q153 blocker record name
-for the JoltPhysics.Native 1.3.0 package that Pin10's Jolt backend binds
-through JoltPhysicsSharp 2.26.0. The package file's exported JPH_* surface is
+These are the two commits the JoltPhysics.Native 1.3.0 package that Pin10's
+Jolt backend binds through JoltPhysicsSharp 2.26.0 ships.
+docs/REFERENCES.md names the joltc one and the version - "stock joltc
+b6057a04ce, Jolt 5.7.0, not built deterministic" - and the Jolt Physics commit
+is that version's own tag: cf16769bb0ede9c45d57d06068ff0689e9702f5c is
+refs/tags/v5.7.0 of jrouwe/JoltPhysics, as git ls-remote answers on
+22 December 2026. REFERENCES.md does not name the second commit, so the
+attribution rests on the version the package carries and on that tag, not on
+two commits the reference cites. The package file's exported JPH_* surface is
 identical to this file's apart from the 35 debug-renderer and draw symbols
 listed below. That equality is the measured support for the attribution above,
-not a proof of it - the commit naming is REFERENCES.md's - but a package built
-from a different joltc commit would not present the same surface.
+not a proof of it - the commit naming is REFERENCES.md's for joltc and the
+upstream tag's for Jolt Physics - but a package built from a different joltc
+commit would not present the same surface.
 
 This file is not that package's linux-x64 library. The package file is not
 built with CROSS_PLATFORM_DETERMINISTIC, and Pin10 records its own hash:
