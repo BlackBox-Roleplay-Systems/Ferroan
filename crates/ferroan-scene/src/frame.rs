@@ -7813,39 +7813,14 @@ impl TerrainFrame {
     /// the pin's harness drives one. `None` while the worker has no thread.
     /// Crate-private: the handle is the thread itself, and the one read a
     /// replay outside this crate makes goes through
-    /// [`Self::script_session_state`] instead.
+    /// [`TerrainFrame::script_session_state`], which the row's busy-file rule
+    /// keeps out of this file (`frame/scene_key_value.rs`).
     pub(crate) fn script_thread_handle(
         &self,
     ) -> Result<Pending<Option<Arc<ScriptThread>>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ScriptThreadHandle { reply })?;
         Ok(answer)
-    }
-
-    /// The held region-start session `item`'s run state by name and its posted
-    /// queue's depth, or `None` when the run released the session (Q445): the
-    /// frame-level read-back of the settling a recording's `state` and `queue`
-    /// lines carry. The two facts are [`ScriptThread::session_state`]'s own —
-    /// the pin's harness reads them off its scheduler (`RunStateOf`, the
-    /// posted `EventQueue` count) — and the frame's thread-level replays read
-    /// them by holding the thread; this is the same reading for a replay that
-    /// holds the frame and no thread, in another crate's test.
-    ///
-    /// The caller blocks on the frame for the handle and then on the thread
-    /// for the reading, the order the thread-level replays use, so the frame
-    /// thread never waits on the script thread here — which a drive's sink
-    /// must not do (`RegionNote`'s own rule). Call it off a tokio worker:
-    /// [`Pending::blocking_wait`] panics on one.
-    pub fn script_session_state(
-        &self,
-        item: Uuid,
-    ) -> Result<Option<(String, usize)>, TerrainError> {
-        let thread = self
-            .script_thread_handle()?
-            .blocking_wait()?
-            .ok_or(TerrainError::Thread)?;
-        let state = thread.session_state(item)?;
-        Ok(state.map(|state| (state.runstate.name().to_owned(), state.queue.len())))
     }
 
     /// Injects the fixed instant — Unix nanos — the wall-clock verification
