@@ -290,10 +290,18 @@ pub use list_sort::{
 // and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
 // `float_to_integer` through this module's own bodies. The UUID test itself is
 // main's `pub use omv::uuid_try_parse` above.
+//
+// Q491 promotes the two the parcel media handler reads: the pin's
+// `LSLList.GetLSLIntegerItem` (`InWorldz.Phlox/Types/LSLList.cs` 414-435)
+// reaches a code element's string and float arms through exactly these two,
+// and ferroan-scene's frame handler calls them rather than carry a second
+// transcription of the pin's rules. docs/found/Q491.md records the
+// misattribution the promotion fixes.
 pub(crate) use net::{
-    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
-    try_parse_lsl_vector, vector_fixed_six,
+    cast_to_float, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation, try_parse_lsl_vector,
+    vector_fixed_six,
 };
+pub use net::{cast_to_int, float_to_integer};
 use std::collections::HashSet;
 
 use ferroan_diag::{

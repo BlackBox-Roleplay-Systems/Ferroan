@@ -731,8 +731,8 @@ impl ViewerFeed {
     }
 
     /// `m_viewerHandShakeFlags` as this viewer holds it. `CheckGroupsInView`
-    /// clears bit 2 once (5962), so a test reads it back.
-    #[cfg(test)]
+    /// clears bit 2 once (5962), so a test reads it back, and the light-share
+    /// push's word reads it as its handshake base (Q569d).
     pub(crate) fn handshake_flags(&self) -> u32 {
         self.cull().handshake
     }

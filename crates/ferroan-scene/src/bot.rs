@@ -200,7 +200,13 @@ pub(crate) const OUTFIT_APPEARANCE_BYTES: usize = 1024 * 1024;
 /// applies the final-sigma context `str::to_lowercase` does. Measured on .NET
 /// 10.0.114 against rustc 1.100.0 on 11 December 2026, and recorded by the
 /// oracle's `outfit-key` scenarios against the pinned `OutfitKey`.
-fn dotnet_lower_invariant(raw: &str) -> String {
+///
+/// A second caller shares the fold inside this crate: Q469's collision-filter
+/// consult (`crate::collision_filter::filtered_out`, test-gated until the
+/// door's row lands) runs both sides of the pin's `InvariantCultureIgnoreCase`
+/// compare through it, the pin's stored name
+/// having arrived lowercased from the LSL body's own `ToLowerInvariant`.
+pub(crate) fn dotnet_lower_invariant(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
         // The simple mapping, one code point at a time. A character whose

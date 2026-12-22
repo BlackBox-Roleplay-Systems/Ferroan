@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_diag::{self, EVENT_BYTES, EVENT_QUEUE, EVENT_QUEUE_BYTES, Kind};
-use ferroan_llsd::{Llsd, to_xml};
+use ferroan_llsd::{Llsd, to_xml_builder};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -69,6 +69,32 @@ pub enum EventQueueError {
     Full,
     #[error("the event exceeds the size or nesting limit")]
     EventLimit,
+}
+
+/// The `WindLightRefresh` event `EventQueueGetHandlers.WindlightRefreshEvent`
+/// (`EventQueueGetHandlers.cs` 453-458 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) enqueues: `StartEvent`
+/// (48-56 — the `message` map with its `body` map) plus one `Interpolate`
+/// element, `interpolate > 0 ? 1 : 0`. The pin builds the element with the
+/// `LLSDxmlEncode2` Add* family, whose int overload writes `<integer>N</integer>`
+/// for a non-zero value and `<integer />` for 0 — measured at
+/// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9, the assembly the handlers
+/// bind to (`Directory.Build.props` 32); the live capture
+/// (`fixtures/caps/events.response.xml`) carries only non-zero integers, so it
+/// witnesses the element kinds and not the zero rule. The value is
+/// `Llsd::Integer`: `from_xml` reads `<integer />` back as `Integer(0)`, and
+/// [`EventQueue::enqueue`] writes the queue's bytes with
+/// `ferroan_llsd::to_xml_builder`, the serializer carrying that rule. The
+/// environment module's `WindlightRefresh` (`EnvironmentModule.cs` 259-288)
+/// posts this event for a viewer whose caps word carries `ViewerFlags.WLEnv`
+/// (Q569d).
+pub fn windlight_refresh_event(interpolate: i32) -> Llsd {
+    let mut body = Llsd::new_map();
+    body.insert("Interpolate", if interpolate > 0 { 1 } else { 0 });
+    let mut event = Llsd::new_map();
+    event.insert("message", "WindLightRefresh");
+    event.insert("body", body);
+    event
 }
 
 struct State {
@@ -112,7 +138,11 @@ impl EventQueue {
 
     pub(crate) fn enqueue(&self, event: Llsd) -> Result<(), EventQueueError> {
         check_size(&event, 0, &mut 0, &mut 0)?;
-        let encoded = to_xml(&event);
+        // The queue stores the bytes the pin's builder family produces: an
+        // `Integer(0)` element is `<integer />` (to_xml_builder's rule,
+        // measured at UtopiaSkye.OpenMetaverse.StructuredData 1.2.9), not
+        // the serializer family's `<integer>0</integer>`.
+        let encoded = to_xml_builder(&event);
         if encoded.len() > MAX_EVENT_BYTES {
             ferroan_diag::refuse(
                 EVENT_BYTES,
@@ -123,13 +153,13 @@ impl EventQueue {
             );
             return Err(EventQueueError::EventLimit);
         }
-        // to_xml always emits exactly one <llsd>...</llsd> wrapper.
+        // to_xml_builder always emits exactly one <llsd>...</llsd> wrapper.
         let inner = encoded[6..encoded.len() - 7].to_vec();
         self.push(inner, "event-queue")
     }
 
-    /// Queue one element that is already encoded. `to_xml` is not applied.
-    /// `caller` is the name a limit readout shows for this enqueue.
+    /// Queue one element that is already encoded. `to_xml_builder` is not
+    /// applied. `caller` is the name a limit readout shows for this enqueue.
     pub(crate) fn enqueue_bytes(
         &self,
         element: &[u8],
@@ -244,10 +274,20 @@ impl EventQueue {
                     for event in state.events.drain(..) {
                         body.extend_from_slice(&event);
                     }
-                    body.extend_from_slice(
-                        format!("</array><key>id</key><integer>{id}</integer></map></llsd>")
-                            .as_bytes(),
-                    );
+                    // EventQueueGetModule.cs 503-508 builds the footer with
+                    // the same LLSDxmlEncode2 family the events are built
+                    // with, so an id drawn as 0 — the register walk seeds
+                    // `Random.Shared.Next(30000000)` (350), a range that
+                    // includes 0 — is written `<integer />`; measured at
+                    // UtopiaSkye.OpenMetaverse.StructuredData 1.2.9.
+                    if id == 0 {
+                        body.extend_from_slice(b"</array><key>id</key><integer /></map></llsd>");
+                    } else {
+                        body.extend_from_slice(
+                            format!("</array><key>id</key><integer>{id}</integer></map></llsd>")
+                                .as_bytes(),
+                        );
+                    }
                     state.bytes = 0;
                     return PollReply::Events(body);
                 }
@@ -433,11 +473,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_windlight_refresh_event_matches_the_pins_enqueued_bytes() {
+        // StartEvent (EventQueueGetHandlers.cs 48-56) writes the message map
+        // with its body map, and `Enqueue(EndEventToBytes(sb), …)` stores the
+        // element as built, so assert the whole element the queue carries.
+        // Both literals are the compiled builder's output, measured at
+        // UtopiaSkye.OpenMetaverse.StructuredData 1.2.9 (the assembly the
+        // handlers bind to): the value-1 element is 130 bytes and the zero
+        // element 121, the two differing only in the integer form.
+        let queue = EventQueue::with_id(3);
+        queue.enqueue(windlight_refresh_event(1)).unwrap();
+        let PollReply::Events(body) = queue.poll().await else {
+            panic!("expected events");
+        };
+        let expected = concat!(
+            "<map><key>message</key><string>WindLightRefresh</string>",
+            "<key>body</key><map><key>Interpolate</key><integer>1</integer></map></map>",
+        );
+        assert!(
+            body.windows(expected.len())
+                .any(|window| window == expected.as_bytes()),
+            "polled body {body:?} does not carry the pin's element"
+        );
+
+        // `interpolate > 0 ? 1 : 0`: zero and negative values enqueue 0, and
+        // the builder family writes 0 as `<integer />` — the serializer
+        // family's `<integer>0</integer>` is the form this element must not
+        // carry. The parse checks below run the port's own reader over the
+        // same body: `from_xml` reads `<integer />` back as `Integer(0)`.
+        let zero = concat!(
+            "<map><key>message</key><string>WindLightRefresh</string>",
+            "<key>body</key><map><key>Interpolate</key><integer /></map></map>",
+        );
+        for value in [0, -7, i32::MIN] {
+            let queue = EventQueue::with_id(4);
+            queue.enqueue(windlight_refresh_event(value)).unwrap();
+            let PollReply::Events(body) = queue.poll().await else {
+                panic!("expected events");
+            };
+            assert!(
+                body.windows(zero.len())
+                    .any(|window| window == zero.as_bytes()),
+                "polled body {body:?} does not carry the pin's zero element"
+            );
+            let parsed = from_xml(&body).unwrap();
+            let events = parsed.get("events").as_array();
+            assert_eq!(events.len(), 1);
+            let event = &events[0];
+            assert_eq!(event.get("message").as_str(), "WindLightRefresh");
+            assert_eq!(event.get("body").get("Interpolate").as_i32(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn zero_is_a_valid_id_and_each_batch_advances_once() {
         let queue = EventQueue::with_id(0);
         queue.enqueue(event()).unwrap();
         queue.enqueue(event()).unwrap();
-        assert_eq!(id(queue.poll().await), 0);
+        // The pin's footer carries an id of 0 as `<integer />`: the footer is
+        // the same LLSDxmlEncode2 family the events are built with
+        // (EventQueueGetModule.cs 503-508), measured at
+        // UtopiaSkye.OpenMetaverse.StructuredData 1.2.9.
+        let PollReply::Events(body) = queue.poll().await else {
+            panic!("expected events");
+        };
+        let footer = b"</array><key>id</key><integer /></map></llsd>";
+        assert!(
+            body.windows(footer.len()).any(|window| window == footer),
+            "polled body {body:?} does not carry the pin's zero footer"
+        );
+        assert_eq!(from_xml(&body).unwrap().get("id").as_i32(), 0);
         queue.enqueue(event()).unwrap();
         assert_eq!(id(queue.poll().await), 1);
     }
