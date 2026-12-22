@@ -3500,6 +3500,38 @@ mod tests {
         );
     }
 
+    /// `[Jolt] PhysicsSit` reaches the handle, and the handle is the source the
+    /// frame copies into `scene.physics_sit_gate` once at start
+    /// (`ferroan-scene`'s `run.rs` 276) — the gate `JoltScene.SitAvatar`
+    /// dispatches on (`JoltScene.cs` 2481–2490 at Pin10) and answers 0 with
+    /// when it is off. The key absent is the shipped `true`, the default the
+    /// config oracle dumps against the pin's own C# reader; an explicit `true`
+    /// and `false` each reach the handle as themselves.
+    #[test]
+    fn the_handle_answers_the_physics_sit_gate_from_the_ini() {
+        // The ini `for_frame` builds carries no `[Jolt] PhysicsSit` key.
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        assert!(
+            physics.physics_sit(),
+            "the key absent is the shipped default, true"
+        );
+        physics.stop();
+
+        for (raw, wanted) in [("false", false), ("true", true)] {
+            let config = Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsSit = {raw}\n"
+            ))
+            .expect("the ini parses");
+            let mut physics = Physics::start(&config, 0.0909).expect("thread");
+            assert_eq!(
+                physics.physics_sit(),
+                wanted,
+                "PhysicsSit = {raw} reaches the handle the frame reads"
+            );
+            physics.stop();
+        }
+    }
+
     #[test]
     fn a_refused_system_create_carries_the_refusal() {
         let physics = Physics::for_frame(0.0909).expect("thread");
