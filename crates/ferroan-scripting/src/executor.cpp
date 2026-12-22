@@ -2243,7 +2243,7 @@ struct FerroanSceneArgs {
     int32_t text_count;
     int32_t ints[5];
     int32_t int_count;
-    float floats[3];
+    float floats[4];
     int32_t float_count;
     float vectors[2][3];
     int32_t vector_count;
@@ -3452,10 +3452,11 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     }
 }
 
-// The generated host bindings of Q432b and Q432c: the function ids, the
-// trampolines from src/bindings/ and register_pure and register_scene, from
-// the one marker scan build.rs runs. A binding row adds a file under
-// src/bindings/ and edits nothing here; the file is regenerated under
+// The generated host bindings of Q432b, Q432c and Q370's lane kind: the
+// function ids, the trampolines from src/bindings/, register_pure and
+// register_scene, and the lane entry list `register_lane_bindings` below
+// expands, from the one marker scan build.rs runs. A binding row adds a file
+// under src/bindings/ and edits nothing here; the file is regenerated under
 // OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
 
@@ -3987,6 +3988,15 @@ void register_iw(lua_State *L) {
     scene_set(L, "SearchLinkInventory", iw_search_link_inventory);
     scene_set(L, "SearchLinksByName", iw_search_links_by_name);
     scene_set(L, "SearchLinksByDesc", iw_search_links_by_desc);
+    // Q561's two P4.G27.5 calls — the notecard maker and the pinned remote
+    // script load — on Q375's and Q558's convention: each marker names the
+    // `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched
+    // LSL compiler imports and this function carries the cut name an SLua
+    // script calls. The frame's scene handlers answer both (D39); the
+    // trampolines are in the generated include above.
+    scene_set(L, "MakeNotecard", iw_make_notecard);
+    scene_set(L, "RemoteLoadScriptPin", iw_remote_load_script_pin);
     lua_setglobal(L, "iw");
 }
 
@@ -11125,6 +11135,17 @@ void register_lane(lua_State *L, const char *table, const char *lsl_name, const 
     lua_pop(L, 1);
 }
 
+// Q370's lane entries, expanded from the list the marker scan generated above
+// this include site. It is a call and not a generated function because
+// `register_lane` is defined here, below the include, and at a scope the
+// generated one could not see; the list is a macro precisely so that this —
+// the one place that names `register_lane` for a bound file — is where the
+// expansion happens. A tree with no lane marker gets the empty form and this
+// function registers nothing.
+void register_lane_bindings(lua_State *L) {
+    FERROAN_LANE_ENTRIES(L)
+}
+
 int ll_start_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -11771,6 +11792,14 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q370's three calls, from their own binding files under src/bindings/
+    // rather than from the hand-written list above: `llEmail` on the async lane
+    // as `Shim_llEmail` routes it (SyscallShim.cs 2331-2343), and both
+    // `llTargetedEmail` forms on the service lane as their two `Defer` shims do
+    // (6350-6356 and 7148-7155). The generated list carries one registration
+    // per LSL name, so the two overloads of `llTargetedEmail` share the
+    // engine's one name and the body reads the arity off the wire.
+    register_lane_bindings(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
