@@ -48,7 +48,8 @@ use std::sync::{Arc, Mutex};
 use ferroan_config::Config;
 use ferroan_llsd::Llsd;
 use ferroan_services::avatar::{AvatarAppearance, AvatarData};
-use ferroan_services::inventory::FolderBase;
+use ferroan_services::friends::FriendInfo;
+use ferroan_services::inventory::{FolderBase, ItemBase};
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
     GodKillSender, GridUserInfoRow, LLLoginService, LaunchError, LaunchMethod, LaunchReply,
@@ -173,6 +174,13 @@ struct Store {
     /// The avatar stub's stored rows: `None` when the case installed no
     /// avatar service — every case but the launch recording's two.
     avatar: Option<Vec<(String, String)>>,
+    /// The friends stub's rows: `None` when the case installed no friends
+    /// service, which is the pin's null `m_FriendsService` at 658 and every
+    /// case but the success ones.
+    friends: Option<Vec<FriendInfo>>,
+    /// The inventory stub's gestures: `None` is the stub's null list, which
+    /// the pin's `FillOutActiveGestures` (362) leaves as the empty one.
+    gestures: Option<Vec<ItemBase>>,
 }
 
 /// The grid stub's answers, as the recording carries them: the regions the
@@ -292,6 +300,38 @@ impl Store {
                     })
                     .unwrap_or_default()
             }),
+            // The friends and gestures stubs the success cases install; the
+            // admission cases carry neither key, and the pin's tail never ran
+            // for them, so the absent arm is the null service and the empty
+            // list.
+            friends: stubs["friends"]["installed"]
+                .as_bool()
+                .unwrap_or(false)
+                .then(|| {
+                    stubs["friends"]["rows"]
+                        .as_array()
+                        .map(|rows| {
+                            rows.iter()
+                                .map(|row| FriendInfo {
+                                    principal_id: uuid_of(row, "principal"),
+                                    friend: text_of(row, "friend"),
+                                    my_flags: number_of(row, "my_flags") as i32,
+                                    their_flags: number_of(row, "their_flags") as i32,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }),
+            gestures: match inventory["gestures"].as_str().unwrap_or("empty") {
+                "null" => None,
+                "populated" => Some(
+                    inventory["gesture_rows"]
+                        .as_array()
+                        .map(|rows| rows.iter().map(gesture_row).collect())
+                        .unwrap_or_default(),
+                ),
+                _ => Some(Vec::new()),
+            },
         }
     }
 
@@ -308,8 +348,8 @@ impl Store {
 }
 
 /// One region row, as the recording's `RegionRow` renders it: the identity the
-/// lookups key on, the URI the god-kill posts to, and the sizes and location
-/// the clamp (786-787) reads.
+/// lookups key on, the URI the god-kill posts to, the sizes and location
+/// the clamp (786-787) reads, and the endpoint the reply's region fields read.
 fn region_row(value: &serde_json::Value) -> RegionRow {
     RegionRow {
         server_uri: text_of(value, "server_uri"),
@@ -319,6 +359,57 @@ fn region_row(value: &serde_json::Value) -> RegionRow {
         region_size_y: number_of(value, "size_y") as i32,
         region_loc_x: number_of(value, "loc_x") as i32,
         region_loc_y: number_of(value, "loc_y") as i32,
+        external_endpoint: endpoint_of(value),
+    }
+}
+
+/// The pin's resolved `ExternalEndPoint` (Util.cs 1835-1883), which the
+/// recording renders only when the region answers one: the fixtures recorded
+/// before Q36g1 carry no such key, and the pin's null answer — the blank host
+/// name, the any-address and the refused port — is the absent key here too.
+fn endpoint_of(value: &serde_json::Value) -> Option<SocketAddr> {
+    match value.get("external_endpoint") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(endpoint) => Some(
+            endpoint
+                .as_str()
+                .unwrap_or_else(|| panic!("the recorded endpoint is not text"))
+                .parse()
+                .unwrap_or_else(|error: std::net::AddrParseError| {
+                    panic!("the recorded endpoint does not parse: {error}")
+                }),
+        ),
+    }
+}
+
+/// One recorded gesture, the reply's section reading `ID` and `AssetID` and
+/// nothing else (FillOutActiveGestures 366-369). The oracle's own helper
+/// builds the item with those two fields and leaves the rest at the CLR
+/// defaults, which is what the zero values here are.
+fn gesture_row(value: &serde_json::Value) -> ItemBase {
+    ItemBase {
+        asset_id: uuid_of(value, "asset_id"),
+        asset_type: 0,
+        name: String::new(),
+        owner: Uuid::nil(),
+        id: uuid_of(value, "id"),
+        inv_type: 0,
+        folder: Uuid::nil(),
+        creator_id: String::new(),
+        creator_data: String::new(),
+        description: String::new(),
+        next_permissions: 0,
+        current_permissions: 0,
+        base_permissions: 0,
+        everyone_permissions: 0,
+        group_permissions: 0,
+        group_id: Uuid::nil(),
+        group_owned: false,
+        sale_price: 0,
+        sale_type: 0,
+        flags: 0,
+        creation_date: 0,
+        experience_id: Uuid::nil(),
     }
 }
 
@@ -575,6 +666,29 @@ impl LoginStores for Store {
             .grid_user
             .clone()
             .unwrap_or_else(GridUserInfoRow::fabricated))))
+    }
+
+    fn friends(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<FriendInfo>>, Failure>> {
+        // 660's call: the tail's friends fetch. The pin's stub answers the
+        // configured rows, and a case that installed no friends service
+        // answers the null the pin's guard at 658 keeps away from the call.
+        self.note(format!("IFriendsService.GetFriends(\"{principal}\")"));
+        Box::pin(std::future::ready(Ok(self.friends.clone())))
+    }
+
+    fn active_gestures(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<ItemBase>>, Failure>> {
+        // 670's call: the tail's gestures read. The pin's stub answers the
+        // configured list, the null one included.
+        self.note(format!(
+            "IInventoryService.GetActiveGestures(\"{principal}\")"
+        ));
+        Box::pin(std::future::ready(Ok(self.gestures.clone())))
     }
 }
 
@@ -913,7 +1027,10 @@ async fn service_for(
     let opened = startup::open(&config, &http)
         .await
         .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
-    LLLoginService::new(opened, store, sender, launch)
+    // The pin's null library service: every case recorded before Q36g1 ran
+    // no tail, and the success recording's library tree is built in the
+    // test that replays it.
+    LLLoginService::new(opened, store, sender, launch, None)
 }
 
 /// The config rows a case installed on the source rather than wrote into the

@@ -24,11 +24,13 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (303-352, 376-522, 524-628, 691-696, 699-914, 1173-1226, 1234-1276)
+//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (303-352, 376-522, 524-628, 629-654, 656-689, 691-696, 699-914, 964-1013, 1054-1059, 1173-1226, 1234-1276)
 //   Source/OpenSim.Services.Interfaces/IAuthenticationService.cs (67-68)
-//   Source/OpenSim.Services.Interfaces/IInventoryService.cs (53, 60)
+//   Source/OpenSim.Services.Interfaces/IFriendsService.cs (84)
+//   Source/OpenSim.Services.Interfaces/IInventoryService.cs (53, 60, 204)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs (63, 80, 104-108)
 //   Source/OpenSim.Services.Interfaces/IPresenceService.cs (68)
+//   Source/OpenSim.Services.UserAccountService/GridUserService.cs (233-255)
 //   Source/OpenSim.Framework/Constants.cs (109-154)
 //   Source/OpenSim.Framework/Culture.cs (86-89)
 //   Source/OpenSim.Framework/Util.cs (450-453)
@@ -51,15 +53,22 @@
 //! helpers (1234–1276). The constructor's reads are [`super::startup`]'s and
 //! the god-kill sender is [`super::god_kill`]'s.
 //!
-//! The admission runs to 628 and stops there. What follows — the avatar read
-//! (629–636), the launch (641–651) and `LoggedIn` (653–654) — is P1.13d, and
-//! the reply a passed admission would answer is P1.13f's. So [`admit`] runs
-//! the pin's whole `try` block up to 628 under the one catch at 691–696 and
+//! The admission runs the pin's whole `try` block from 376 to 654 under the
+//! one catch at 691–696 — the inventory gate, the HG suitcase call, the
+//! skeleton fetch, the presence `LoginAgent`, the home region lookup, the
+//! destination call and its null path, the `Godlike` join, the avatar read
+//! (629–636), the launch (641–651) and `LoggedIn` (653–654) — and [`admit`]
 //! answers either a failed reply the pin answers or [`Admitted`], which
-//! carries the destination decision and no reply of its own;
-//! [`LLLoginService`] does not implement [`super::service::LoginService`]
-//! until P1.13d lands, and the wire layer keeps answering the way Q36a left
-//! it.
+//! carries the settled state and no reply of its own. The tail (656–689) —
+//! the friends fetch, the welcome message's replacement, the gestures read and
+//! the response construction 673–682 with the assignment at 684–685 and the
+//! "All clear" line at 687 — is [`finish`], which
+//! [`super::service::LoginService::login`] runs joined with [`admit`] under
+//! the same catch: the two reads it adds to the seam answer a [`Failure`] and
+//! throw into it the way the pin's `GetFriends` and `GetActiveGestures`
+//! exceptions do. The two debug lines the viewer-address selector gates
+//! (680–682) are left out — D65 does not port the selector, so the test is
+//! never true and the line never runs.
 //!
 //! The continuation reads through [`LoginStores`], the same seam the admission
 //! reads through. Three of the pin's null-service guards have no counterpart
@@ -85,13 +94,16 @@
 //! the account's own principal answers what the pin's fourth argument carries
 //! out.
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
 use ferroan_http::XmlValue;
 
-use crate::inventory::FolderBase;
+use crate::friends::FriendInfo;
+use crate::inventory::{FolderBase, ItemBase};
+use crate::library::Library;
 
 use super::failed::FailedLoginResponse;
 use super::god_kill::{self, Outcome};
@@ -100,7 +112,7 @@ use super::launch::{
     set_service_urls,
 };
 use super::response::Vector3;
-use super::service::LoginRequest;
+use super::service::{LoginReply, LoginRequest};
 use super::startup::{DEFAULT_MAX_AGENT_GROUPS, Startup};
 use crate::avatar::AvatarAppearance;
 
@@ -152,13 +164,14 @@ pub fn services_god_agent_id() -> Uuid {
 /// these into `LogoutAgent` then `InternalError`, and this is the same shape
 /// with the exception named.
 ///
-/// The production adapter over Ferroan's account, authentication, grid-user,
-/// grid and presence services is the login service's mount, and this row does
-/// not land it: the five `XxxHttp` handles keep their inner services private
-/// and `auth::AuthService` is `pub(crate)`, so naming them from
-/// `ferroan-robust` needs accessors those modules do not expose. `docs/found/Q36b.md`
-/// records that, and [`super::open::LoginSetup::refusal`] still names the
-/// module until the mount lands.
+/// The production adapter over Ferroan's own account, authentication,
+/// grid-user, grid, presence, avatar, inventory and friends services is
+/// [`super::adapter::LoginAdapter`], and the `ferroan-robust` mount takes its
+/// place in front of [`super::open::LoginSetup::refusal`]. The adapter lives
+/// inside this crate: `auth::AuthService` is `pub(crate)` and the grid-user
+/// service types are unnameable from outside, which `docs/found/Q36b.md`
+/// records, and the handles that kept their inner services private gained
+/// `pub(crate)` accessors for it.
 pub trait LoginStores: Send + Sync {
     /// `IUserAccountService.GetUserAccount(scopeID, firstName, lastName)` (442).
     fn user_account(
@@ -320,6 +333,31 @@ pub trait LoginStores: Send + Sync {
         &self,
         principal: &str,
     ) -> super::service::LoginFuture<'_, Result<GridUserInfoRow, Failure>>;
+
+    /// `IFriendsService.GetFriends(account.PrincipalID)` (660,
+    /// `IFriendsService.cs` 84). `None` is the pin's null friends service,
+    /// which 657–662 answers with the empty array: the seam carries the
+    /// service's state the way [`LoginStores::inventory_configured`] carries
+    /// the inventory one, because this null-service guard at 658 is one of
+    /// the pin's real guards and not one of the three `docs/found/Q36c.md`
+    /// records. A refusal throws into the catch at 691–696 like the pin's
+    /// `GetFriends` exception does.
+    fn friends(
+        &self,
+        principal: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<FriendInfo>>, Failure>>;
+
+    /// `IInventoryService.GetActiveGestures(account.PrincipalID)` (670,
+    /// `IInventoryService.cs` 204). The pin has no null-service guard here —
+    /// the skeleton read at 539 has already thrown on a null service — so
+    /// this answers the pin's list, and `None` is the pin's null list, which
+    /// `FillOutActiveGestures` (362–373) leaves as the empty one. A refusal
+    /// throws into the catch at 691–696 like the pin's `GetActiveGestures`
+    /// exception does.
+    fn active_gestures(
+        &self,
+        principal: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<ItemBase>>, Failure>>;
 }
 
 /// `UserAccount`, the members the admission and the continuation read.
@@ -427,6 +465,19 @@ pub struct RegionRow {
     pub region_loc_x: i32,
     /// `RegionLocY`.
     pub region_loc_y: i32,
+    /// `ExternalEndPoint` (IGridService.cs 473–476) as the pin's
+    /// `Util.getEndPoint` (Util.cs 1835–1883) resolves it over the registered
+    /// host name and the internal endpoint's port: the reply's `sim_ip` and
+    /// `sim_port` (407–408) and the 618–620 debug line's `{1}`. `None` is
+    /// the pin's null answer — a blank host name, `IPAddress.Any`,
+    /// `IPAddress.IPv6Any`, or a port the `IPEndPoint` constructor refuses —
+    /// which `FillOutRegionData` (400) returns on, leaving every region field
+    /// at its default. The resolution is Ferroan's own policy and the one
+    /// [`super::response::Destination`] owed: a registered literal address
+    /// resolves without a lookup, and a host name that is not one would need
+    /// the pin's DNS lookup and its 300 s cache (1840, 1857, 1880), which no
+    /// Ferroan code performs (`docs/found/Q36e.md` records the divergence).
+    pub external_endpoint: Option<SocketAddr>,
 }
 
 /// A store the admission could not read: the pin's exception, which the
@@ -565,6 +616,15 @@ pub struct LLLoginService {
     min_login_level: Mutex<i32>,
     /// `m_WelcomeMessage` (121, 191), which `login text` changes (1218–1223).
     welcome_message: Mutex<String>,
+    /// The library the reply's constructor reads as its seventh argument
+    /// (673–682): the pin's `m_LibraryService`, which the constructor takes
+    /// as an argument (276–280) or instantiates from the `LibraryService`
+    /// config key (116, 281–285). Ferroan's library is a value, not a
+    /// plugin — [`Library`] opened from the `[LibraryService]` section — so
+    /// the mount passes it here, and `None` is the pin's null service, which
+    /// the reply's `libService != null` test (347) leaves out of the library
+    /// sections the same way.
+    library: Option<Library>,
 }
 
 impl std::fmt::Debug for LLLoginService {
@@ -590,6 +650,7 @@ impl LLLoginService {
         stores: Arc<dyn LoginStores>,
         http: Arc<dyn god_kill::GodKillSender>,
         launch: Arc<dyn launch::LaunchSender>,
+        library: Option<Library>,
     ) -> Self {
         let welcome_message = Mutex::new(startup.welcome_message.clone());
         let min_login_level = Mutex::new(startup.min_login_level);
@@ -600,6 +661,7 @@ impl LLLoginService {
             launch,
             min_login_level,
             welcome_message,
+            library,
         }
     }
 
@@ -1017,13 +1079,13 @@ impl LLLoginService {
         if let Some(destination) = &decision.destination {
             // 616–621: the debug line. The pin's `{1}` is
             // `destination.ExternalEndPoint` (`IGridService.cs` 473–476),
-            // which the seam does not carry — the endpoint policy is
-            // deferred (`docs/found/Q36e.md`) — so the server URI stands in
-            // for a line nothing records.
+            // which the seam now carries: a resolved address in the pin's
+            // `IPEndPoint` string form, and the empty text the null answer
+            // formats to.
             tracing::debug!(
                 "[LLOGIN SERVICE]: Found destination {0}, endpoint {1} for {2} {3}",
                 destination.region_name,
-                destination.server_uri,
+                endpoint_text(destination.external_endpoint),
                 request.first,
                 request.last
             );
@@ -1107,7 +1169,9 @@ impl LLLoginService {
                         .await
                         .map_err(|_| ())?,
                 );
-                // 656–689: the friends fetch and the reply are P1.13f's.
+                // 656–689: the tail. [`LLLoginService::finish`] runs it under
+                // the same catch, and the two reads it adds answer a
+                // [`Failure`] like every read in this block does.
                 Ok(Admission::Admitted(Box::new(Admitted {
                     session,
                     secure_session,
@@ -1123,6 +1187,121 @@ impl LLLoginService {
                 })))
             }
         }
+    }
+
+    /// The reply's construction tail (656–689): the friends fetch, the
+    /// welcome message's replacement, the gestures read, and the
+    /// twenty-nine-argument response construction (673–682) with the
+    /// assignment (684–685) the comment makes after it.
+    ///
+    /// [`super::service::LoginService::login`] runs this joined with
+    /// [`Self::admit`] under the pin's one catch at 691–696: the two reads
+    /// this tail adds to the seam answer a [`Failure`] and throw into that
+    /// catch the way the pin's `GetFriends` (660) and `GetActiveGestures`
+    /// (670) exceptions do. The two debug lines the viewer-address selector
+    /// gates (680–682) are left out — D65 does not port the selector, so the
+    /// test is never true.
+    async fn finish(
+        &self,
+        admitted: &Admitted,
+        request: &LoginRequest,
+    ) -> Result<LoginReply, Failure> {
+        // 656–662: the friends list. The pin's null-service guard is the
+        // seam's `None`: no friends service is the empty array, and the
+        // buddy list is present and empty rather than absent
+        // (`super::response::friends_list`).
+        let friends = self.stores.friends(admitted.account.principal_id).await?;
+        // 664–667: the welcome message's `<USERNAME>` replacement, over the
+        // request's two names — not the account's — and over the text the
+        // `login text` command may have changed since the constructor.
+        let message = super::response::welcome_message(
+            &self.welcome_message(),
+            &request.first,
+            &request.last,
+        );
+        // 669–671: the active gestures. The pin has no null-service guard
+        // here; the inventory service the skeleton read at 539 proved is the
+        // one this reads.
+        let gestures = self
+            .stores
+            .active_gestures(admitted.account.principal_id)
+            .await?;
+        // 673–689: the response construction. The destination is the landed
+        // row (644's `dest`), the record the one 653–654's `LoggedIn`
+        // answered, and the two home positions the record's own — the pin
+        // reads `pinfo.HomePosition` and `pinfo.HomeLookAt` (389–390).
+        let Some(grid_user) = admitted.grid_user.as_ref() else {
+            // The continuation fabricates a record at 592–598 and 653–654
+            // replaces it, so a landed admission always has one.
+            return Err(Failure);
+        };
+        let Some(dest) = admitted.decision.destination.as_ref() else {
+            // The destination-null path (607–615) refuses before the launch
+            // runs, so the landed row is here.
+            return Err(Failure);
+        };
+        let destination = super::response::Destination {
+            region_loc_x: dest.region_loc_x,
+            region_loc_y: dest.region_loc_y,
+            region_size_x: dest.region_size_x,
+            region_size_y: dest.region_size_y,
+            server_uri: dest.server_uri.clone(),
+            external_endpoint: dest.external_endpoint,
+        };
+        let home = admitted
+            .home
+            .as_ref()
+            .map(|row| super::response::HomeRegion {
+                region_loc_x: row.region_loc_x,
+                region_loc_y: row.region_loc_y,
+            });
+        let inputs = super::response::ReplyInputs {
+            first_name: &admitted.account.first_name,
+            last_name: &admitted.account.last_name,
+            agent_id: admitted.account.principal_id,
+            circuit_code: admitted.circuit.circuit_code as i32,
+            session_id: admitted.circuit.session_id,
+            secure_session_id: admitted.circuit.secure_session_id,
+            real_id: admitted.real_id,
+            caps_path: &admitted.circuit.caps_path,
+            home_position: position_vector(&grid_user.home_position)?,
+            home_look_at: position_vector(&grid_user.home_look)?,
+            destination: &destination,
+            skeleton: Some(&admitted.skeleton),
+            friends: friends.as_deref(),
+            library: self.library.as_ref(),
+            // 260: `StartLocation = where`, and the request's own start
+            // location argument the constructor never reads.
+            start_location: &admitted.decision.where_,
+            look_at: admitted.decision.look_at,
+            gestures: gestures.as_deref(),
+            message: &message,
+            home: home.as_ref(),
+            dst_zone: &self.startup.dst_zone,
+            classified_fee: &self.startup.classified_fee,
+            max_agent_groups: self.startup.max_agent_groups,
+            map_tile_url: &self.startup.map_tile_url,
+            profile_url: &self.startup.profile_url,
+            open_id_url: &self.startup.open_id_url,
+            search_url: &self.startup.search_url,
+            destinations_url: &self.startup.destination_guide,
+            avatars_url: &self.startup.avatar_picker,
+            currency: &self.startup.currency,
+        };
+        // 684–685: the assignment the comment makes after the construction
+        // rather than threading through the arguments.
+        let reply = super::response::build(
+            &inputs,
+            &self.startup.agent_appearance_service_url,
+            chrono::Utc::now(),
+        );
+        // 687–688: the pin's "All clear" line, which no selector gates.
+        tracing::debug!(
+            "[LLOGIN SERVICE]: All clear. Sending login response to {0} {1}",
+            request.first,
+            request.last
+        );
+        Ok(LoginReply::Success(Box::new(reply)))
     }
 
     /// `LaunchAgentAtGrid` (964–1059): the local branch (977–1013) — the
@@ -1803,6 +1982,77 @@ impl LLLoginService {
     }
 }
 
+/// The trait the wire layer takes ([`super::http::LoginHttp`]): the pin's two
+/// `Login` overloads answer the same reply here — the classified one's
+/// `viewerSource` chooses between the viewer-address arguments (275,
+/// 401–406), and D65 leaves the selector out — and `SetLevel`.
+impl super::service::LoginService for LLLoginService {
+    /// The ten-argument `Login` (376–689): the admission through the launch
+    /// and the login marker, then the tail (656–689) that constructs the
+    /// reply. The request line 371–372 writes is [`Self::admit`]'s, and the
+    /// catch at 691–696 wraps the whole of it, so this maps the two answers
+    /// the admission answers and runs the tail under the same catch.
+    fn login<'a>(
+        &'a self,
+        request: &'a LoginRequest,
+    ) -> super::service::LoginFuture<'a, LoginReply> {
+        Box::pin(async move {
+            match self.admit(request).await {
+                Admission::Refused(reply) => LoginReply::Failed(reply),
+                Admission::InternalError => {
+                    LoginReply::Failed(FailedLoginResponse::internal_error())
+                }
+                Admission::Admitted(admitted) => {
+                    match self.finish(&admitted, request).await {
+                        Ok(reply) => reply,
+                        Err(_failure) => {
+                            // The catch at 691–696, written as [`Self::admit`]
+                            // writes it: the warning, the presence logout and
+                            // the internal error. The warning names the two
+                            // names the request carried; the pin's `{2} {3}`
+                            // are the exception's text and stack, which a
+                            // `Failure` — the exception named — has no
+                            // counterpart for, and the session id the logout
+                            // carries stays out of the line like every other
+                            // credential.
+                            tracing::warn!(
+                                "[LLOGIN SERVICE]: Exception processing login for {0} {1}",
+                                request.first,
+                                request.last
+                            );
+                            let _ = self.stores.presence_logout(admitted.session).await;
+                            LoginReply::Failed(FailedLoginResponse::internal_error())
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// `SetLevel` (303–352). The pin's fifth argument, `clientIP`, is never
+    /// read in its body, and neither is it here.
+    fn set_level<'a>(
+        &'a self,
+        first: &'a str,
+        last: &'a str,
+        passwd: &'a str,
+        level: i32,
+        _client_ip: SocketAddr,
+    ) -> super::service::LoginFuture<'a, XmlValue> {
+        Box::pin(async move { self.set_level(first, last, passwd, level).await })
+    }
+}
+
+/// The pin's `string.Format` of `destination.ExternalEndPoint` at 618–620: an
+/// `IPEndPoint` renders as its address and port — `[address]:port` for the
+/// v6 form, which [`SocketAddr`]'s `Display` spells the same way — and the
+/// null answer formats as the empty text.
+fn endpoint_text(endpoint: Option<SocketAddr>) -> String {
+    endpoint
+        .map(|endpoint| endpoint.to_string())
+        .unwrap_or_default()
+}
+
 /// `Int32.TryParse` over one console argument (1205): the runtime's grammar,
 /// which `ferroan_http::parse_int32` carries and Nini's does not.
 fn parse_level(text: &str) -> Option<i32> {
@@ -1891,6 +2141,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
+    use super::super::service::LoginService;
     use crate::login::startup::{ACCESS_CONTROL_BYTE_CAP, Startup};
     use ferroan_config::Config;
 
@@ -1925,6 +2176,8 @@ mod tests {
         AvatarAppearance(Uuid),
         StoreUserAccount(Uuid, Vec<(String, String)>),
         GridUserLoggedIn(String),
+        Friends(Uuid),
+        ActiveGestures(Uuid),
     }
 
     /// One folder of the skeleton the gate lets through (539–546). The
@@ -1941,7 +2194,10 @@ mod tests {
         }
     }
 
-    /// One region row, the fixture's sizes and location.
+    /// One region row, the fixture's sizes and location. The endpoint is the
+    /// null one: the pin's fixture region registers no external host name,
+    /// so `Util.getEndPoint` answers null and the reply's region fields stay
+    /// at their defaults.
     fn region(id: Uuid, name: &str) -> RegionRow {
         RegionRow {
             server_uri: "http://127.0.0.1:9000/".to_string(),
@@ -1951,6 +2207,36 @@ mod tests {
             region_size_y: 256,
             region_loc_x: 0,
             region_loc_y: 0,
+            external_endpoint: None,
+        }
+    }
+
+    /// One gesture, the fixture's asset ids. The reply's gesture section
+    /// reads `ID` and `AssetID` and nothing else.
+    fn gesture(id: Uuid, asset_id: Uuid) -> ItemBase {
+        ItemBase {
+            asset_id,
+            asset_type: 21,
+            name: "Gesture".to_string(),
+            owner: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+            id,
+            inv_type: 0,
+            folder: Uuid::nil(),
+            creator_id: String::new(),
+            creator_data: String::new(),
+            description: String::new(),
+            next_permissions: 0,
+            current_permissions: 0,
+            base_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            flags: 0,
+            creation_date: 0,
+            experience_id: Uuid::nil(),
         }
     }
 
@@ -1973,6 +2259,8 @@ mod tests {
         avatar: Result<Option<AvatarAppearance>, Failure>,
         store_account: Result<bool, Failure>,
         logged_in: Result<GridUserInfoRow, Failure>,
+        friends: Result<Option<Vec<FriendInfo>>, Failure>,
+        gestures: Result<Option<Vec<ItemBase>>, Failure>,
     }
 
     impl Mock {
@@ -2016,6 +2304,12 @@ mod tests {
                     online: true,
                     ..GridUserInfoRow::fabricated()
                 }),
+                // 656–662's null friends service, as the pin's fixture
+                // configures it: the empty array.
+                friends: Ok(None),
+                // 670's answer: the configured inventory service with no
+                // active gestures.
+                gestures: Ok(Some(Vec::new())),
             }
         }
 
@@ -2043,6 +2337,8 @@ mod tests {
                     Call::AvatarAppearance(_) => "avatar_appearance",
                     Call::StoreUserAccount(_, _) => "store_user_account",
                     Call::GridUserLoggedIn(_) => "grid_user_logged_in",
+                    Call::Friends(_) => "friends",
+                    Call::ActiveGestures(_) => "active_gestures",
                 })
                 .collect()
         }
@@ -2254,6 +2550,27 @@ mod tests {
                 .unwrap()
                 .push(Call::GridUserLoggedIn(principal.to_string()));
             Box::pin(std::future::ready(self.logged_in.clone()))
+        }
+
+        fn friends(
+            &self,
+            principal: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<FriendInfo>>, Failure>>
+        {
+            self.calls.lock().unwrap().push(Call::Friends(principal));
+            Box::pin(std::future::ready(self.friends.clone()))
+        }
+
+        fn active_gestures(
+            &self,
+            principal: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<ItemBase>>, Failure>>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::ActiveGestures(principal));
+            Box::pin(std::future::ready(self.gestures.clone()))
         }
     }
 
@@ -2500,7 +2817,7 @@ mod tests {
         sender: Arc<RecordingSender>,
         launch: Arc<RecordingLaunch>,
     ) -> LLLoginService {
-        LLLoginService::new(startup(), stores, sender, launch)
+        LLLoginService::new(startup(), stores, sender, launch, None)
     }
 
     /// A transport that records what the admission posts and answers as
@@ -2554,6 +2871,314 @@ mod tests {
                 "grid_user_logged_in",
             ]
         );
+    }
+
+    /// The fixture's one clean friend row: the 36-character identifier the
+    /// pin's `ConvertFriendListItem` (777–794) parses, with the two flags the
+    /// entry carries.
+    const FRIEND_ID: &str = "00000000-0000-4000-8000-0000000000a5";
+    /// The fixture's two gesture items, the ids and asset ids the reply's
+    /// gesture section carries.
+    const GESTURE_1: (&str, &str) = (
+        "00000000-0000-4000-8000-000000000020",
+        "00000000-0000-4000-8000-000000000021",
+    );
+    const GESTURE_2: (&str, &str) = (
+        "00000000-0000-4000-8000-000000000022",
+        "00000000-0000-4000-8000-000000000023",
+    );
+
+    /// The tail (656–689) after a clean admission: the friends fetch, the
+    /// welcome replacement, the gestures read and the response construction,
+    /// with the two reads after the login marker at 654 and the call order
+    /// the pin's makes.
+    #[tokio::test]
+    async fn the_tail_answers_the_reply_after_the_login_marker() {
+        let stores = mock(|m| {
+            // Three friend rows: the clean one, and the two skips
+            // `ConvertFriendListItem` (777–794) makes — `TheirFlags == -1`
+            // and the unparseable identifier.
+            m.friends = Ok(Some(vec![
+                FriendInfo {
+                    principal_id: Uuid::nil(),
+                    friend: FRIEND_ID.to_string(),
+                    my_flags: 3,
+                    their_flags: 5,
+                },
+                FriendInfo {
+                    principal_id: Uuid::nil(),
+                    friend: "00000000-0000-4000-8000-0000000000a6".to_string(),
+                    my_flags: 0,
+                    their_flags: -1,
+                },
+                FriendInfo {
+                    principal_id: Uuid::nil(),
+                    friend: "not an identifier".to_string(),
+                    my_flags: 0,
+                    their_flags: 0,
+                },
+            ]));
+            m.gestures = Ok(Some(vec![
+                gesture(
+                    Uuid::parse_str(GESTURE_1.0).unwrap(),
+                    Uuid::parse_str(GESTURE_1.1).unwrap(),
+                ),
+                gesture(
+                    Uuid::parse_str(GESTURE_2.0).unwrap(),
+                    Uuid::parse_str(GESTURE_2.1).unwrap(),
+                ),
+            ]));
+        });
+        let login = service(stores.clone());
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("the clean admission answers the reply");
+        };
+        // 654, 660, 670: the two tail reads run after the login marker, and
+        // the whole sequence keeps the admission's order.
+        assert_eq!(
+            stores.names(),
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "default_regions",
+                "avatar_appearance",
+                "grid_user_logged_in",
+                "friends",
+                "active_gestures",
+            ]
+        );
+        // 259: one buddy per row the two skips leave, with the flags the
+        // pin swaps — `TheirFlags` into rights-have and `MyFlags` into
+        // rights-given (789–790).
+        let buddy_list = reply
+            .buddy_list
+            .as_ref()
+            .expect("the constructor always answers a list");
+        assert_eq!(
+            buddy_list.buddies,
+            vec![super::super::buddy::BuddyInfo {
+                buddy_rights_have: 5,
+                buddy_rights_given: 3,
+                buddy_id: FRIEND_ID.to_string(),
+            }]
+        );
+        // 249, 366–369: one hash per gesture, in the list's order.
+        assert_eq!(
+            reply.sections.active_gestures,
+            vec![
+                super::super::response::GestureHash {
+                    item_id: GESTURE_1.0.to_string(),
+                    asset_id: GESTURE_1.1.to_string(),
+                },
+                super::super::response::GestureHash {
+                    item_id: GESTURE_2.0.to_string(),
+                    asset_id: GESTURE_2.1.to_string(),
+                },
+            ]
+        );
+        // 260: `StartLocation` is the decision's `where` — "last" with the
+        // nil last region falls to the default regions (765), which is
+        // "safe" — and not the request's own start location.
+        assert_eq!(reply.sections.start_location, "safe");
+        // 667: the default welcome text carries no `<USERNAME>`, so the
+        // replacement leaves it as written.
+        assert_eq!(reply.sections.welcome_message, "Welcome to OpenSim!");
+        // 252–254, 257: the account's names, the principal and the real id.
+        assert_eq!(reply.sections.first_name, "Fixture");
+        assert_eq!(reply.sections.last_name, "Resident");
+        assert_eq!(
+            reply.sections.agent_id,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap()
+        );
+        assert_eq!(reply.sections.real_id, reply.sections.agent_id);
+        // 400: the null endpoint returns on, leaving every region field at
+        // the default the fixture's sizes do not reach.
+        assert_eq!(reply.sections.sim_address, None);
+        assert_eq!(reply.sections.sim_port, 0);
+        assert_eq!(reply.sections.region_size_x, 0);
+        assert_eq!(reply.sections.region_size_y, 0);
+        // The null library service skips the sections the way 347's test
+        // does.
+        assert!(reply.sections.inventory_lib_root.is_none());
+        assert!(reply.sections.inventory_library.is_empty());
+        // The random members: the session is a v4 uuid, the circuit code the
+        // launch's non-negative int, and the seed capability the server URI
+        // over the caps path the circuit built. The two are compared on shape
+        // here and against the recording byte for byte in the flow tests.
+        assert_eq!(reply.sections.session_id.get_version_num(), 4);
+        assert!(reply.sections.circuit_code >= 0);
+        assert!(
+            reply
+                .sections
+                .seed_capability
+                .starts_with("http://127.0.0.1:9000/CAPS/")
+        );
+        assert!(reply.sections.seed_capability.ends_with("0000/"));
+        let now = chrono::Utc::now().timestamp();
+        assert!((now - 600..=now + 600).contains(&i64::from(reply.seconds_since_epoch)));
+    }
+
+    /// 667: the replacement runs over the request's two names — not the
+    /// account's — and over every occurrence, which the fixture's template
+    /// carries twice.
+    #[tokio::test]
+    async fn the_welcome_replacement_uses_the_requests_names() {
+        let stores = shared(Mock::new());
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "UserAccountService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
+        config.set(
+            "LoginService",
+            "WelcomeMessage",
+            "Hello <USERNAME>, <USERNAME>!",
+        );
+        let opened = super::super::startup::reads(&config).unwrap();
+        let login = LLLoginService::new(opened, stores, sender(), launch_recorder(), None);
+        let mut request = login_request();
+        request.first = "Request".into();
+        request.last = "Names".into();
+        let LoginReply::Success(reply) = login.login(&request).await else {
+            panic!("the clean admission answers the reply");
+        };
+        assert_eq!(
+            reply.sections.welcome_message,
+            "Hello Request Names, Request Names!"
+        );
+        // The account's names are what the sections carry (252–253).
+        assert_eq!(reply.sections.first_name, "Fixture");
+        assert_eq!(reply.sections.last_name, "Resident");
+    }
+
+    /// 656–662 and 362: the null friends service answers the empty array and
+    /// the null gesture list leaves the section empty — both lists present
+    /// and empty rather than absent.
+    #[tokio::test]
+    async fn the_null_friends_service_and_gesture_list_answer_empty_lists() {
+        let stores = mock(|m| m.gestures = Ok(None));
+        let login = service(stores.clone());
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("the clean admission answers the reply");
+        };
+        let buddy_list = reply
+            .buddy_list
+            .as_ref()
+            .expect("the constructor always answers a list");
+        assert!(buddy_list.buddies.is_empty());
+        assert!(reply.sections.active_gestures.is_empty());
+        // The seam still answers both reads: the pin's guard at 658 keeps the
+        // call away from a null service, and the seam's `None` is that guard.
+        let names = stores.names();
+        assert!(names.contains(&"friends"));
+        assert!(names.contains(&"active_gestures"));
+    }
+
+    /// 397–413: a resolved endpoint fills `sim_ip` and `sim_port`, and the
+    /// region's own coordinates and sizes replace the defaults.
+    #[tokio::test]
+    async fn a_resolved_endpoint_fills_the_replys_region_fields() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![RegionRow {
+                server_uri: "http://192.0.2.20:9000/".to_string(),
+                region_id: Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                region_name: "Endpoint Region".to_string(),
+                region_size_x: 256,
+                region_size_y: 512,
+                region_loc_x: 1024,
+                region_loc_y: 2048,
+                external_endpoint: Some("192.0.2.20:9001".parse().unwrap()),
+            }]));
+        });
+        let login = service(stores.clone());
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("the clean admission answers the reply");
+        };
+        assert_eq!(reply.sections.sim_address.as_deref(), Some("192.0.2.20"));
+        assert_eq!(reply.sections.sim_port, 9001);
+        assert_eq!(reply.sections.region_x, 1024);
+        assert_eq!(reply.sections.region_y, 2048);
+        assert_eq!(reply.sections.region_size_x, 256);
+        assert_eq!(reply.sections.region_size_y, 512);
+    }
+
+    /// 691–696, from the tail: the friends fetch's refusal runs the catch —
+    /// the warning, the presence logout and the internal error — and the
+    /// gestures read after it never runs.
+    #[tokio::test]
+    async fn a_tail_failure_runs_the_pins_catch() {
+        let stores = mock(|m| m.friends = Err(Failure));
+        let login = service(stores.clone());
+        let LoginReply::Failed(failed) = login.login(&login_request()).await else {
+            panic!("the refusal answers the internal error");
+        };
+        assert_eq!(failed, FailedLoginResponse::internal_error());
+        assert_eq!(
+            stores.names(),
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "default_regions",
+                "avatar_appearance",
+                "grid_user_logged_in",
+                "friends",
+                "presence_logout",
+            ]
+        );
+    }
+
+    /// The same catch from the gestures read, which runs after the friends
+    /// fetch answered.
+    #[tokio::test]
+    async fn a_gesture_failure_runs_the_same_catch() {
+        let stores = mock(|m| m.gestures = Err(Failure));
+        let login = service(stores.clone());
+        let LoginReply::Failed(failed) = login.login(&login_request()).await else {
+            panic!("the refusal answers the internal error");
+        };
+        assert_eq!(failed, FailedLoginResponse::internal_error());
+        let names = stores.names();
+        assert_eq!(
+            names[names.len() - 4..],
+            [
+                "grid_user_logged_in",
+                "friends",
+                "active_gestures",
+                "presence_logout"
+            ]
+        );
+    }
+
+    /// 673–682's seventh argument: the library the service holds reaches the
+    /// reply's library sections, the root the tree's one folder names.
+    #[tokio::test]
+    async fn the_held_library_reaches_the_replys_library_sections() {
+        let stores = shared(Mock::new());
+        let login = LLLoginService::new(
+            startup(),
+            stores,
+            sender(),
+            launch_recorder(),
+            Some(Library::root_only("TestLibrary")),
+        );
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("the clean admission answers the reply");
+        };
+        // 347–355: a library service answers the three library members.
+        assert_eq!(
+            reply.sections.inventory_lib_root.as_ref().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(reply.sections.inventory_library.len(), 1);
+        assert!(!reply.sections.inventory_lib_owner.is_empty());
     }
 
     /// The launch-failure path (645–651), mirroring the flow oracle's
@@ -3044,7 +3669,7 @@ mod tests {
             })
         });
         let launch = launch_recorder();
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone(), None);
         let Admission::Admitted(admitted) = login.admit(&login_request()).await else {
             panic!("the write-back does not refuse the login");
         };
@@ -3269,7 +3894,7 @@ mod tests {
             })
         });
         let launch = launch_recorder();
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone(), None);
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
@@ -3457,7 +4082,7 @@ mod tests {
         config.set("LoginService", "MinLoginLevel", "100");
         let mut startup = super::super::startup::reads(&config).unwrap();
         startup.min_login_level = 100;
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
@@ -3567,7 +4192,7 @@ mod tests {
             .unwrap()
             .allowed_clients;
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
         // 381–385: a version with a space in it is the name on its own.
         let mut request = login_request();
         request.client_version = "firestorm 7.2.0".into();
@@ -3590,6 +4215,7 @@ mod tests {
             stores.clone(),
             sender(),
             launch_recorder(),
+            None,
         );
         let mut request = login_request();
         request.client_version = "7.2.0".into();
@@ -3620,7 +4246,7 @@ mod tests {
         startup.denied_macs = "aa:bb:cc".into();
         startup.denied_id0s = "zz".into();
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
         let mut request = login_request();
         request.mac = "a:bb".into();
         let admission = login.admit(&request).await;
@@ -3644,6 +4270,7 @@ mod tests {
             stores.clone(),
             sender(),
             launch_recorder(),
+            None,
         );
         let admission = login.admit(&request).await;
         assert_eq!(
@@ -3779,6 +4406,7 @@ mod tests {
                 region_size_y: 256,
                 region_loc_x: 0,
                 region_loc_y: 0,
+                external_endpoint: None,
             }));
         });
         let sender = sender();
@@ -3947,8 +4575,13 @@ mod tests {
         let stores = shared(Mock::new());
         let mut startup = startup();
         assert!(!startup.allow_remote_set_login_level);
-        let login =
-            LLLoginService::new(startup.clone(), stores.clone(), sender(), launch_recorder());
+        let login = LLLoginService::new(
+            startup.clone(),
+            stores.clone(),
+            sender(),
+            launch_recorder(),
+            None,
+        );
         let reply = login.set_level("F", "L", "p", 5).await;
         assert_eq!(
             reply,
@@ -3970,7 +4603,7 @@ mod tests {
                 service_urls: None,
             })
         });
-        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
         let reply = login.set_level("F", "L", "p", 5).await;
         // 350: the bool `true`, against 307's string `"false"`.
         assert_eq!(
@@ -3982,7 +4615,7 @@ mod tests {
     #[tokio::test]
     async fn the_console_commands_write_the_pins_own_lines() {
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup(), stores, sender(), launch_recorder());
+        let login = LLLoginService::new(startup(), stores, sender(), launch_recorder(), None);
         assert_eq!(
             login.command(&["login", "level", "50"]),
             CommandOutcome {
@@ -4071,7 +4704,7 @@ mod tests {
         });
         let mut config = startup();
         config.allow_remote_set_login_level = true;
-        let login = LLLoginService::new(config, stores, sender(), launch_recorder());
+        let login = LLLoginService::new(config, stores, sender(), launch_recorder(), None);
 
         poison(&login.min_login_level);
         poison(&login.welcome_message);

@@ -31,8 +31,10 @@
 //!   which [`keys`] and [`buddy`] hold (P1.13f, Q36f).
 //! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (656–689): the
 //!   friends fetch, the welcome message's `<USERNAME>` replacement, the
-//!   gestures read and the response construction, which [`response::build`]
-//!   and [`response::welcome_message`] follow (P1.13f, Q36f).
+//!   gestures read and the response construction, which [`native`]'s tail
+//!   (`finish`, P1.13g1, Q36g1) runs over [`response::build`] and
+//!   [`response::welcome_message`], on the sections and key sets (P1.13e,
+//!   Q36e; P1.13f, Q36f) they read.
 //! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (103–235,
 //!   303–352, 376–522, 691–696, 1173–1226, 1234–1240, 1242–1276) with
 //!   `Util.cs` (2154–2174) and `WebUtil.cs` (283–302, 333–349): the
@@ -94,7 +96,10 @@
 //! `fixtures/login/flow/destination.json` by driving the pin's private
 //! `FindDestination` by reflection; `docs/found/Q36c.md` and
 //! `docs/found/Q36d.md` name the boundary and the rest of what the recording
-//! found.
+//! found. Q36g1 moved the boundary again, to the reply: [`native`]'s `finish`
+//! runs the tail at 656–689 and [`service::LoginService`] joins the admission
+//! and the tail under the pin's one catch at 691–696, so the service the wire
+//! layer mounts answers the success the flow recordings' success cases carry.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
 //! constructor leaves in the reply object, in the order it fills them, and
