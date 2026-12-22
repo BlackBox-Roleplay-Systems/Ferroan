@@ -30,7 +30,8 @@ The library the recipe writes is joltc `b6057a04ce` with Jolt Physics v5.7.0
 `PROVENANCE.txt` names, so a different toolchain fails the script's check at
 the end rather than writing a file nobody recorded.
 
-To build it, on the build disk and outside the worktree:
+To build it, on the build disk and outside the worktree - for example on the
+build host, whose build disk is `/srv/netboot`:
 
 ```sh
 tools/jolt-native/linux-x64/build-deterministic.sh /srv/netboot/ferroan-build/q153-jolt-native/build-a

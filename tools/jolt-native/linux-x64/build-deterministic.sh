@@ -117,8 +117,17 @@ if [[ -z "$JOLT_SRC" ]]; then
     fetch_pinned https://github.com/jrouwe/JoltPhysics.git "$JOLT_SRC" "$JOLT_COMMIT"
 fi
 
-# Read-only for a checkout the caller handed over: the two commands below only
-# ask it what it is at. A reference checkout is never fetched in or moved.
+# Read-only for a checkout the caller handed over: the commands below only ask
+# it what it is at, and a reference checkout is never fetched in or moved. The
+# named failure first, because `rev-parse HEAD` on a path that is not a checkout
+# reports an ambiguous argument instead of what happened.
+for src in "$JOLTC_SRC" "$JOLT_SRC"; do
+    if ! git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
+        echo "source $src is not a Git checkout; pass a checkout at the pinned commit, or let the script fetch one" >&2
+        exit 1
+    fi
+done
+
 got_joltc=$(git -C "$JOLTC_SRC" rev-parse HEAD)
 got_jolt=$(git -C "$JOLT_SRC" rev-parse HEAD)
 if [[ "$got_joltc" != "$JOLTC_COMMIT" || "$got_jolt" != "$JOLT_COMMIT" ]]; then
@@ -249,8 +258,9 @@ strip -o "$out" "$unstripped"
 # so a library that does carry a forbidden instruction is reported clean.
 # Measured on 18 December 2026 against a 3000-function object with one AVX2
 # store: the pipeline form printed "clean", the file form caught it. (The
-# Pin9 5.6 rebuild script carries the same latent pattern; its committed
-# bytes passed the guard's intent, and the file is read-only upstream.)
+# Pin9 5.6 rebuild script carries the same latent pattern; that tree's own
+# committed 5.6 bytes passed the guard's intent, and the file is read-only
+# upstream.)
 # The hash check at the end of this script is what refuses a build whose bytes
 # differ from the record, and the recorded bytes are clean, so a regression
 # here costs the specific message and not the refusal; TB407 records the
