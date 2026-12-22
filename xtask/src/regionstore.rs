@@ -1267,9 +1267,12 @@ fn postgres_object_swap(
 /// Gives the swap's second database a third region whose `land` row already
 /// exists, so the default parcel's `COUNT` guard is exercised at all, exactly as
 /// [`mysql_default_parcel_guard`] does for MySQL. PostgreSQL's
-/// `store_default_parcel_if_absent` opens with `RemoveLandObject`, so a dropped
-/// guard would delete the decoy and write the real parcel over it: one `land`
-/// row either way, but a different one.
+/// `store_default_parcel_if_absent` opens with `SELECT COUNT(*) FROM land WHERE
+/// "RegionUUID" = $1` and runs `RemoveLandObject`'s two deletes only under it,
+/// and both deletes key on the offered parcel's own id, so a dropped guard
+/// leaves the decoy standing and inserts the real parcel beside it: two `land`
+/// rows for region C, which is what the swap's `land_rows != Some(1)` check
+/// catches, and not one row carrying a different parcel.
 async fn postgres_default_parcel_guard(rust_url_b: &str) -> Result<(), String> {
     let pool = open_pg_swap_pool(rust_url_b).await?;
     let region_c = swap_uuid(SWAP_REGION_C)?;
