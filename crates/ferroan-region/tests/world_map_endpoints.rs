@@ -689,10 +689,7 @@ async fn the_query_bounds_report_once_under_their_own_limit_ids() {
     assert!(
         matches!(
             ferroan_http::parse_query_string(&over),
-            Err(ferroan_http::HttpError::Limit {
-                what: "query",
-                ..
-            })
+            Err(ferroan_http::HttpError::Limit { what: "query", .. })
         ),
         "the parser the route calls did not refuse a query past its byte bound"
     );
