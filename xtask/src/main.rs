@@ -145,6 +145,13 @@
 //! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
 //! by the pin's own store reader and writer and the region-write fixture's
 //! `flags` lines.
+//! `regionstore mysql-writes` writes the Q75 object-write swap fixture: the
+//! raw cells the pin's own MySQL store path leaves for one region of the
+//! fixture group. `regionstore cross` re-runs that write, compares it with
+//! the committed cells, writes a second region through Ferroan in a second
+//! database on the same container — the schema keys `prims`, `primshapes`
+//! and `land` on the object UUID alone — and compares the cells, the pin's
+//! load of both regions and both removals.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -433,6 +440,7 @@ mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
+mod fold;
 mod form_compare;
 mod frame_split;
 mod friends_oracle;
@@ -502,6 +510,7 @@ fn usage() -> String {
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask alpha-pack   (Q501's alpha-pack adjudication, re-derived: the clamped-domain and control-band alpha scans, the integer cross-check and the chain docs/found/Q501.md quotes)
+       cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
@@ -649,6 +658,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore inertia-verify
        cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
+       cargo xtask regionstore mysql-writes
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
@@ -691,6 +701,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
+       cargo xtask god-land generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -762,6 +773,7 @@ fn main() -> ExitCode {
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
         ["alpha-pack"] => alpha_pack::run(),
+        ["fold-entries", tail @ ..] => fold::run(tail),
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
@@ -922,6 +934,8 @@ fn main() -> ExitCode {
         ["parcel-select", "verify"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", false)
         }
+        ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
+        ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
@@ -1383,6 +1397,7 @@ fn main() -> ExitCode {
         ["regionstore", "inertia-verify"] => regionstore::inertia(false),
         ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
+        ["regionstore", "mysql-writes"] => regionstore::mysql_writes(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
@@ -1716,7 +1731,7 @@ mod tests {
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
         // excludes drafts. In live.yml it guards scope and the gate; the
-        // nine work jobs instead carry `github.event_name != 'pull_request'
+        // eleven work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
         // by hand.
@@ -1728,13 +1743,15 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 2);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Nine, where this counted seven before Q591c split the `scenarios`
+        // Eleven, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`. The count moves with the split, and that is the
-        // point of asserting it: a work job that loses the guard drops the
-        // count and fails here instead of running a live harness on a pull
-        // request, which is the load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 9);
+        // `scenarios_harness`, and Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // The count moves with the split, and that is the point of asserting
+        // it: a work job that loses the guard drops the count and fails here
+        // instead of running a live harness on a pull request, which is the
+        // load Q793 cut.
+        assert_eq!(live.matches(work_guard).count(), 11);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -1764,6 +1781,26 @@ mod tests {
         assert!(live.contains("cargo xtask ci scope"));
         assert!(live.contains("cargo xtask ci gate"));
         assert!(ci.contains("cargo xtask ci scope"));
+        // The fold's staleness check runs when the diff touches one of the
+        // three documents `fold-entries` writes or the fold task's own
+        // source, so an item pull request that adds entry files only is not
+        // failed by a section its own diff did not touch (D-Q797). Losing
+        // the step, or its guard, drops the count and fails here instead of
+        // silently checking nothing.
+        assert!(ci.contains("cargo xtask fold-entries --check"));
+        assert_eq!(
+            ci.matches("if: steps.scope.outputs.folded == 'true'")
+                .count(),
+            1
+        );
+        // The same `folded` output also says where the workspace suite's
+        // real-tree fold test runs: the full-check step passes it as
+        // FERROAN_FOLD_REAL_TREE, so the test runs under exactly the
+        // condition the staleness step runs under, and a pull request that
+        // adds entry files only is not failed by it either. Dropping the env
+        // line would silently stop the test from running anywhere without
+        // reddening any other assertion, so it is pinned here.
+        assert!(ci.contains("FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}"));
         assert!(!live.contains("tools/ci"));
         assert!(!ci.contains("tools/ci"));
         // Standalone Ferrobot does not publish the region. The job builds it.

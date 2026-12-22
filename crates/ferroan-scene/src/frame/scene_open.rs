@@ -229,6 +229,9 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The collision-sound clock cell (Q611), the same shape for the two
+        // throttle windows the pin reads off its boot-based clocks.
+        let collision_clock = Arc::new(Mutex::new(None));
         // The attached-sound seam's record sink (Q612's first-pass review,
         // check 4), shared with the frame's handle so a test reads back the
         // six arguments the attached call site passed while the body is
@@ -342,10 +345,13 @@ impl TerrainFrame {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -386,6 +392,8 @@ impl TerrainFrame {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
@@ -422,12 +430,14 @@ impl TerrainFrame {
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            collision_clock: Arc::clone(&collision_clock),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
             sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -493,6 +503,8 @@ impl TerrainFrame {
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            collision_clock,
             #[cfg(test)]
             attached_seam,
             stats,

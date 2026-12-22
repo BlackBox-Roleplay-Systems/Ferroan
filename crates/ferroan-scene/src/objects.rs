@@ -235,6 +235,14 @@ pub struct ObjectPart {
     pub sale_type: u8,
     pub material: u8,
     pub collision_sound: Uuid,
+    /// `CollisionSoundType` (SceneObjectPart.cs 1671-1691): 0 the default
+    /// sounds, 1 the selected sound, 2 the script's volume with the default
+    /// sounds, -1 disabled, and any other value the pin's default arm. The
+    /// `CollisionSound` setter derives it from the uuid (1693-1712): the
+    /// invalid uuid answers -1, the zero uuid 0, any other 1. Runtime-only,
+    /// as the pin's is: `[XmlIgnore]` with "runtime thing.. do not persist"
+    /// (1668-1670), no store column, and the field initialiser 0 (424).
+    pub collision_sound_type: i8,
     pub collision_sound_volume: f32,
     pub volume_detect: bool,
     /// Empty when the stored cell is null.
@@ -248,6 +256,30 @@ pub struct ObjectPart {
     pub pass_collisions: bool,
     pub pass_touches: bool,
     pub rotation_axis_locks: u8,
+    /// `SceneObjectPart.BlockGrab` (226): what `llSetStatus`'s
+    /// `STATUS_BLOCK_GRAB` and `STATUS_BLOCK_GRAB_OBJECT` bits hold, and what
+    /// `llGetStatus` answers for either of the two (LSLSystemAPI.cs
+    /// 2477-2478 and 2529-2531 read the one property). Runtime-only, as the
+    /// pin's is: no store column and no object XML element, so a restored part
+    /// is false.
+    pub block_grab: bool,
+    /// `SceneObjectPart.RETURN_AT_EDGE` (224), written and read through the
+    /// root part (`SetReturnAtEdge` 2612 and `GetReturnAtEdge` 2604) by
+    /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE`. Runtime-only, as the pin's is.
+    pub return_at_edge: bool,
+    /// `SceneObjectPart.StatusSandbox` (228), written and read through the
+    /// root part (`SetStatusSandbox` 2620 and `GetStatusSandbox` 2628) by
+    /// `llSetStatus`'s `STATUS_SANDBOX`. Runtime-only, as the pin's is.
+    pub status_sandbox: bool,
+    /// The collision filter `llCollisionFilter` stores through
+    /// `SceneObjectPart.SetCollisionFilter` (2787-2815): the packed type and
+    /// the string beside it, which `CollisionFilteredOut` (2823-2845) answers
+    /// at the region's collision door. Runtime-only, as the pin's is: its two
+    /// private fields (283-284) carry no store column and no object XML
+    /// element, so a restored part holds 0 and the empty string - the type
+    /// that filters nothing out.
+    pub collision_filter_type: i32,
+    pub collision_filter_name: String,
     /// `None` when the stored value is null or 0. The clock substitute is not kept.
     pub pseudo_crc: Option<i32>,
     pub shape: ObjectShape,
@@ -1045,6 +1077,9 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sale_type: required_u8(row, "SaleType")?,
         material: required_u8(row, "Material")?,
         collision_sound: required_uuid(row, "CollisionSound")?,
+        // Runtime-only, `[XmlIgnore]` in the pin: a restored part carries the
+        // field initialiser, 0 (SceneObjectPart.cs 424).
+        collision_sound_type: 0,
         collision_sound_volume: required_f32(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: optional_text(row, "MediaURL").unwrap_or_default(),
@@ -1057,6 +1092,13 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         pass_collisions: flag_bool(row, "PassCollisions")?,
         pass_touches: flag_bool(row, "PassTouches")?,
         rotation_axis_locks: required_u8(row, "RotationAxisLocks")?,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {
@@ -1960,6 +2002,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sale_type: mysql_i64(row, "SaleType").ok_or(())? as u8,
         material: mysql_i64(row, "Material").ok_or(())? as u8,
         collision_sound: mysql_uuid(row, "CollisionSound").ok_or(())?,
+        collision_sound_type: 0,
         collision_sound_volume: mysql_f32_required(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: mysql_text(row, "MediaURL").unwrap_or_default(),
@@ -1972,6 +2015,13 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         pass_collisions: mysql_flag(row, "PassCollisions")?,
         pass_touches: mysql_flag(row, "PassTouches")?,
         rotation_axis_locks: mysql_parse_int(row, "RotationAxisLocks")? as u8,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {
@@ -2707,6 +2757,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sale_type: pg_u8_req(row, "SaleType")?,
         material: pg_u8_req(row, "Material")?,
         collision_sound: pg_uuid_required(row, "CollisionSound")?,
+        collision_sound_type: 0,
         collision_sound_volume: pg_f32_req(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: pg_text(row, "MediaURL").unwrap_or_default(),
@@ -2719,6 +2770,13 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         pass_collisions: pg_bool(row, "PassCollisions")?,
         pass_touches: pg_bool(row, "PassTouches")?,
         rotation_axis_locks: pg_u8_req(row, "RotationAxisLocks")?,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {
@@ -4506,6 +4564,15 @@ mod tests {
     }
 
     #[tokio::test]
+    // The refusal this load makes moves the process-global `region.objects`
+    // counter that every bound test in the crate reads, so it runs under the
+    // crate's limits lock, the convention `frame.rs`'s bound tests and
+    // `incoming_create.rs`'s arriving-group bound follow. The load is async
+    // and the refusal happens inside it, so the guard spans the await: the
+    // hazard that lint names — blocking an executor thread on a mutex — does
+    // not apply to a test-only mutex on this single-threaded test runtime,
+    // and nothing the load runs takes the lock.
+    #[allow(clippy::await_holding_lock)]
     async fn regionstore_limits_refuse_a_smaller_cap() {
         let store = CopiedStore::new("regionstore/objects.db");
         let connection = store.connection();
@@ -4513,6 +4580,9 @@ mod tests {
             .await
             .unwrap();
         let region = Uuid::parse_str(REGION).unwrap();
+        // Held to the end of the test: both loads and the close run inside
+        // the window another test's delta read brackets.
+        let _limits = crate::parcels::limits_lock();
         let objects = load_objects_limited(&pool, region, 1, MAX_LINKSET_PRIMS).await;
         match objects {
             Err(ObjectError::Objects {

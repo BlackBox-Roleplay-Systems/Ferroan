@@ -1047,6 +1047,7 @@ pub fn blank_part() -> ObjectPart {
         sale_type: 0,
         material: 3,
         collision_sound: Uuid::nil(),
+        collision_sound_type: 0,
         collision_sound_volume: 0.0,
         volume_detect: false,
         media_url: String::new(),
@@ -1059,6 +1060,13 @@ pub fn blank_part() -> ObjectPart {
         pass_collisions: false,
         pass_touches: false,
         rotation_axis_locks: 0,
+        // The status words and the collision filter the pin keeps at runtime
+        // only (Q469): a blank part carries none of them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: None,
         shape: blank_shape(),
         raw: combine_blank_raw(),

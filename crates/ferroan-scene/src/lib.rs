@@ -85,6 +85,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod animation;
+pub mod arrival;
 pub mod avatars;
 mod bits;
 pub mod bot;
@@ -94,6 +95,8 @@ mod cast_ray;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_filter;
+mod collision_sounds;
 mod compress;
 mod compressed_update;
 mod controls;
@@ -152,6 +155,7 @@ pub mod parcels;
 mod particles;
 mod payloads;
 mod persist;
+mod persist_mysql;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
@@ -181,6 +185,7 @@ pub mod terrain_formats;
 pub mod terrain_handshake;
 pub mod terrain_image;
 pub mod terrain_terragen;
+mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -201,6 +206,7 @@ pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
+pub use arrival::{IncomingCreate, IncomingCreateOutcome};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
