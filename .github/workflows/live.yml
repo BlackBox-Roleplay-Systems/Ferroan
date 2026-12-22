@@ -234,6 +234,7 @@ jobs:
           cargo xtask skywater verify
           cargo xtask linkset-data verify
           cargo xtask parcel-props verify
+          cargo xtask object-owners verify
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask parcel-divide verify

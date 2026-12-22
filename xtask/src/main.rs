@@ -694,6 +694,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
        cargo xtask object-buy generate|verify
+       cargo xtask object-owners generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
        cargo xtask give generate|verify
@@ -854,6 +855,12 @@ fn main() -> ExitCode {
         ["object-sale", "verify"] => access_oracle::run("object-sale", "ObjectSaleOracle", false),
         ["object-buy", "generate"] => access_oracle::run("object-buy", "ObjectBuyOracle", true),
         ["object-buy", "verify"] => access_oracle::run("object-buy", "ObjectBuyOracle", false),
+        ["object-owners", "generate"] => {
+            access_oracle::run("object-owners", "ObjectOwnersOracle", true)
+        }
+        ["object-owners", "verify"] => {
+            access_oracle::run("object-owners", "ObjectOwnersOracle", false)
+        }
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
