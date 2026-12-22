@@ -1,0 +1,53 @@
+# Q740 map-refresh oracle: the pinned HandleEstateOwnerMessage
+# refreshmapvisibility case (LLClientView.cs 11290-11316), its shared
+# m_lastMapRegenTime static (11015) and the regeneration it calls.
+# Fields: agent owner|manager|stranger|nil, module present|absent,
+# pre min|max|carried|age=<seconds>, method <hex> (only when the name
+# is not the plain one), datagrams, then per alert: id, reliable,
+# zerocoded, info (the AlertInfo block count) and text (the Message
+# field's hex, the pin's StringToBytes256 output, NUL included);
+# regen (GenerateMaptile entries), grid (RegisterRegion calls),
+# static (the cooldown's class after the run) and ex (the exception
+# the handler threw, innermost type name). Hex is uppercase.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+case gate-stranger agent=stranger module=present pre=min -> datagrams=0 regen=0 grid=0 static=min ex=none
+case gate-nil agent=nil module=present pre=min -> datagrams=0 regen=0 grid=0 static=min ex=none
+case module-absent agent=owner module=absent pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E657261746F72206E6F74206176616961626C6500 regen=0 grid=0 static=min ex=none
+case module-absent-behind-sentinel agent=owner module=absent pre=max -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E657261746F72206E6F74206176616961626C6500 regen=0 grid=0 static=max ex=none
+case in-progress agent=owner module=present pre=max -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174696F6E207374696C6C20696E2070726F677265737300 regen=0 grid=0 static=max ex=none
+case cooldown-60 agent=owner module=present pre=age=60 -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=506C656173652077616974206174206C656173742032206D696E75746573206265747765656E206D61702067656E65726174696F6E20636F6D6D616E647300 regen=0 grid=0 static=finite ex=none
+case cooldown-119 agent=owner module=present pre=age=119.5 -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=506C656173652077616974206174206C656173742032206D696E75746573206265747765656E206D61702067656E65726174696F6E20636F6D6D616E647300 regen=0 grid=0 static=finite ex=none
+case success-120 agent=owner module=present pre=age=120.5 -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+case success-first agent=owner module=present pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+case immediate-second agent=owner module=present pre=carried -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=506C656173652077616974206174206C656173742032206D696E75746573206265747765656E206D61702067656E65726174696F6E20636F6D6D616E647300 regen=0 grid=0 static=finite ex=none
+case second-client agent=manager module=present pre=carried -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=506C656173652077616974206174206C656173742032206D696E75746573206265747765656E206D61702067656E65726174696F6E20636F6D6D616E647300 regen=0 grid=0 static=finite ex=none
+case regen-throws agent=owner module=present pre=min -> datagrams=0 regen=1 grid=0 static=max ex=InvalidOperationException
+case regen-throws-then-in-progress agent=owner module=present pre=carried -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174696F6E207374696C6C20696E2070726F677265737300 regen=0 grid=0 static=max ex=none
+case grid-error agent=owner module=present pre=min -> datagrams=0 regen=1 grid=1 static=max ex=Exception
+case method-nul agent=owner module=present pre=min method=726566726573686D61707669736962696C69747900 -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+case method-nul-nul agent=owner module=present pre=min method=726566726573686D61707669736962696C6974790000 -> datagrams=0 regen=0 grid=0 static=min ex=none
+case method-case agent=owner module=present pre=min method=526566726573684D61705669736962696C697479 -> datagrams=0 regen=0 grid=0 static=min ex=none
+case no-params agent=owner module=present pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+case extra-params agent=owner module=present pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+# The map module key's rows: the pin's own WorldMapModule
+# (WorldMapModule.cs 138-153) and HGWorldMapModule
+# (HGWorldMapModule.cs 55-64), each Initialised over the
+# Nini config built here. map/startup: the key's value in
+# each section, '-' absent. startup-other: a key the
+# [Startup] section carries while WorldMapModule stays
+# absent - the layered RegionServer.ini shape, the section
+# present without the key. base/hg: the two instances'
+# m_Enabled after Initialise.
+mapkey absent map=- startup=- -> base=true hg=false
+mapkey map-names map=WorldMap startup=- -> base=true hg=false
+mapkey map-hg map=HGWorldMap startup=- -> base=false hg=true
+mapkey map-empty map= startup=- -> base=false hg=false
+mapkey map-none map=None startup=- -> base=false hg=false
+mapkey map-lowercase map=worldmap startup=- -> base=false hg=false
+mapkey startup-names map=- startup=WorldMap -> base=true hg=false
+mapkey startup-hg map=- startup=HGWorldMap -> base=false hg=true
+mapkey startup-over-map map=WorldMap startup=HGWorldMap -> base=false hg=true
+mapkey startup-over-map-reversed map=HGWorldMap startup=WorldMap -> base=true hg=false
+mapkey startup-empty-over-map map=WorldMap startup= -> base=false hg=false
+mapkey startup-present-map-none map=None startup=- startup-other=FrameTime=0.0909 -> base=false hg=false
+mapkey startup-present-no-map map=- startup=- startup-other=FrameTime=0.0909 -> base=true hg=false

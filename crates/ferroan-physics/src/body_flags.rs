@@ -48,7 +48,10 @@
 //! each for one fixed step. Reports past `physics.contacts` are dropped. The
 //! live set stops at `physics.max-bodies`.
 
-mod pose_edit;
+// Q195 (P3.75): the module is crate-visible because the region scene's hint
+// path (native.rs) shares the repeated-set arithmetic through it; its items
+// keep their own visibility.
+pub(crate) mod pose_edit;
 use pose_edit::SupportMove;
 
 /// What the body collides with. `JoltPrim.BodyLayer`.
@@ -573,13 +576,17 @@ impl StepOwner {
 
     /// Attach a controller to one stored body.
     ///
-    /// A missing index or a non-finite setting leaves the existing controller in place.
+    /// A missing index or a non-finite setting leaves the existing controller in
+    /// place. A non-finite setting reports `physics.prim-finite`, seven floats
+    /// and however many of them failed, on the script route.
     pub(crate) fn arm_at(
         &mut self,
         index: usize,
         settings: crate::target_body::TargetSettings,
     ) -> bool {
-        if !crate::target_body::settings_admitted(&settings) {
+        let refused = crate::target_body::refused_settings(&settings);
+        if refused > 0 {
+            crate::target_body::report_refused(7, refused);
             return false;
         }
         let Some(slot) = self.targets.get_mut(index) else {
@@ -620,6 +627,7 @@ impl StepOwner {
             None => crate::target_body::TargetFlags {
                 move_on: false,
                 hover: false,
+                angular: false,
                 grab: false,
                 inworldz: true,
             },
@@ -764,6 +772,20 @@ impl StepOwner {
             }
         }
         wrote
+    }
+
+    /// Replace one body's angular velocity the way a script's write does
+    /// (`JoltPrim.RotationalVelocity` 1594–1604): the spin is marked on the body's
+    /// controller before the body is written, so the rotation target takes it as
+    /// the speed it starts from and gives it back at a let-go.
+    ///
+    /// The controller's own writes do not mark it: the pin sets the flag in the
+    /// property, and its laws write the backend directly.
+    pub fn script_angular_velocity(&mut self, index: usize, angular: [f32; 3]) -> bool {
+        if let Some(drive) = self.targets.get_mut(index).and_then(Option::as_mut) {
+            drive.mark_spun();
+        }
+        self.set_angular_velocity(index, angular)
     }
 
     /// Replace one body's orientation. The index must already be stored.
@@ -1476,6 +1498,7 @@ impl StepOwner {
                     position: body.position,
                     velocity: body.velocity,
                     angular: body.angular,
+                    rotation: body.rotation,
                     awake: body.awake,
                 })
             else {
@@ -1513,6 +1536,7 @@ impl StepOwner {
                                 position: pose.position,
                                 velocity: pose.velocity,
                                 angular: pose.angular,
+                                rotation: pose.rotation,
                                 awake: true,
                             },
                             step_seconds,

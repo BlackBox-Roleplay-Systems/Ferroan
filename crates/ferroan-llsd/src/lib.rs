@@ -56,12 +56,20 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 pub use binary::{from_binary, from_binary_local, to_binary, to_binary_framed};
+// The .NET and OpenMetaverse parsing rules, public since Q279: the YEngine
+// snapshot wrapper (ferroan-scripting) parses its vector, rotation, LSLFloat
+// and base64 texts with the pin's .NET calls and its UUID texts with the
+// pin's OpenMetaverse scans, checked against .NET 10 in this crate rather
+// than copied a second time.
+pub use dotnet::{
+    base64_decoded_len, from_base64, parse_double, parse_uuid_lenient_str, parse_uuid_str,
+};
 pub use notation::{from_notation, to_notation, to_notation_full};
 // `OSD.AsString` of a real, reused by ports that model the OSD layer (Q222).
 pub use number::format_real;
 pub use xml_llsd::{
-    from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_formal,
-    to_xml_spaced, to_xml_string,
+    from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_builder,
+    to_xml_formal, to_xml_spaced, to_xml_string,
 };
 
 /// Why a document could not be read.

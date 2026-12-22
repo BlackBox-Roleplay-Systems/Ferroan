@@ -1,0 +1,138 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section default
+engine InWorldz.Phlox
+ossl (shipped)
+script c8523f43bcd2f116e8b93845771181359394eb89a05a4471efb0d565b228304f
+asset 00000000-0000-0000-0000-000005370001
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533373030303120656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734d616b654e6f746563617264207065726d697373696f6e2064656e6965642e2020416c6c6f77656420746872656174206c6576656c20697320566572794c6f77206275742066756e6374696f6e20746872656174206c6576656c2069732048696768
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osMakeNotecard permission denied.  Allowed threat level is VeryLow but function threat level is High
+on-run-queue false
+queue 0
+notecards 0
+section string
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+script 6842ed9f6abbc8bc59c8f60849e84dcf4421e1c24415c62510952d2a2aa76d53
+asset 00000000-0000-0000-0000-000005370002
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 1
+notecard-name 6d616465
+item-ids-ok true
+card 0 6d616465 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 90 13f39570a9f866620d3797229f8a7b7650e035160876b4b710746160cf089eb5
+section list
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+script 56f3d409ec5d789c4eaee935c1bf2e27b28f7d981b3c495ae31ce81f38461342
+asset 00000000-0000-0000-0000-000005370003
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 1
+notecard-name 6d616465
+item-ids-ok true
+card 0 6d616465 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 97 ce73920dcc6b2189ef8b147dfce169d7782b2f30410fd094afb2f9b5d2ddbf8e
+section mixed
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+script e7720e5df6a141b33dd06d3446065ae397ae2ee9daf2c893bef8ff8918e56643
+asset 00000000-0000-0000-0000-000005370004
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 1
+notecard-name 6d69786564
+item-ids-ok true
+card 0 6d69786564 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 204 e28ff5e94db0383c1636998c0c20a0a3c38bf5187cbc24c831b098de02e11dee
+section name-used
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+script 0aa883a4078435596b5237e214191b5e893d9bfeb6fadc4aaf502befb01f1cf0
+asset 00000000-0000-0000-0000-000005370005
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 3
+notecard-name 6d616465
+item-ids-ok true
+card 0 6d616465 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 91 26c445dccf211347b3888305c166deea3a42a76cb7c26d197edae02c57a768cb
+card 1 6d6164652031 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 81 9d1db7ebbb7f6d649637880a04cc8866eabc0e35a475bfe47618c99f0fcb167c
+card 2 6d6164652032 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 81 fe600b855be003ff0561df027b810e8019c4d1957550bdfa40255d062fab66ac
+section allow-true
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osMakeNotecard = true
+script 6842ed9f6abbc8bc59c8f60849e84dcf4421e1c24415c62510952d2a2aa76d53
+asset 00000000-0000-0000-0000-000005370006
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 1
+notecard-name 6d616465
+item-ids-ok true
+card 0 6d616465 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 90 13f39570a9f866620d3797229f8a7b7650e035160876b4b710746160cf089eb5
+section allow-false
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osMakeNotecard = false
+script c8523f43bcd2f116e8b93845771181359394eb89a05a4471efb0d565b228304f
+asset 00000000-0000-0000-0000-000005370007
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533373030303720656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734d616b654e6f7465636172642064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osMakeNotecard disabled in region configuration
+on-run-queue false
+queue 0
+notecards 0
+section shipped-line
+engine InWorldz.Phlox
+ossl Allow_osMakeNotecard = ESTATE_MANAGER,ESTATE_OWNER
+script c8523f43bcd2f116e8b93845771181359394eb89a05a4471efb0d565b228304f
+asset 00000000-0000-0000-0000-000005370008
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533373030303820656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734d616b654e6f746563617264207065726d697373696f6e2064656e696564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osMakeNotecard permission denied
+on-run-queue false
+queue 0
+notecards 0
+section switch-off
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+ossl AllowOSFunctions = false
+script c8523f43bcd2f116e8b93845771181359394eb89a05a4471efb0d565b228304f
+asset 00000000-0000-0000-0000-000005370009
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533373030303920656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+queue 0
+notecards 0
+section cut
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = High
+script 1f5a4342a982c73cb6ba12537201264d1e5eabfe5a1739c9939e9a6fc3543262
+asset 00000000-0000-0000-0000-000005370010
+said 0 646f6e65
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+notecards 1
+notecard-name 6d616465
+item-ids-ok true
+card 0 6d616465 5363726970742067656e657261746564206e6f746563617264 7 7 647168 647168 581632 0 0 0 true true true true true true true true true 65616 9c76074fb1034ecbf4cd2fc15578b2acb413e4652d8c5ae42db938c3a0507ab4

@@ -27,7 +27,8 @@
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs
 //     (the InventoryOffered arm 161-271, and OnNewClient 125-129)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (GiveInventoryItem 1188-1191 and 1206-1444, AddInventoryItem 614-672)
+//     (GiveInventoryItem 1188-1191 and 1206-1444, AddInventoryItem 614-672,
+//      GiveInventoryFolder 1446-1590 with the deny set 1446-1455)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendInstantMessage 1167-1256, SendBulkUpdateInventoryItem 2855-2859)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
@@ -55,10 +56,15 @@
 //! reads.
 //!
 //! The folder branch of the same arm (178-215, `GiveInventoryFolder`) is
-//! P5.33 (Q626) and is not here: a folder bucket plans [`Offer::Folder`] and
-//! this row sends nothing for it. A recipient outside the region needs the
-//! region instant-message sender (P4.30, P5.35); this row logs and sends
-//! nothing, as the pin does when it has no transfer module.
+//! P5.33 (Q626): a folder bucket plans [`Offer::Folder`] with the folder id
+//! at offset 1 and the bucket's extra 17-byte id chunks (190-195), the zero
+//! folder id plans [`Offer::ZeroFolder`], and the worker's folder give
+//! (`crates/ferroan-region/src/give_drive.rs`) copies the folder, gives the
+//! named items through [`copy_item`], walks the copy for the recipient's
+//! bulk-update packets and posts the answer through [`GiveOutcome`]. A
+//! recipient outside the region needs the region instant-message sender
+//! (P4.30, P5.35); this row logs and sends nothing, as the pin does when it
+//! has no transfer module.
 
 use ferroan_diag::{
     Action, Hit, IM_VIEWER_MESSAGE_BYTES, IM_VIEWER_NAME_BYTES, INVENTORY_GIVE_ELEMENT_TEXT, Kind,
@@ -70,6 +76,7 @@ use ferroan_types::{
     PERM_COPY, PERM_EXPORT, PERM_FOLDED_EXPORT, PERM_FOLDED_MASK, PERM_FOLDING_SHIFT, PERM_MODIFY,
     PERM_MOVE, PERM_TRANSFER,
 };
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// `InstantMessageDialog.InventoryOffered`, read from the OpenMetaverse build
@@ -105,6 +112,55 @@ pub const REFUSE_OWNER: &str = "Sender did not match item owner.";
 pub const REFUSE_TRANSFER: &str = "Item doesn't have the Transfer permission.";
 /// `Scene.Inventory.cs` 1418.
 pub const REFUSE_NO_FOLDER: &str = "Can't find a folder to add the item to.";
+/// The module's folder refusal, `SendAgentAlertMessage` at 183 (the bucket's
+/// zero folder id) and at 204 (the scene answering null: a missing folder, a
+/// system folder type, or no root for the recipient).
+pub const REFUSE_NO_FOLDER_GIVE: &str = "Can't find folder to give. Nothing given.";
+
+/// One bucket chunk: the asset type byte and the 16 id bytes (163, 190-195
+/// and 250-252). The rewritten bucket is one chunk, [`BUCKET_REWRITTEN`].
+pub const BUCKET_CHUNK: usize = 17;
+
+/// `FolderType.Root` — the same number as `AssetType.Folder` (8), which is
+/// why a folder's own type and a bucket's asset type are different fields of
+/// different enums and only the folder's type meets [`DENY_GIVE_FOLDER_TYPES`].
+pub const FOLDER_TYPE_ROOT: i32 = 8;
+/// `FolderType.Trash` (14).
+pub const FOLDER_TYPE_TRASH: i32 = 14;
+/// `FolderType.LostAndFound` (16).
+pub const FOLDER_TYPE_LOST_AND_FOUND: i32 = 16;
+/// `FolderType.CurrentOutfit` (46).
+pub const FOLDER_TYPE_CURRENT_OUTFIT: i32 = 46;
+/// `FolderType.Inbox` (50).
+pub const FOLDER_TYPE_INBOX: i32 = 50;
+/// `FolderType.Outbox` (51).
+pub const FOLDER_TYPE_OUTBOX: i32 = 51;
+/// `FolderType.Suitcase` (100).
+pub const FOLDER_TYPE_SUITCASE: i32 = 100;
+
+/// `denyGiveFolderTypes` (`Scene.Inventory.cs` 1446-1455): the seven folder
+/// types a give refuses, as the `short` members the pin's `HashSet<short>`
+/// holds. `InventoryFolderBase.Type` is a `short` the connector parses with
+/// `short.Parse` (`XInventoryServicesConnector.cs` 720), so the comparison is
+/// over the stored short; [`DENY_GIVE_FOLDER_TYPES`] is the same set over the
+/// `i32` the inventory client carries, and every member is inside the short
+/// range. A folder of one of these types answers null from
+/// `GiveInventoryFolder` (1539-1543, 1481-1485) and the module alerts
+/// [`REFUSE_NO_FOLDER_GIVE`] (204).
+pub const DENY_GIVE_FOLDER_TYPES: [i32; 7] = [
+    FOLDER_TYPE_ROOT,
+    FOLDER_TYPE_TRASH,
+    FOLDER_TYPE_LOST_AND_FOUND,
+    FOLDER_TYPE_CURRENT_OUTFIT,
+    FOLDER_TYPE_INBOX,
+    FOLDER_TYPE_OUTBOX,
+    FOLDER_TYPE_SUITCASE,
+];
+
+/// Whether `GiveInventoryFolder` refuses this folder type (1539, 1481).
+pub fn denied_give_folder_type(type_code: i32) -> bool {
+    DENY_GIVE_FOLDER_TYPES.contains(&type_code)
+}
 
 /// `string.Format("Item not found: {0}.", itemId)` (`Scene.Inventory.cs`
 /// 1222): the uuid's hyphenated text, as `UUID.ToString()` writes it.
@@ -136,13 +192,31 @@ pub enum Offer {
     /// A link or a link folder asset type (172-176): the alert, nothing
     /// copied.
     Link,
-    /// A folder asset type (178-215). P5.33 (Q626) owns that branch; this row
-    /// sends nothing for it.
-    Folder,
+    /// A folder asset type with a folder id (178-215): the folder branch,
+    /// with the id set the module builds from the bucket (187-195).
+    Folder(FolderOffer),
+    /// A folder asset type whose bucket names the zero folder id (180-185):
+    /// the alert, nothing copied and no service read.
+    ZeroFolder,
     /// A zero item id (219-223): the alert, nothing copied.
     ZeroItem,
     /// An item, with the id the bucket names at offset 1.
     Item(Uuid),
+}
+
+/// The folder branch's reading of the bucket (178-195).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderOffer {
+    /// `new UUID(im.binaryBucket, 1)` (180), the folder to give.
+    pub folder_id: Uuid,
+    /// The module's `ids` dictionary keys (187-195): the folder id itself
+    /// plus every extra chunk's id. The dictionary's values — the chunk's
+    /// asset type byte — are never read; `GiveInventoryFolder` only calls
+    /// `Remove` (1536, 1567, 1575), so this is the same membership set. The
+    /// bucket is bounded by the protocol's 256 KiB decoded-packet ceiling:
+    /// `(262144 - 17) / 17` = 15,419 extra chunks at the most, so this set
+    /// holds 15,420 ids with the folder itself.
+    pub ids: HashSet<Uuid>,
 }
 
 /// The bucket's decision, `InventoryTransferModule.cs` 163-223.
@@ -159,7 +233,7 @@ pub fn plan_offer(bucket: &[u8]) -> Offer {
         return Offer::Link;
     }
     if asset_type == ASSET_TYPE_FOLDER {
-        return Offer::Folder;
+        return plan_folder_offer(bucket);
     }
     // `new UUID(im.binaryBucket, 1)` reads the sixteen bytes at offset 1, in
     // the hyphenated text's own order.
@@ -171,6 +245,40 @@ pub fn plan_offer(bucket: &[u8]) -> Offer {
     } else {
         Offer::Item(item_id)
     }
+}
+
+/// The folder branch's bucket reading (178-195): the folder id at offset 1,
+/// zero answering [`Offer::ZeroFolder`], and the extra 17-byte id chunks the
+/// `Length >= 34 && Length % 17 == 0` gate (190) admits. Each admitted chunk
+/// holds an asset type byte the pin stores as the dictionary's value and never
+/// reads, and the id at `i + 1` (194); the loop runs `i` from 17 to
+/// `Length - 17` inclusive, so a bucket whose length is not a whole number of
+/// chunks — or shorter than two — contributes none, and the folder alone is
+/// in the set.
+fn plan_folder_offer(bucket: &[u8]) -> Offer {
+    // 180: `new UUID(im.binaryBucket, 1)`.
+    let mut raw = [0u8; 16];
+    raw.copy_from_slice(&bucket[1..BUCKET_MIN]);
+    let folder_id = Uuid::from_bytes(raw);
+    if folder_id.is_nil() {
+        // 181-185: the alert, before any service read.
+        return Offer::ZeroFolder;
+    }
+    // 187-188: `ids[folderID] = assetType` — the folder itself is in the set,
+    // and 1536 removes it before the give starts.
+    let mut ids = HashSet::with_capacity(bucket.len() / BUCKET_CHUNK + 1);
+    ids.insert(folder_id);
+    // 190-195: the extra chunks.
+    if bucket.len() >= BUCKET_CHUNK * 2 && bucket.len().is_multiple_of(BUCKET_CHUNK) {
+        let mut at = BUCKET_CHUNK;
+        while at + BUCKET_CHUNK <= bucket.len() {
+            let mut raw = [0u8; 16];
+            raw.copy_from_slice(&bucket[at + 1..at + BUCKET_CHUNK]);
+            ids.insert(Uuid::from_bytes(raw));
+            at += BUCKET_CHUNK;
+        }
+    }
+    Offer::Folder(FolderOffer { folder_id, ids })
 }
 
 /// The item `GiveInventoryItem` reads (`Scene.Inventory.cs` 1217-1268): the
@@ -619,13 +727,35 @@ pub struct GiveJob {
     /// byte from here rather than from the bucket, which the offer does not
     /// carry.
     pub asset_type: u8,
-    /// The id the bucket names, which the worker reads from the service.
-    pub item_id: Uuid,
+    /// What the bucket named: an item, or a folder with the module's id set.
+    pub target: GiveTarget,
     /// `GridInstantMessage`'s `addTimestamp` stamp, the unix second the frame
     /// took when it admitted the offer (`GridInstantMessage.cs` 101-102). The
     /// packet's own `MessageBlock.Timestamp` is never read, so this is the only
     /// timestamp the recipient's message carries.
     pub timestamp: u32,
+}
+
+/// What the admitted bucket named (178-244): the module's item branch reads
+/// one id, its folder branch reads the folder and the module's id set.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GiveTarget {
+    /// The item branch (216-244): the id the bucket names at offset 1, which
+    /// the worker reads from the service.
+    Item(Uuid),
+    /// The folder branch (178-215).
+    Folder(FolderTarget),
+}
+
+/// The folder branch's job half (178-200).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderTarget {
+    /// The folder to give, the bucket's id at offset 1 (180).
+    pub folder_id: Uuid,
+    /// The module's `ids` dictionary keys (187-195), [`FolderOffer::ids`]:
+    /// the folder id itself plus every extra chunk's id. The worker removes
+    /// each id from it as the give consumes it (1536, 1567, 1575).
+    pub ids: HashSet<Uuid>,
 }
 
 /// The worker's answer, posted back to the frame.
@@ -635,6 +765,59 @@ pub enum GiveOutcome {
     Refused(String),
     /// The copy the service stored, with the folder it landed in.
     Given(GiveCopy),
+    /// A folder the give created (1589), with the bulk walk's packets (213)
+    /// and the per-item refusals the give alerted to the sender (1512, 1578).
+    FolderGiven(FolderGiven),
+    /// A folder give the pin's throw stopped: the per-item refusal alerts the
+    /// give raised on the way (1512, 1578) — the pin had already sent them
+    /// when the throw came — and nothing else. No packet and no message
+    /// follow, because the throw skips 208-257; the copies stored before the
+    /// stop stay in the service.
+    FolderHalted { alerts: Vec<String> },
+}
+
+/// The folder branch's answer (200-214).
+#[derive(Clone, Debug)]
+pub struct FolderGiven {
+    /// The folder copy the service stored (1557-1560). The rewritten bucket
+    /// and the session id name its id (208-209, 251-252).
+    pub folder: FolderCopy,
+    /// `SendBulkUpdateInventory(folderCopy)` (213): the walk's packets, every
+    /// one carrying the recipient's agent id and one transaction the pin drew
+    /// for the walk (2696). Empty when the frame cannot see the recipient at
+    /// walk time — the pin's single presence read (211) becomes a query the
+    /// frame answers when the walk runs, not when the offer is admitted — and
+    /// the copy is stored and the message still names it in that case. A walk
+    /// refusal or a walk ceiling does not empty the packets: it halts the
+    /// job, and the drive posts only the refusal alerts the give carried
+    /// out with it.
+    pub packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    /// The per-item refusals the give alerted to the sender (1512, 1578), in
+    /// the order the give made them. They precede the walk and the message,
+    /// because they happen inside `GiveInventoryFolder` (200), before both.
+    pub alerts: Vec<String>,
+}
+
+/// The folder copy `GiveInventoryFolder` builds (1557-1559):
+/// `new(newFolderId, folder.Name, recipientId, folder.Type,
+/// recipientParentFolderId, folder.Version)`. `type_` is the pin's `short`
+/// `InventoryFolderBase.Type`; `version` the pin's `ushort` `Version`, carried
+/// here as the `i32` the inventory client holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderCopy {
+    /// `UUID.Random()` (1557), the copy's new id.
+    pub id: Uuid,
+    /// The recipient's root folder (1545-1555): the module passes
+    /// `UUID.Zero` (200), so the copy lands under the recipient's root.
+    pub parent: Uuid,
+    /// `folder.Type` (1559), the source folder's own type — a given folder
+    /// keeps the type it had, which is why the deny set (1539) refuses the
+    /// system types rather than rewriting them.
+    pub type_: i16,
+    /// `folder.Name` (1559).
+    pub name: String,
+    /// `folder.Version` (1559).
+    pub version: i32,
 }
 
 /// The packet-derived half of [`InventoryOffer`], as the circuit decoded it.
@@ -717,14 +900,17 @@ pub struct InventoryOffer {
 pub const DEFAULT_PARENT_ESTATE_ID: u32 = 1;
 
 /// `im.imSessionID == UUID.Zero` is not reachable here — the module has just
-/// assigned the copy id — so the written session id is always the copy's.
+/// assigned the copy id (209 and 243) — so the written session id is always
+/// the copy's. For the folder branch the copy is the new folder (208-209),
+/// which is why this takes the id rather than the item copy: both branches
+/// rewrite the bucket with the asset type byte and the copy's id (250-252).
 ///
 /// The rewritten bucket's first byte is [`GiveJob::asset_type`], read at the
 /// gate, so no caller can hand this function a bucket too short to index on
 /// the frame thread.
 pub fn instant_message(
     job: &GiveJob,
-    copy: &GiveCopy,
+    copy_id: Uuid,
     region_id: Uuid,
     parent_estate_id: u32,
 ) -> ImprovedInstantMessage {
@@ -733,7 +919,7 @@ pub fn instant_message(
     // 251: `(byte)assetType`, the byte the packet carried back.
     bucket[0] = job.asset_type;
     // 252: `copyID.ToBytes(im.binaryBucket, 1)`.
-    bucket[1..].copy_from_slice(copy.id.as_bytes());
+    bucket[1..].copy_from_slice(copy_id.as_bytes());
 
     ImprovedInstantMessage {
         agent_data: AgentData {
@@ -752,7 +938,7 @@ pub fn instant_message(
             // the viewer marked offline still arrives as online.
             offline: 0,
             dialog: DIALOG_INVENTORY_OFFERED,
-            id: copy.id,
+            id: copy_id,
             timestamp: job.timestamp,
             from_agent_name: text_field(&offer.from_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
             message: text_field(&offer.message, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES),
@@ -824,6 +1010,291 @@ fn text_field(text: &str, max: usize, limit: &'static str) -> Vec<u8> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Q665 (P5.34): accept and decline — the module's other three arms
+// ---------------------------------------------------------------------------
+
+/// `InstantMessageDialog.InventoryAccepted`, read from the OpenMetaverse build
+/// Tranquillity ships (`fixtures/give/cases.json`, the `enums` block, extended
+/// by Q665 with the four task dialogs).
+pub const DIALOG_INVENTORY_ACCEPTED: u8 = 5;
+/// `InstantMessageDialog.InventoryDeclined`.
+pub const DIALOG_INVENTORY_DECLINED: u8 = 6;
+/// `InstantMessageDialog.TaskInventoryAccepted`.
+pub const DIALOG_TASK_INVENTORY_ACCEPTED: u8 = 10;
+/// `InstantMessageDialog.TaskInventoryDeclined`.
+pub const DIALOG_TASK_INVENTORY_DECLINED: u8 = 11;
+
+/// The decline's first refusal, `SendAgentAlertMessage` at 351: the
+/// principal's `GetFolderForType(agentID, FolderType.Trash)` answered null.
+pub const TRASH_NOT_FOUND: &str = "Trash folder not found";
+/// The decline's second refusal, at 358: `im.imSessionID` is the zero uuid, so
+/// the copy the offer named cannot be found.
+pub const ITEM_OR_FOLDER_NOT_FOUND: &str = "Item or folder not found";
+
+/// `im.binaryBucket == null || im.binaryBucket.Length < 16` (296-297): a
+/// shorter task-accept bucket returns and moves nothing.
+pub const TASK_BUCKET_MIN: usize = 16;
+
+/// The circuit-decoded accept or decline message (Q665), as
+/// `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) builds the
+/// `GridInstantMessage` the module's arms read.
+///
+/// The acceptor is not here: the circuit's `NeedValidateIDs` check has already
+/// refused a packet whose `AgentData.AgentID` is not the session's, so the
+/// acceptor is the authenticated agent the circuit posts the packet as, as
+/// [`InventoryOffer::sender`] is, and [`TerrainFrame::response_item`] adds it
+/// (`crates/ferroan-scene/src/frame.rs`). `giver` is `MessageBlock.ToAgentID`:
+/// the accept and decline messages are addressed back to the offer's sender,
+/// which is who the module forwards them to (283, 392).
+///
+/// `bucket` is the packet's `BinaryBucket` as decoded, bounded by the same
+/// 256 KiB decoded-packet ceiling [`OfferPacket::bucket`] carries. The task
+/// accept reads its first sixteen bytes as the destination folder (300); the
+/// decline's forward hands the whole thing to the giver unchanged (392). The
+/// frame reads it on the frame thread and the job carries it no further than
+/// the forward needs.
+#[derive(Clone, Debug)]
+pub struct ResponsePacket {
+    /// `MessageBlock.ToAgentID` — the offer's giver and the forward's address.
+    pub giver: Uuid,
+    /// `MessageBlock.Dialog`, one of the four above.
+    pub dialog: u8,
+    /// `Util.FieldToString(MessageBlock.FromAgentName)` (9132), as the
+    /// circuit decodes it for [`OfferPacket::from_name`].
+    pub from_name: String,
+    /// `Utils.BytesToString(MessageBlock.Message)` (9133).
+    pub message: String,
+    /// `MessageBlock.Position`.
+    pub position: [f32; 3],
+    /// `MessageBlock.FromGroup`.
+    pub from_group: bool,
+    /// `MessageBlock.Offline != 0` (`LLClientView.cs` 9143), the pin's handler
+    /// reading the byte as the `bool` its constructor takes and that constructor
+    /// writing 1 or 0 (`GridInstantMessage.cs` 88-91) — so this is 0 or 1 and
+    /// never the viewer's raw byte, which the encoder's `im.offline` write
+    /// (1193) would then carry. The offer's rewrite forces 0 (256, 262).
+    pub offline: u8,
+    /// `MessageBlock.ID` — the session id, which the offer's message set to
+    /// the copy's id (243) and the viewer echoes back.
+    pub session: Uuid,
+    /// `MessageBlock.BinaryBucket`, as decoded.
+    pub bucket: Vec<u8>,
+}
+
+/// What the module's three arms decide before they read the inventory service
+/// (274-401). The accept arm reads no service at all — its
+/// `IInventoryService invService = scene.InventoryService` (279) is assigned
+/// and never used — so [`Response::Accept`] is the frame's to forward at once.
+/// The decline and the task accept each read the service, so they wait on the
+/// region's response worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// `InventoryAccepted` with a zero session id (276-278): the module
+    /// returns. Nothing is forwarded and nothing moves.
+    AcceptZero,
+    /// `InventoryAccepted` (280-290): forward the message to the giver, and
+    /// leave the copy where it was put. No second copy, no service read.
+    Accept,
+    /// `InventoryDeclined` or `TaskInventoryDeclined` (344-401): move the copy
+    /// to Trash. `user` is the arm's own forward test, `im.dialog ==
+    /// InstantMessageDeclined` (387): only the user decline forwards, and the
+    /// task decline shares the trash move and does not.
+    Decline { user: bool },
+    /// `TaskInventoryAccepted` with a bucket shorter than sixteen bytes or a
+    /// zero destination folder id (296-301): the module returns. The comment
+    /// at 300 keeps the old code's reading that a zero folder id is not a
+    /// valid destination.
+    TaskSkip,
+    /// `TaskInventoryAccepted` (303-341): move the copy the session id names
+    /// into the destination folder the bucket names. No message back.
+    TaskMove { destination: Uuid },
+    /// A dialog the module's `switch` falls through to its `default: break`
+    /// (402-404): nothing happens. The circuit posts only the four dialogs
+    /// above, so this is unreachable in practice.
+    Unhandled,
+}
+
+/// The bucket's decision for the four dialogs, `InventoryTransferModule.cs`
+/// 274-341. A dialog the circuit does not post reaches the module's
+/// `default: break` (402-404) and does nothing; [`Response::Unhandled`] is
+/// that fall-through, unreachable because the circuit gates on the four.
+pub fn plan_response(packet: &ResponsePacket) -> Response {
+    match packet.dialog {
+        DIALOG_INVENTORY_ACCEPTED => {
+            if packet.session.is_nil() {
+                Response::AcceptZero
+            } else {
+                Response::Accept
+            }
+        }
+        DIALOG_INVENTORY_DECLINED => Response::Decline { user: true },
+        DIALOG_TASK_INVENTORY_DECLINED => Response::Decline { user: false },
+        DIALOG_TASK_INVENTORY_ACCEPTED => {
+            if packet.bucket.len() < TASK_BUCKET_MIN {
+                return Response::TaskSkip;
+            }
+            // 300: `new UUID(im.binaryBucket, 0)` — the sixteen bytes at
+            // offset 0, in the hyphenated text's own order.
+            let mut raw = [0u8; 16];
+            raw.copy_from_slice(&packet.bucket[..TASK_BUCKET_MIN]);
+            let destination = Uuid::from_bytes(raw);
+            if destination.is_nil() {
+                Response::TaskSkip
+            } else {
+                Response::TaskMove { destination }
+            }
+        }
+        _ => Response::Unhandled,
+    }
+}
+
+/// The one dialog [`plan_response`] does not name, the module's
+/// `default: break` (402-404). The circuit posts only the four dialogs above,
+/// so this is unreachable in practice and the frame treats it as nothing.
+impl Response {
+    /// Whether the arm is one the frame can settle without the service: the
+    /// accept's forward (280-290) and both returns (276-278, 296-301).
+    pub fn is_pure(&self) -> bool {
+        matches!(
+            self,
+            Response::AcceptZero | Response::Accept | Response::TaskSkip | Response::Unhandled
+        )
+    }
+}
+
+/// The forward's fields, as [`response_message`] rebuilds the message the
+/// module hands the giver (283, 392). The session id and the dialog are the
+/// job's, not these; the timestamp is the second the message was admitted,
+/// which is when `HandlerImprovedInstantMessage` stamped the pin's own
+/// `GridInstantMessage` (`GridInstantMessage.cs` 101-102, `addTimestamp` true).
+#[derive(Clone, Debug)]
+pub struct ForwardMessage {
+    pub from_name: String,
+    pub message: String,
+    pub position: [f32; 3],
+    pub from_group: bool,
+    pub offline: u8,
+    /// The packet's bucket, forwarded unchanged. Empty for the declines a
+    /// viewer sends without one; the encoder's `var2` writes at most the
+    /// wire's 65,535 bytes, as the pin's own u16 length prefix does.
+    pub bucket: Vec<u8>,
+    pub timestamp: u32,
+}
+
+/// One admitted decline or task accept, as the region's response worker takes
+/// it (Q665). The accept never queues — [`Response::Accept`] is the frame's to
+/// forward at once — so a job is always a dialog the worker moves.
+#[derive(Clone, Debug)]
+pub struct ResponseJob {
+    /// The acceptor: the inventory reads and the move's writes are theirs, and
+    /// their viewer is owed the move's packets and the decline's alerts.
+    pub actor: Uuid,
+    /// The giver, the forward's address (388-392).
+    pub giver: Uuid,
+    /// The dialog: [`DIALOG_INVENTORY_DECLINED`],
+    /// [`DIALOG_TASK_INVENTORY_DECLINED`] or
+    /// [`DIALOG_TASK_INVENTORY_ACCEPTED`].
+    pub dialog: u8,
+    /// `im.imSessionID` — the copy's id, which the offer's message named (243)
+    /// and the viewer echoed back. Zero reaches the worker only for a decline,
+    /// which alerts [`ITEM_OR_FOLDER_NOT_FOUND`] after the trash read (355).
+    pub session: Uuid,
+    /// The task accept's destination folder (300), read from the bucket at
+    /// plan time. `None` for a decline, whose destination is the Trash folder
+    /// the worker reads (348).
+    pub destination: Option<Uuid>,
+    /// The forward a user decline owes (387-399), `None` for a task decline
+    /// and a task accept, which forward nothing. The frame builds it for every
+    /// user decline; whether the giver is a presence there (388), as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` decides, is settled
+    /// when the frame delivers it.
+    pub forward: Option<ForwardMessage>,
+}
+
+/// The worker's answer, posted back to the frame.
+#[derive(Clone, Debug)]
+pub enum ResponseOutcome {
+    /// A refusal the module alerts to the acceptor (351, 358): the trash is
+    /// missing, or the session id is zero. The alert ends the arm — no move
+    /// and no forward, as the pin's `return` does.
+    Alert(String),
+    /// The move the arm made, as the packets the acceptor's viewer is owed:
+    /// the item's `SendInventoryItemCreateUpdate(item, 0)` (371, 325) and/or
+    /// the folder's `SendBulkUpdateInventory(folder, folder.ID)` walk (384,
+    /// 339). Both empty when the item or folder was already in place, or is
+    /// missing — the pin sends nothing then — and a user decline still
+    /// forwards, because the forward (387) sits outside both branches.
+    Moved {
+        /// `SendInventoryItemCreateUpdate`'s item, with the folder the move
+        /// put it in; `None` when the item branch did not move or send.
+        create_update: Option<crate::create_update::CreateUpdateItem>,
+        /// The folder branch's bulk walk, each packet already carrying the
+        /// acceptor's agent id and the transaction the pin passed
+        /// (`folder.ID`, 384, 339). Empty unless the folder branch ran.
+        bulk: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    },
+    /// The folder branch's move ran but its delivery stopped: the bulk walk hit
+    /// a collection the service refused, which is the pin's null dereference at
+    /// `LLClientView.cs` 2738 throwing out of the module. The packets and the
+    /// forward are skipped, as the pin's throw skips 384-399; the move the
+    /// service already took (`MoveFolder`, 382) stays with the acceptor.
+    Stopped,
+}
+
+/// `SendInstantMessage` (`LLClientView.cs` 1167-1256) for a forwarded accept
+/// or user decline: the message the module hands the giver unchanged.
+///
+/// This is the same encoding [`instant_message`] writes for the offer's
+/// recipient, with the arms' own differences: the dialog is the message's own
+/// (5 or 6, not the rewritten 4), the session id is the one the packet carried
+/// (the copy's id, never zero on a forward — 276-278 and 355-359 return
+/// before one), the offline byte is the viewer's and not forced to 0, and the
+/// bucket is the packet's and not a rewrite. `AgentData`'s session id is zero
+/// (1183) and the agent id is the acceptor's, who sent the message.
+///
+/// The session-id branch at 1195-1199 — `(fromAgentID ^ toAgentID)` when the
+/// session id is zero — is unreachable on a forward: both arms return on a
+/// zero session id before they forward. The four estate bytes are the
+/// commented-out block at 1244-1247, which [`instant_message`] leaves to the
+/// packet's own default [`EstateBlock`](ferroan_protocol::msgs::improved_instant_message::EstateBlock)
+/// and `omitted_trailing_blocks`.
+pub fn response_message(
+    job: &ResponseJob,
+    forward: &ForwardMessage,
+    region_id: Uuid,
+    parent_estate_id: u32,
+) -> ImprovedInstantMessage {
+    let mut bucket = forward.bucket.clone();
+    // The encoder's var2 truncates at the wire's u16 length; the pin writes
+    // the same truncated length and copies the whole bucket (1232-1238), so a
+    // bucket past 65,535 bytes is malformed on the pin and cut here. Nothing
+    // a viewer's accept or decline carries approaches it.
+    bucket.truncate(usize::from(u16::MAX));
+    ImprovedInstantMessage {
+        agent_data: AgentData {
+            agent_id: job.actor,
+            session_id: Uuid::nil(),
+        },
+        message_block: MessageBlock {
+            from_group: forward.from_group,
+            to_agent_id: job.giver,
+            parent_estate_id,
+            region_id,
+            position: glam::Vec3::from(forward.position),
+            offline: forward.offline,
+            dialog: job.dialog,
+            id: job.session,
+            timestamp: forward.timestamp,
+            from_agent_name: text_field(&forward.from_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
+            message: text_field(&forward.message, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES),
+            binary_bucket: bucket,
+        },
+        estate_block: Default::default(),
+        omitted_trailing_blocks: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,7 +1340,82 @@ mod tests {
         bucket[0] = ASSET_TYPE_LINK_FOLDER as u8;
         assert_eq!(plan_offer(&bucket), Offer::Link);
         bucket[0] = ASSET_TYPE_FOLDER as u8;
-        assert_eq!(plan_offer(&bucket), Offer::Folder);
+        // The all-zero bucket's folder id is zero, which 181-185 refuses
+        // before any service read.
+        assert_eq!(plan_offer(&bucket), Offer::ZeroFolder);
+        bucket[1..].copy_from_slice(Uuid::from_u128(0x20).as_bytes());
+        assert_eq!(
+            plan_offer(&bucket),
+            Offer::Folder(FolderOffer {
+                folder_id: Uuid::from_u128(0x20),
+                ids: [Uuid::from_u128(0x20)].into_iter().collect(),
+            })
+        );
+    }
+
+    /// The folder bucket's extra id chunks (190-195): the `Length >= 34 &&
+    /// Length % 17 == 0` gate admits them, the loop reads the id at `i + 1`
+    /// of each chunk from 17 to `Length - 17` inclusive, and the folder id
+    /// itself is in the set (187-188). A bucket the gate refuses — shorter
+    /// than two chunks, or not a whole number of them — contributes none.
+    #[test]
+    fn the_folder_bucket_reads_its_extra_id_chunks() {
+        let folder = Uuid::from_u128(0x20);
+        let first = Uuid::from_u128(0x40);
+        let second = Uuid::from_u128(0x42);
+        // 34 bytes: the folder and one chunk. The chunk's type byte (6) is
+        // the dictionary's value, which the pin never reads, and lands here
+        // nowhere.
+        let mut bucket = vec![0u8; 34];
+        bucket[0] = ASSET_TYPE_FOLDER as u8;
+        bucket[1..17].copy_from_slice(folder.as_bytes());
+        bucket[17] = 6;
+        bucket[18..34].copy_from_slice(first.as_bytes());
+        assert_eq!(
+            plan_offer(&bucket),
+            Offer::Folder(FolderOffer {
+                folder_id: folder,
+                ids: [folder, first].into_iter().collect(),
+            })
+        );
+        // 51 bytes: two chunks, read in order.
+        let mut bucket = vec![0u8; 51];
+        bucket[0] = ASSET_TYPE_FOLDER as u8;
+        bucket[1..17].copy_from_slice(folder.as_bytes());
+        bucket[18..34].copy_from_slice(first.as_bytes());
+        bucket[35..51].copy_from_slice(second.as_bytes());
+        assert_eq!(
+            plan_offer(&bucket),
+            Offer::Folder(FolderOffer {
+                folder_id: folder,
+                ids: [folder, first, second].into_iter().collect(),
+            })
+        );
+        // 20 bytes: the gate refuses (34 is the floor), so the three trailing
+        // bytes contribute nothing even though a chunk would start at 17.
+        let mut bucket = vec![0u8; 20];
+        bucket[0] = ASSET_TYPE_FOLDER as u8;
+        bucket[1..17].copy_from_slice(folder.as_bytes());
+        bucket[17] = 6;
+        bucket[18..20].copy_from_slice(&first.as_bytes()[..2]);
+        assert_eq!(
+            plan_offer(&bucket),
+            Offer::Folder(FolderOffer {
+                folder_id: folder,
+                ids: [folder].into_iter().collect(),
+            })
+        );
+        // 17 bytes: the folder alone.
+        let mut bucket = vec![0u8; BUCKET_MIN];
+        bucket[0] = ASSET_TYPE_FOLDER as u8;
+        bucket[1..].copy_from_slice(folder.as_bytes());
+        assert_eq!(
+            plan_offer(&bucket),
+            Offer::Folder(FolderOffer {
+                folder_id: folder,
+                ids: [folder].into_iter().collect(),
+            })
+        );
     }
 
     #[test]
@@ -1226,10 +1772,10 @@ mod tests {
                 from_group: false,
             },
             asset_type: 6,
-            item_id: input().id,
+            target: GiveTarget::Item(input().id),
             timestamp: 1_700_000_456,
         };
-        let sent = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        let sent = instant_message(&job, copy.id, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
         assert_eq!(sent.message_block.from_agent_name.len(), 255);
         assert_eq!(sent.message_block.message.len(), 1024);
         assert_eq!(
@@ -1272,7 +1818,7 @@ mod tests {
         );
         job.offer.from_name = "Giver Resident".to_owned();
         job.offer.message = "here you go".to_owned();
-        let whole_message = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        let whole_message = instant_message(&job, copy.id, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
         assert_eq!(
             whole_message.message_block.from_agent_name,
             b"Giver Resident\0"
@@ -1309,8 +1855,13 @@ mod tests {
 #[cfg(test)]
 mod replay {
     use super::*;
+    use base64::Engine;
+    use ferroan_protocol::msgs::BulkUpdateInventory;
+    use ferroan_protocol::{Msg, Writer};
     use serde::Deserialize;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use crate::iar::{FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets};
 
     const ID: &str = "«id»";
     const ID_HEX: &str = "«id-hex»";
@@ -1348,6 +1899,34 @@ mod replay {
     fn fixed_id() -> Uuid {
         pinned("000000000077")
     }
+    /// Q626: the sender's folder and the two top items the multi-id bucket
+    /// names, the rig's own fixed ids (`tools/give-oracle/Program.cs` 68-72).
+    fn given_folder() -> Uuid {
+        pinned("000000000080")
+    }
+    fn folder_item_a() -> Uuid {
+        pinned("000000000082")
+    }
+    fn folder_item_b() -> Uuid {
+        pinned("000000000083")
+    }
+    /// Q665: the other agent the rig owns (`tools/give-oracle/Program.cs` 54),
+    /// the owner of the copy in the `CopyOwnedByOther` cases.
+    fn other() -> Uuid {
+        pinned("000000000003")
+    }
+    /// Q665: the copy the offer's give left behind, the Trash folder the
+    /// decline moves it under, and the destination folder the task accept's
+    /// bucket names (`tools/give-oracle/Program.cs` 309-311).
+    fn copy() -> Uuid {
+        pinned("0000000000a0")
+    }
+    fn trash_folder() -> Uuid {
+        pinned("0000000000a1")
+    }
+    fn dest_folder() -> Uuid {
+        pinned("0000000000a2")
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1369,6 +1948,10 @@ mod replay {
         text: TextCuts,
         field_to_string: FieldToStringCuts,
         cases: Vec<Case>,
+        /// Q665 (P5.34): the accept and decline arms' recordings, one per
+        /// response case — what the pinned module decided, moved, sent and
+        /// walked for each shape of the acceptor's answer.
+        responses: Vec<ResponseRecorded>,
     }
 
     /// The recording's `uuid` block, written by `tools/give-oracle/Program.cs`'s
@@ -1549,6 +2132,21 @@ mod replay {
         item_description: String,
         sale_price: i32,
         sale_type: u8,
+        // Q626 (P5.33) folder give. `give_folder` is what tells a folder case
+        // from an item case; the rest shape the sender's folder tree and the
+        // bucket, and the refusals.
+        give_folder: bool,
+        folder_type: i32,
+        folder_name: String,
+        folder_version: i32,
+        missing_folder: bool,
+        zero_folder_id: bool,
+        single_id_bucket: bool,
+        trailing_partial_bucket: bool,
+        folder_child: bool,
+        child_denied_type: bool,
+        top_item_no_transfer: bool,
+        no_recipient_root: bool,
     }
 
     #[derive(Deserialize)]
@@ -1563,6 +2161,104 @@ mod replay {
         recipient_messages: Vec<RecordedMessage>,
         transferred: Vec<RecordedMessage>,
         elements: Vec<String>,
+        // Q626 folder give: the copies the scene stored and the walk's packets
+        // over them. Empty and null for the item path.
+        folders: Vec<RecordedFolder>,
+        folder_items: Vec<RecordedFolderItem>,
+        bulk_folder: Option<Vec<RecordedPacket>>,
+    }
+
+    /// Q665: one recorded accept or decline input beside what the pinned
+    /// module produced for it — the fixture's `responses` section.
+    #[derive(Deserialize)]
+    struct ResponseRecorded {
+        input: ResponseInput,
+        expected: ResponseExpected,
+    }
+
+    /// One response input, as `tools/give-oracle/Program.cs`'s `ResponseCase`
+    /// records it: the dialog, the copy's state, and the inventory behind it.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseInput {
+        name: String,
+        dialog: u8,
+        giver_present: bool,
+        copy_is_folder: bool,
+        missing_copy: bool,
+        already_in_place: bool,
+        missing_trash: bool,
+        zero_session: bool,
+        missing_destination: bool,
+        zero_destination: bool,
+        short_bucket: bool,
+        copy_owned_by_other: bool,
+    }
+
+    /// What the pinned module produced: its own call order, the alerts, the
+    /// moves, the item the item branch handed the viewer, the folder walk's
+    /// transaction and packets, and the forward as the giver received it —
+    /// `forwarded` when the giver is a presence, `transferred` when the
+    /// module's off-region branch carried it.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseExpected {
+        calls: Vec<String>,
+        agent_alerts: Vec<String>,
+        moved: Vec<String>,
+        create_updates: Vec<RecordedFolderItem>,
+        callback_ids: Vec<u32>,
+        bulk_transaction: Option<String>,
+        bulk_folder: Option<Vec<RecordedPacket>>,
+        forwarded: Vec<RecordedMessage>,
+        transferred: Vec<RecordedMessage>,
+    }
+
+    /// `DescribeFolder` of the C# oracle: one folder copy the scene stored.
+    #[derive(Debug, Deserialize)]
+    struct RecordedFolder {
+        id: Uuid,
+        parent: Uuid,
+        #[serde(rename = "type")]
+        type_code: i32,
+        name: String,
+        version: i32,
+    }
+
+    /// `DescribeFolderItem` of the C# oracle: one item copy under the names
+    /// `GenerateBulkUpdateItemDataBlock` carries it, so the replay rebuilds the
+    /// walk's tree from this rather than a read-back of the packet.
+    #[derive(Debug, Deserialize)]
+    struct RecordedFolderItem {
+        item_id: Uuid,
+        asset_id: Uuid,
+        creator_id: Uuid,
+        folder: Uuid,
+        owner: Uuid,
+        group_id: Uuid,
+        group_owned: bool,
+        name: String,
+        description: String,
+        inv_type: i32,
+        asset_type: i32,
+        sale_type: i32,
+        sale_price: i32,
+        base_mask: u32,
+        owner_mask: u32,
+        everyone_mask: u32,
+        next_mask: u32,
+        group_mask: u32,
+        flags: u32,
+        creation_date: i32,
+    }
+
+    /// One recorded walk packet: the agent, the one transaction the pin drew
+    /// for the walk, and the bytes `BulkUpdateInventoryPacket.ToBytes` wrote.
+    #[derive(Debug, Deserialize)]
+    struct RecordedPacket {
+        agent: Uuid,
+        transaction: Uuid,
+        b64: String,
     }
 
     /// `DescribeItem` of the C# oracle: one stored or bulk-updated item.
@@ -1766,10 +2462,10 @@ mod replay {
             // `enums` block, so no conversion is left to do: it is a `u8` and the
             // job takes a `u8`.
             asset_type: written[0],
-            item_id: source_item(),
+            target: GiveTarget::Item(source_item()),
             timestamp: 1_700_000_456,
         };
-        let sent = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        let sent = instant_message(&job, copy.id, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
         assert_eq!(
             sent.message_block.binary_bucket, written,
             "250-252: the seventeen bytes the pin wrote, and the order they are in"
@@ -1790,6 +2486,9 @@ mod replay {
 
     /// The packet's binary bucket, as the oracle builds it.
     fn bucket(input: &Input) -> Vec<u8> {
+        if input.give_folder {
+            return folder_bucket(input);
+        }
         let mut bucket = vec![0u8; input.bucket_length];
         if bucket.is_empty() {
             return bucket;
@@ -1804,6 +2503,41 @@ mod replay {
             source_item()
         };
         bucket[1..BUCKET_MIN].copy_from_slice(id.as_bytes());
+        bucket
+    }
+
+    /// Q626: the folder bucket the rig built (`tools/give-oracle/Program.cs`'s
+    /// `FolderBucket`), reproduced byte for byte so `plan_offer` reads the same
+    /// ids the pin did. The asset type is `Folder`, the folder id at offset 1,
+    /// and — unless the case narrows it — one 17-byte chunk per top item the
+    /// 190-195 loop reads into the id set. A single-id bucket is seventeen
+    /// bytes; a twenty-byte bucket carries a trailing partial chunk the gate
+    /// (`Length >= 34 && Length % 17 == 0`) refuses.
+    fn folder_bucket(input: &Input) -> Vec<u8> {
+        let mut head = vec![0u8; BUCKET_MIN];
+        head[0] = 8; // AssetType.Folder
+        let folder = if input.zero_folder_id {
+            Uuid::nil()
+        } else {
+            given_folder()
+        };
+        head[1..BUCKET_MIN].copy_from_slice(folder.as_bytes());
+        if input.zero_folder_id || input.single_id_bucket {
+            return head;
+        }
+        if input.trailing_partial_bucket {
+            let mut bucket = vec![0u8; 20];
+            bucket[..BUCKET_MIN].copy_from_slice(&head);
+            bucket[BUCKET_MIN] = 6; // AssetType.Object
+            bucket[BUCKET_MIN + 1..].copy_from_slice(&folder_item_a().as_bytes()[..2]);
+            return bucket;
+        }
+        let mut bucket = vec![0u8; 3 * BUCKET_MIN];
+        bucket[..BUCKET_MIN].copy_from_slice(&head);
+        bucket[BUCKET_MIN] = 6;
+        bucket[BUCKET_MIN + 1..2 * BUCKET_MIN].copy_from_slice(folder_item_a().as_bytes());
+        bucket[2 * BUCKET_MIN] = 6;
+        bucket[2 * BUCKET_MIN + 1..].copy_from_slice(folder_item_b().as_bytes());
         bucket
     }
 
@@ -1964,6 +2698,22 @@ mod replay {
             Some(&DIALOG_INVENTORY_OFFERED),
             "the dialog the pin names InventoryOffered"
         );
+        // Q665: the four dialogs the circuit posts a response on, which the
+        // module's own switch answers (`InventoryTransferModule.cs` 274-401).
+        // The values come from the pin's enum through the recording, so a
+        // constant that disagreed with the assembly fails here.
+        for (name, value) in [
+            ("inventoryAccepted", DIALOG_INVENTORY_ACCEPTED),
+            ("inventoryDeclined", DIALOG_INVENTORY_DECLINED),
+            ("taskInventoryAccepted", DIALOG_TASK_INVENTORY_ACCEPTED),
+            ("taskInventoryDeclined", DIALOG_TASK_INVENTORY_DECLINED),
+        ] {
+            assert_eq!(
+                enums.dialog.get(name),
+                Some(&value),
+                "the dialog the pin names {name}"
+            );
+        }
         // `FolderType` is declared over `sbyte`, so every recorded value fits
         // an `i8`, and `-1` (`None`) is one of the defined values.
         let recorded: BTreeSet<i8> = enums
@@ -2224,19 +2974,31 @@ mod replay {
             // deleted, queued or sent; the five the module refuses at 163-164,
             // 174, 183 and 221 reach no service at all.
             let calls = expected.calls.as_slice();
-            if let Some(read) = calls.iter().position(|call| call == "getItem") {
-                assert_eq!(read, 0, "{name}: the read comes first");
-            }
-            if calls.is_empty() {
-                assert!(
-                    input.bucket_length < BUCKET_MIN,
-                    "{name}: an empty recording is a short bucket"
-                );
-            } else if !calls.iter().any(|call| call == "getItem") {
-                assert!(
-                    calls.len() == 1 && calls[0] == "agentAlert",
-                    "{name}: a module refusal records the alert alone"
-                );
+            // Q626's folder cases read the folder and its contents before any
+            // item, and a folder refusal records `getFolder` — and for the
+            // missing root, `rootFolder` — beside the alert, so the item path's
+            // "the read comes first" and "a refusal records the alert alone" do
+            // not hold for them. The give drive's folder tests carry the folder
+            // call order — the plain tree and the single-id bucket against the
+            // recording's own `calls` array — and `folder_case` carries the
+            // copies, the walk's packets and the message; the
+            // store-before-hand-off guard below and the empty-modal-alert guard
+            // hold for both paths.
+            if !input.give_folder {
+                if let Some(read) = calls.iter().position(|call| call == "getItem") {
+                    assert_eq!(read, 0, "{name}: the read comes first");
+                }
+                if calls.is_empty() {
+                    assert!(
+                        input.bucket_length < BUCKET_MIN,
+                        "{name}: an empty recording is a short bucket"
+                    );
+                } else if !calls.iter().any(|call| call == "getItem") {
+                    assert!(
+                        calls.len() == 1 && calls[0] == "agentAlert",
+                        "{name}: a module refusal records the alert alone"
+                    );
+                }
             }
             let store = calls.iter().position(|call| call == "addItem");
             for late in [
@@ -2280,11 +3042,13 @@ mod replay {
             };
             let (copy, alert) = match offer {
                 Offer::Short => (None, None),
-                Offer::Folder => {
-                    // P5.33 (Q626) owns the folder branch and the recording
-                    // carries no folder bucket, so nothing here answers it.
-                    panic!("{name}: the recording carries a folder bucket");
+                Offer::Folder(folder) => {
+                    // Q626's folder cases replay through `folder_case` below;
+                    // they carry the folder bucket and the rig's folder tree.
+                    folder_case(input, expected, &folder, recipient, name);
+                    continue;
                 }
+                Offer::ZeroFolder => (None, Some(REFUSE_NO_FOLDER_GIVE.to_owned())),
                 Offer::Link => (None, Some(REFUSE_LINK.to_owned())),
                 Offer::ZeroItem => (None, Some(REFUSE_NO_ITEM.to_owned())),
                 Offer::Item(item_id) => {
@@ -2349,6 +3113,721 @@ mod replay {
             }
             assert_removed(name, expected, input);
             assert_message(name, expected, &copy, input, recipient);
+        }
+    }
+
+    /// Q665 (P5.34): every recorded accept or decline replayed through the
+    /// pure functions against the recording's own facts — `plan_response`'s
+    /// decision over the packet the circuit posts, the call order and the
+    /// moves the arms made through the service, the create-update's fields,
+    /// the folder walk's transaction and packets, and the forward's
+    /// contents. The worker's wire calls are
+    /// `crates/ferroan-region/src/response_drive.rs`'s tests and the frame's
+    /// delivery `frame.rs`'s, as the offer's split is between here and
+    /// `give_drive.rs`.
+    #[test]
+    fn every_recorded_response_replays() {
+        let fixture = fixture();
+        // The recording's exact case set, not a floor: every response shape
+        // this test compares is covered by exactly one recorded case, so a
+        // dropped or renamed case must redden the replay instead of silently
+        // dropping its comparison while the test stays green.
+        let mut names: Vec<&str> = fixture
+            .responses
+            .iter()
+            .map(|case| case.input.name.as_str())
+            .collect();
+        let mut expected = [
+            "decline-item",
+            "accept-item",
+            "task-decline-item",
+            "task-accept-item",
+            "decline-folder",
+            "task-accept-folder",
+            "decline-no-trash",
+            "decline-zero-session",
+            "decline-no-trash-zero-session",
+            "accept-zero-session",
+            "decline-item-already-in-trash",
+            "task-accept-item-already-in-destination",
+            "decline-folder-already-in-trash",
+            "decline-item-missing",
+            "task-accept-missing-destination",
+            "task-accept-zero-session",
+            "task-accept-short-bucket",
+            "task-accept-zero-destination",
+            "decline-item-giver-absent",
+            "decline-item-owned-by-other",
+            "task-accept-folder-owned-by-other",
+        ];
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "the recording's response case set changed");
+        // The seed constants the oracle stamps both sections with, read back
+        // out of the offer recording's plain case rather than written as
+        // literals beside this test.
+        let seed = fixture
+            .cases
+            .iter()
+            .find(|case| case.input.name == "given-plain")
+            .expect("the fixture carries the plain give");
+        let folder_code = |name: &str| {
+            fixture
+                .enums
+                .folder_type
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording names FolderType.{name}"))
+                .parse::<i32>()
+                .unwrap_or_else(|error| panic!("FolderType.{name}: {error}"))
+        };
+        let trash_code = folder_code("Trash");
+        let object_code = folder_code("Object");
+        for recorded in &fixture.responses {
+            let input = &recorded.input;
+            let expected = &recorded.expected;
+            let name = input.name.as_str();
+            // The packet the circuit posts: the acceptor is the recipient —
+            // the module's `agentID` — the giver the sender, and the message
+            // fields the oracle stamped into the acceptor's reply.
+            let packet = ResponsePacket {
+                giver: sender(),
+                dialog: input.dialog,
+                from_name: "Fixture Acceptor".to_owned(),
+                message: "here".to_owned(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 0,
+                session: response_session(input),
+                bucket: response_bucket(input),
+            };
+            let planned = plan_response(&packet);
+            // The decision, against what the input's own shape says: the
+            // accept's zero session (276-278), the decline pair (344-345,
+            // with 387's forward test), the task accept's bucket returns
+            // (296-301) and its move (303-341).
+            let want = match input.dialog {
+                DIALOG_INVENTORY_ACCEPTED if input.zero_session => Response::AcceptZero,
+                DIALOG_INVENTORY_ACCEPTED => Response::Accept,
+                DIALOG_INVENTORY_DECLINED => Response::Decline { user: true },
+                DIALOG_TASK_INVENTORY_DECLINED => Response::Decline { user: false },
+                DIALOG_TASK_INVENTORY_ACCEPTED if input.short_bucket || input.zero_destination => {
+                    Response::TaskSkip
+                }
+                DIALOG_TASK_INVENTORY_ACCEPTED => Response::TaskMove {
+                    destination: dest_folder(),
+                },
+                other => panic!("{name}: the fixture carries dialog {other}"),
+            };
+            assert_eq!(planned, want, "{name}: the decision");
+            // The destination the move puts the copy under: the task accept's
+            // bucket folder, a decline's Trash.
+            let destination = if input.dialog == DIALOG_TASK_INVENTORY_ACCEPTED {
+                dest_folder()
+            } else {
+                trash_folder()
+            };
+            // The move's principal: the copy's own owner, who is the acceptor
+            // unless the case gave the copy another (370, 324, 371).
+            let owner = if input.copy_owned_by_other {
+                other()
+            } else {
+                recipient()
+            };
+            let first_call = format!("folderForType:{trash_code}");
+            match &planned {
+                Response::AcceptZero => {
+                    // 276-278: the arm returned before it read or sent
+                    // anything.
+                    assert!(
+                        expected.calls.is_empty()
+                            && expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.callback_ids.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none()
+                            && expected.forwarded.is_empty()
+                            && expected.transferred.is_empty(),
+                        "{name}: the zero accept records nothing"
+                    );
+                }
+                Response::Accept => {
+                    // 274-291: no service call at all — `invService` is
+                    // assigned (280) and never used — and the forward is the
+                    // arm's only act, to the giver when the giver is there
+                    // (283-286) and to the transfer module when not (287-291).
+                    let forward_call = if input.giver_present {
+                        "recipientMessage"
+                    } else {
+                        "transferSend"
+                    };
+                    assert_eq!(
+                        expected.calls,
+                        vec![forward_call.to_owned()],
+                        "{name}: the forward is the accept's only call"
+                    );
+                    assert!(
+                        expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none(),
+                        "{name}: the accept moves nothing and reads nothing"
+                    );
+                    assert_response_message(
+                        name,
+                        input,
+                        expected,
+                        recipient(),
+                        sender(),
+                        packet.session,
+                        &packet.bucket,
+                        input.dialog,
+                    );
+                }
+                Response::Decline { user } => {
+                    // The refusals end the arm at the alert (351-353,
+                    // 356-360): no move, no packets and no forward — not even
+                    // the user decline's, whose forward (387) sits past both
+                    // returns. The trash read (348) comes before the session
+                    // check (355), so a missing trash alerts even with a zero
+                    // session.
+                    if input.missing_trash || input.zero_session {
+                        let alert = if input.missing_trash {
+                            TRASH_NOT_FOUND
+                        } else {
+                            ITEM_OR_FOLDER_NOT_FOUND
+                        };
+                        assert_eq!(
+                            expected.agent_alerts,
+                            vec![alert.to_owned()],
+                            "{name}: the refusal is the module's alert"
+                        );
+                        assert_eq!(
+                            expected.calls,
+                            vec![first_call, "agentAlert".to_owned()],
+                            "{name}: the trash read, then the alert"
+                        );
+                        assert!(
+                            expected.moved.is_empty()
+                                && expected.create_updates.is_empty()
+                                && expected.forwarded.is_empty()
+                                && expected.transferred.is_empty(),
+                            "{name}: a refusal moves and sends nothing"
+                        );
+                        continue;
+                    }
+                    assert!(
+                        expected.agent_alerts.is_empty(),
+                        "{name}: an admitted decline does not alert"
+                    );
+                    // The reads (348, 362, 376) and the shape the copy's own
+                    // state gives. The folder read (376) answers a copy that
+                    // is not an item — found or not, the call is recorded.
+                    let mut calls = vec![first_call, "getItem".to_owned()];
+                    if input.copy_is_folder || input.missing_copy {
+                        calls.push("getFolder".to_owned());
+                    }
+                    let moved: Vec<String>;
+                    if input.missing_copy {
+                        moved = Vec::new();
+                    } else if input.copy_is_folder {
+                        if !input.already_in_place {
+                            calls.push("moveFolder".to_owned());
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                        // The walk runs whenever the folder was found (384),
+                        // in place or not.
+                        calls.extend([
+                            "bulkUpdate".to_owned(),
+                            "bulkUpdateFolder".to_owned(),
+                            "getFolderContent".to_owned(),
+                        ]);
+                    } else {
+                        if !input.already_in_place {
+                            calls.push("moveItems".to_owned());
+                            calls.push("createUpdate".to_owned());
+                            moved = vec![format!("moveItems:{}:{}:{}", owner, copy(), destination)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                    }
+                    // 387-399: only the user decline forwards, and the giver's
+                    // presence picks the route (388-400).
+                    if *user {
+                        calls.push(if input.giver_present {
+                            "recipientMessage".to_owned()
+                        } else {
+                            "transferSend".to_owned()
+                        });
+                    }
+                    assert_eq!(expected.calls, calls, "{name}: the call order");
+                    assert_eq!(expected.moved, moved, "{name}: the move");
+                    if expected.create_updates.is_empty() {
+                        assert!(
+                            input.missing_copy || input.copy_is_folder || input.already_in_place,
+                            "{name}: the item branch moved without a create-update"
+                        );
+                        assert!(
+                            expected.callback_ids.is_empty(),
+                            "{name}: no create-update, no callback"
+                        );
+                    } else {
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
+                        assert_eq!(
+                            expected.callback_ids,
+                            vec![0],
+                            "{name}: the callback id the arm passes (371)"
+                        );
+                        assert_create_update(
+                            name,
+                            &expected.create_updates[0],
+                            copy(),
+                            destination,
+                            owner,
+                            &seed.input,
+                        );
+                    }
+                    if input.copy_is_folder && !input.missing_copy {
+                        assert_response_walk(name, expected, destination, recipient(), object_code);
+                    } else {
+                        assert!(
+                            expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
+                            "{name}: no walk outside the folder branch"
+                        );
+                    }
+                    if *user {
+                        assert_response_message(
+                            name,
+                            input,
+                            expected,
+                            recipient(),
+                            sender(),
+                            packet.session,
+                            &packet.bucket,
+                            input.dialog,
+                        );
+                    } else {
+                        assert!(
+                            expected.forwarded.is_empty() && expected.transferred.is_empty(),
+                            "{name}: the task decline does not forward (387)"
+                        );
+                    }
+                }
+                Response::TaskSkip => {
+                    // 296-301: the arm returned before it read anything.
+                    assert!(
+                        expected.calls.is_empty()
+                            && expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.callback_ids.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none()
+                            && expected.forwarded.is_empty()
+                            && expected.transferred.is_empty(),
+                        "{name}: the skip records nothing"
+                    );
+                }
+                Response::TaskMove { destination } => {
+                    assert_eq!(
+                        *destination,
+                        dest_folder(),
+                        "{name}: the bucket's destination"
+                    );
+                    if input.missing_destination || input.zero_session {
+                        // 305-313: the destination read (305) comes first,
+                        // then the silent returns — the missing destination
+                        // (307-308) before the session check (310-312), which
+                        // comes before the copy read (314).
+                        assert_eq!(
+                            expected.calls,
+                            vec!["getFolder".to_owned()],
+                            "{name}: the destination read alone"
+                        );
+                        assert!(
+                            expected.moved.is_empty()
+                                && expected.create_updates.is_empty()
+                                && expected.callback_ids.is_empty()
+                                && expected.bulk_folder.is_none()
+                                && expected.forwarded.is_empty()
+                                && expected.transferred.is_empty(),
+                            "{name}: the silent return moves and sends nothing"
+                        );
+                        continue;
+                    }
+                    assert!(
+                        expected.agent_alerts.is_empty(),
+                        "{name}: the task accept never alerts"
+                    );
+                    let mut calls = vec!["getFolder".to_owned(), "getItem".to_owned()];
+                    if input.copy_is_folder || input.missing_copy {
+                        // 330: the folder read answers a copy that is not an
+                        // item — found or not, the call is recorded.
+                        calls.push("getFolder".to_owned());
+                    }
+                    let moved: Vec<String>;
+                    if input.missing_copy {
+                        moved = Vec::new();
+                    } else if input.copy_is_folder {
+                        if !input.already_in_place {
+                            calls.push("moveFolder".to_owned());
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                        // 339: the walk runs whenever the folder was found,
+                        // in place or not.
+                        calls.extend([
+                            "bulkUpdate".to_owned(),
+                            "bulkUpdateFolder".to_owned(),
+                            "getFolderContent".to_owned(),
+                        ]);
+                    } else if !input.already_in_place {
+                        calls.push("moveItems".to_owned());
+                        calls.push("createUpdate".to_owned());
+                        moved = vec![format!("moveItems:{}:{}:{}", owner, copy(), destination)];
+                    } else {
+                        moved = Vec::new();
+                    }
+                    assert_eq!(expected.calls, calls, "{name}: the call order");
+                    assert_eq!(expected.moved, moved, "{name}: the move");
+                    if expected.create_updates.is_empty() {
+                        assert!(
+                            expected.callback_ids.is_empty(),
+                            "{name}: no create-update, no callback"
+                        );
+                    } else {
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
+                        assert_eq!(
+                            expected.callback_ids,
+                            vec![0],
+                            "{name}: the callback id the arm passes (325)"
+                        );
+                        assert_create_update(
+                            name,
+                            &expected.create_updates[0],
+                            copy(),
+                            *destination,
+                            owner,
+                            &seed.input,
+                        );
+                    }
+                    if input.copy_is_folder && !input.missing_copy {
+                        assert_response_walk(
+                            name,
+                            expected,
+                            *destination,
+                            recipient(),
+                            object_code,
+                        );
+                    } else {
+                        assert!(
+                            expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
+                            "{name}: no walk outside the folder branch"
+                        );
+                    }
+                    // 294-342 never forwards: the task accept sends no message
+                    // of either kind.
+                    assert!(
+                        expected.forwarded.is_empty() && expected.transferred.is_empty(),
+                        "{name}: the task accept sends no message"
+                    );
+                }
+                Response::Unhandled => {
+                    panic!("{name}: the fixture carries no unhandled dialog");
+                }
+            }
+        }
+    }
+
+    /// The bucket the response oracle built into the acceptor's packet
+    /// (`tools/give-oracle/Program.cs`'s `ResponseBucket`): a decline or an
+    /// accept forwards the three plain bytes unchanged; the task accept's
+    /// sixteen name the destination folder, or the short and zero shapes the
+    /// arm's own returns answer (296-301).
+    fn response_bucket(input: &ResponseInput) -> Vec<u8> {
+        if input.dialog != DIALOG_TASK_INVENTORY_ACCEPTED {
+            return vec![0x06, 0xAA, 0xBB];
+        }
+        if input.short_bucket {
+            return vec![0x06, 0xAA];
+        }
+        if input.zero_destination {
+            return vec![0; TASK_BUCKET_MIN];
+        }
+        let mut bucket = vec![0u8; TASK_BUCKET_MIN];
+        bucket.copy_from_slice(dest_folder().as_bytes());
+        bucket
+    }
+
+    /// The session id the response oracle stamped: the copy's id, or the zero
+    /// uuid the zero-session cases carry (276, 310, 355).
+    fn response_session(input: &ResponseInput) -> Uuid {
+        if input.zero_session {
+            Uuid::nil()
+        } else {
+            copy()
+        }
+    }
+
+    /// Q665: one recorded forward against the message `response_message`
+    /// rebuilds. The giver in the region received it directly (283-286,
+    /// 390-394); one outside was handed to the transfer module (287-291,
+    /// 396-400). Both are the same message — the arms forward `im`
+    /// unchanged — so the comparison is the same either way.
+    #[allow(clippy::too_many_arguments)]
+    fn assert_response_message(
+        name: &str,
+        input: &ResponseInput,
+        expected: &ResponseExpected,
+        actor: Uuid,
+        giver: Uuid,
+        session: Uuid,
+        bucket: &[u8],
+        dialog: u8,
+    ) {
+        let recorded = if input.giver_present {
+            assert!(
+                expected.transferred.is_empty(),
+                "{name}: a giver in the region is not handed to the transfer module"
+            );
+            assert_eq!(expected.forwarded.len(), 1, "{name}: one forwarded message");
+            &expected.forwarded[0]
+        } else {
+            assert!(
+                expected.forwarded.is_empty(),
+                "{name}: an absent giver is not sent to directly"
+            );
+            assert_eq!(expected.transferred.len(), 1, "{name}: one transferred");
+            &expected.transferred[0]
+        };
+        let job = ResponseJob {
+            actor,
+            giver,
+            dialog,
+            session,
+            destination: None,
+            forward: Some(ForwardMessage {
+                from_name: "Fixture Acceptor".to_owned(),
+                message: "here".to_owned(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 0,
+                bucket: bucket.to_vec(),
+                timestamp: 1_700_000_456,
+            }),
+        };
+        let forward = job.forward.as_ref().expect("the forward is built");
+        let message = response_message(&job, forward, pinned("000000000060"), 4242);
+        // The recorded message is the packet's own fields as the pin's
+        // GridInstantMessage carried them: the acceptor sent it, the giver is
+        // its address, and the dialog, session id, offline byte and bucket
+        // are the packet's and not rewrites — the offer's rewrite at
+        // 250-262 is the offer's alone.
+        assert_eq!(recorded.from_agent_id, actor.to_string(), "{name}: from");
+        assert_eq!(
+            recorded.from_agent_name, "Fixture Acceptor",
+            "{name}: the name passes through"
+        );
+        assert_eq!(recorded.to_agent_id, giver.to_string(), "{name}: to");
+        assert_eq!(
+            recorded.dialog, dialog,
+            "{name}: the dialog is carried through"
+        );
+        assert!(!recorded.from_group, "{name}: group");
+        assert_eq!(recorded.message, "here", "{name}: message");
+        assert_eq!(
+            recorded.session_id,
+            session.to_string(),
+            "{name}: the session id is the copy's"
+        );
+        assert_eq!(recorded.offline, 0, "{name}: offline");
+        assert_eq!(recorded.position, [120.0, 130.0, 25.0], "{name}: position");
+        assert_eq!(
+            recorded.binary_bucket,
+            upper_hex(bucket),
+            "{name}: the bucket is forwarded unchanged"
+        );
+        assert_eq!(
+            recorded.bucket_length,
+            bucket.len(),
+            "{name}: the bucket length"
+        );
+        assert_eq!(
+            recorded.parent_estate_id, 4242,
+            "{name}: the estate id the pin's scene carried"
+        );
+        assert_eq!(
+            recorded.region_id,
+            pinned("000000000060").to_string(),
+            "{name}: the region id"
+        );
+        assert!(recorded.timestamp_set, "{name}: the stamp is set");
+        // The Rust rebuild carries the same facts: the acceptor is the
+        // message's agent (1183's zero session id beside it), the giver its
+        // address, and the two text fields are the pinned encoder's over the
+        // recorded strings.
+        assert_eq!(
+            message.agent_data.agent_id, actor,
+            "{name}: the agent is the acceptor"
+        );
+        assert_eq!(
+            message.agent_data.session_id,
+            Uuid::nil(),
+            "{name}: the agent block's session id is zero"
+        );
+        assert_eq!(
+            message.message_block.to_agent_id, giver,
+            "{name}: the address is the giver"
+        );
+        assert_eq!(message.message_block.dialog, dialog, "{name}: the dialog");
+        assert_eq!(message.message_block.id, session, "{name}: the session id");
+        assert_eq!(
+            message.message_block.offline, 0,
+            "{name}: the offline byte passes through"
+        );
+        assert_eq!(
+            message.message_block.parent_estate_id, 4242,
+            "{name}: the estate"
+        );
+        assert_eq!(
+            message.message_block.region_id,
+            pinned("000000000060"),
+            "{name}: the region"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket, bucket,
+            "{name}: the bucket"
+        );
+        assert_eq!(
+            message.message_block.timestamp, 1_700_000_456,
+            "{name}: the stamp"
+        );
+        // The pin's GridInstantMessage holds the group flag and the sender's
+        // position too — the template's `FromGroup BOOL` and `Position
+        // LLVector3` — and the rebuild copies both from the forward, so the
+        // replay compares them against the recording beside the other
+        // rebuilt fields: dropping either in `response_message` reddens here.
+        assert_eq!(
+            message.message_block.from_group, recorded.from_group,
+            "{name}: the group flag is the recording's"
+        );
+        assert_eq!(
+            message.message_block.position.to_array(),
+            recorded.position,
+            "{name}: the position is the recording's"
+        );
+        assert_eq!(
+            message.message_block.from_agent_name,
+            text_field(&recorded.from_agent_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
+            "{name}: the name through the pinned cut"
+        );
+        assert_eq!(
+            message.message_block.message,
+            text_field(&recorded.message, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES),
+            "{name}: the message through the pinned cut"
+        );
+    }
+
+    /// Q665: the create-update the item branch handed the viewer (371, 325):
+    /// the copy itself — the seed constants the oracle stamped, read back out
+    /// of the offer recording's plain case — under the folder the move put it
+    /// in. Every field but the folder is the copy's own; a rewrite that
+    /// touched a mask, an id or the creation date fails here.
+    fn assert_create_update(
+        name: &str,
+        cu: &RecordedFolderItem,
+        item: Uuid,
+        folder: Uuid,
+        owner: Uuid,
+        seed: &Input,
+    ) {
+        assert_eq!(cu.item_id, item, "{name}: the moved copy");
+        assert_eq!(cu.asset_id, source_asset(), "{name}: the asset");
+        assert_eq!(cu.creator_id, creator(), "{name}: the creator");
+        assert_eq!(cu.folder, folder, "{name}: the folder the move put it in");
+        assert_eq!(
+            cu.owner, owner,
+            "{name}: the owner the move's principal was"
+        );
+        assert_eq!(cu.group_id, Uuid::nil(), "{name}: the group");
+        assert!(!cu.group_owned, "{name}: not group-owned");
+        assert_eq!(cu.name, "Copy", "{name}: the name");
+        assert_eq!(cu.description, "a description", "{name}: the description");
+        assert_eq!(cu.inv_type, seed.item_inv_type, "{name}: the inv type");
+        assert_eq!(cu.asset_type, seed.item_type, "{name}: the asset type");
+        assert_eq!(
+            cu.sale_type,
+            i32::from(seed.sale_type),
+            "{name}: the sale type"
+        );
+        assert_eq!(cu.sale_price, seed.sale_price, "{name}: the sale price");
+        assert_eq!(cu.base_mask, seed.item_base, "{name}: the base mask");
+        assert_eq!(cu.owner_mask, seed.item_current, "{name}: the owner mask");
+        assert_eq!(
+            cu.everyone_mask, seed.item_everyone,
+            "{name}: the everyone mask"
+        );
+        assert_eq!(cu.next_mask, seed.item_next, "{name}: the next mask");
+        assert_eq!(cu.group_mask, seed.item_group, "{name}: the group mask");
+        assert_eq!(cu.flags, seed.item_flags, "{name}: the flags");
+        assert_eq!(
+            cu.creation_date, 1_700_000_000,
+            "{name}: the creation date, the oracle's fixed stamp"
+        );
+    }
+
+    /// Q665: the folder branch's walk, reproduced. The copy is empty — the
+    /// case seeded nothing inside it — so the walk is the one packet its root
+    /// block makes, with the parent the move put it under, under the
+    /// transaction the arm passed: the folder's own id (384, 339).
+    fn assert_response_walk(
+        name: &str,
+        expected: &ResponseExpected,
+        destination: Uuid,
+        actor: Uuid,
+        object_code: i32,
+    ) {
+        let rows = expected
+            .bulk_folder
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: the folder branch recorded no walk"));
+        assert_eq!(
+            expected.bulk_transaction.as_deref(),
+            Some(copy().to_string().as_str()),
+            "{name}: the walk's transaction is the folder's own id"
+        );
+        let root = PushFolder {
+            id: copy(),
+            parent: destination,
+            type_: object_code as i8,
+            name: "Copy Folder".to_owned(),
+        };
+        let transaction = rows
+            .first()
+            .expect("the walk recorded a packet")
+            .transaction;
+        let packets = folder_packets(actor, &root, &mut RecordedTree(HashMap::new()), transaction);
+        assert_eq!(
+            packets.len(),
+            rows.len(),
+            "{name}: the walk sent a different number of packets than the pin recorded"
+        );
+        for (index, (got, row)) in packets.iter().zip(rows).enumerate() {
+            assert_walk_packet(name, index, row, got);
         }
     }
 
@@ -2611,6 +4090,297 @@ mod replay {
         }
     }
 
+    /// Q626: one recorded folder give. `plan_offer` has already planned the
+    /// bucket; this checks the folder and id set against the bucket's shape, a
+    /// refusal against the alert and the empty recording the pin left, and — for
+    /// a give that reached the walk — rebuilds the tree from the recorded copies
+    /// and reproduces every packet the pin recorded, byte for byte, as the IAR
+    /// replay does for its own walk. The call order and the per-item refusals
+    /// `give_folder_service` makes are the give drive's tests, not this one: the
+    /// replay runs the pure functions, not the service walk.
+    fn folder_case(
+        input: &Input,
+        expected: &Expected,
+        folder: &FolderOffer,
+        recipient: Uuid,
+        name: &str,
+    ) {
+        // 187-195: the id set the bucket built. A zero folder id never reaches
+        // here — plan_offer answers ZeroFolder for it — so the folder is the
+        // sender's, and the set holds it plus the two top items a multi-id
+        // bucket names. A single-id or trailing-partial bucket names neither.
+        assert_eq!(
+            folder.folder_id,
+            given_folder(),
+            "{name}: the bucket names the sender's folder"
+        );
+        let mut want_ids = BTreeSet::from([given_folder()]);
+        if !input.single_id_bucket && !input.trailing_partial_bucket {
+            want_ids.insert(folder_item_a());
+            want_ids.insert(folder_item_b());
+        }
+        assert_eq!(
+            folder.ids.iter().copied().collect::<BTreeSet<_>>(),
+            want_ids,
+            "{name}: the id set the 190-195 loop built"
+        );
+
+        // A refusal: a folder the service does not have, a system folder type,
+        // or no root for the recipient. Each is the module's alert (204), and
+        // the recording stores no copy, walks nothing and sends no message.
+        let refused = input.missing_folder
+            || input.no_recipient_root
+            || denied_give_folder_type(input.folder_type);
+        if refused {
+            assert_eq!(
+                expected.agent_alerts,
+                vec![REFUSE_NO_FOLDER_GIVE.to_owned()],
+                "{name}: the refusal is the module's alert"
+            );
+            assert!(
+                expected.folders.is_empty() && expected.folder_items.is_empty(),
+                "{name}: a refusal stores no copy"
+            );
+            assert!(
+                expected.bulk_folder.is_none(),
+                "{name}: a refusal walks nothing"
+            );
+            assert!(
+                expected.recipient_messages.is_empty() && expected.transferred.is_empty(),
+                "{name}: a refusal sends no message"
+            );
+            return;
+        }
+
+        // A give that completed. The top copy is the one whose parent is the
+        // recipient's root — the folder the module sent to the walk (211) and
+        // named in the message (250-252).
+        let top = expected
+            .folders
+            .iter()
+            .find(|f| f.parent == root_folder())
+            .unwrap_or_else(|| panic!("{name}: the recording has no root-parented folder copy"));
+
+        // The recording matches the tree the case described: the copy keeps the
+        // sender's name and version (1559), a child that was not refused is
+        // copied under the top (1481-1485 skip a refused one), and a refused
+        // item's alert (1578) is the only agent alert a completed give makes.
+        assert_eq!(
+            top.name, input.folder_name,
+            "{name}: the copy keeps the sender's folder name"
+        );
+        assert_eq!(
+            top.version, input.folder_version,
+            "{name}: the copy keeps the sender's folder version"
+        );
+        assert_eq!(
+            expected.folders.iter().any(|f| f.parent == top.id),
+            input.folder_child && !input.child_denied_type,
+            "{name}: a child that was not refused is copied under the top"
+        );
+        // The only agent alert a completed give makes is a refused item's
+        // (1578), and the comparison is against the constant the way the
+        // refusal branch above compares the module's: the recording carries
+        // the pin's own `GiveInventoryItem` reason, so a folder path that
+        // wrapped or reworded it fails here rather than passing on emptiness.
+        let completed_alerts: Vec<String> = if input.top_item_no_transfer {
+            vec![REFUSE_TRANSFER.to_owned()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            expected.agent_alerts, completed_alerts,
+            "{name}: a completed give alerts a refused item's pin text and nothing else"
+        );
+
+        // 211-214: the walk, reproduced. The tree is every recorded folder's
+        // contents — items in the order the give stored them, subfolders in
+        // theirs — served one read per folder as `folder_packets` consumes them.
+        if let Some(recorded) = expected.bulk_folder.as_deref() {
+            let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
+            for f in &expected.folders {
+                contents.insert(
+                    f.id,
+                    FolderContents {
+                        items: expected
+                            .folder_items
+                            .iter()
+                            .filter(|it| it.folder == f.id)
+                            .map(folder_item_to_push)
+                            .collect(),
+                        folders: expected
+                            .folders
+                            .iter()
+                            .filter(|c| c.parent == f.id)
+                            .map(folder_to_push)
+                            .collect(),
+                    },
+                );
+            }
+            let root = PushFolder {
+                id: top.id,
+                parent: top.parent,
+                type_: top.type_code as i8,
+                name: top.name.clone(),
+            };
+            let transaction = recorded
+                .first()
+                .expect("the walk recorded a packet")
+                .transaction;
+            let packets =
+                folder_packets(recipient, &root, &mut RecordedTree(contents), transaction);
+            assert_eq!(
+                packets.len(),
+                recorded.len(),
+                "{name}: the walk sent a different number of packets than the pin recorded"
+            );
+            for (index, (got, row)) in packets.iter().zip(recorded).enumerate() {
+                assert_walk_packet(name, index, row, got);
+            }
+        } else {
+            // 254: the recipient outside the region is not walked, but the give
+            // still stored the copies (200 ran before the presence was read).
+            assert!(
+                !expected.folders.is_empty() && !expected.folder_items.is_empty(),
+                "{name}: an absent recipient still gets the copies stored"
+            );
+        }
+
+        // 250-257: the message names the new folder. A recipient in the region
+        // is sent to directly; one outside it is handed to the transfer module.
+        let bucket = [vec![8u8], top.id.as_bytes().to_vec()].concat();
+        if input.present {
+            assert!(
+                expected.transferred.is_empty(),
+                "{name}: a recipient in the region is not handed to the transfer module"
+            );
+            assert_eq!(
+                expected.recipient_messages.len(),
+                1,
+                "{name}: one message to the recipient"
+            );
+            let msg = &expected.recipient_messages[0];
+            assert_eq!(
+                msg.binary_bucket,
+                upper_hex(&bucket),
+                "{name}: 250-252 — the asset type back and the new folder's id"
+            );
+            assert_eq!(msg.bucket_length, bucket.len(), "{name}: the bucket length");
+            assert_eq!(
+                msg.session_id,
+                top.id.to_string(),
+                "{name}: 208-209 — the session names the new folder"
+            );
+        } else {
+            assert!(
+                expected.recipient_messages.is_empty(),
+                "{name}: an absent recipient is not sent to directly"
+            );
+            assert_eq!(
+                expected.transferred.len(),
+                1,
+                "{name}: the transfer module carries the message"
+            );
+        }
+    }
+
+    /// One recorded walk packet against the packet `folder_packets` built: the
+    /// recorded bytes decode to exactly that packet, and the Rust encoder
+    /// reproduces the recorded body. The same two-way comparison the IAR replay
+    /// makes, so a drifted block, mapping or byte order fails here.
+    fn assert_walk_packet(
+        name: &str,
+        index: usize,
+        row: &RecordedPacket,
+        got: &BulkUpdateInventory,
+    ) {
+        let context = format!("{name}: packet {index}");
+        assert_eq!(
+            row.agent, got.agent_data.agent_id,
+            "{context}: the agent differs"
+        );
+        assert_eq!(
+            row.transaction, got.agent_data.transaction_id,
+            "{context}: the transaction differs"
+        );
+        let wire = base64::engine::general_purpose::STANDARD
+            .decode(&row.b64)
+            .unwrap_or_else(|error| panic!("{context}: the bytes are not base64: {error}"));
+        // The recorded bytes are OpenMetaverse's `ToBytes`: a six-byte packet
+        // header, the message number, and the raw body. `ToBytes` does not code
+        // the body, so the body is read directly instead of through
+        // `parse_packet`, which would zero-decode it on the header's marker bit.
+        let mut number = Vec::new();
+        BulkUpdateInventory::ID.encode(&mut number);
+        assert!(
+            wire.len() > 6 + number.len(),
+            "{context}: the recorded bytes are too short for a packet"
+        );
+        assert_eq!(
+            &wire[6..6 + number.len()],
+            number.as_slice(),
+            "{context}: the recorded bytes do not carry the message number after the header"
+        );
+        let body = &wire[6 + number.len()..];
+        let decoded = BulkUpdateInventory::decode(body)
+            .unwrap_or_else(|error| panic!("{context}: the recorded bytes do not decode: {error}"));
+        assert_eq!(
+            &decoded, got,
+            "{context}: the fields differ from the recorded bytes"
+        );
+        let mut writer = Writer::new();
+        got.encode_body(&mut writer);
+        assert_eq!(
+            writer.buf, body,
+            "{context}: the Rust encoder does not reproduce the recorded body"
+        );
+    }
+
+    /// The recorded copies behind the walk, served one read per folder as
+    /// `folder_packets` consumes them, exactly as the give worker's `CopyTree`
+    /// serves the collections it pre-read.
+    struct RecordedTree(HashMap<Uuid, FolderContents>);
+
+    impl IarFolderContents for RecordedTree {
+        fn folder_content(&mut self, _agent: Uuid, folder: Uuid) -> FolderContents {
+            self.0.remove(&folder).unwrap_or_default()
+        }
+    }
+
+    fn folder_to_push(folder: &RecordedFolder) -> PushFolder {
+        PushFolder {
+            id: folder.id,
+            parent: folder.parent,
+            type_: folder.type_code as i8,
+            name: folder.name.clone(),
+        }
+    }
+
+    fn folder_item_to_push(item: &RecordedFolderItem) -> PushItem {
+        PushItem {
+            item_id: item.item_id,
+            asset_id: item.asset_id,
+            folder: item.folder,
+            creator_id: item.creator_id,
+            owner_id: item.owner,
+            group_id: item.group_id,
+            group_owned: item.group_owned,
+            base_mask: item.base_mask,
+            owner_mask: item.owner_mask,
+            group_mask: item.group_mask,
+            everyone_mask: item.everyone_mask,
+            next_owner_mask: item.next_mask,
+            asset_type: item.asset_type as i8,
+            inv_type: item.inv_type as i8,
+            flags: item.flags,
+            sale_type: item.sale_type as u8,
+            sale_price: item.sale_price,
+            name: item.name.clone(),
+            description: item.description.clone(),
+            creation_date: item.creation_date,
+        }
+    }
+
     fn assert_message(
         name: &str,
         expected: &Expected,
@@ -2637,10 +4407,10 @@ mod replay {
         let job = GiveJob {
             asset_type,
             offer,
-            item_id: source_item(),
+            target: GiveTarget::Item(source_item()),
             timestamp: 1_700_000_456,
         };
-        let message = instant_message(&job, copy, pinned("000000000060"), 4242);
+        let message = instant_message(&job, copy.id, pinned("000000000060"), 4242);
         let recorded = if input.present {
             assert!(
                 expected.transferred.is_empty(),

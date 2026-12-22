@@ -51,6 +51,10 @@ pub(crate) struct RunSpec {
     /// When set, each C# region ini selects BasicPhysics. The default omits
     /// the key, so the shipped default stays ubODE. Ferroan has no switch.
     pub basic_physics: bool,
+    /// When set, the run brings the harness's second grid up beside the
+    /// first (Q37a1a): `--hg` on a grid run. Grid mode only; the default
+    /// run starts one grid and costs exactly what it cost before.
+    pub hg: bool,
 }
 
 impl RunSpec {
@@ -114,6 +118,44 @@ impl RunSpec {
     pub(crate) fn rust_avatar(&self) -> bool {
         self.rust_services.iter().any(|service| service == "avatar")
     }
+    /// True when this grid run serves the grid service from `ferroan-robust`.
+    ///
+    /// The C# services and regions that use the grid service then point at
+    /// the Rust process: Robust's `[GridService]` section carries
+    /// `GridServerURI` instead of the local module, and every region's
+    /// `GridCommon.ini` rewrite sends `GridServerURI` there too.
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_grid(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "grid")
+    }
+
+    /// True when this grid run points the regions' `[Groups]
+    /// GroupsServerURI` at `ferroan-robust`.
+    ///
+    /// The run must already serve groups remotely — a scenario with a parcel
+    /// seed or `groups_always` — or the request fails instead of starting a
+    /// service nothing points at. The caller lives in the Linux harness;
+    /// tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_groups(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "groups")
+    }
+
+    /// True when this grid run points the regions' `[UserProfiles]
+    /// ProfileServiceURL` at `ferroan-robust`.
+    ///
+    /// The C# region's `UserProfileModule` reads that key at `Initialise`
+    /// (`UserProfileModule.cs` 290) and stays disabled without it; with it,
+    /// the region's profile, pick, classified and note handlers post to the
+    /// Rust service. The caller lives in the Linux harness; tests compile it
+    /// too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_profiles(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "profiles")
+    }
 
     /// True when this grid run serves inventory from `ferroan-robust`.
     ///
@@ -136,9 +178,12 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "agentprefs"
             && service != "avatar"
             && service != "inventory"
+            && service != "grid"
+            && service != "groups"
+            && service != "profiles"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar and inventory"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, inventory, grid, groups and profiles"
             ));
         }
     }
@@ -190,6 +235,8 @@ enum Fixture {
     ParcelProperties,
     ObjectCross,
     SeatedCross,
+    SeatedSit,
+    ScriptTeleport,
     Caps,
     Login,
     RootArrival,
@@ -318,6 +365,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
         if !spec.rust_services.is_empty() {
             return live::finish(Err("--rust is used with grid mode".to_string()));
         }
+        if spec.hg {
+            return live::finish(Err("--hg is used with grid mode".to_string()));
+        }
         return live::run(&spec.scenario, spec.basic_physics);
     }
     if let Err(error) = require_known_services(&spec.rust_services) {
@@ -362,6 +412,24 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         };
         return crate::form_compare::compare_presence(db);
     }
+    if service == "grid" {
+        // The pin ships Null, MySQL and PostgreSQL RegionData and no SQLite
+        // one, and the Rust grid opener serves the Null and MySQL stores only
+        // (the PostgreSQL store Q29b added is not wired into it, recorded in
+        // docs/found/Q29c.md). The compare therefore needs the MySQL store:
+        // one seeded store, copied to each side.
+        return match db {
+            Database::Sqlite => live::finish(Err(
+                "live compare grid needs --db mysql: the pin ships no SQLite RegionData"
+                    .to_string(),
+            )),
+            Database::Mysql => crate::grid_compare::compare_mysql(),
+            Database::Pgsql => live::finish(Err(
+                "the Rust grid opener serves the Null and MySQL stores; the PostgreSQL regions store is refused (docs/found/Q29c.md)"
+                    .to_string(),
+            )),
+        };
+    }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
     }
@@ -372,8 +440,10 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "griduser" => crate::form_compare::compare_griduser(),
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
+        "groups" => crate::form_compare::compare_groups(),
+        "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, presence, agentprefs and avatar; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups and profiles; {service} is not wired yet"
         ))),
     }
 }
@@ -385,6 +455,8 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::ParcelProperties => grid::parcel_properties_fixtures(path),
         Fixture::ObjectCross => grid::object_cross_fixtures(path),
         Fixture::SeatedCross => grid::seated_cross_fixtures(path),
+        Fixture::SeatedSit => grid::seeded_sit_fixtures(path),
+        Fixture::ScriptTeleport => grid::script_teleport_fixtures(path),
         Fixture::Caps => live::finish(crate::caps_fixtures::generate(path)),
         Fixture::Login => grid::login_fixtures(path),
         Fixture::RootArrival => grid::root_arrival_fixtures(path),
@@ -403,6 +475,7 @@ fn compare_alias(service: &str, rest: &[&str]) -> Result<Command, ParseFail> {
         || flags.rust_services.is_some()
         || flags.backend.is_some()
         || flags.basic_physics
+        || flags.hg
     {
         return Err(if flags.backend.is_some() {
             ParseFail::Message("--backend is used with live assets".to_string())
@@ -435,6 +508,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.db_set
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -460,6 +534,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -482,6 +557,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -506,6 +582,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -523,6 +600,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -536,6 +614,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 backend: AssetBackend::Stock,
             })
         }
+        ["grid", rest @ ..] => compare_alias("grid", rest),
         ["griduser", rest @ ..] => compare_alias("griduser", rest),
         ["presence", rest @ ..] => compare_alias("presence", rest),
         ["agentprefs", rest @ ..] => compare_alias("agentprefs", rest),
@@ -548,6 +627,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -606,6 +686,7 @@ fn parse_run(args: &[&str]) -> Result<Command, ParseFail> {
         rust_services: flags.rust_services.unwrap_or_default(),
         db: flags.db,
         basic_physics: flags.basic_physics,
+        hg: flags.hg,
     }))
 }
 
@@ -618,6 +699,7 @@ struct Flags {
     running: bool,
     backend: Option<AssetBackend>,
     basic_physics: bool,
+    hg: bool,
 }
 
 fn enforce_flags(
@@ -633,6 +715,7 @@ fn enforce_flags(
             || flags.region_ferroan
             || flags.rust_services.is_some()
             || flags.basic_physics
+            || flags.hg
         {
             return Err(ParseFail::Usage);
         }
@@ -703,6 +786,7 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
         running: false,
         backend: None,
         basic_physics: false,
+        hg: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -751,6 +835,8 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
                 parsed.basic_physics = true;
                 index += 1;
             }
+            // The harness's second grid (Q37a1a): a switch, not a value.
+            "--hg" => parsed.hg = true,
             _ => return Err(ParseFail::Usage),
         }
         index += 1;
@@ -805,6 +891,8 @@ fn fixture_kind(name: &str) -> Option<Fixture> {
         "parcel-properties-fixtures" => Fixture::ParcelProperties,
         "object-cross-fixtures" => Fixture::ObjectCross,
         "seated-cross-fixtures" => Fixture::SeatedCross,
+        "seeded-sit-fixtures" => Fixture::SeatedSit,
+        "script-teleport-fixtures" => Fixture::ScriptTeleport,
         "caps-fixtures" => Fixture::Caps,
         "login-fixtures" => Fixture::Login,
         "root-arrival-fixtures" => Fixture::RootArrival,
@@ -870,6 +958,16 @@ mod tests {
         assert!(avatar.rust_avatar());
         assert!(!avatar.rust_accounts());
         assert!(!avatar.rust_auth());
+        let groups = run(&["run", "login", "grid", "--rust", "groups"]);
+        assert!(groups.rust_groups());
+        assert!(!groups.rust_assets());
+        let avatar_groups = run(&["run", "login", "grid", "--rust", "avatar,groups"]);
+        assert!(avatar_groups.rust_avatar() && avatar_groups.rust_groups());
+        let profiles = run(&["run", "login", "grid", "--rust", "profiles"]);
+        assert!(profiles.rust_profiles());
+        assert!(!profiles.rust_groups());
+        let groups_profiles = run(&["run", "login", "grid", "--rust", "groups,profiles"]);
+        assert!(groups_profiles.rust_groups() && groups_profiles.rust_profiles());
         // Q28g: inventory joins the list, and its own run does not turn on
         // another service's database.
         let inventory = run(&["run", "login", "grid", "--rust", "inventory"]);
@@ -881,8 +979,68 @@ mod tests {
         assert!(paired.rust_avatar() && paired.rust_inventory());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
+        assert!(require_known_services(&groups.rust_services).is_ok());
+        assert!(require_known_services(&avatar_groups.rust_services).is_ok());
+        assert!(require_known_services(&profiles.rust_services).is_ok());
+        assert!(require_known_services(&groups_profiles.rust_services).is_ok());
         assert!(require_known_services(&inventory.rust_services).is_ok());
         assert!(require_known_services(&paired.rust_services).is_ok());
+    }
+
+    #[test]
+    fn rust_grid_parses_alone_and_beside_the_other_services() {
+        let grid = run(&["run", "login", "grid", "--rust", "grid"]);
+        assert!(grid.rust_grid());
+        assert!(!grid.rust_accounts());
+        assert!(!grid.rust_griduser());
+        assert!(!grid.ferroan_region);
+        assert!(require_known_services(&grid.rust_services).is_ok());
+        let both = run(&[
+            "run",
+            "login",
+            "grid",
+            "--region",
+            "ferroan",
+            "--rust",
+            "accounts,grid",
+        ]);
+        assert!(both.rust_accounts());
+        assert!(both.rust_grid());
+        assert!(both.ferroan_region);
+        assert!(require_known_services(&both.rust_services).is_ok());
+        // The refusal message ends on the list's last entry, profiles
+        // (Q34f), with groups (Q33f) the entry before it.
+        let error = require_known_services(&["neighbour".into()]).expect_err("unknown service");
+        assert!(error.contains("groups and profiles"));
+        assert!(error.starts_with("neighbour is not served"));
+    }
+
+    #[test]
+    fn compare_grid_parses_in_both_spellings_on_any_database() {
+        // The dispatch refuses sqlite and pgsql; parsing accepts them so the
+        // refusal names the store rather than the syntax.
+        for args in [
+            vec!["compare", "grid", "--db", "mysql"],
+            vec!["grid", "--db", "mysql"],
+            vec!["compare", "grid"],
+            vec!["grid"],
+        ] {
+            match parse(&args).unwrap() {
+                Command::Compare { service, db, .. } => {
+                    assert_eq!(service, "grid");
+                    if args.contains(&"--db") {
+                        assert_eq!(db, Database::Mysql);
+                    } else {
+                        assert_eq!(db, Database::Sqlite);
+                    }
+                }
+                other => panic!("expected compare, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            parse(&["grid", "--region", "ferroan"]),
+            Err(ParseFail::Usage)
+        ));
     }
 
     #[test]
@@ -1007,6 +1165,48 @@ mod tests {
     }
 
     #[test]
+    fn hg_is_a_switch_on_grid_runs_and_refused_elsewhere() {
+        // The second grid (Q37a1a): `--hg` on a grid run, and nowhere else.
+        let spec = run(&["run", "login", "grid", "--hg"]);
+        assert!(spec.hg);
+        assert!(spec.grid);
+        // The default run keeps the flag off, and beside the other grid
+        // flags the switch parses in any position.
+        assert!(!run(&["run", "login", "grid"]).hg);
+        assert!(run(&["run", "login", "grid", "--hg", "--rust", "accounts"]).hg);
+        assert!(run(&["run", "login", "grid", "--rust", "accounts", "--hg"]).hg);
+        // A standalone run parses the flag for run_spec to refuse; the
+        // sweep test carries the per-scenario matrix.
+        let standalone = run(&["run", "login", "--hg"]);
+        assert!(standalone.hg);
+        assert!(!standalone.grid);
+        // Every other command that takes flags refuses it at parse time.
+        for args in [
+            vec!["up", "grid", "--region", "ferroan", "--hg"],
+            vec!["experience", "--hg"],
+            vec!["compare", "region", "--hg"],
+            vec!["assets", "--hg"],
+            vec!["auth", "--hg"],
+            vec!["accounts", "--hg"],
+            vec!["grid", "--hg"],
+            vec!["griduser", "--hg"],
+            // The running assets form keeps its one shape.
+            vec!["run", "assets", "--running", "--hg"],
+        ] {
+            let parsed = parse(&args);
+            assert!(
+                matches!(parsed, Err(ParseFail::Usage)),
+                "{args:?} should be usage, got {parsed:?}"
+            );
+        }
+        // The running assets form without the flag still parses.
+        assert!(matches!(
+            parse(&["run", "assets", "--running"]),
+            Ok(Command::RunningAssets { .. })
+        ));
+    }
+
+    #[test]
     fn prim_capture_requires_the_csharp_grid_and_basicphysics() {
         for scenario in [
             "prim-capture",
@@ -1024,6 +1224,7 @@ mod tests {
             "edit-linkset",
             "object-cross",
             "seated-cross",
+            "seeded-sit",
             "child-view",
             "child-mirror",
             "store-handoff",
@@ -1310,7 +1511,8 @@ mod tests {
     }
 
     /// Every scenario's grid / `--region ferroan` / `--physics basicphysics` /
-    /// `--running` combinations, recorded before the registration table.
+    /// `--hg` / `--running` combinations, recorded before the registration
+    /// table.
     #[test]
     fn every_scenario_keeps_its_accepted_flags() {
         const KNOWN: &[&str] = &[
@@ -1319,6 +1521,7 @@ mod tests {
             "chat",
             "build",
             "teleport",
+            "script-teleport",
             "texture",
             "inventory",
             "assets",
@@ -1347,6 +1550,7 @@ mod tests {
             "edit-linkset",
             "object-cross",
             "seated-cross",
+            "seeded-sit",
             "child-view",
             "child-mirror",
             "child-teleport",
@@ -1365,7 +1569,9 @@ mod tests {
                 for region in [false, true] {
                     for physics in [false, true] {
                         for running in [false, true] {
-                            expect_flags(scenario, grid, region, physics, running);
+                            for hg in [false, true] {
+                                expect_flags(scenario, grid, region, physics, running, hg);
+                            }
                         }
                     }
                 }
@@ -1373,7 +1579,14 @@ mod tests {
         }
     }
 
-    fn expect_flags(scenario: &str, grid: bool, region: bool, physics: bool, running: bool) {
+    fn expect_flags(
+        scenario: &str,
+        grid: bool,
+        region: bool,
+        physics: bool,
+        running: bool,
+        hg: bool,
+    ) {
         let mut args = vec!["run", scenario];
         if grid {
             args.push("grid");
@@ -1384,13 +1597,16 @@ mod tests {
         if physics {
             args.extend_from_slice(&["--physics", "basicphysics"]);
         }
+        if hg {
+            args.push("--hg");
+        }
         if running {
             args.push("--running");
         }
         let parsed = parse(&args);
         let label = args.join(" ");
         if running {
-            if scenario == "assets" && !grid && !region && !physics {
+            if scenario == "assets" && !grid && !region && !physics && !hg {
                 match parsed {
                     Ok(Command::RunningAssets { db }) => {
                         assert_eq!(db, Database::Sqlite, "{label}")
@@ -1492,7 +1708,7 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "seated-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "seated-cross" | "seeded-sit" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
             "prim-arrival"
@@ -1528,6 +1744,7 @@ mod tests {
                 assert_eq!(spec.grid, grid, "{label}");
                 assert_eq!(spec.ferroan_region, region, "{label}");
                 assert_eq!(spec.basic_physics, physics, "{label}");
+                assert_eq!(spec.hg, hg, "{label}");
                 assert!(spec.rust_services.is_empty(), "{label}");
                 assert_eq!(spec.db, Database::Sqlite, "{label}");
             }

@@ -361,6 +361,11 @@ pub(super) fn run(
     let private = format!("http://{}:{}", super::ADVERTISED, spec.private_proxy);
     let basic_physics = spec.basic_physics;
     let observe = |proc: &Proc, ferroan| {
+        // Q808: this task discards the bot report, so each observation gets
+        // a fresh ledger. A recovery the observation's settles record — the
+        // cleared row and the count — is dropped with the report on purpose,
+        // like every line run_bot returns; the clear itself still happens,
+        // leaving the services settled for the next observation.
         super::run_bot(
             scenario,
             basic_physics,
@@ -370,6 +375,8 @@ pub(super) fn run(
             &proc.log,
             true,
             (&private, &private, root, ferroan),
+            std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            None,
             None,
             None,
             None,

@@ -157,6 +157,26 @@ pub struct Assembled {
     pub content: Vec<(String, String)>,
 }
 
+/// The queued request as the wire reads it (Q372): the fields
+/// [`ScriptHttp::wire_request`] carries to the door's transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireRequest {
+    /// The request's url — a redirect's new location after
+    /// [`ScriptHttp::apply_response`] answered [`Apply::Redirect`].
+    pub url: String,
+    /// The method the walk parsed (371), default "GET" (574).
+    pub method: String,
+    /// The assembled request and content headers.
+    pub assembled: Assembled,
+    /// The body text, as the walk stored it.
+    pub body: String,
+    /// The per-request read cap the walk clamped into `[64,
+    /// HttpBodyMaxLenMAX]` (386-393), default 2048 (573).
+    pub max_len: i32,
+    /// `HttpVerifyCert` (397-399), default true (569).
+    pub verify: bool,
+}
+
 /// One scripted response, or a redirect hop that is not completed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Apply {
@@ -172,8 +192,24 @@ pub enum Apply {
     Ignored,
 }
 
+/// One completed request, with the identity the engine's pump needs to post
+/// it (Q372): the pin's entry carries the id, the local id and the item
+/// alongside the status and body (`IHttpServiceRequest`,
+/// `IHttpRequests.cs` 107-111, over `HttpRequestClass`'s own fields at
+/// `HttpRequestModule.cs` 580-599 — `ReqID`, `ItemID`, `LocalID`, `Status`,
+/// `ResponseBody`), and the plugin's pump reads all of them: the ownership
+/// check keys by the id (`HttpRequest.cs` 149-224), `PostObjectEvent` posts
+/// by the local id (102-103) and the event carries the id's text and the
+/// status (94-100).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completed {
+    /// The request id — the module's `UUID.Random()` (`HttpRequestModule.cs`
+    /// 352) the script's `llHTTPRequest` was answered with.
+    pub id: Uuid,
+    /// The part's local id the request was made from (`StartWho::local`).
+    pub local: u32,
+    /// The calling script's item (`StartWho::item`).
+    pub item: Uuid,
     pub status: i32,
     pub body: String,
 }
@@ -519,6 +555,30 @@ impl ScriptHttp {
         Some(assemble_request(pending))
     }
 
+    /// The wire's read of the queued request (Q372): everything
+    /// `SendRequest` reads off the pending entry — the url, the method, the
+    /// assembled headers, the body text, the per-request read cap and the
+    /// certificate flag (`HttpRequestModule.cs` 607-646 at Pin10: `Removed`,
+    /// `Url`, `HttpMethod`, `OutboundBody`, `Headers`, `HttpPragmaNoCache`,
+    /// `HttpBodyMaxLen`, `HttpVerifyCert`). `None` answers the entry's gone —
+    /// the pin's `Removed` guard at 608-609 returns before the send, and the
+    /// door's worker skips the job the same way.
+    ///
+    /// A redirect leaves every field but the url: `apply_redirect` writes the
+    /// new location into the entry (745-750) and the pin's re-queued
+    /// `SendRequest` re-reads it, so the worker re-reads through this too.
+    pub fn wire_request(&self, id: Uuid) -> Option<WireRequest> {
+        let pending = self.pending.get(&id)?;
+        Some(WireRequest {
+            url: pending.url.clone(),
+            method: pending.method.clone(),
+            assembled: assemble_request(pending),
+            body: pending.body.clone(),
+            max_len: pending.max_len,
+            verify: pending.verify,
+        })
+    }
+
     pub fn apply_response(
         &mut self,
         id: Uuid,
@@ -552,6 +612,30 @@ impl ScriptHttp {
             body: text,
             times: 1,
         })
+    }
+
+    /// The pin's `HttpRequestException` arm (`HttpRequestModule.cs` 684-688)
+    /// with its `finally` completion (766-771): the status the failure
+    /// carries or 499, and the failure's message as the response body — set
+    /// directly, not read through the stream, so no body-length cut and no
+    /// CR removal touch it. A status of 0 — the arm's own shape when the
+    /// failure carries none — completes as 499, as the `finally`'s
+    /// `Status == 0` arm does; the swallow arm (689-692), which the pin
+    /// answers with no status and no body, rides the same shape with the
+    /// empty message and completes as 499 and the empty text (768-770).
+    ///
+    /// The door's worker calls this instead of [`ScriptHttp::apply_response`]
+    /// for a transport failure, and the entry-gone check mirrors the pin's
+    /// `Removed` guard at 766: a stopped request completes nothing. The pin's
+    /// `finally` runs the redirect arms on the exception's status too; no
+    /// transport failure carries a redirect status in practice, and this arm
+    /// completes directly (`docs/found/Q372.md`).
+    pub fn apply_exception(&mut self, id: Uuid, status_code: Option<i32>, message: &str) {
+        if !self.pending.contains_key(&id) {
+            return;
+        }
+        let status = status_code.filter(|code| *code != 0).unwrap_or(499);
+        self.finish(id, status, message.to_owned(), 1);
     }
 
     pub fn stop(&mut self, local: u32, item: Uuid, at: f64) -> bool {
@@ -654,9 +738,21 @@ impl ScriptHttp {
     }
 
     fn finish(&mut self, id: Uuid, status: i32, body: String, times: u32) {
+        // The identity rides the pending entry the response completed: every
+        // caller reaches `finish` with the entry present (the `removed` gate
+        // at 531 answers before it), so the `unwrap_or` shapes are the
+        // documented internal invariant, not a path a response takes.
+        let (local, item) = self
+            .pending
+            .get(&id)
+            .map(|pending| (pending.local, pending.item))
+            .unwrap_or((0, Uuid::nil()));
         self.pending.remove(&id);
         for _ in 0..times {
             self.completed.push_back(Completed {
+                id,
+                local,
+                item,
                 status,
                 body: body.clone(),
             });
@@ -779,46 +875,28 @@ fn advance_owner(slot: &mut Throttle, at: f64, per_sec: f32, burst: f32) -> bool
     }
 }
 
-/// `HttpRequestMimeType.IsValid` (`IHttpRequests.cs` 55).
-pub fn mime_valid(value: &str) -> bool {
-    if value.is_empty() {
-        return false;
-    }
-    for c in value.chars() {
-        if is_control(c) && c != '\t' {
-            return false;
-        }
-    }
-    let chars: Vec<char> = value.chars().collect();
-    let mut i = 0;
-    if !skip_token(&chars, &mut i) || i >= chars.len() || chars[i] != '/' {
-        return false;
-    }
-    i += 1;
-    if !skip_token(&chars, &mut i) {
-        return false;
-    }
-    while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
-        i += 1;
-    }
-    i == chars.len() || chars[i] == ';'
-}
+// The media type check moved to `ferroan-scene` with Q372: the frame's
+// `llHTTPRequest` handler runs the same `HttpRequestMimeType.IsValid`
+// (`IHttpRequests.cs` 55-91) before the door starts the request, and the
+// crate direction — the region depends on the scene, not the other way
+// round — puts the frame out of this file's reach. The re-export keeps the
+// module's own parameter walk (853) and the fixtures' imports on the one
+// implementation, so the body's pre-check and the module's re-check cannot
+// drift.
+pub use ferroan_scene::http_request::mime_valid;
 
-fn is_control(c: char) -> bool {
-    c <= '\u{1F}' || ('\u{7F}'..='\u{9F}').contains(&c)
-}
-
-fn skip_token(chars: &[char], i: &mut usize) -> bool {
-    let start = *i;
-    while *i < chars.len() && is_token(chars[*i]) {
-        *i += 1;
-    }
-    *i > start
-}
-
-fn is_token(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
-}
+// The flag and value parse moved to `ferroan-scene` with the Q372
+// first-pass review's check 7: the pin's `int.TryParse` on the frame's flag
+// text (`LSLSystemAPI.cs` 15092, the verbose scan's 15245 and 15247) and its
+// `Int32.Parse`/`int.TryParse`/`int.Parse` on the module's own key and value
+// texts (`HttpRequestModule.cs` 368, 387, 398, 427) are one measured grammar
+// — the six ASCII white at the front, NULs at the back behind any white, an
+// optional sign and digits whose only refusal is the i32 range. `parse_flag_int`
+// carries the measurement's citations; the re-export keeps the module's walk
+// and the frame's flag parse on the one implementation, so the flag the body
+// accepts is the flag the module re-parses and no white or NUL the pin trims
+// is refused here.
+use ferroan_scene::http_request::parse_flag_int as parse_i32;
 
 struct Parsed {
     method: String,
@@ -900,25 +978,6 @@ fn walk_parameters(params: &[String], body_cap: i32) -> Result<Parsed, StartErro
         i += 2;
     }
     Ok(parsed)
-}
-
-fn parse_i32(text: &str) -> Option<i32> {
-    let trimmed = text.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (sign, digits) = if let Some(rest) = trimmed.strip_prefix('+') {
-        (1i64, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('-') {
-        (-1i64, rest)
-    } else {
-        (1i64, trimmed)
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.len() > 10 {
-        return None;
-    }
-    let magnitude: i64 = digits.parse().ok()?;
-    i32::try_from(magnitude * sign).ok()
 }
 
 fn assemble_request(pending: &Pending) -> Assembled {

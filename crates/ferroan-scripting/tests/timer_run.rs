@@ -409,8 +409,11 @@ impl Run {
                     }
                 }
                 RegionNote::Ran(ran) => {
-                    for event in ran {
-                        self.events.push(format!("{event} ran"));
+                    for (event, ran_ok) in ran {
+                        self.events.push(format!(
+                            "{event} {}",
+                            if ran_ok { "ran" } else { "dropped" }
+                        ));
                     }
                 }
                 other => panic!("the session handed {other:?}"),

@@ -1,0 +1,161 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "source": "RemoteAdminPlugin.cs",
+  "names": [
+    {
+      "name": "admin_alert_user",
+      "line": 124
+    },
+    {
+      "name": "admin_broadcast",
+      "line": 125
+    },
+    {
+      "name": "admin_create_region",
+      "line": 126
+    },
+    {
+      "name": "admin_delete_region",
+      "line": 127
+    },
+    {
+      "name": "admin_close_region",
+      "line": 128
+    },
+    {
+      "name": "admin_modify_region",
+      "line": 129
+    },
+    {
+      "name": "admin_region_query",
+      "line": 130
+    },
+    {
+      "name": "admin_shutdown",
+      "line": 131
+    },
+    {
+      "name": "admin_dialog",
+      "line": 132
+    },
+    {
+      "name": "admin_restart",
+      "line": 133
+    },
+    {
+      "name": "admin_load_heightmap",
+      "line": 134
+    },
+    {
+      "name": "admin_save_heightmap",
+      "line": 135
+    },
+    {
+      "name": "admin_reset_land",
+      "line": 137
+    },
+    {
+      "name": "admin_get_agents",
+      "line": 140
+    },
+    {
+      "name": "admin_teleport_agent",
+      "line": 141
+    },
+    {
+      "name": "admin_create_user",
+      "line": 144
+    },
+    {
+      "name": "admin_create_user_email",
+      "line": 145
+    },
+    {
+      "name": "admin_exists_user",
+      "line": 146
+    },
+    {
+      "name": "admin_update_user",
+      "line": 147
+    },
+    {
+      "name": "admin_authenticate_user",
+      "line": 148
+    },
+    {
+      "name": "admin_load_xml",
+      "line": 151
+    },
+    {
+      "name": "admin_save_xml",
+      "line": 152
+    },
+    {
+      "name": "admin_load_oar",
+      "line": 153
+    },
+    {
+      "name": "admin_save_oar",
+      "line": 154
+    },
+    {
+      "name": "admin_acl_clear",
+      "line": 157
+    },
+    {
+      "name": "admin_acl_add",
+      "line": 158
+    },
+    {
+      "name": "admin_acl_remove",
+      "line": 159
+    },
+    {
+      "name": "admin_acl_list",
+      "line": 160
+    },
+    {
+      "name": "admin_estate_reload",
+      "line": 161
+    },
+    {
+      "name": "admin_refresh_search",
+      "line": 164
+    },
+    {
+      "name": "admin_refresh_map",
+      "line": 165
+    },
+    {
+      "name": "admin_get_opensim_version",
+      "line": 166
+    },
+    {
+      "name": "admin_get_agent_count",
+      "line": 167
+    },
+    {
+      "name": "admin_console_command",
+      "line": 177
+    }
+  ],
+  "count": 34,
+  "anchors": {
+    "enabled_methods_default": 170,
+    "console_command_guard": 176,
+    "all_branch": 181,
+    "whitelist_branch": 190,
+    "add_handler_all": 185,
+    "add_handler_whitelist": 192,
+    "catch_null_reference": 197
+  },
+  "anchor_lines": {
+    "enabled_methods_default": "string enabledMethods = m_config.GetString(\u0022enabled_methods\u0022, \u0022all\u0022);",
+    "console_command_guard": "if (!String.IsNullOrEmpty(enabledMethods))",
+    "all_branch": "if (enabledMethods.ToLower() == \u0022all\u0022 || String.IsNullOrEmpty(enabledMethods))",
+    "whitelist_branch": "foreach (string enabledMethod in enabledMethods.Split(\u0027|\u0027))",
+    "add_handler_all": "m_httpServer.AddXmlRPCHandler(method, availableMethods[method], false);",
+    "add_handler_whitelist": "m_httpServer.AddXmlRPCHandler(enabledMethod, availableMethods[enabledMethod], false);",
+    "catch_null_reference": "catch (NullReferenceException)"
+  }
+}

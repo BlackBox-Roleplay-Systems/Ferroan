@@ -1,0 +1,22 @@
+# Dwell module oracle
+
+`cargo xtask dwell generate` writes [fixtures/dwell](../../fixtures/dwell/README.md): `observations.json`, the per-case verdicts, and `reply.bin` / `reply.txt` / `reply.sha256`, the datagram the pin puts on the wire. `cargo xtask dwell verify` repeats the observations and requires all four files to hold the same bytes (the JSON's line endings normalize; the capture's do not). The live workflow runs it in its "Verify the oracles" step. The runner builds the pin's `OpenSim.Framework`, `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules` and `OpenSim.Region.ClientStack.LindenUDP` from the task-owned clone at `.scratch/oracle-sources/OpenSim-Tranquillity`, checked out at the revision in [REFERENCES.md](../../docs/REFERENCES.md). It does not start a region or a server. The clone must be deepened past depth 1 for Nerdbank.GitVersioning to compute the version height; [fixtures/parcel-props/README.md](../../fixtures/parcel-props/README.md) carries the repair, and Q341's entries record the same failure and both fixes.
+
+The pin's code decides every recorded value, at Pin10 `7dbaf74dd6`:
+
+- `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) — the `[Dwell]` section through Nini, the `DwellModule` key against `DefaultDwellModule`, the absent key taking the `GetString` default. The shipped section is read from the checkout's `RegionServerDefaults.ini` 2969-2971 at run time, so a pin move that edits it moves the recording.
+- `AddRegion` / `RegionLoaded` / `OnNewClient` (65-95) over a real `Scene` — the module interface's registration and the `OnNewClient` subscription, read back through the event's backing field after `EventManager.TriggerOnNewClient`.
+- `ClientOnParcelDwellRequest` (97-106) — the parcel lookup through a recording `ILandChannel` proxy, the two null returns, and `SendParcelDwellReply` with the stored `LandData`'s `FakeID` and `Dwell`.
+- `LandObject.SetLandBitmap` (1342) → `ForceUpdateLandInfo` (1188) → `UpdateGeometryValues` (1203-1332) — the bitmap walk and both `BuildFakeParcelID` packings (1271 for the empty bitmap, 1292 for the last set cell). The walk's packing is ground-truthed separately by [parcel-id-oracle](../parcel-id-oracle/README.md); what the fixtures add is which cell each shape's walk ends on.
+- `LLClientView.HandleParcelDwellRequest` (LLClientView.cs 11006-11009), fired by reflection the way the handler table does it (8639; the UDP gate's id validation at LLUDPServer.cs 1327-1330 is the circuit's, and the circuit tests cover it).
+- `LLClientView.SendParcelDwellReply` (4437-4450) — the packet write on the Land category.
+
+Three harness choices keep the recording reproducible:
+
+- The client is a real `LLClientView` shell — an uninitialized view over a real `LLUDPClient` at sequence 1 and an uninitialized `LLUDPServer` holding a bound socket, the world-map oracle's harness — so the module's subscription, the handler's event fire and the reply's bytes are the pin's own send path, captured off a UDP listener. The drain walks the outboxes and hands each packet to the server's own `SendPacketFinal`, because `DequeueOutgoing` gates on throttle tokens a fresh bucket has none of.
+- Every member set by reflection is read back after it is set — all five, `Server.m_udpSocket`, `View.m_udpServer`, `m_udpClient`, `m_agentId` and `m_sessionId` — through the same type walk the write uses, so a name that resolves somewhere the write did not land cannot put a zero into the recording; one that resolves nowhere throws at the set.
+- The capture agent's digits repeat (`6666…`), so the datagram's bytes, the fixture text's spelling and the Rust test's `Uuid` cannot disagree about byte order — the money oracle's `0x1111…` agent, for the same reason. The region handle comes from `Util.UIntsToLong(65536, 65536)` and is asserted against the fixture's value before anything runs.
+
+The stack the bytes come from: .NET 10 (no runtime hard-check, as `tools/parcel-props-oracle` — the dev hosts carry 10.0.14 and 10.0.15), `nini-core` 0.9.2.16 and `UtopiaSkye.OpenMetaverse` 1.2.9 (the version the pin's `Directory.Build.props` references); the versions travel here rather than in the digested files, so a host with the other installed runtime verifies the same bytes.
+
+`Program.cs` is new Ferroan code; none of the pin's C# files is copied into this repository. The row's evidence is recorded in [docs/found/Q654.md](../../docs/found/Q654.md).

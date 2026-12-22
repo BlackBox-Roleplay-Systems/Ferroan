@@ -1,0 +1,5 @@
+# TB307
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB307 | 9 Dec 2026, Q570 | Pin10 `7dbaf74dd6`, `Source/OpenSim.Region.CoreModules/World/Wind/WindModule.cs` (167–183) | The registration of `wind base wind_update_rate` sits inside `foreach (IWindModelPlugin windPlugin in m_availableWindPlugins.Values)`, so a region with several available wind plugins calls `AddCommand` for the same command once per plugin, while the per-plugin registration that belongs in that loop (169) is commented out. The command's own handler reads no plugin state, so the repeat carries nothing plugin-specific. | Nobody through the shipped single-plugin config; with more than one plugin enabled the console's command list carries the entry as many times as there are plugins. | Matches the pin: `console_commands` in `crates/ferroan-scene/src/wind.rs` walks the same loop and lists what the pin would list, duplicates included. | Not filed. |

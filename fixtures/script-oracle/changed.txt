@@ -1,0 +1,9 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section scale-write
+engine InWorldz.Phlox
+script 9537cda923b004ef0ffd6d6b9d05bedeac5ad0e1c64cdc482f02d0e7e2ec3db6
+said 0 656e747279
+said 0 6368616e6765642031303234
+said 0 6368616e6765642038
+scale after 9 8 7
+queue 0

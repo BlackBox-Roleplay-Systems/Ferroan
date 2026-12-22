@@ -1,0 +1,5 @@
+# D17
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D17 | A second test client | Ferrobot ([BlackBox-Roleplay-Systems/Ferrobot](https://github.com/BlackBox-Roleplay-Systems/Ferrobot), GPL-3.0) is allowed as a test client beside `ferroan-bot`. It is pinned in [REFERENCES.md](../REFERENCES.md), built from that revision, and run as a separate process driven through its signed HTTP API. Ferroan code does not depend on it or copy from it | `ferroan-bot` stays the scenario and capture client: it is scripted step by step and its traffic is the fixture. Ferrobot is a different client implementation (its own login, circuit, event queue, relog and command code; it shares only Aurora's LLSD and message crates), so it catches server bugs that `ferroan-bot` and the server agree on by accident. It also covers long sessions and features `ferroan-bot` lacks: IM, groups, friends, inventory and teleport offers. A Ferrobot bug is reported to Ferrobot, never patched or worked around silently in Ferroan |

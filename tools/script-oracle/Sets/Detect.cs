@@ -28,8 +28,8 @@ internal static partial class Program
     // The detect run's toucher (P4.19a): a presence the scene knows, so the touch
     // record's key and owner are its agent id and its name and group are the
     // presence's (Helpers.cs Populate, PhloxEngine.cs BuildTouchDetectParams).
-    private static readonly UUID ToucherId = new("00000000-0000-0000-0000-000000005555");
-    private static readonly Vector3 ToucherAt = new(12.5f, 45f, 23f);
+    private static readonly UUID DetectToucherId = new("00000000-0000-0000-0000-000000005555");
+    private static readonly Vector3 DetectToucherAt = new(12.5f, 45f, 23f);
 
     // P4.5's detect script (P4.19a): what a touch carries and what a link message
     // carries. touch_start reads index 0 of the one record the touch posted; the
@@ -84,10 +84,10 @@ internal static partial class Program
         // A presence the scene knows, so BuildTouchDetectParams takes the Populate path:
         // the record's key and owner are the toucher's agent id, and its name, group and
         // position come from the presence (Helpers.cs Populate).
-        var presence = SceneHelpers.AddScenePresence(h.Scene, ToucherId);
-        presence.AbsolutePosition = ToucherAt;
-        if (Vector3.Distance(presence.AbsolutePosition, ToucherAt) > 0.01f)
-            throw new InvalidOperationException("toucher " + ToucherId + " is at " + presence.AbsolutePosition + ", not " + ToucherAt);
+        var presence = SceneHelpers.AddScenePresence(h.Scene, DetectToucherId);
+        presence.AbsolutePosition = DetectToucherAt;
+        if (Vector3.Distance(presence.AbsolutePosition, DetectToucherAt) > 0.01f)
+            throw new InvalidOperationException("toucher " + DetectToucherId + " is at " + presence.AbsolutePosition + ", not " + DetectToucherAt);
         var toucher = (TestClient)presence.ControllingClient;
 
         // The surface data a viewer's touch carries: the region reads it from the grab's
@@ -134,7 +134,7 @@ internal static partial class Program
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
         Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
-        Line(sb, "toucher " + ToucherId + " at " + V(ToucherAt));
+        Line(sb, "toucher " + DetectToucherId + " at " + V(DetectToucherAt));
         foreach (string e in tap.Log) Line(sb, "event " + e);
         foreach (PostedEvent evt in tap.Seen())
         {

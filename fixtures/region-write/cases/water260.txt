@@ -1,0 +1,41 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+water260 set in_range physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set water_at_max physics=on scene=recording -> water=100/4059000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set water_above_max physics=on scene=recording -> water=100/4059000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set water_past_property_max physics=on scene=recording -> water=100/4059000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set water_below_zero physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[0] tail=save,trigger
+water260 set water_just_past_max physics=on scene=recording -> water=100/4059000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set raise_at_max physics=on scene=recording -> water=20/4034000000000000 raise=100/4059000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set raise_above_max physics=on scene=recording -> water=100/4059000000000000 raise=100/4059000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set raise_below_zero physics=on scene=recording -> water=20/4034000000000000 raise=0/0000000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set raise_just_past_max physics=on scene=recording -> water=20/4034000000000000 raise=100/4059000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set lower_at_min physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=-100/c059000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set lower_below_min physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=-100/c059000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set lower_above_zero physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=0/0000000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set lower_just_past_min physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=-100/c059000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set bounds physics=on scene=recording -> water=100/4059000000000000 raise=100/4059000000000000 lower=-100/c059000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 set raise_below_lower physics=on scene=recording -> water=20/4034000000000000 raise=10/4024000000000000 lower=0/0000000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set nan_water physics=on scene=recording -> water=21.5/4035800000000000 raise=111.5/405be00000000000 lower=-111.5/c05be00000000000 use_estate_sun=True setwater=[] tail=
+water260 set nan_raise physics=on scene=recording -> water=21.5/4035800000000000 raise=111.5/405be00000000000 lower=-111.5/c05be00000000000 use_estate_sun=True setwater=[] tail=
+water260 set nan_lower physics=on scene=recording -> water=21.5/4035800000000000 raise=111.5/405be00000000000 lower=-111.5/c05be00000000000 use_estate_sun=True setwater=[] tail=
+water260 set infinite_water physics=on scene=recording -> water=21.5/4035800000000000 raise=111.5/405be00000000000 lower=-111.5/c05be00000000000 use_estate_sun=True setwater=[] tail=
+water260 set negative_infinite_lower physics=on scene=recording -> water=21.5/4035800000000000 raise=111.5/405be00000000000 lower=-111.5/c05be00000000000 use_estate_sun=True setwater=[] tail=
+water260 set negative_zero_water physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[-0] tail=save,trigger
+water260 set negative_zero_raise physics=on scene=recording -> water=20/4034000000000000 raise=0/0000000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 set negative_zero_lower physics=on scene=recording -> water=20/4034000000000000 raise=50/4049000000000000 lower=0/0000000000000000 use_estate_sun=True setwater=[20] tail=save,trigger
+water260 physics on_changed physics=on scene=recording -> water=30/403e000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[30] tail=save,trigger
+water260 physics on_unchanged physics=on scene=recording -> water=21.5/4035800000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
+water260 physics on_changed_to_zero physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[0] tail=save,trigger
+water260 physics on_to_negative_zero physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[-0] tail=save,trigger
+water260 physics off_changed physics=off scene=recording -> water=30/403e000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
+water260 physics null_scene_changed physics=on scene=null -> water=30/403e000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
+water260 physics on_zero_to_negative_zero physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
+water260 change stored_limits_out_of_range physics=on scene=recording -> water=30/403e000000000000 raise=100/4059000000000000 lower=-100/c059000000000000 use_estate_sun=True setwater=[30] tail=save,trigger
+water260 change stored_limits_in_range physics=on scene=recording -> water=30/403e000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[30] tail=save,trigger
+water260 change stored_water_unchanged physics=on scene=recording -> water=21.5/4035800000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
+water260 change negative_height physics=on scene=recording -> water=0/0000000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[0] tail=save,trigger
+water260 change huge_height physics=on scene=recording -> water=100/4059000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[100] tail=save,trigger
+water260 change nan_height physics=on scene=recording -> water=21.5/4035800000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=
+water260 change physics_off physics=off scene=recording -> water=30/403e000000000000 raise=50/4049000000000000 lower=-50/c049000000000000 use_estate_sun=True setwater=[] tail=save,trigger
