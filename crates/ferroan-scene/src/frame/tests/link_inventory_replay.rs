@@ -696,7 +696,13 @@ fn link_inv_serial(frame: &TerrainFrame, uuid: Uuid) -> Option<u32> {
 }
 
 /// Every said line against the recording, byte for byte, each one named by its
-/// case: the answer, the channel and the order are all the pin's.
+/// position in the section: the answer, the channel and the order are all the
+/// pin's. The position is the only identifier the recording carries — a `said`
+/// line is a channel and a payload and no case name — so the index is what
+/// locates a mismatch among a section's sixty-five. Both assertions used to
+/// report one that could not be located: the message's first argument was the
+/// payload a second time, printing the same text twice under a placeholder meant
+/// for the case, and the channel's named no line and no numbers.
 fn assert_says(what: &str, got: &[HostSay], recorded: &[(i32, Vec<u8>)]) {
     assert_eq!(
         got.len(),
@@ -705,16 +711,16 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[(i32, Vec<u8>)]) {
         got.len(),
         recorded.len()
     );
-    for (say, (channel, want)) in got.iter().zip(recorded) {
+    for (index, (say, (channel, want))) in got.iter().zip(recorded).enumerate() {
         assert_eq!(
             say.channel, *channel,
-            "a {what} line said on the wrong channel"
+            "the {what} section's line {index} says channel {} and the pin recorded {}",
+            say.channel, channel
         );
         assert_eq!(
             &say.message,
             want,
-            "the {what} line {:?} says {:?}, the pin recorded {:?}",
-            String::from_utf8_lossy(&say.message),
+            "the {what} section's line {index} says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.message),
             String::from_utf8_lossy(want)
         );
