@@ -81,6 +81,17 @@ const FLAG_ALLOW_DROP: u32 = 0x0001_0000;
 /// the two agree, so a move off the row's number fails here by name.
 const LANDMARK_ROW_JOBS: usize = 16;
 
+/// The landmark text's ceiling as its own row documents it —
+/// `docs/limits/`'s `region.landmark-text-bytes.md`, "65,536 bytes per fetched
+/// landmark asset". This is a literal and not a read of
+/// [`crate::inventory_edits::LANDMARK_TEXT_BYTES`], for the reason
+/// [`LANDMARK_ROW_JOBS`] states: the ceiling case below builds both bodies from
+/// the constant it is checking, so a move of the constant — up to 128 KiB, or
+/// down off the row's number — moves the bodies with it and leaves the suite
+/// green. The case asserts the two agree, so a move off the row's number fails
+/// here by name.
+const LANDMARK_ROW_TEXT_BYTES: usize = 65_536;
+
 /// A landmark whose fold is exact in a single: the handle's halves are 1000 and
 /// 2000, both representable, and the frame's region handle is 0
 /// (`frame/scene_open.rs` 290), so `here` is the origin and the corner adds
@@ -1424,12 +1435,12 @@ fn a_drive_with_no_item_id_is_refused_and_the_same_call_with_one_answers_the_hit
 
 // ── the frame thread's ceiling on the fetched text ──────────────────────────
 
-/// A landmark text padded to exactly `LANDMARK_TEXT_BYTES`, so the second case
-/// below walks a body at the ceiling and not one under it. The padding is lines
-/// the walk reads as neither `local_pos` nor `region_handle`, and the last of
-/// them is spaces up to the byte.
+/// A landmark text padded to exactly [`LANDMARK_ROW_TEXT_BYTES`], the row's
+/// number, so the second case below walks a body at the ceiling and not one
+/// under it. The padding is lines the walk reads as neither `local_pos` nor
+/// `region_handle`, and the last of them is spaces up to the byte.
 fn edits_at_the_ceiling() -> Vec<u8> {
-    let ceiling = crate::inventory_edits::LANDMARK_TEXT_BYTES;
+    let ceiling = LANDMARK_ROW_TEXT_BYTES;
     let mut body = Vec::with_capacity(ceiling);
     body.extend_from_slice(LANDMARK_TEXT.as_bytes());
     while body.len() + b"pad\n".len() <= ceiling {
@@ -1455,11 +1466,16 @@ fn edits_at_the_ceiling() -> Vec<u8> {
 #[test]
 fn a_landmark_body_past_the_ceiling_answers_the_empty_text_and_reports() {
     let _limits = crate::parcels::limits_lock();
+    assert_eq!(
+        crate::inventory_edits::LANDMARK_TEXT_BYTES,
+        LANDMARK_ROW_TEXT_BYTES,
+        "the ceiling moved off the number region.landmark-text-bytes.md documents"
+    );
     let before = crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse");
 
     let (heard, ..) = ask_and_answer(crate::inventory_edits::LandmarkFetch::Data(vec![
         b'x';
-        crate::inventory_edits::LANDMARK_TEXT_BYTES
+        LANDMARK_ROW_TEXT_BYTES
             + 1
     ]));
     assert_eq!(
