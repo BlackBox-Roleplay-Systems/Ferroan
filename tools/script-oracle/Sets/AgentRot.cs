@@ -63,11 +63,15 @@
 // wrong text or at the wrong point in the run, fails the compare. Then the
 // entity updates per client as `terse <client> <entity> <flags>` lines —
 // the granter's client first, then the watcher's, each in emission order —
-// the baseline the rig wrote and the rotation the granter's presence held
-// before the run (`baseline` and `rot0`, seated sections only; the two must
-// agree, which is asserted here), the rotation the granter held after the
-// run (`rot1`, seated sections only), the watcher's after the run (`rotw`)
-// and the queue. Every rotation is four lowercase hex words, the exact
+// the baseline the rig wrote (`baseline`, seated sections only), the
+// rotation the granter held after the run (`rot1`, seated sections only),
+// the watcher's after the run (`rotw`) and the queue. The rotation the
+// granter's presence held before the run is no line of its own: the run's
+// first read is the `r0` say above, compared byte for byte, and the replay
+// ties Ferroan's seat read against the recorded `baseline` bits before the
+// run, so the agreement of the written baseline and the stored rotation is
+// the replay's tie, not an assert of this set. Every rotation is four
+// lowercase hex words, the exact
 // f32 bits of X, Y, Z and W (BitConverter.SingleToUInt32Bits), so the
 // compare is over the stored bits and not over a float's text: the write is
 // the setter's raw store, the multiply is OpenMetaverse's operator* and the
