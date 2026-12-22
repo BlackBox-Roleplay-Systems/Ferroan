@@ -1641,7 +1641,15 @@ static class AttachmentsOracle
     /// the pin keeps what the oracle must observe private: the save queue and
     /// the update timer (`AvatarFactoryModule` 55-57), the two close-out paths
     /// (129 and 884), `AttachmentsModule.Enabled`'s private setter (59) and
-    /// the scene's cached inventory service (`Scene.cs` 337).
+    /// the scene's two cached services (`Scene.cs` 337 and 346).
+    ///
+    /// One object in the round is not the pin's: the test scene registers no
+    /// avatar-service module, so `Scene.AvatarService` (749-756) answers null
+    /// and the factory's write dies on it. A recording `IAvatarService` stands
+    /// in for it, which is what lets `write` report the avatar-service write
+    /// rather than the invoked method's return — both of `FlushAppearanceSaveOnClose`'s
+    /// and `SaveAppearance`'s loss legs return normally (136-142 and 891-901),
+    /// so a return-based key would read `completed` on all three factory cases.
     ///
     /// What is **not** recorded is everything the pin's own copy path
     /// generates at random. `InventoryAccessModule.CreateItemForObject` gives

@@ -13195,6 +13195,11 @@ mod detach_tests {
         assert_eq!(part(&scene, child_id).shape.state, 0, "868, the child");
         // 880's `ApplyPhysics` leaves the mark the frame's physics sync reads.
         assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        // 884's `Rezzed` stamp is deliberately not one of this door's writes:
+        // the caller makes it (7557), and `Scene::detach_single_attachment_to_
+        // ground_at` does. That leaves the stamp with no witness a test can
+        // read — the ticks map is private here and no frame-side read reaches
+        // it — which is in docs/found/Q571d.md.
     }
 
     /// "Don't zap trees" (480–484): a tree group keeps its state byte, which

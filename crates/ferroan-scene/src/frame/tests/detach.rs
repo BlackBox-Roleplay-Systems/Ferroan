@@ -652,7 +652,8 @@ const DETACH_HEADER_KEYS: [&str; 7] = [
 /// The keys this replay compares. Every one of them must be carried by the
 /// fixture, so a key the oracle drops reddens here rather than turning the
 /// comparison vacuous.
-const DETACH_COMPARED: [&str; 18] = [
+const DETACH_COMPARED: [&str; 19] = [
+    "write",
     "after position",
     "after rotation",
     "after is-attachment",
@@ -677,15 +678,7 @@ const DETACH_COMPARED: [&str; 18] = [
 /// reason it cannot be read. The list is the row's divergences in one place;
 /// a key the oracle adds that neither list names reddens the coverage
 /// assertion below instead of being skipped silently.
-const DETACH_SKIPPED: [(&str, &str); 8] = [
-    (
-        "write",
-        "the pin's test scene registers no IAvatarService, so the row write throws; Ferroan's counterpart is the job reaching the save channel, which `the_close_flush_writes_the_row_and_reports_the_loss` reads",
-    ),
-    (
-        "message",
-        "the exception's own text, which only the pin's absent avatar service produces",
-    ),
+const DETACH_SKIPPED: [(&str, &str); 6] = [
     (
         "after attached-avatar",
         "Ferroan's group side carries no wearer (Q571a), so the field the pin compares at 839 and clears at 867 does not exist here",
@@ -708,7 +701,7 @@ const DETACH_SKIPPED: [(&str, &str); 8] = [
     ),
     (
         "rezzed",
-        "Ferroan stamps RootPart.Rezzed through StoredScene::stamp_rezzed, whose ticks map is private to stored_scene.rs and no door test reads it back, so this replay would compare a value it cannot see",
+        "Ferroan stamps RootPart.Rezzed through StoredScene::stamp_rezzed, whose ticks map is private to stored_scene.rs and no read reaches it from the frame's test surface, so this replay would compare a value it cannot see. The fixture's own stamped/not-stamped split is the evidence: the three ground cases stamp and the six refusals do not, because the gates refuse before the unconditional write at 884",
     ),
 ];
 
@@ -1149,6 +1142,19 @@ fn the_detach_outcomes_match_the_detach_oracle() {
                 "case {id}: the group turned and nothing in the call writes a rotation"
             );
         }
+        // Whether the path reached the avatar service. The pin's key measures
+        // that (`AvatarFactoryModule.cs` 923) rather than whether the invoked
+        // method returned, which is why its two loss legs read `not-attempted`
+        // by measurement: both return normally on their own loss legs (136–142
+        // and 891–901), so a return-based key could not tell them apart.
+        // Ferroan's seam is the save channel, so a job that reached it during
+        // the call is the same fact.
+        let wrote = save_rx.try_recv().is_ok();
+        out.push((
+            "write",
+            if wrote { "completed" } else { "not-attempted" }.to_owned(),
+        ));
+
         for (key, want) in &expected {
             let got = out
                 .iter()
@@ -1160,7 +1166,6 @@ fn the_detach_outcomes_match_the_detach_oracle() {
                 "case {id}: {key} disagrees with the oracle"
             );
         }
-        let _ = save_rx.try_recv();
     }
 }
 
