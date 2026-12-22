@@ -479,6 +479,19 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             position,
             handle,
         })),
+        // Q735's Xfer machine: the circuit decodes the three viewer packets
+        // (`LLClientView.cs` 10348-10370) and posts them; the chunks the
+        // module answers with ride the viewer feed back, so these arms carry
+        // no reply. The request's two readings are the circuit's at arrival,
+        // as the post's doc records.
+        SceneCall::XferRequest {
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => queued(frame.xfer_request(agent, xfer_id, file_name, task_throttle, ping_ms)),
+        SceneCall::XferConfirm { xfer_id, packet } => queued(frame.xfer_confirm(xfer_id, packet)),
+        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(xfer_id)),
     }
 }
 
