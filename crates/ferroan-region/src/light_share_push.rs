@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(report.light_share, 0, "the event viewer gets no block");
         let queued = caps.queued_events(WL_AGENT).unwrap();
         assert_eq!(queued.len(), 1, "one element on the queue");
-        let encoded = ferroan_llsd::to_xml(&windlight_refresh_event(1));
+        let encoded = ferroan_llsd::to_xml_builder(&windlight_refresh_event(1));
         let expected = encoded[6..encoded.len() - 7].to_vec();
         assert_eq!(
             queued[0], expected,
