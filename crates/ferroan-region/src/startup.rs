@@ -329,6 +329,14 @@ async fn stage_environment(
                 tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
             }
         }
+        // Q735: the Xfer download machine's two clocks open with the region,
+        // as the pin's module load does (`XferModule.Initialise` 68-72): the
+        // first tick waits about 30.75 s and the first expiry sweep about
+        // 330 s from here. The post needs no wait — no viewer request arrives
+        // before the frame thread drains it.
+        if let Err(error) = frame.xfer_initialise() {
+            tracing::warn!("ferroan-region: the xfer module was not initialised: {error}");
+        }
     }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
