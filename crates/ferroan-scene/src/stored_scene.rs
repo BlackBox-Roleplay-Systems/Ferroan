@@ -68,6 +68,7 @@ use ferroan_scripting::ItemFacts;
 use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
+use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
@@ -75,7 +76,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity};
+use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -118,6 +119,17 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .map(|item| (item.perms_granter, item.perms_mask))
 }
 
+/// The name of the one script item the given rows hold under `item_id` (Q495),
+/// the same row and the same `Type == 10` test [`script_item_grant`] reads and
+/// the pin's `GetInventorySelf` (`LSLSystemAPI.cs` 527-555) applies before
+/// `llGetScriptName` (1850) answers the item's `Name`.
+fn script_item_name(items: &[InventoryItem], item_id: Uuid) -> Option<String> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| item.name.clone())
+}
+
 /// The OSSL gate's item facts off the row the given item id names (Q533's
 /// review round): the four `TaskInventoryItem` fields the pin's
 /// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
@@ -139,6 +151,21 @@ fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> 
             group_id: item.group_id,
             current_permissions: item.current_permissions,
         })
+}
+
+/// The `ExperienceID` one task-inventory row carries, as
+/// `GetMetadataPostHandler` 1007 reads it (Q669): the row with the given item
+/// id and nothing else, with no asset-type check — `GetInventoryItem`'s only
+/// refusal is a row the part does not hold, the same resolution
+/// [`gate_item_facts`]'s read makes. A held row answers its id even when that
+/// id is the zero UUID; the handler's empty map for a zero id is the
+/// capability's, not the row's. An item the part does not hold is the pin's
+/// null item, whose undef the handler answers at 1017.
+fn item_experience_of(items: &[InventoryItem], item_id: Uuid) -> Option<Uuid> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| item.experience_id)
 }
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
@@ -709,8 +736,24 @@ struct RuntimeObjects {
     /// `SoundRadius` written onto an admitted part by `SoundModule.TriggerSound`
     /// when the part held 0 (`SoundModule.cs` 192–196). No column carries it,
     /// so a restored part is 0 again, and XML2 and the compressed sound block
-    /// read what a trigger left here.
+    /// read what a trigger left here. `PlayAttachedSound` 128–129 and
+    /// `PreloadSound` 281–285 write the same field the same way (Q613).
     sound_radius: HashMap<u32, f64>,
+    /// `SoundFlags` written onto an admitted part by
+    /// `SoundModule.PlayAttachedSound` 130 — `part.SoundFlags = 0;`, the one
+    /// plain field write of the four sound methods that clears rather than
+    /// sets (`StopSound` 269's write rides the scheduled path, which rebuilds
+    /// the block). No column carries it, as `sound_radius` carries none, and
+    /// it retires with the part's runtime state at every site that drops one
+    /// (Q613).
+    sound_flags: HashMap<u32, u8>,
+    /// `SoundQueueing` written onto an admitted part by
+    /// `SoundModule.SetSoundQueueing` 458–459, the pin's only writer of the
+    /// flag the object XML carries. No column carries it, so a restored part
+    /// answers what its archive held until a script row calls it, and
+    /// `LoopSound`'s and `PlayAttachedSound`'s queue bit read what sits here
+    /// (Q613).
+    sound_queueing: HashMap<u32, bool>,
     /// The look-at a script has running on a root (Q467): the pin's APID
     /// fields, which only the root is ever armed — a child's `RotLookAt`
     /// delegates through the group (3339-3343), and a child's own fields
@@ -724,6 +767,27 @@ struct RuntimeObjects {
     /// the map would otherwise grow by one entry per armed-then-removed root
     /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
+    /// A part's collision-sound runtime state (Q611): `m_lastColliders`,
+    /// `m_lastLandCollide` and `LastColSoundSentTime`
+    /// (`SceneObjectPart.cs` 363-364, 428), which no column carries and the
+    /// pin keeps on the part object. Keyed by the part's local id — the state
+    /// rides the part that took the delivery, a welded linkset's child
+    /// included — and retired with its owner at every `remove_group` branch,
+    /// beside `sound_radius`: local ids come from one region-wide allocator
+    /// and are never reused, so an entry that outlived its part could only
+    /// ever be stale. A part with no entry holds the default, which is the
+    /// pin's fresh state except for the constructor stamps
+    /// ([`crate::collision_sounds::PartSoundState`], Q611).
+    collision_parts: HashMap<u32, PartSoundState>,
+    /// `SceneObjectGroup.m_lastCollisionSoundMS` (2172), the group's
+    /// collision-sound throttle stamp in milliseconds, by the group root's
+    /// local id, read and written by `CollisionSoundThrottled`
+    /// (6948-6971). `None` is never stamped, which passes; the pin's
+    /// constructor grace (`SceneObjectGroup.cs` 2240-2243, 2251) has no
+    /// Ferroan chokepoint and is recorded as a divergence in
+    /// [docs/found/Q611.md](../../../docs/found/Q611.md). Retired at every
+    /// `remove_group` branch beside `collision_parts`.
+    collision_groups: HashMap<u32, f64>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` in `DateTime` ticks (Q707): stamped when the region
@@ -757,6 +821,16 @@ struct RuntimeObjects {
     /// over the stored blob; a runtime part carries its motion on its own live
     /// part and has no entry. Retired with its owner, beside `text` and `sale`.
     keyframe: HashMap<u32, Option<KeyframeMotion>>,
+    /// A part's vehicle parameter store, written by its own script (Q472): the
+    /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
+    /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (`SceneObjectPart.cs` 3874-3897) and is `null` — `None` here — before
+    /// that and after a `TYPE_NONE`. Keyed by the part's local id: the pin
+    /// holds it on the group's root and every script call addresses
+    /// `RootPart`, so the writers key it by the root. Retired with the part at
+    /// every site that drops a part's runtime state, as `keyframe` is, because
+    /// local ids come from one region-wide allocator.
+    vehicle: HashMap<u32, Option<Vehicle>>,
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
     /// the readers read, by root local id, with the attachment point the
     /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
@@ -1833,6 +1907,26 @@ pub(crate) enum ScriptFieldEdit {
     Text { text: String, color: u32 },
     /// `llSetTouchText`: the context-menu touch label.
     TouchText { text: String },
+    /// `llSetObjectName` (Q495): the part's name, already cut by the pin's
+    /// `CapPrimName` (`LSLSystemAPI.cs` 1821-1825) to 63 UTF-16 units before it
+    /// reaches here. `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+    /// 699-718) stores that value **uncapped** in `osUTF8LargeName`, the field
+    /// its getter at 697 serves, and keeps a second 63-unit copy in
+    /// `osUTF8Name`; Ferroan's stored `name` is the large field, cut only when
+    /// the property block is encoded (`object_properties.rs`), so no cut runs
+    /// here and the caller's cap is the whole of it.
+    Name { name: String },
+    /// `llSetObjectDesc` (Q495): the part's description, handed over as the
+    /// script wrote it and cut here. `SceneObjectPart.Description`'s setter
+    /// (`SceneObjectPart.cs` 1156-1157) applies `osUTF8(value, 127)` for every
+    /// writer, so this is the row's one description bound; the LSL body's
+    /// `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) is the same 127 UTF-8 bytes
+    /// with a split character dropped whole, and a handler applying it too —
+    /// one that does not report, which is the shape this handler carried before
+    /// the cut moved here — would leave the value inside this bound and the
+    /// truncation unreported. An empty one is stored as the pin stores null and
+    /// read back as the empty string.
+    Description { desc: String },
     /// `llSetSitText`: the context-menu sit label.
     SitText { text: String },
     /// `PrimSetClickAction`, the PAY fallback already applied by the frame
@@ -1856,6 +1950,79 @@ pub(crate) enum ScriptFieldEdit {
         gain: f64,
         flags: u8,
         radius: Option<f64>,
+    },
+    /// `llSetStatus`'s `STATUS_CAST_SHADOWS` bit (Q469): the host part's own
+    /// `AddFlag`/`RemFlag` (`SceneObjectPart.cs` 2158-2168 and 3207-3210),
+    /// which stores the bit and runs nothing else - no group mark and no
+    /// schedule, so the bit reaches a viewer with the next full update the
+    /// object gets for another reason.
+    CastShadows { on: bool },
+    /// `llSetStatus`'s two grab bits (Q469): the host part's `BlockGrab`
+    /// (`SceneObjectPart.cs` 226, a plain property), which either bit writes
+    /// and both reads (`LSLSystemAPI.cs` 2477-2478 and 2529-2531).
+    BlockGrab { on: bool },
+    /// `llSetStatus`'s `STATUS_DIE_AT_EDGE` bit (Q469), as `SetDieAtEdge`
+    /// (`SceneObjectPart.cs` 3781-3789) writes it: the ROOT part's field, and
+    /// the group's `DieAtVoidEdge` cleared when the bit goes off (3787-3788).
+    /// Ferroan's group carries no `DieAtVoidEdge` - the region's edge machinery
+    /// is not this row's - so neither half of the pair is carried: the write
+    /// clears nothing, and the read (`GetDieAtEdge`, 2595-2602, whose answer at
+    /// 2601 ORs the group's flag with the root's) answers the root's field
+    /// alone. [D-Q469-the-group-void-edge-flag-is-not-carried](../../../docs/decisions/D-Q469-the-group-void-edge-flag-is-not-carried.md)
+    /// records it; Q450b's row met the same missing field from the rez side.
+    DieAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE` bit (Q469), as
+    /// `SetReturnAtEdge` (`SceneObjectPart.cs` 2612-2618) writes the ROOT
+    /// part's field.
+    ReturnAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_SANDBOX` bit (Q469), as `SetStatusSandbox`
+    /// (`SceneObjectPart.cs` 2620-2626) writes the ROOT part's field and
+    /// snapshots `StatusSandboxPos` from the root's position (2624). The
+    /// snapshot is the sandbox module's 10 m leash anchor and no store carries
+    /// it, so this row keeps the flag alone and
+    /// [D-Q469-the-sandbox-position-snapshot-is-not-taken](../../../docs/decisions/D-Q469-the-sandbox-position-snapshot-is-not-taken.md)
+    /// records it, with the pin's three readers of the anchor.
+    StatusSandbox { on: bool },
+    /// `llSetStatus`'s three axis bits (Q469), as
+    /// `SceneObjectGroup.SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247)
+    /// leaves the ROOT part's `RotationAxisLocks` byte: the bits the word
+    /// named set when the axes lock and cleared when they are free
+    /// (`rotate10 == 0` is the lock), the other bits standing.
+    AxisLocks { axes: u8, locked: bool },
+    /// `llCollisionFilter` (Q469): the host part's packed filter, as
+    /// `SetCollisionFilter` (`SceneObjectPart.cs` 2787-2815) writes it through
+    /// [`crate::collision_filter::pack`]. The name arrives folded and the id
+    /// as the text the LSL body resolved, both as `LSLSystemAPI.cs`
+    /// 11338-11347 hands them over. The name is stored uncut, as the pin stores
+    /// it, and is the one script text in this match with no field limit:
+    /// [D-Q469-the-collision-filter-name-is-not-cut](../../../docs/decisions/D-Q469-the-collision-filter-name-is-not-cut.md)
+    /// records why, and where the two bounds that do apply to it live.
+    CollisionFilter {
+        access: bool,
+        name: String,
+        id: String,
+    },
+    /// `llPassCollisions` (Q469): the host part's `PassCollisions`
+    /// (`SceneObjectPart.cs` 737-750), whose setter marks the group changed on
+    /// a real change and schedules nothing. The collision door reads it
+    /// (`SendCollisionEvent`, 2937-2961).
+    PassCollisions { on: bool },
+    /// `llSetPhysicsMaterial` (Q469): the host part's four material fields, as
+    /// `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) and
+    /// `UpdateExtraPhysics` (`SceneObjectPart.cs` 4902-4922) leave them - the
+    /// mask's bits pick the values, the shape holds, and each setter ignores a
+    /// value outside its own range without storing it (1978-2068). Every field
+    /// that changes marks the group and schedules one full update. Each setter
+    /// pushes the value it stored to the part's `PhysActor` when the part has
+    /// one, and an admitted part has none, so nothing is pushed here;
+    /// [D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried](../../../docs/decisions/D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried.md)
+    /// records that and the `PhySleep` the pin runs after an accepted write.
+    PhysicsMaterial {
+        mask: i32,
+        gravity: f32,
+        restitution: f32,
+        friction: f32,
+        density: f32,
     },
 }
 
@@ -1922,6 +2089,35 @@ pub(crate) struct PartLookAtState {
     pub rotation: [f32; 4],
     pub angular_velocity: [f32; 3],
     pub look_at: LookAtArm,
+}
+
+/// The status, volume-detect, material, collision-filter and pass-collisions
+/// state Q469's replay test reads back through the frame: the fields the
+/// recording's `flags`, `status`, `filter`, `pass` and `material` lines
+/// compare, read off the live part the way the pin's own reads answer them.
+/// Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartStatusState {
+    /// The stored flag word, as the recording's `flags` line's bits are read
+    /// from it.
+    pub flags: u32,
+    pub physics: bool,
+    pub phantom: bool,
+    pub volume_detect: bool,
+    pub cast_shadows: bool,
+    pub block_grab: bool,
+    pub die_at_edge: bool,
+    pub return_at_edge: bool,
+    pub status_sandbox: bool,
+    pub axis_locks: u8,
+    pub pass_collisions: bool,
+    pub collision_filter_type: i32,
+    pub collision_filter_name: String,
+    pub gravity_modifier: f32,
+    pub restitution: f32,
+    pub friction: f32,
+    pub density: f32,
 }
 
 impl StoredScene {
@@ -2533,7 +2729,10 @@ impl StoredScene {
     /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
     /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
     /// group is enumerated per sit rather than per viewer update.
-    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+    pub(crate) fn group_parts(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -2950,6 +3149,38 @@ impl StoredScene {
         (!self.hidden(local_id)).then_some(local_id)
     }
 
+    /// The part UUIDs the region holds, the set the pin's `IsLocal` answers for
+    /// (Q370): `EmailModule.IsLocal(objectID)` walks every scene the module was
+    /// initialised with and asks `GetSceneObjectPart` (`EmailModule.cs`
+    /// 316-327 at Pin10 `7dbaf74dd6`), which in one region is this store. A
+    /// hidden part is absent, as every live read here is.
+    ///
+    /// The pin bounds nothing — the walk is per lookup over the whole population
+    /// — and this copies it across a channel, so the caller passes the cap and
+    /// the second answer is the population when it passed it: `Some(n)` is the
+    /// region holding `n` parts against a cap of [`ferroan_scripting::LOCAL_PRIM_CAP`],
+    /// which the frame reports on `email.local-prims` and answers with the first
+    /// `cap` visible UUIDs in the store's own order. `None` is a population the
+    /// cap carries whole.
+    pub(crate) fn local_prims(&self, cap: usize) -> (Vec<Uuid>, Option<usize>) {
+        // The population the cap is measured against is the store's whole map,
+        // hidden parts included: the cap bounds what crosses the channel, and
+        // the pin's walk answers for every part a scene holds, so a region that
+        // holds more than the cap has passed it whether or not the extra parts
+        // are hidden.
+        let population = self.by_uuid.len();
+        let mut out = Vec::with_capacity(population.min(cap));
+        for (uuid, local_id) in &self.by_uuid {
+            if out.len() >= cap {
+                break;
+            }
+            if !self.hidden(*local_id) {
+                out.push(*uuid);
+            }
+        }
+        (out, (population > cap).then_some(population))
+    }
+
     /// The scale the addressed part reports to its own script (Q432c's
     /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
     /// `m_host` is the part itself, so a child answers the child's scale).
@@ -3302,6 +3533,92 @@ impl StoredScene {
         })
     }
 
+    /// The status state Q469's replay reads back after the script's calls
+    /// landed: the part through [`Self::script_part`]'s resolution, the flag
+    /// bits read the way the recording's lines carry them — `physics`,
+    /// `phantom` and `cast_shadows` off the stored word, `volume_detect`
+    /// through [`crate::prim_flags::volume_on`], the pin's
+    /// `VolumeDetectActive` bit (`SceneObjectPart.cs` 310-312), and the four
+    /// material floats as stored. A hidden or unknown part is absent, as every
+    /// live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_status_state(&self, local_id: u32) -> Option<PartStatusState> {
+        let part = self.script_part(local_id)?;
+        Some(PartStatusState {
+            flags: part.flags,
+            physics: part.flags & crate::prim_flags::PHYSICS != 0,
+            phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+            volume_detect: crate::prim_flags::volume_on(&part),
+            cast_shadows: part.flags & crate::prim_flags::CAST_SHADOWS != 0,
+            block_grab: part.block_grab,
+            die_at_edge: part.die_at_edge,
+            return_at_edge: part.return_at_edge,
+            status_sandbox: part.status_sandbox,
+            axis_locks: part.rotation_axis_locks,
+            pass_collisions: part.pass_collisions,
+            collision_filter_type: part.collision_filter_type,
+            collision_filter_name: part.collision_filter_name.clone(),
+            gravity_modifier: part.gravity_modifier,
+            restitution: part.restitution,
+            friction: part.friction,
+            density: part.density,
+        })
+    }
+
+    /// The vehicle parameter store the addressed part carries right now (Q472's
+    /// `llGetVehicleFlags`). The pin holds it on `SceneObjectPart.VehicleParams`
+    /// (`SceneObjectPart.cs` 3847-3859, a plain property over `m_vehicleParams`),
+    /// `null` until `SetVehicleType` runs a type other than `TYPE_NONE`
+    /// (3874-3897), and the region store persists it as the `Vehicle` column.
+    /// A runtime part reports its live store; an admitted part reports the store
+    /// its own script wrote (`runtime.vehicle`), over the record the region load
+    /// read. The posed overlay is not consulted: a vehicle store is not a viewer
+    /// edit, so no `apply_change` writes one. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_vehicle(&self, local_id: u32) -> Option<Option<Vehicle>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.vehicle.clone());
+            }
+            if let Some(store) = runtime.vehicle.get(&local_id) {
+                return Some(store.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        Some(entry.snapshot.vehicle.clone())
+    }
+
+    /// One part's vehicle parameter store, as a script's vehicle call leaves it
+    /// (Q472). The pin assigns `SceneObjectPart.m_vehicleParams` and marks no
+    /// group changed — `SetVehicleType`, `SetVehicleFlags` and the three
+    /// parameter setters (3874-3962) stamp nothing — so this stamps nothing
+    /// either and the write reaches a backup with the next edit that does dirty
+    /// the root, as in C#. A runtime part takes the store on its live part; an
+    /// admitted part takes it on the runtime overlay [`Self::part_vehicle`]
+    /// reads back, the admitted group staying immutable. A hidden or unknown
+    /// part changes nothing and answers false, the pin's null host.
+    pub(crate) fn set_vehicle(&self, local_id: u32, store: Option<Vehicle>) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.vehicle = store;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.vehicle.insert(local_id, store);
+        true
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505), and the live part Q506's sit-flag, UUID and part-state reads
     /// see: the live runtime part, the posed overlay over the admitted
@@ -3362,6 +3679,38 @@ impl StoredScene {
         script_item_grant(&entry.snapshot.items, item_id)
     }
 
+    /// The name of the inventory row the addressed part holds under `item_id`,
+    /// when that row is a script item (Q495): `GetInventorySelf`
+    /// (`LSLSystemAPI.cs` 527-555 at Pin10) reads the host's task inventory
+    /// under `m_itemID` and answers the row only when `item.Type == 10`, the
+    /// LSLText asset type, and `llGetScriptName` (1850) answers that row's
+    /// `Name`. `None` when the part is hidden or unknown, holds no such row,
+    /// or holds one that is not a script item — the pin's null item, whose
+    /// caller answers the empty string. The resolution is
+    /// [`Self::script_item_facts`]'s: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot, and the asset-type test
+    /// is [`script_item_grant`]'s, as the pin's is the same `Type == 10`.
+    pub(crate) fn script_item_name(&self, local_id: u32, item_id: Uuid) -> Option<String> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return script_item_name(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return script_item_name(&posed.part.items, item_id);
+            }
+        }
+        script_item_name(&entry.snapshot.items, item_id)
+    }
+
     /// The OSSL gate's item facts for one inventory row of the addressed
     /// part (Q533's review round): the row the pin's `OsslItem` names —
     /// `m_host?.Inventory?.GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs`
@@ -3393,6 +3742,40 @@ impl StoredScene {
             }
         }
         gate_item_facts(&entry.snapshot.items, item_id)
+    }
+
+    /// The `ExperienceID` of one task-inventory item of the addressed part,
+    /// as `GetMetadataPostHandler` 996-1010 reads it (Q669):
+    /// `m_Scene.GetSceneObjectPart(object_id)` and then
+    /// `scene_object.Inventory.GetInventoryItem(item_id)`. The part resolves
+    /// with [`Self::local_of_uuid`], the `GetSceneObjectPart` resolution
+    /// (`Scene.cs` 5894), and the item reads in [`Self::script_item_facts`]'s
+    /// layer order — runtime first, then the posed overlay over the admitted
+    /// snapshot, then the snapshot — through [`item_experience_of`], whose
+    /// read makes no asset-type check. `None` is the pin's undef: a part the
+    /// scene does not hold (998) or an item the part does not hold (1002), a
+    /// hidden part included. A held row answers its id even when the id is the
+    /// zero UUID; the capability's empty map for a zero id is not this read's.
+    pub(crate) fn item_experience(&self, object: Uuid, item: Uuid) -> Option<Uuid> {
+        let local_id = self.local_of_uuid(object)?;
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return item_experience_of(&prim.part.items, item);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return item_experience_of(&posed.part.items, item);
+            }
+        }
+        item_experience_of(&entry.snapshot.items, item)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
@@ -3803,7 +4186,10 @@ impl StoredScene {
             runtime.text.remove(id);
             runtime.sale.remove(id);
             runtime.keyframe.remove(id);
+            runtime.vehicle.remove(id);
             runtime.sound_radius.remove(id);
+            runtime.sound_flags.remove(id);
+            runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             runtime.anims.remove(id);
@@ -3860,7 +4246,10 @@ impl StoredScene {
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
+        runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
+        runtime.sound_flags.remove(&id);
+        runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
@@ -4274,6 +4663,45 @@ impl StoredScene {
         true
     }
 
+    /// `SceneObjectGroup.HasGroupChanged = true` (SceneObjectGroup.cs
+    /// 232–269) for the group that contains `local_id`: stamps
+    /// `timeLastChanged`, the first-change and backup windows and the dirty
+    /// marks the way the other edits do, and changes no data. The pin's
+    /// setter also fires `FireChangeBackup` while `Backup` is on (238–239);
+    /// the backup policy's fan-out is Ferroan's persist row's, and a stamp
+    /// here joins the windows the other edits stamp. A hidden or unknown
+    /// address answers false and changes nothing. (Q571b)
+    pub(crate) fn mark_changed(&self, local_id: u32) -> bool {
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        if self.hidden(root) {
+            return false;
+        }
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// The root's `AttachedPos` on its live part —
+    /// `SceneObjectGroup.UpdateGroupPosition`'s attachment branch
+    /// (SceneObjectGroup.cs 5861–5863). A hidden, unknown or admitted-only
+    /// root answers false: an admitted root has no attached-position overlay,
+    /// and attachments are runtime rezzes at this part (Q571a), so the
+    /// branch's write has a live part to take. (Q571b)
+    pub(crate) fn set_attached_pos(&self, root: u32, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        let Some(prim) = runtime.parts.get_mut(&root) else {
+            return false;
+        };
+        prim.part.attached_pos = pos;
+        true
+    }
+
     /// The names the part plays, for `llGetObjectAnimationNames` (Q477;
     /// `LSLSystemAPI.cs` 16985-16993 at Pin10): the live entries in the
     /// dictionary's enumeration order, `None` for the gone or hidden part —
@@ -4607,6 +5035,88 @@ impl StoredScene {
         true
     }
 
+    /// `part.SoundFlags = flags`, the plain field write
+    /// `SoundModule.PlayAttachedSound` 130 makes — `0` from every caller it
+    /// has — with the same shape as [`Self::set_sound_radius`]: a runtime part
+    /// takes it directly, an admitted part keeps it in the overlay
+    /// [`Self::with_edits`] applies, and a removed or hidden part refuses.
+    /// Nothing is scheduled and no update is offered, because the pin's method
+    /// calls neither `ScheduleFullUpdate` nor `SendFullUpdateToAllClients`.
+    /// (Q613)
+    pub(crate) fn set_sound_flags(&self, local_id: u32, flags: u8) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_flags = flags;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_flags.insert(local_id, flags);
+        true
+    }
+
+    /// `part.SoundQueueing = queueing`, the write
+    /// `SoundModule.SetSoundQueueing` 458–459 makes and the pin's only writer
+    /// of the flag, with the same shape as [`Self::set_sound_radius`]. The
+    /// property is a plain auto-property (`SceneObjectPart.cs` 278) — no
+    /// group mark, no schedule and no update ride the pin's write, and none
+    /// ride this one. (Q613)
+    pub(crate) fn set_sound_queueing(&self, local_id: u32, queueing: bool) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_queueing = queueing;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_queueing.insert(local_id, queueing);
+        true
+    }
+
+    /// A part's collision-sound runtime state (Q611). No entry reads as the
+    /// default: nothing was ever stamped, and no collider was ever delivered
+    /// to the part. The state rides the part's local id — a welded linkset's
+    /// child carries its own, as the pin's part objects do — and
+    /// [`Self::remove_group`] retires it with the owner.
+    pub(crate) fn part_sound_state(&self, local_id: u32) -> PartSoundState {
+        self.runtime()
+            .collision_parts
+            .get(&local_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Writes a part's collision-sound state. The frame thread is the only
+    /// writer, reaching it only through a resolved, not-hidden part.
+    pub(crate) fn set_part_sound_state(&self, local_id: u32, state: PartSoundState) {
+        self.runtime().collision_parts.insert(local_id, state);
+    }
+
+    /// `SceneObjectGroup.m_lastCollisionSoundMS` for the group rooted at
+    /// `root_local_id` (Q611). `None` is never stamped, which passes every
+    /// window; the frame thread is the only writer.
+    pub(crate) fn group_collision_stamp(&self, root_local_id: u32) -> Option<f64> {
+        self.runtime().collision_groups.get(&root_local_id).copied()
+    }
+
+    /// The stamp write `CollisionSoundThrottled` makes when a check passes
+    /// (6969), keyed by the group root.
+    pub(crate) fn set_group_collision_stamp(&self, root_local_id: u32, now_ms: f64) {
+        self.runtime()
+            .collision_groups
+            .insert(root_local_id, now_ms);
+    }
+
     /// `ClientChangeObject` and `doChangeObject` for one live part.
     /// A rezzed prim has no physics actor, so the scale clamp is the nonphysical limit.
     pub(crate) fn apply_change(
@@ -4808,6 +5318,70 @@ impl StoredScene {
             }
         }
         self.stamp_changed(&mut runtime, root, window);
+    }
+
+    /// Drop one task-inventory item from a part's inventory: the half of
+    /// `SceneObjectPartInventory.RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1502 at Pin10) that a script's
+    /// OSSL remove writes (Q536, `osRemoveLinkInventory`). The removal rides
+    /// the same edit path a move, rotation or scale rides — `gather_edit`
+    /// collects the part, `store_edit` writes it back with its block
+    /// revised, which is also where the pin's `HasGroupChanged` stamp and
+    /// its `ScheduleFullUpdate` revision step come from
+    /// (`SceneObjectPart.cs` 3399-3412) — so the part every read returns,
+    /// the runtime part, the posed part or the snapshot, carries the
+    /// removal. The inventory serial steps with the removal, as the pin's
+    /// `m_inventorySerial++` does.
+    ///
+    /// `false` leaves the part alone: a gone or hidden part, or one holding
+    /// no item with this id — the pin answers -1 and changes nothing then.
+    ///
+    /// The pin's script bookkeeping is not here: the `m_scripts` removal,
+    /// the `Scripted` flag, `TriggerRemoveScript` and the changed event all
+    /// hang on the removed item being a script. What the row's *recording*
+    /// removes is notecards — the remove section's `child-items` after the
+    /// removal is `cfg,gesture1,script1`, the script surviving it — but the
+    /// reachable input is not, because the same child holds `script1` at
+    /// `type 10` (recording line 12) and a script can name it. What happens
+    /// then is the registered divergence and not a measurement: the item is
+    /// removed, the serial steps and no script session is stopped, because
+    /// the stored scene models none and the path from this edit into the
+    /// scripting thread is outside this row's eight functions and its id
+    /// block. Refusing a script item instead would be a divergence the pin
+    /// does not have: `osRemoveLinkInventory` (`LSLSystemAPI.cs`
+    /// 12177-12185) has no script branch, resolving the part, finding the
+    /// item by name and calling `RemoveInventoryItem(item.ItemID)` whatever
+    /// it is (docs/found/Q536.md).
+    pub(crate) fn remove_inventory_item(&self, local_id: u32, item_id: Uuid) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        // An inventory change paints no geometry: the gathered link views
+        // stay as the gather found them.
+        let _ = links;
+        let Some(target) = back.part_mut(local_id) else {
+            return false;
+        };
+        let before = target.items.len();
+        target.items.retain(|item| item.item_id != item_id);
+        if target.items.len() == before {
+            // No such item on this part: nothing removed, nothing stored.
+            return false;
+        }
+        // The pin's `m_inventorySerial++`, inside the branch that removed an
+        // item and unconditional within it (`SceneObjectPartInventory.cs`
+        // 1477-1490), so an emptied part still steps. The step is the one the
+        // link and owner paths take — the field's own value, 0 when the store
+        // load left it unset, wrapping at the type's maximum as the pin's
+        // unchecked `uint` `++` does (Q71, `crates/ferroan-scene/src/link.rs`)
+        // — and not the object XML writer's spelled default, which is what
+        // goes on the wire when the field is unset and not a counter.
+        target.inventory_serial = Some(target.inventory_serial.unwrap_or(0).wrapping_add(1));
+        self.store_edit(back);
+        true
     }
 
     /// Texture, shape, extra parameters, click action or material.
@@ -5242,6 +5816,60 @@ impl StoredScene {
         Some(())
     }
 
+    /// `PermsChange`'s write of the release's grant end (`LSLSystemAPI.cs`
+    /// 3201-3221 at Pin10, Q475): the calling script's own task item's
+    /// `PermsGranter` and `PermsMask`, the two words the pin's `WhileOurs`
+    /// block writes when the grant changed. The pin ends the write with
+    /// `ForceInventoryPersistence` and `HasGroupChanged = true` and schedules
+    /// no update; Ferroan's counterpart is the persistence stamp, as
+    /// [`Self::set_object_perm_mask`]'s is (D222's reading,
+    /// docs/found/Q496.md), and the group flag has no aggregate here to
+    /// flip. The item's two words are not part of the part's update block,
+    /// so the block is not revised and the viewers are offered nothing, as
+    /// the pin offers nothing. `None` is the gone, hidden or itemless part —
+    /// the pin's null item writes nothing either.
+    pub(crate) fn set_item_grant(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        granter: Uuid,
+        mask: i32,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        item.perms_granter = granter;
+        item.perms_mask = mask;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant, and a second `self.runtime()` under the first
+        // guard deadlocks the frame thread (`Self::set_object_perm_mask`
+        // scopes its guard the same way, inside its loop).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
     // ── The script field writes (Q506) ────────────────────────────────────
     //
     // The eight P4.G12.9 functions write part fields the pin's
@@ -5270,17 +5898,58 @@ impl StoredScene {
     const SIT_FLAG_NO_COLLIDE: i32 = 16;
     const SIT_FLAG_NO_DAMAGE: i32 = 32;
 
-    /// One script field write on one part. Every edit marks the group changed
-    /// — the pin's `HasGroupChanged = true` runs unconditionally on every
-    /// path that reaches a part — and the schedule counts are the pin's: the
-    /// floating text only when its color or bytes changed
-    /// (`SceneObjectPart.cs` 4321/4330), the touch label and the click action
-    /// and the particle blob always (`LSLSystemAPI.cs` 4151, 4181, 10093 —
-    /// the particle schedule runs on both the empty and the rules branch),
-    /// and the sit label and the sit flags never (`4128-4138` schedules
-    /// nothing; `PartSetSitFlags`'s property setters mark the group without
-    /// scheduling). The sit and touch labels also push the part's object
-    /// properties, which carry both names (`object_properties.rs`).
+    /// `llSetPhysicsMaterial`'s mask bits (`SlConst.cs` 61-64): each names one
+    /// of the four fields the call may write, and a bit it does not name keeps
+    /// the part's current value.
+    const MATERIAL_DENSITY: i32 = 1;
+    const MATERIAL_FRICTION: i32 = 2;
+    const MATERIAL_RESTITUTION: i32 = 4;
+    const MATERIAL_GRAVITY: i32 = 8;
+
+    /// One script field write on one part. Each arm answers the schedule
+    /// counts, the properties to push and whether the write marks the group
+    /// changed, and the mark follows the pin's own path for that edit: there
+    /// is no one rule over the arms, so the flag is answered per arm and not
+    /// assumed from the write reaching a part.
+    ///
+    /// The Q506 field writes all mark it, each through the pin's own
+    /// `HasGroupChanged = true` — the floating text through `PrimSetText`
+    /// (`LSLSystemAPI.cs` 7572), which marks whether or not `SetText`'s own
+    /// conditional mark fired (`SceneObjectPart.cs` 4323 and 4332, each behind
+    /// the colour-or-bytes compare at 4321/4330), the touch label and the
+    /// click action through `llSetTouchText` (4150) and `PrimSetClickAction`
+    /// (4180), the particle blob through `PrimParticleSystem`'s two branches
+    /// (9966 and 10091), the sit label through `llSetSitText` (4136), and the
+    /// sit flags through `PartSetSitFlags`'s (17048-17053) `AllowUnsit` and
+    /// `ScriptedSitOnly` setters (`SceneObjectPart.cs` 1443 and 1465 —
+    /// `SitFlagsStored`, 1454, is a plain property and marks nothing).
+    ///
+    /// The Q469 status writes mark it only where the pin's own setter or flag
+    /// call does: `PassCollisions` on a real change (`737-750`, the mark at
+    /// 746-747) and each material setter per changed field (`1978-2068`, the
+    /// marks at 1990, 2013, 2036 and 2059). `AddFlag` and `RemFlag`
+    /// (`2158-2168` and `3207-3210`), the plain `BlockGrab` property (`226`),
+    /// the edge and sandbox fields (`SetDieAtEdge` `3781-3789`,
+    /// `SetReturnAtEdge` `2612-2618`, `SetStatusSandbox` `2620-2626`), the
+    /// axis-lock byte (`SceneObjectGroup.SetAxisRotation` `6212-6247`, over
+    /// the plain `RotationAxisLocks` field at `307`, and its
+    /// `SetPhysicsAxisRotation` at `4246-4249`, which reaches the physics
+    /// actor and no group) and the filter's two fields (`SetCollisionFilter`
+    /// `2787-2815`) mark nothing.
+    ///
+    /// The sound write is the one arm whose mark is not the pin's: `LoopSound`
+    /// (`SoundModule.cs` `338-345`) writes four plain fields, schedules and
+    /// sends, and sets no `HasGroupChanged`, so that arm keeps the stamp every
+    /// edit carried before this flag existed.
+    ///
+    /// The schedule counts are the pin's: the floating text only when its
+    /// color or bytes changed (`SceneObjectPart.cs` 4321/4330), the touch
+    /// label and the click action and the particle blob always
+    /// (`LSLSystemAPI.cs` 4151, 4181, 10093 — the particle schedule runs on
+    /// both the empty and the rules branch), and the sit label and the sit
+    /// flags never (`4128-4138` schedules nothing). The sit and touch labels
+    /// also push the part's object properties, which carry both names
+    /// (`object_properties.rs`).
     pub(crate) fn apply_script_field(
         &self,
         local_id: u32,
@@ -5294,7 +5963,17 @@ impl StoredScene {
             return ScriptWriteEffect::none();
         };
         let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
-        let (steps, properties) = match edit {
+        // Each arm answers the schedule counts and the properties to push, and
+        // whether the write marks the group changed. The mark follows the pin's
+        // own path for that edit and is not one rule over the arms, as the
+        // method's doc cites per family: the Q506 field writes all mark it, and
+        // the Q469 status writes do only where the pin's own setter or flag
+        // call marks it - `PassCollisions` on a real change and the four
+        // material setters per changed field - while `AddFlag`/`RemFlag`, the
+        // plain properties, the edge and sandbox fields, the axis-lock byte and
+        // the filter's two fields mark nothing. The sound write is the arm that
+        // marks where the pin does not.
+        let (steps, properties, stamp) = match edit {
             ScriptFieldEdit::Text { text, color } => {
                 let stored = crate::object_properties::cut_stored_text(
                     "Text",
@@ -5304,7 +5983,7 @@ impl StoredScene {
                 let changed = part.text != stored || part.color != *color;
                 part.text = stored;
                 part.color = *color;
-                (u32::from(changed), false)
+                (u32::from(changed), false, true)
             }
             ScriptFieldEdit::TouchText { text } => {
                 part.touch_name = crate::object_properties::cut_stored_text(
@@ -5312,7 +5991,7 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::TOUCH_LIMIT,
                 );
-                (1, true)
+                (1, true, true)
             }
             ScriptFieldEdit::SitText { text } => {
                 part.sit_name = crate::object_properties::cut_stored_text(
@@ -5320,22 +5999,47 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::SIT_LIMIT,
                 );
-                (0, true)
+                (0, true, true)
+            }
+            // Q495's two: `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+            // 699-718) and `Description`'s (1152-1158) both schedule nothing,
+            // so neither write carries a CRC step and both push the part's
+            // object properties, which is what `llSetObjectName` and
+            // `llSetObjectDesc`'s `SendPropertiesToAllClients` run
+            // (`LSLSystemAPI.cs` 1803, 1812). The name is stored as the cap
+            // left it — the pin's large-name field is uncapped — and the
+            // description through the same 127-byte cut its setter applies.
+            // The mark is the third element of the answer, and the pin gives
+            // it for both: each API body sets `ParentGroup.HasGroupChanged`
+            // (`LSLSystemAPI.cs` 1802, 1811) before it pushes the properties,
+            // so both arms stamp the root the way the other property-pushing
+            // writes above do.
+            ScriptFieldEdit::Name { name } => {
+                part.name = name.clone();
+                (0, true, true)
+            }
+            ScriptFieldEdit::Description { desc } => {
+                part.description = crate::object_properties::cut_stored_text(
+                    "Description",
+                    desc.clone(),
+                    crate::object_properties::DESCRIPTION_LIMIT,
+                );
+                (0, true, true)
             }
             ScriptFieldEdit::ClickAction { action } => {
                 part.click_action = *action;
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::Particles { blob } => {
                 part.particles = blob.clone();
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::SitFlags { flags } => {
                 part.allow_unsit = flags & Self::SIT_FLAG_ALLOW_UNSIT != 0;
                 part.scripted_sit_only = flags & Self::SIT_FLAG_SCRIPTED_ONLY != 0;
                 part.sit_flags_stored =
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
-                (0, false)
+                (0, false, true)
             }
             ScriptFieldEdit::Sound {
                 sound,
@@ -5360,7 +6064,99 @@ impl StoredScene {
                 // depend on who is logged in; its null-group guard at
                 // 3401–3402 sits before one, and this method never reaches a
                 // part whose group is gone.
-                (2, false)
+                (2, false, true)
+            }
+            ScriptFieldEdit::CastShadows { on } => {
+                // `AddFlag` and `RemFlag` (`SceneObjectPart.cs` 2158-2168 and
+                // 3207-3210): the bit and nothing else.
+                if *on {
+                    part.flags |= crate::prim_flags::CAST_SHADOWS;
+                } else {
+                    part.flags &= !crate::prim_flags::CAST_SHADOWS;
+                }
+                (0, false, false)
+            }
+            ScriptFieldEdit::BlockGrab { on } => {
+                part.block_grab = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::DieAtEdge { on } => {
+                part.die_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::ReturnAtEdge { on } => {
+                part.return_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::StatusSandbox { on } => {
+                part.status_sandbox = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AxisLocks { axes, locked } => {
+                // `SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247): the
+                // bits the word named, set to lock and cleared to free, the
+                // other bits standing. The pin's three `NOT_STATUS_ROTATE_*`
+                // masks are the complements of 2, 4 and 8 in a byte.
+                let mut locks = part.rotation_axis_locks;
+                for (bit, clear) in [(2u8, 0xFDu8), (4u8, 0xFBu8), (8u8, 0xF7u8)] {
+                    if axes & bit == 0 {
+                        continue;
+                    }
+                    locks = if *locked { locks | bit } else { locks & clear };
+                }
+                part.rotation_axis_locks = locks;
+                (0, false, false)
+            }
+            ScriptFieldEdit::CollisionFilter { access, name, id } => {
+                let (filter_type, filter_name) = crate::collision_filter::pack(*access, name, id);
+                part.collision_filter_type = filter_type;
+                part.collision_filter_name = filter_name;
+                (0, false, false)
+            }
+            ScriptFieldEdit::PassCollisions { on } => {
+                // The setter (`SceneObjectPart.cs` 737-750) marks the group
+                // changed on a real change and schedules nothing.
+                let changed = part.pass_collisions != *on;
+                part.pass_collisions = *on;
+                (0, false, changed)
+            }
+            ScriptFieldEdit::PhysicsMaterial {
+                mask,
+                gravity,
+                restitution,
+                friction,
+                density,
+            } => {
+                // `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) hands
+                // `UpdateExtraPhysics` (4902-4922) the mask's values and the
+                // part's current ones for the bits it did not name, so the
+                // shape holds and only the four compares run. Each setter
+                // (`SceneObjectPart.cs` 1978-2068) ignores a value outside its
+                // own range, and each field that changes marks the group and
+                // calls `ScheduleFullUpdate` once.
+                let before = (
+                    part.density,
+                    part.gravity_modifier,
+                    part.friction,
+                    part.restitution,
+                );
+                if mask & Self::MATERIAL_GRAVITY != 0 {
+                    crate::prim_flags::set_gravity(&mut part, *gravity);
+                }
+                if mask & Self::MATERIAL_RESTITUTION != 0 {
+                    crate::prim_flags::set_restitution(&mut part, *restitution);
+                }
+                if mask & Self::MATERIAL_FRICTION != 0 {
+                    crate::prim_flags::set_friction(&mut part, *friction);
+                }
+                if mask & Self::MATERIAL_DENSITY != 0 {
+                    crate::prim_flags::set_density(&mut part, *density);
+                }
+                let steps = u32::from(before.0 != part.density)
+                    + u32::from(before.1 != part.gravity_modifier)
+                    + u32::from(before.2 != part.friction)
+                    + u32::from(before.3 != part.restitution);
+                (steps, false, steps > 0)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
@@ -5386,7 +6182,24 @@ impl StoredScene {
         } else {
             return ScriptWriteEffect::none();
         }
-        self.stamp_changed(&mut runtime, root, window);
+        // A `Sound` edit rewrites the fields it carries, so the part it
+        // commits becomes the single store for them: the direct-write overlay
+        // entries those fields held were consumed by the fold above and drop
+        // here, the way a link commit bakes them into the live part and drops
+        // the entries (Q71, Q710). Left standing, a stale entry shadows the
+        // committed word on every later read — a `PlayAttachedSound` 130
+        // write-back would answer 0 after a `LoopSound` or `StopSound`
+        // replaced it. The queue flag rides no `Sound` edit and its entry
+        // stands. (Q613)
+        if let ScriptFieldEdit::Sound { radius, .. } = edit {
+            runtime.sound_flags.remove(&local_id);
+            if radius.is_some() {
+                runtime.sound_radius.remove(&local_id);
+            }
+        }
+        if stamp {
+            self.stamp_changed(&mut runtime, root, window);
+        }
         ScriptWriteEffect {
             crc_delta: vec![(local_id, steps)],
             properties: if properties {
@@ -5541,6 +6354,18 @@ impl StoredScene {
     /// write resolves it per part; a gone or hidden part answers `None`.
     pub(crate) fn part_uuid(&self, local_id: u32) -> Option<Uuid> {
         Some(self.script_part(local_id)?.uuid)
+    }
+
+    /// A part's `LastOwnerID` (SceneObjectPart.cs 1547-1555), which
+    /// `iwGetLastOwner` (`LSLSystemAPI.cs` 5125 at Pin10) answers whole: the
+    /// field a transfer writes, seeded from the owner when the part is built
+    /// (486) and kept apart from `OwnerID`, the creator's and every task
+    /// item's own last owner. A part the store does not hold answers `None`,
+    /// and the read answers that with the zero key — the pin has no null-host
+    /// arm and `m_host.` would throw there, the divergence `docs/found/Q557.md`
+    /// records.
+    pub(crate) fn part_last_owner(&self, local_id: u32) -> Option<Uuid> {
+        Some(self.script_part(local_id)?.last_owner_id)
     }
 
     #[cfg(test)]
@@ -6210,6 +7035,54 @@ impl StoredScene {
         local_id: u32,
         spec: &crate::notecard::NotecardSpec,
     ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        )
+    }
+
+    /// Q561's `iwMakeNotecard` variant of [`Self::add_notecard_item`]: the
+    /// same write — the same scan, the same serial step, the same revised
+    /// blocks and stamp — with the item's three permission fields all at
+    /// `PermissionMask.All` (581632): the pin's initializer sets `Base-
+    /// Permissions`, `CurrentPermissions` and `NextPermissions` alike to
+    /// `All` (`LSLSystemAPI.cs` 5748-5751 at Pin10), Export included in none
+    /// of them, where the os item carries `All|Export` for base and current.
+    /// The description differs the same way — the caller passes the pin's
+    /// capitalized `Script Generated Notecard` (5724, 5743) in the spec — and
+    /// with it every other field, the two bodies sharing no line at the pin
+    /// (`docs/found/Q537.md` records the trap the name similarity is).
+    pub(crate) fn add_iw_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+        )
+    }
+
+    /// The shared item write the two notecard adds run, the three permission
+    /// fields the callers' pins differ on: next, current and base in the
+    /// order the pin's initializer sets them. Everything else — the hidden
+    /// and gone refusals, the views and edit clones, the next-free-name scan,
+    /// the serial step, the revised blocks, the runtime write and the stamp —
+    /// is the two bodies' own and identical between them.
+    fn add_notecard_item_with_masks(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+        next_permissions: u32,
+        current_permissions: u32,
+        base_permissions: u32,
+    ) -> Option<crate::notecard::AddedNotecard> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
         }
@@ -6246,9 +7119,9 @@ impl StoredScene {
             owner_id,
             last_owner_id: Uuid::nil(),
             group_id,
-            next_permissions: ferroan_types::PERM_ALL,
-            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions,
+            current_permissions,
+            base_permissions,
             everyone_permissions: 0,
             group_permissions: 0,
             flags: 0,
@@ -6606,15 +7479,20 @@ impl StoredScene {
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
+                    runtime.vehicle.remove(id);
                     runtime.sound_radius.remove(id);
+                    runtime.sound_flags.remove(id);
+                    runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
                     runtime.look_at.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
+                    runtime.collision_parts.remove(id);
                     overrides.forget(*id);
                 }
+                runtime.collision_groups.remove(&root_local_id);
                 runtime.link_order.remove(&root_local_id);
                 for id in &members {
                     runtime.parts.remove(id);
@@ -6631,6 +7509,8 @@ impl StoredScene {
             runtime.rezzed.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
             runtime.anims.remove(&root_local_id);
+            runtime.collision_parts.remove(&root_local_id);
+            runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
@@ -6674,7 +7554,9 @@ impl StoredScene {
             runtime.anims.remove(&id);
             runtime.look_at.remove(&id);
             runtime.attachments.remove(&id);
+            runtime.collision_parts.remove(&id);
         }
+        runtime.collision_groups.remove(&root_local_id);
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
@@ -7914,13 +8796,21 @@ impl StoredScene {
     /// The part with the admitted-part overlays applied: the name, the
     /// description and the sale, and a `SoundRadius` a trigger wrote back. A
     /// link commit bakes the overlays into the live part and drops the entries
-    /// (Q71, Q710).
+    /// (Q71, Q710), and a `Sound` script edit consumes the flags and radius
+    /// entries it rewrites, so neither store shadows the other (Q613).
     pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
         let text = runtime.text.get(&part.local_id);
         let sale = runtime.sale.get(&part.local_id);
         let radius = runtime.sound_radius.get(&part.local_id).copied();
-        if text.is_none() && sale.is_none() && radius.is_none() {
+        let flags = runtime.sound_flags.get(&part.local_id).copied();
+        let queueing = runtime.sound_queueing.get(&part.local_id).copied();
+        if text.is_none()
+            && sale.is_none()
+            && radius.is_none()
+            && flags.is_none()
+            && queueing.is_none()
+        {
             return part;
         }
         let mut owned = (*part).clone();
@@ -7938,6 +8828,12 @@ impl StoredScene {
         }
         if let Some(radius) = radius {
             owned.sound_radius = radius;
+        }
+        if let Some(flags) = flags {
+            owned.sound_flags = flags;
+        }
+        if let Some(queueing) = queueing {
+            owned.sound_queueing = queueing;
         }
         Arc::new(owned)
     }
@@ -12515,5 +13411,155 @@ mod scale_factor_tests {
         // The root's own OffsetPosition is not its position and stays: 4.0
         // where a scaled root offset would answer 2.0.
         assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
+    }
+}
+
+#[cfg(test)]
+mod local_prim_cap_tests {
+    use super::*;
+
+    /// One prim in its own group, the shape `admit` takes and the culling
+    /// crate's tests build: a group of one part, its UUID the test's own.
+    fn prim(uuid: u128) -> ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.state = 0;
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// A scene of `count` single-prim groups, admitted the way the frame admits
+    /// one.
+    fn admitted(count: usize) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new((1..=count).map(|n| prim(n as u128)).collect()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// The local-prim set is the one scene fact the pin leaves unbounded —
+    /// `EmailModule.IsLocal` walks the whole scene and caps nothing
+    /// (`EmailModule.cs` 316-327 at Pin10 `7dbaf74dd6`) — so Q370's part-facts
+    /// ask carries its own cap, at the region's own object ceiling, and reports
+    /// the population past it on `email.local-prims`. Three prims under a cap of
+    /// two is the boundary the frame's own call cannot reach, `LOCAL_PRIM_CAP`
+    /// being `MAX_REGION_OBJECTS`; the function takes the cap as a parameter so
+    /// the bound is testable at all.
+    #[test]
+    fn local_prims_stops_at_the_cap_and_reports_the_population_past_it() {
+        let scene = admitted(3);
+        let (two, past) = scene.local_prims(2);
+        assert_eq!(two.len(), 2, "the cap did not stop the walk");
+        assert_eq!(past, Some(3), "a population past the cap is not reported");
+        let (three, at) = scene.local_prims(3);
+        assert_eq!(three.len(), 3, "a cap at the population takes all three");
+        assert_eq!(at, None, "a population at the cap is not past it");
+        let (none, past) = scene.local_prims(0);
+        assert!(none.is_empty(), "a cap of zero answers with nothing");
+        assert_eq!(past, Some(3), "and still reports the population");
+        // What it answers with is the scene's own prims and no others, so a walk
+        // that reached past `by_uuid` or repeated an entry cannot pass.
+        let owned: Vec<Uuid> = (1..=3u128).map(Uuid::from_u128).collect();
+        for uuid in &three {
+            assert!(owned.contains(uuid), "{uuid} is not one of the three");
+        }
+        let mut sorted = three.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 3, "the walk answered a prim twice");
+    }
+
+    /// A hidden part counts toward the population and not toward the set, which
+    /// is the divergence the function's own comment states and
+    /// `docs/limits/email.local-prims.md` records: the cap bounds what crosses
+    /// the frame's request channel and the walk answers for every part a scene
+    /// holds, hidden or not. Nothing in the case above has one, so a walk that
+    /// pushed hidden parts into the set, or one that left them out of the
+    /// population, passed all of it — and the two answers then disagree about
+    /// what the set means with nothing to show for it.
+    ///
+    /// The readout firing while nothing was truncated is the shape this pins and
+    /// not a defect to repair: the frame's call site reports and answers the set
+    /// either way (`frame.rs`, the `ferroan_diag::refuse` beside
+    /// `local_prims`), and at the real cap the branch cannot fire at all, since
+    /// `LOCAL_PRIM_CAP` is `MAX_REGION_OBJECTS`, a store whose prim count passes
+    /// `region.objects` is refused at load (D42) and every creation path checks
+    /// the count. What is reachable is the seam, and this holds it.
+    #[test]
+    fn a_hidden_part_counts_in_the_population_and_not_in_the_set() {
+        let scene = admitted(3);
+        // The store's map is keyed by UUID and answers the part's local id, and
+        // it is the local id the hidden set holds.
+        let hidden_uuid = Uuid::from_u128(3);
+        let hidden = *scene
+            .by_uuid
+            .get(&hidden_uuid)
+            .expect("the third admitted prim is in the store's map");
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(hidden);
+
+        // A cap of two under a population of three: the report fires, and the
+        // set is the two visible parts with nothing cut from it — the walk ran
+        // to the end and found two.
+        let (collected, past) = scene.local_prims(2);
+        assert_eq!(
+            collected.len(),
+            2,
+            "the two visible parts are the whole set under a cap of two"
+        );
+        assert!(
+            !collected.contains(&hidden_uuid),
+            "the hidden part crossed the channel: {collected:?}"
+        );
+        assert_eq!(
+            past,
+            Some(3),
+            "the population is the store's map, and counts the hidden part"
+        );
+
+        // A cap at the population: nothing past it, hidden part or not, and the
+        // set is still the two visible parts.
+        let (all, at) = scene.local_prims(3);
+        assert_eq!(all.len(), 2, "the walk skips the hidden part under any cap");
+        assert_eq!(
+            at, None,
+            "a population at the cap is not past it, hidden part or not"
+        );
+    }
+
+    /// The cap and the region's own object ceiling are one number written twice,
+    /// in two crates: `LOCAL_PRIM_CAP` in `ferroan-scripting`, where the ask the
+    /// lane bodies make is declared, and `MAX_REGION_OBJECTS` here, where the
+    /// region enforces it on every creation path. `docs/limits/email.local-prims.md`
+    /// rests its claim that the divergence the cap allows is unreachable on their
+    /// being equal, and nothing else does: a change to either alone would make
+    /// that claim false, shrink the copied set or open it, and fail no build and
+    /// no test above. Held here, where both names are in scope, because the frame
+    /// is the one place that passes one to the other.
+    #[test]
+    fn the_local_prim_cap_is_the_region_object_ceiling() {
+        assert_eq!(
+            ferroan_scripting::LOCAL_PRIM_CAP as u64,
+            crate::objects::MAX_REGION_OBJECTS,
+            "the two numbers docs/limits/email.local-prims.md rests on are one"
+        );
     }
 }

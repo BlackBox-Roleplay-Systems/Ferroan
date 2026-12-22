@@ -43,7 +43,14 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs
 //     (`Initialise` 45–64, the `[Experience] Enabled` gate at 47–61,
 //      `AddRegion`/`RemoveRegion`/`RegionLoaded` 68–111, `OnNewClient`
-//      113–116, `RegisterCaps` 131–165, `GetAllowedExperiences` 406–421,
+//      113–116, `RegisterCaps` 131–165, `HandleExperiencePreferences`
+//      169–188 and `HandleGetExperiencePreferences` 213–238 for Q644,
+//      `HandleDeleteExperiencePreferences` 190–211,
+//      `HandlePutExperiencePreferences` 240–271, `HandleAgentExperiences`
+//      278–337, `CanAcquireExperience` 342–351 and `ForgetExperiencePermissions`
+//      389–404 for Q669,
+//      `GetExperiencePermission` 355–365 and `SetExperiencePermissions`
+//      367–387 for Q644, `GetAllowedExperiences` 406–421,
 //      `GetBlockedExperiences` 423–438, `GetAgentExperiences` 440–443,
 //      `GetExperienceInfo` 445–459, `FindExperiencesByName` 504–507,
 //      `GetGroupExperiences` 509–512, `GetAdminExperiences` 524–550,
@@ -56,31 +63,72 @@
 //      `RegionExperiencesGetHandler` 1209–1284,
 //      `GetExperienceInfoGetHandler` 1286–1349,
 //      `GetCreatorExperiencesGetHandler` 1351–1396,
-//      `GetAdminExperiencesGetHandler` 1398–1443 and
-//      `GetExperiencesGetHandler` 1448–1510)
+//      `GetAdminExperiencesGetHandler` 1398–1443,
+//      `GetExperiencesGetHandler` 1448–1510, `GetMetadataPostHandler`
+//      950–1019 and `UpdateExperiencePostHandler` 1021–1133)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The write half of `RegisterCaps` is not this row: `AgentExperiences` POST,
-// `UpdateExperience`, `GetMetadata` and `ExperiencePreferences` PUT/DELETE
-// are P5.51c (Q669), and `ExperiencePreferences` GET with the permission
-// cache is P5.52 (Q644). The key-value calls are P5.53 (Q642). The estate
-// lists `RegionExperiences` reads are stored by P5.16d (Q720) and read back
-// by P5.54 (Q722); until then this answers the empty estate.
+// This file carries all fourteen names `RegisterCaps` registers. The write half
+// — `AgentExperiences` GET and POST, `UpdateExperience`, `GetMetadata`,
+// `ExperiencePreferences` PUT and DELETE — is P5.51c (Q669): the region's
+// startup binds both handles the write half needs, `stage_estate` the
+// `AcquireContext` behind `CanAcquireExperience` and `stage_workers` the
+// `FrameMetadataScene` over the frame-thread inventory read `GetMetadata`
+// needs, and both still fail closed to an answer the pin itself gives when
+// the thing it reads is absent. The wiring, the witnesses and the record of
+// the stretch that stood unbound are in
+// [docs/found/Q669.md](../../../docs/found/Q669.md). Two further files are
+// behind behaviour the write handlers follow without porting:
+// `Scene.CanIssueEstateCommand` and `Scene.IsAdministrator`
+// (`Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs` 867–879,
+// 911–923), which answer true with no handler subscribed, and
+// `SceneGraph.GetSceneObjectPart`
+// (`Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs` 1316–1334), the
+// part lookup `GetMetadataPostHandler`'s two reads go through.
+// `ExperiencePreferences` GET with the permission cache is
+// P5.52 (Q644), which this file carries: the cache itself rides
+// [`ExperienceClient`](crate::experience::ExperienceClient), whose
+// `fill_permissions`, `permission`, `allowed_experiences`,
+// `blocked_experiences` and `set_permissions` port `OnNewClient` 113–116,
+// `GetExperiencePermission` 355–365, the two list reads 406–438 and
+// `SetExperiencePermissions`' service-and-cache half 367–387 — the `!allow`
+// script branch at 377–384 is P5.52a (Q721). The key-value calls are
+// P5.53 (Q642). The estate lists `RegionExperiences` reads are stored by
+// P5.16d (Q720) and read back by P5.54 (Q722); until then this answers the
+// empty estate.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The experience read capabilities: the ten GET handlers
+//! The experience capabilities: the ten GET handlers
 //! `ExperienceModule.RegisterCaps` 131–165 registers when the module is on,
 //! each answered from the region's experience connector
 //! ([`ExperienceClient`](crate::experience::ExperienceClient), Q641) and the
-//! groups client, shaped to the LLSD the pinned handlers write.
+//! groups client, shaped to the LLSD the pinned handlers write — the
+//! `ExperiencePreferences` cap's GET (`HandleGetExperiencePreferences`
+//! 213–238), answered from the connect-time permission cache the module methods
+//! read (Q644), and the whole write half (Q669): `AgentExperiences` GET and
+//! POST (`HandleAgentExperiences` 278–337), `ExperiencePreferences` PUT and
+//! DELETE (240–271, 190–211) and the two POST handlers `UpdateExperience`
+//! (1021–1133) and `GetMetadata` (950–1019) carry.
+//!
+//! Two handles the write half needs are bound through [`OnceLock`]:
+//! [`ExperienceCaps::bind_acquire`], which supplies `CanAcquireExperience`
+//! 342–351's gate, and the region binds it after its estate store loads, the
+//! way the region-info cap's gate is bound; and
+//! [`ExperienceCaps::bind_metadata_scene`], which supplies
+//! `GetMetadataPostHandler`'s two scene reads, and the region binds
+//! [`FrameMetadataScene`] at its startup, where the media capability binds its
+//! scene. Both fail closed to an answer the pin itself gives when the thing it
+//! reads is absent, so a region that somehow started without either handle
+//! answers the pin's refusal documents and says so at debug;
+//! [docs/found/Q669.md](../../../docs/found/Q669.md) records the wiring.
 //!
 //! The gate is `ExperienceModule.Initialise` 47–61: the `[Experience]`
 //! section must exist and its `Enabled` key read as the string `true`
 //! (`GetString("Enabled", "false") == "true"`, 51 — a case-sensitive compare,
 //! so `True` and `1` leave the module off, as
 //! [the plan](../../../docs/plans/PHASE5-REGION-FEATURES.md) section 2 records).
-//! With it off no cap is granted; with it on the ten read names are
-//! [`grant`](self::grant)ed and answered here.
+//! With it off no cap is granted; with it on all fourteen names
+//! `RegisterCaps` registers are [`grant`](self::grant)ed and answered here.
 //!
 //! The pin registers these caps from `RegionLoaded` 93–111, which returns
 //! before subscribing `OnRegisterCaps` when no `IExperienceService` is
@@ -91,11 +139,16 @@
 //! [docs/found/Q643.md](../../../docs/found/Q643.md) records the seed's extra
 //! names in that misconfiguration.
 //!
-//! Two reads the pin takes from the scene are not available to this row and
-//! are answered with the empty value the pin answers for them: the agent's
-//! permission cache (`OnNewClient` 113–116 fills it at connect; P5.52, Q644,
-//! owns the cache, so `GetExperiences` reads the service per request and
-//! records the staleness difference), and the estate's experience lists
+//! The agent's permission cache is this module's (P5.52, Q644): the pin fills
+//! it at connect (`OnNewClient` 113–116) and reads it from `GetExperiences`
+//! and `ExperiencePreferences` GET. Ferroan carries it on
+//! [`ExperienceClient`](crate::experience::ExperienceClient) — the handle the
+//! caps chain and the login path share — filled by the region's login path
+//! where the pin's `TriggerOnNewClient` runs, and read here through
+//! [`ExperienceCaps::allowed_experiences`] and
+//! [`ExperienceCaps::blocked_experiences`]; Q643's staleness difference
+//! (deviation 2 in [docs/found/Q643.md](../../../docs/found/Q643.md)) is
+//! closed. The estate's experience lists are not available to this crate yet
 //! (`RegionInfo.EstateSettings`; P5.16d, Q720, stores them and P5.54, Q722,
 //! reads them, so `RegionExperiences` answers the empty estate). The group
 //! powers `GetAdminExperiences`, `GetCreatorExperiences` and the two
@@ -114,33 +167,86 @@
 //! `every_recorded_cap_answers_the_pinned_bytes`, at the foot of this file,
 //! replays all 55 handler rows through the real path and compares the status,
 //! the content type, the whole body and its digest with the forms the client
-//! posted. Five rows sit on that test's `NOT_REPRODUCED` table and each names
-//! the deviation it stands for in `docs/found/Q643.md`; the deterministic core —
-//! the gate, the grant, the query parsing, the union, the escaping, the map's
-//! format and the bounds — has its own tests beside it. A rule the pin's own
+//! posted. Four rows sit on that test's `NOT_REPRODUCED` table and each names
+//! the deviation it stands for in `docs/found/Q643.md` — the fifth, `permissions
+//! agent never seen`, came off the table with Q644's cache, which answers it the
+//! pin's own bytes; the deterministic core — the gate, the grant, the query
+//! parsing, the union, the escaping, the map's format and the bounds — has its
+//! own tests beside it. A rule the pin's own
 //! runtime carries is not transcribed here where the repository already has one:
 //! `FindExperienceByName`'s `int.TryParse` is `ferroan_services::parse_i32`'s
 //! strip — U+0009–U+000D and U+0020, and a trailing NUL — and not `str::trim()`,
 //! which takes the whole Unicode whitespace set and refuses that NUL.
+//!
+//! Q644's capture is the second document of the same oracle:
+//! `cargo xtask experience preferences-generate|preferences-verify` writes and
+//! requires [`fixtures/experience/preferences.json`](../../../fixtures/experience/README.md)
+//! — the permission cache's fill, the three answers `GetExperiencePermission`
+//! gives, `SetExperiencePermissions`' writes and the `ExperiencePreferences`
+//! GET's bytes, both halves the pin's — replayed by
+//! `every_recorded_preference_step_answers_the_pinned_values`.
+//!
+//! Q669's capture is the third document of the same oracle:
+//! `cargo xtask experience write-generate|write-verify` writes and requires
+//! [`fixtures/experience/write.json`](../../../fixtures/experience/README.md)
+//! — the rows and their steps over the four write names, both halves the pin's,
+//! the two POST caps served over a loopback `BaseHttpServer` so the 500 of a
+//! throw is the layer's own — replayed by
+//! `every_recorded_write_row_answers_the_pinned_values`, which compares the
+//! status, the content type, the whole body, its digest and the set of forms
+//! the client posted against the forms the pin's own connector posted, and
+//! `the_recorded_coercion_rows_answer_what_rust_mirrors_answer`, which reads the
+//! 116 coercion rows back and compares each against Rust's own mirror of the
+//! accessor it measured. The
+//! three request bodies the write half reads are charged before their parse:
+//! [`region.experience-preferences-body`](../../../docs/limits/region.experience-preferences-body.md),
+//! [`region.experience-update-body`](../../../docs/limits/region.experience-update-body.md)
+//! and [`region.experience-metadata-body`](../../../docs/limits/region.experience-metadata-body.md).
 
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
 use ferroan_config::Config;
-use ferroan_diag::{self, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind};
-use ferroan_services::experience::ExperienceInfo;
+use ferroan_diag::{
+    self, EXPERIENCE_LLSD, EXPERIENCE_METADATA_BODY, EXPERIENCE_PREFERENCES_BODY,
+    EXPERIENCE_UPDATE_BODY, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind,
+};
+use ferroan_llsd::{Llsd, from_xml};
+use ferroan_scene::TerrainFrame;
+use ferroan_services::experience::{ExperienceInfo, ExperiencePermission};
 use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::experience::{ExperienceClient, ExperienceClientError, omv_parse_id, omv_try_parse_id};
 use crate::groups::GroupsClient;
 use crate::lsl_http::html_encode;
+use crate::region_info_write::{osd_i32, parse_body};
+use crate::staff::StaffGate;
 
 /// `[Experience]`, the section `ExperienceModule.Initialise` reads (47).
 const SECTION: &str = "Experience";
 /// The key `Initialise` reads inside it (51).
 const ENABLED_KEY: &str = "Enabled";
+/// The key `Initialise` reads inside it for the acquire policy (61):
+/// `config.GetString("ExperienceCreators", "EstateManagersAndRegionOwners")`.
+/// Nini strips a value's surrounding quotes, so this is the same read the
+/// pin's is and the same value a quoted spelling carries.
+const ACQUIRE_KEY: &str = "ExperienceCreators";
+/// The default that read gives when the section or the key is absent, and the
+/// `default:` arm `CanAcquireExperience` 348–349 takes for every value the
+/// switch names none of.
+const DEFAULT_ACQUIRE_POLICY: &str = "EstateManagersAndRegionOwners";
+/// `ExperienceFlags.Grid` (`IExperienceService.cs` 18): the property a
+/// `HandleAgentExperiences` create carries (296), grid-wide and enabled.
+const EXPERIENCE_FLAG_GRID: i32 = 1 << 4;
+/// `ExperienceFlags.Disabled` (`IExperienceService.cs` 20): the one bit
+/// `UpdateExperiencePostHandler` 1096–1103 writes itself, set from the body's
+/// `properties` and cleared when the body does not carry it, while every other
+/// bit keeps what the stored info held.
+const EXPERIENCE_FLAG_DISABLED: i32 = 1 << 6;
 
 /// The ten read capability names `RegisterCaps` 131–165 registers, in the
 /// order it registers them. The write names — `AgentExperiences` (GET and POST
@@ -156,19 +262,54 @@ pub const REGION_EXPERIENCES: &str = "RegionExperiences";
 pub const GROUP_EXPERIENCES: &str = "GroupExperiences";
 pub const FIND_EXPERIENCE_BY_NAME: &str = "FindExperienceByName";
 pub const EXPERIENCE_QUERY: &str = "ExperienceQuery";
+/// `ExperiencePreferences`, registered last by `RegisterCaps` 161–165 through
+/// `RegisterSimpleHandler`: one URL for GET, PUT and DELETE, dispatched inside
+/// the handler (169–188). Q644 ports the GET and the permission cache behind
+/// it; Q669 ports the PUT (`HandlePutExperiencePreferences` 240–271, storing
+/// allow through `SetExperiencePermissions` 367–387) and the DELETE
+/// (`HandleDeleteExperiencePreferences` 190–211, forgetting through
+/// `ForgetExperiencePermissions` 389–404).
+pub const EXPERIENCE_PREFERENCES: &str = "ExperiencePreferences";
+/// `AgentExperiences`, registered by `RegisterCaps` 141–145 through
+/// `RegisterSimpleHandler` at a `UUID.Random()` path: one URL for the viewer's
+/// Owned tab (GET) and its Acquire button (POST), both answered by
+/// `HandleAgentExperiences` 278–337, which creates on the POST alone when
+/// `CanAcquireExperience` 342–351 allows it.
+pub const AGENT_EXPERIENCES: &str = "AgentExperiences";
+/// `UpdateExperience`, registered by `RegisterCaps` 150 as a POST handler
+/// (`UpdateExperiencePostHandler` 1021–1133).
+pub const UPDATE_EXPERIENCE: &str = "UpdateExperience";
+/// `GetMetadata`, registered by `RegisterCaps` 151 as a POST handler
+/// (`GetMetadataPostHandler` 950–1019).
+pub const GET_METADATA: &str = "GetMetadata";
 
-/// The read names, in registration order.
-const READ_CAPS: &[&str] = &[
+/// All fourteen names in the order `RegisterCaps` 131–165 registers them, which
+/// is the order the capture's gate rows read them back off the `Caps` the
+/// scene's own event produced: the ten read ones (Q643) with the four write ones
+/// between them — `AgentExperiences` (141–145), `UpdateExperience` (150),
+/// `GetMetadata` (151) and `ExperiencePreferences` (161–165), the last of them
+/// since Q644 and the other three since Q669. Q643's grant was the ten read
+/// names and then `ExperiencePreferences`, the only write name it had, and both
+/// lists keep their relative order inside this one.
+///
+/// The two `RegisterSimpleHandler` names dispatch the method inside the handler
+/// and the two POST handlers take no other method, which is
+/// [`handle`](Self::handle)'s business and not the grant's.
+const REGISTERED_CAPS: &[&str] = &[
     GET_EXPERIENCES,
     GET_ADMIN_EXPERIENCES,
     GET_CREATOR_EXPERIENCES,
+    AGENT_EXPERIENCES,
     GET_EXPERIENCE_INFO,
     IS_EXPERIENCE_ADMIN,
     IS_EXPERIENCE_CONTRIBUTOR,
     REGION_EXPERIENCES,
+    UPDATE_EXPERIENCE,
+    GET_METADATA,
     GROUP_EXPERIENCES,
     FIND_EXPERIENCE_BY_NAME,
     EXPERIENCE_QUERY,
+    EXPERIENCE_PREFERENCES,
 ];
 
 /// `OpenMetaverse.GroupPowers.ExperienceAdmin`, bit 49: the power a group must
@@ -202,6 +343,25 @@ const MAX_LLSD: usize = 2 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
 /// The query terms, as `ferroan_http` caps a service form's fields.
 const MAX_QUERY_FIELDS: usize = 4096;
+/// The `ExperiencePreferences` PUT body. The pin reads the request stream whole
+/// (`HandlePutExperiencePreferences` 242, through `OSDParser.DeserializeLLSDXml`)
+/// and caps nothing; the body it carries is one map whose one key is an
+/// experience id and whose value is `{permission: <string>}`, so the bound is
+/// the count `region.object-media-whitelist-bytes` keeps — far past the largest
+/// legitimate body, and charged before the parse builds a tree from it.
+/// `docs/limits/region.experience-preferences-body.md` records it.
+const MAX_PREFERENCES_BODY: usize = 64 * 1024;
+/// The `UpdateExperience` POST body: the profile's eight fields and the
+/// HTML-encoded `extended_metadata` document inside them. `ReadFully`
+/// (1520–1537) reads the stream to its end with no cap, so the bound is the
+/// region's general inbound POST count, `http.post-body`'s 1 MiB, charged
+/// before the parse. `docs/limits/region.experience-update-body.md` records it.
+const MAX_UPDATE_BODY: usize = 1024 * 1024;
+/// The `GetMetadata` POST body: `object-id` and `item-id`, two ids and nothing
+/// else. The same `ReadFully` reads it, and the bound is the count
+/// `region.object-media-url-bytes` keeps. `docs/limits/region.experience-metadata-body.md`
+/// records it.
+const MAX_METADATA_BODY: usize = 16 * 1024;
 /// The content type the pin's HTTP layer writes when a handler sets none. The
 /// read handlers return their bytes from `ProcessRequest` and touch neither
 /// `StatusCode` nor `ContentType`, so the reply carries the layer's default —
@@ -219,31 +379,212 @@ pub fn enabled(config: &Config) -> bool {
     config.get(SECTION, ENABLED_KEY) == Some("true")
 }
 
-/// Grant the ten read names `RegisterCaps` 131–165 registers when the module is
-/// on. Each becomes a random path per agent, as `RegisterHandler` builds
-/// `"/caps/{UUID.Random()}"` does. `Initialise` reads `Enabled` with `GetString`
-/// and a string compare, which throws nothing, so this returns no error the
-/// way the media grant's Nini `GetBoolean` throw does.
+/// Grant the fourteen names `RegisterCaps` 131–165 registers when the module is
+/// on, in the order it registers them ([`REGISTERED_CAPS`]). Each becomes a
+/// random path per agent, as `RegisterHandler` and `RegisterSimpleHandler` both
+/// build `"/caps/{UUID.Random()}"`. `Initialise` reads `Enabled` with
+/// `GetString` and a string compare, which throws nothing, so this returns no
+/// error the way the media grant's Nini `GetBoolean` throw does.
 pub fn grant(grants: &mut CapGrantSet, config: &Config) {
     if !enabled(config) {
         return;
     }
-    for name in READ_CAPS {
+    for name in REGISTERED_CAPS {
         grants.grant(*name, CapTarget::Local);
     }
 }
 
+/// `CanAcquireExperience` 342–351's two inputs: the policy `Initialise` 61
+/// reads and the region's staff gate, the pin's `m_scene.Permissions`.
+///
+/// The gate is the region's `StaffGate`, the port of `ScenePermissions` behind
+/// it, and it is bound after the estate store loads — the same handle
+/// `RegionInfoWriteCaps` holds — because the estate owner and the manager list
+/// it answers from are what the store holds.
+#[derive(Clone)]
+pub struct AcquireContext {
+    policy: String,
+    gate: StaffGate,
+}
+
+impl AcquireContext {
+    /// `Initialise` 61's read over the region's config, with the gate the
+    /// region's estate load produced.
+    pub fn new(config: &Config, gate: StaffGate) -> Self {
+        Self {
+            policy: config
+                .get(SECTION, ACQUIRE_KEY)
+                .unwrap_or(DEFAULT_ACQUIRE_POLICY)
+                .to_owned(),
+            gate,
+        }
+    }
+
+    /// `CanAcquireExperience` 342–351. The switch is C#'s, which compares the
+    /// policy string ordinally and case-sensitively: `Anyone` always answers
+    /// (346), `AdminsOnly` asks `m_scene.Permissions.IsAdministrator` (347,
+    /// `Scene.Permissions.cs` 911–923, which answers true with no handler
+    /// subscribed) and every other value — the default
+    /// `EstateManagersAndRegionOwners` included — asks
+    /// `CanIssueEstateCommand(agent, false)` (348–349,
+    /// `Scene.Permissions.cs` 867–879).
+    fn permits(&self, agent: Uuid) -> bool {
+        match self.policy.as_str() {
+            "Anyone" => true,
+            "AdminsOnly" => self.gate.is_administrator(agent),
+            _ => self.gate.can_issue_estate_command(agent),
+        }
+    }
+}
+
+/// What `GetMetadataPostHandler` 996–1002's two lookups answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetadataItem {
+    /// The part is absent (998) or the part holds no such item (1002): the
+    /// handler answers `<llsd><undef/></llsd>` (1017).
+    Missing,
+    /// The task-inventory item, carrying its `ExperienceID` (1007). The handler
+    /// writes the `experience` key only when that id is not the zero UUID, and
+    /// an empty map is the answer when it is.
+    Experience(Uuid),
+}
+
+/// The scene read `GetMetadataPostHandler` 996–1002 makes:
+/// `m_Scene.GetSceneObjectPart(object_id)` and then
+/// `scene_object.Inventory.GetInventoryItem(item_id)`.
+///
+/// Ferroan's scene reads run on the frame thread, so a runtime prim and every
+/// edit the frame has applied are visible (D6, as `object_media`'s read is),
+/// and the answer arrives as a future for that reason. [`FrameMetadataScene`]
+/// is the binding a running region supplies — the frame-thread read behind
+/// this trait, wired at the region's startup — and the seam fails closed to
+/// the pin's own absent-part document until it is.
+pub trait MetadataScene: Send + Sync + 'static {
+    /// The item's `ExperienceID`, or [`MetadataItem::Missing`] for a part or an
+    /// item the scene does not hold.
+    fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>>;
+}
+
+/// The [`MetadataScene`] a running region binds: the frame-thread read
+/// [`TerrainFrame::item_experience`] behind the trait, so `GetMetadata`
+/// answers what the scene holds now (D6), as
+/// [`ObjectMedia::bind_scene`](crate::object_media::ObjectMedia::bind_scene)
+/// binds the media capability's scene. The region's startup binds it where the
+/// media capability binds its own.
+///
+/// A read the frame cannot answer — a stopped frame, a queue that closed with
+/// it — says so at debug and answers [`MetadataItem::Missing`], the same answer
+/// the unbound seam gives and the pin gives for a part or an item the scene
+/// does not hold: the absent-part document, never an id this side invented.
+pub struct FrameMetadataScene {
+    frame: Arc<TerrainFrame>,
+}
+
+impl FrameMetadataScene {
+    /// The scene read over one region's frame.
+    pub fn new(frame: Arc<TerrainFrame>) -> Self {
+        Self { frame }
+    }
+}
+
+impl MetadataScene for FrameMetadataScene {
+    fn item_experience(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>> {
+        let frame = Arc::clone(&self.frame);
+        Box::pin(async move {
+            match frame.item_experience(object, item) {
+                Ok(pending) => match pending.wait().await {
+                    Ok(Some(experience)) => MetadataItem::Experience(experience),
+                    Ok(None) => MetadataItem::Missing,
+                    Err(error) => {
+                        tracing::debug!(
+                            "ferroan-region: the GetMetadata scene read was not applied: {error}"
+                        );
+                        MetadataItem::Missing
+                    }
+                },
+                Err(error) => {
+                    tracing::debug!(
+                        "ferroan-region: the GetMetadata scene read was not sent: {error}"
+                    );
+                    MetadataItem::Missing
+                }
+            }
+        })
+    }
+}
+
 /// The read capabilities for one region. The connector and the groups client
-/// are the two sources the handlers read; both are the config's, cloned in.
+/// are the two sources the read handlers read; both are the config's, cloned
+/// in. The two handles the write handlers need and the read handlers do not —
+/// the acquire gate and the scene read — are bound after the region's startup,
+/// as [`ObjectMedia::bind_scene`](crate::object_media::ObjectMedia::bind_scene)
+/// binds the media capability's.
 #[derive(Clone)]
 pub struct ExperienceCaps {
     experience: ExperienceClient,
     groups: GroupsClient,
+    acquire: OnceLock<AcquireContext>,
+    metadata: OnceLock<Arc<dyn MetadataScene>>,
 }
 
 impl ExperienceCaps {
     pub fn new(experience: ExperienceClient, groups: GroupsClient) -> Self {
-        Self { experience, groups }
+        Self {
+            experience,
+            groups,
+            acquire: OnceLock::new(),
+            metadata: OnceLock::new(),
+        }
+    }
+
+    /// Bind `CanAcquireExperience` 342–351's two inputs. The first binding
+    /// wins, as every `OnceLock` binding here does; the region binds it once,
+    /// after its estate store loads, and serves after that.
+    pub fn bind_acquire(&self, context: AcquireContext) {
+        let _ = self.acquire.set(context);
+    }
+
+    /// Bind the scene read `GetMetadataPostHandler` 996–1002 makes. The region
+    /// binds [`FrameMetadataScene`] at its startup, where the media capability
+    /// binds its own scene.
+    pub fn bind_metadata_scene(&self, scene: Arc<dyn MetadataScene>) {
+        let _ = self.metadata.set(scene);
+    }
+
+    /// `CanAcquireExperience` 342–351 over the bound context.
+    ///
+    /// With no context bound the region cannot ask, and this answers the policy
+    /// the pin answers for an agent it refuses: no create on the POST and no
+    /// `purchase` key in the answer (306–312, 330–331), so the viewer's Acquire
+    /// button stays disabled. [docs/found/Q669.md](../../../docs/found/Q669.md)
+    /// records the difference and the binding that closes it.
+    ///
+    /// The unbound case says so at debug rather than answering silently, because
+    /// the name is granted while the handle is not and a region that granted it
+    /// has no other way to show why an acquire created nothing. The pin's own
+    /// order puts the question before every method (280), so a GET to the name
+    /// logs it too, as [`get_metadata`](Self::get_metadata)'s unbound scene read
+    /// does; debug is off by default and one line per request costs nothing a
+    /// running region would not already pay for the read caps' refusals.
+    fn can_acquire(&self, agent: Uuid) -> bool {
+        match self.acquire.get() {
+            Some(context) => context.permits(agent),
+            None => {
+                tracing::debug!(
+                    "ferroan-region: the acquire gate is not bound, so {agent} is answered the \
+                     policy's refusal: no create on the POST and no purchase key"
+                );
+                false
+            }
+        }
     }
 
     /// The capability handler for the region's caps chain.
@@ -255,15 +596,40 @@ impl ExperienceCaps {
         })
     }
 
-    /// One read cap's answer. The ten names are GET handlers at the pin
+    /// One cap's answer. The ten read names are GET handlers at the pin
     /// (`base("GET", path)`), so another method reaches no handler and takes
-    /// the 404; an unknown name is not granted and misses the same way.
+    /// the 404; an unknown name is not granted and misses the same way. Three
+    /// of the write names are not: `RegisterCaps` 141–145 and 161–165 register
+    /// `AgentExperiences` and `ExperiencePreferences` through
+    /// `RegisterSimpleHandler`, whose listener routes **any** method to them
+    /// and whose handlers read the method themselves — `HandleExperiencePreferences`
+    /// 169–188 dispatches PUT, GET and DELETE and answers 405 for the rest, and
+    /// `HandleAgentExperiences` 278–337 creates on the POST alone and answers
+    /// every method the owned list. `UpdateExperience` (150) and `GetMetadata`
+    /// (151) are `base("POST", path)`, so a method that is not POST reaches no
+    /// handler and takes the 404 with the ten read names.
     async fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if matches!(exchange.name.as_str(), UPDATE_EXPERIENCE | GET_METADATA) {
+            if exchange.method != "POST" {
+                return CapAnswer::miss();
+            }
+            return if exchange.name == UPDATE_EXPERIENCE {
+                self.update_experience(&exchange).await
+            } else {
+                self.get_metadata(&exchange).await
+            };
+        }
+        if exchange.name == EXPERIENCE_PREFERENCES {
+            return self.experience_preferences(&exchange).await;
+        }
+        if exchange.name == AGENT_EXPERIENCES {
+            return self.agent_experiences(&exchange).await;
+        }
         if exchange.method != "GET" {
             return CapAnswer::miss();
         }
         match exchange.name.as_str() {
-            GET_EXPERIENCES => self.get_experiences(&exchange).await,
+            GET_EXPERIENCES => self.get_experiences(&exchange),
             GET_ADMIN_EXPERIENCES => self.admin_experiences(&exchange).await,
             GET_CREATOR_EXPERIENCES => self.creator_experiences(&exchange).await,
             GET_EXPERIENCE_INFO => self.experience_info(&exchange).await,
@@ -277,39 +643,603 @@ impl ExperienceCaps {
         }
     }
 
-    /// `GetExperiencesGetHandler` 1467–1509: the agent's blocked and allowed
-    /// experiences. The pin reads its connect-time permission cache
-    /// (`GetAllowedExperiences` 406–421 and `GetBlockedExperiences` 423–438
-    /// over `m_ExperiencePermissions`, filled by `OnNewClient` 113–116 from
-    /// `FetchExperiencePermissions`); the cache is P5.52's, so this reads the
-    /// service per request and keeps the pin's split — the `true` rows in reply
-    /// order under `experiences`, the `false` rows in reply order under
-    /// `blocked`, each an array or `<undef />`.
-    async fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
-        let permissions = match self
-            .experience
-            .fetch_experience_permissions(exchange.agent_id)
-            .await
-        {
-            Ok(permissions) => permissions,
-            Err(error) => return service_error(&error),
-        };
-        let allowed: Vec<Uuid> = permissions
-            .iter()
-            .filter(|(_, allow)| *allow)
-            .map(|(id, _)| *id)
-            .collect();
-        let blocked: Vec<Uuid> = permissions
-            .iter()
-            .filter(|(_, allow)| !*allow)
-            .map(|(id, _)| *id)
-            .collect();
+    /// `GetExperiencesGetHandler` 1467–1509 over `GetAllowedExperiences`
+    /// 406–421 and `GetBlockedExperiences` 423–438: the agent's blocked and
+    /// allowed experiences, read from the connect-time permission cache
+    /// (Q644) — the `true` rows in entry order under `experiences`, the
+    /// `false` rows in entry order under `blocked`, each an array or
+    /// `<undef />`. An agent the cache never saw answers the two empty lists
+    /// the pin answers for one (420, 437), whatever the service holds; a
+    /// connector the region never opened answers the miss a request to an
+    /// unregistered cap path takes, as deviation 1 in
+    /// [docs/found/Q643.md](../../../docs/found/Q643.md) records.
+    fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        let allowed = self.allowed_experiences(exchange.agent_id);
+        let blocked = self.blocked_experiences(exchange.agent_id);
         let mut body = String::from("<llsd><map><key>blocked</key>");
         body.push_str(&uuid_array_or_undef(&blocked));
         body.push_str("<key>experiences</key>");
         body.push_str(&uuid_array_or_undef(&allowed));
         body.push_str("</map></llsd>");
         llsd_reply(GET_EXPERIENCES, body)
+    }
+
+    /// `GetExperiencePermission` 355–365: `Allowed` or `Blocked` for the
+    /// experience the agent's cache entry holds, `None` for an experience the
+    /// entry does not hold and for an agent the cache never saw. The compiled
+    /// call side (P4.S5) and the `ExperiencePreferences` GET read this same
+    /// answer, which is what the row's "the same agent and experience" asks
+    /// for.
+    pub fn get_experience_permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        self.experience.permission(agent, experience)
+    }
+
+    /// `SetExperiencePermissions` 367–387, the service-and-cache half: the
+    /// write goes to the service first and the cache takes the new value only
+    /// when the service answered `updated`, creating the agent's entry when it
+    /// has none. The `!allow` script branch at 377–384 is P5.52a (Q721). The
+    /// cap that calls this is the `ExperiencePreferences` PUT, Q669's.
+    pub async fn set_experience_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        allow: bool,
+    ) -> Result<bool, ExperienceClientError> {
+        self.experience
+            .set_permissions(agent, experience, allow)
+            .await
+    }
+
+    /// `GetAllowedExperiences` 406–421: the `true` rows of the agent's cache
+    /// entry, in entry order; the empty list for an agent the cache never saw.
+    pub fn allowed_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.experience.allowed_experiences(agent)
+    }
+
+    /// `GetBlockedExperiences` 423–438: the `false` rows, in entry order; the
+    /// empty list for an agent the cache never saw.
+    pub fn blocked_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.experience.blocked_experiences(agent)
+    }
+
+    /// `HandleExperiencePreferences` 169–188: the method dispatch the
+    /// `RegisterSimpleHandler` delegate runs. GET answers the agent's
+    /// permission for the experience the query names (213–238), PUT stores the
+    /// allow or block the body carries (240–271) and DELETE forgets the
+    /// experience the query names (190–211); every other method takes the 405
+    /// the dispatch default sets (182–186), with no body.
+    async fn experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        match exchange.method.as_str() {
+            "GET" => self.get_experience_preferences(exchange),
+            "PUT" => self.put_experience_preferences(exchange).await,
+            "DELETE" => self.delete_experience_preferences(exchange).await,
+            _ => method_not_allowed(),
+        }
+    }
+
+    /// `HandlePutExperiencePreferences` 240–271: the viewer's allow or block
+    /// write on one experience.
+    ///
+    /// The body is LLSD XML read from the request stream (242) and cast to a
+    /// map; its one key is the experience id, through the same static
+    /// `UUID.Parse` the GET's query goes through, and its value is a map whose
+    /// `permission` is compared with `"Allow"` ordinally (255). The
+    /// `SetExperiencePermissions` 367–387 write runs on what that compare
+    /// answered — the service first and the cache on its `true` — and the
+    /// answer is built from the `allowed` the body carried and not from the
+    /// cache (259–263), so a refused service write still answers the shape the
+    /// body asked for.
+    ///
+    /// Every throw the handler can make reaches `SimpleStreamHandler.Handle`'s
+    /// catch, which sets the 500 and writes no body: a body that is not LLSD
+    /// XML, a document that is not a map (the cast at 242), a key `UUID.Parse`
+    /// rejects (249) and a value that is not a map (the cast at 251). The
+    /// `AsString()` at 255 throws nothing — measured over every variant in this
+    /// capture's `coercions` — so a wrong-typed `permission` reads as not
+    /// allowed. A map whose key count is not one (246) and a map with no
+    /// `permission` key (253) write nothing instead — the empty 200 the
+    /// handler's `response_bytes` starts as (269–270).
+    async fn put_experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        // The pin reads the stream whole and caps nothing; the bound is charged
+        // before the parse builds a tree from it.
+        if exchange.body.len() > MAX_PREFERENCES_BODY {
+            return body_bound_refusal(
+                EXPERIENCE_PREFERENCES_BODY,
+                MAX_PREFERENCES_BODY,
+                exchange.body.len(),
+                EXPERIENCE_PREFERENCES,
+            );
+        }
+        let Ok(parsed) = from_xml(&exchange.body) else {
+            return server_error();
+        };
+        let Llsd::Map(map) = &parsed else {
+            return server_error();
+        };
+        if map.len() != 1 {
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        }
+        let Some((key, value)) = map.iter().next() else {
+            // A map of one entry iterates once; the arm keeps the empty answer
+            // rather than panicking on an invariant this file does not own.
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        };
+        let Some(experience_id) = omv_parse_id(key) else {
+            return server_error();
+        };
+        let Llsd::Map(inner) = value else {
+            return server_error();
+        };
+        let Some(permission) = inner.get("permission") else {
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        };
+        // 255: `m["permission"].AsString() == "Allow"` — an ordinal compare, so
+        // `"allow"` and `" Allow "` are not it, and a wrong-typed value reads
+        // as the empty text rather than throwing (the coercions above).
+        let allowed = osd_as_string(permission) == "Allow";
+        match self
+            .set_experience_permissions(exchange.agent_id, experience_id, allowed)
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => return service_error(&error),
+        }
+        let state = if allowed {
+            ExperiencePermission::Allowed
+        } else {
+            ExperiencePermission::Blocked
+        };
+        llsd_reply(
+            EXPERIENCE_PREFERENCES,
+            preference_answer(experience_id, state),
+        )
+    }
+
+    /// `HandleDeleteExperiencePreferences` 190–211: the viewer's forget on one
+    /// experience. The id is the whole query text, read the way the GET reads
+    /// it — the URL split on the registered path, the part after it stripped of
+    /// its leading `?` (194–200) — and a query carrying the path again makes
+    /// the split answer three parts, the `if` at 196 is false and the handler
+    /// writes nothing (the empty 200 at 209–210).
+    ///
+    /// `ForgetExperiencePermissions` 389–404 runs on it: the cache read is the
+    /// gate, so an agent the cache never saw and an entry that does not hold
+    /// the row both post nothing and answer `false`, and a held row writes the
+    /// service with `None` — the connector's `forget` (105) — and leaves the
+    /// row only on that write's `true` (396–399). The answer is the fixed
+    /// document at 204 either way, both arrays `<undef />`.
+    async fn delete_experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        if exchange.query.contains(&exchange.path) {
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        }
+        let Some(experience_id) = omv_parse_id(&exchange.query) else {
+            return server_error();
+        };
+        match self
+            .experience
+            .forget_permissions(exchange.agent_id, experience_id)
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => return service_error(&error),
+        }
+        // 204's fixed document, byte for byte: both arrays `<undef />`, and
+        // the 200 at 210 whether the row was held, forgotten or refused.
+        llsd_reply(
+            EXPERIENCE_PREFERENCES,
+            String::from(
+                "<llsd><map><key>blocked</key><undef /><key>experiences</key><undef /></map></llsd>",
+            ),
+        )
+    }
+
+    /// `HandleGetExperiencePreferences` 213–238. The handler reads the
+    /// experience id out of the URL itself: it splits `request.Url.ToString()`
+    /// on `request.UriPath` and takes what follows as the id text (217–223),
+    /// so the id is the whole raw query string, not a `key=value` term. The
+    /// split answers two parts exactly when the path occurs once in the URL;
+    /// a query that carries the path again makes it three and the handler
+    /// writes nothing, answering the empty 200 at 234–237. The id then goes
+    /// through the static `UUID.Parse` (223) — the looser rule
+    /// [`omv_parse_id`] carries — which throws on a malformed value, and
+    /// `SimpleStreamHandler.Handle`'s own catch turns the throw into the 500
+    /// with no body the wire carries. The answer is the cache's
+    /// ([`get_experience_permission`](Self::get_experience_permission)): an
+    /// `<array>` holding the parsed id's `<uuid>` under `blocked` or
+    /// `experiences` for `Blocked` or `Allowed`, and `<undef />` inside the
+    /// array for `None` (227–231). The id written is the parsed one, so a
+    /// compact spelling comes back dashed.
+    ///
+    /// A connector the region never opened answers the miss the pin's
+    /// unregistered path takes, as [`get_experiences`] does (deviation 1);
+    /// the cache behind this handler is only ever filled through one.
+    fn get_experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        if exchange.query.contains(&exchange.path) {
+            // The pin's `Split` answers three parts, the `if` at 219 is
+            // false and the handler writes nothing: the empty 200.
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        }
+        let Some(experience_id) = omv_parse_id(&exchange.query) else {
+            // `UUID.Parse` throws on the text; the registered handler's
+            // catch answers the 500 with no body.
+            return server_error();
+        };
+        let permission = self.get_experience_permission(exchange.agent_id, experience_id);
+        llsd_reply(
+            EXPERIENCE_PREFERENCES,
+            preference_answer(experience_id, permission),
+        )
+    }
+
+    /// `HandleAgentExperiences` 278–337, the one URL both of `AgentExperiences`'
+    /// methods reach through the `RegisterSimpleHandler` `RegisterCaps`
+    /// 141–145 registered.
+    ///
+    /// `CanAcquireExperience` 342–351 runs first and for every method (280),
+    /// and its answer decides two things: whether the POST creates
+    /// (284–305) and whether the `purchase` key is in the answer (330–331).
+    /// The key's *presence* and not its value is the difference, so a refused
+    /// agent's answer stops after `experience_ids` where a permitted one carries
+    /// `<key>purchase</key><integer>0</integer>` — the capture holds both, and
+    /// nothing at this pin says what reads the key.
+    ///
+    /// The POST creates a fresh experience owned by the agent — a random public
+    /// id, the empty name and `ExperienceFlags.Grid` (291–297), the uniqueness
+    /// guard being on the key and not the name — written through
+    /// `UpdateExperienceInfo` 514–522. An empty service reply gives the null
+    /// the handler logs and continues past (298–304); a call that throws
+    /// reaches the connector's `MakeRequest`, which nothing here catches, and
+    /// `SimpleStreamHandler.Handle`'s catch answers the 500. A method that is
+    /// not the POST creates nothing and takes the GET's answer (282), because
+    /// the listener routes every method to a `RegisterSimpleHandler` name.
+    ///
+    /// The list is `GetAgentExperiences` 440–443 — the experiences the agent
+    /// owns, `owner_id = agent` — so a permitted POST's answer carries the
+    /// created id beside the agent's own and a refused one's carries the list
+    /// unchanged, which the capture records for both.
+    async fn agent_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        let can_acquire = self.can_acquire(exchange.agent_id);
+        if exchange.method == "POST" && can_acquire {
+            let created = ExperienceInfo {
+                public_id: Uuid::new_v4(),
+                owner_id: exchange.agent_id,
+                name: String::new(),
+                properties: EXPERIENCE_FLAG_GRID,
+                ..Default::default()
+            };
+            match self.experience.update_experience_info(&created).await {
+                Ok(stored) => {
+                    // 300–304: the two lines, which carry the policy. A null is
+                    // the connector's empty reply, and the answer below runs
+                    // either way.
+                    if stored.is_some() {
+                        tracing::info!(
+                            "ferroan-region: [EXPERIENCE]: agent {agent} acquired experience \
+                             {id}",
+                            agent = exchange.agent_id,
+                            id = created.public_id,
+                        );
+                    } else {
+                        tracing::warn!(
+                            "ferroan-region: [EXPERIENCE]: agent {agent} acquire failed to \
+                             persist (policy unknown: the acquire context is bound with the \
+                             region)",
+                            agent = exchange.agent_id,
+                        );
+                    }
+                }
+                Err(error) => return service_error(&error),
+            }
+        } else if exchange.method == "POST" {
+            // 306–312: the defensive branch. A non-permitted POST creates
+            // nothing, because the viewer already keeps its button disabled
+            // through the missing `purchase` key.
+            tracing::warn!(
+                "ferroan-region: [EXPERIENCE]: agent {agent} not permitted to acquire an \
+                 experience — no create",
+                agent = exchange.agent_id,
+            );
+        }
+        let owned = match self
+            .experience
+            .get_agent_experiences(exchange.agent_id)
+            .await
+        {
+            Ok(owned) => owned,
+            Err(error) => return service_error(&error),
+        };
+        let mut body = String::from("<llsd><map><key>experience_ids</key>");
+        if owned.is_empty() {
+            // 318–325: the empty list is `<undef />`, not an empty array.
+            body.push_str("<undef />");
+        } else {
+            body.push_str("<array>");
+            for id in &owned {
+                body.push_str("<uuid>");
+                body.push_str(&id.to_string());
+                body.push_str("</uuid>");
+                // The list is the service's own and inside the connector's
+                // 1 MiB reply bound, but this is the one loop in the cap whose
+                // body grows with what the service answers, so the charge is
+                // here as the three read loops carry it.
+                if let Some(answer) = charge_body(&body, AGENT_EXPERIENCES) {
+                    return answer;
+                }
+            }
+            body.push_str("</array>");
+        }
+        if can_acquire {
+            // 327–331: the presence of the key enables the button, and 0 is no
+            // cost.
+            body.push_str("<key>purchase</key><integer>0</integer>");
+        }
+        body.push_str("</map></llsd>");
+        llsd_reply(AGENT_EXPERIENCES, body)
+    }
+
+    /// `UpdateExperiencePostHandler` 1041–1132: the experience profile write.
+    ///
+    /// `ReadFully` (1520–1537) reads the request stream to its end and the pin
+    /// caps nothing, so the bound is charged before the parse; `OSDParser.
+    /// Deserialize(read)` (1045) sniffs the format and the cast to `OSDMap`
+    /// throws on a document that is not a map. Both throws, and every throw the
+    /// coercions below can make, reach the pin's HTTP layer, which answers the
+    /// 500 with no body — a handler this class does not catch, unlike the
+    /// `SimpleStreamHandler` names.
+    ///
+    /// The eight reads at 1047–1054 go through `OSDMap`'s indexer, which
+    /// answers a key the map does not hold with the base `OSD` rather than
+    /// throwing (measured in this capture's `coercions`): `AsString()` is the
+    /// empty text and `AsUUID()` and `AsInteger()` the zero of their kind. The
+    /// maturity clamp (1056–1058) reads 42 adult and 13 general and every other
+    /// value as 21, and the extended metadata (1060–1065) is the HTML-encoded
+    /// document the server itself wrote, decoded, parsed and read for its two
+    /// keys.
+    ///
+    /// `GetExperienceInfo(public_id)` at 1067 is the interface's `fetch: false`
+    /// default (`IExperienceModule.cs` 20), so the pin reads its 60-second info
+    /// cache first; `IsExperienceAdmin` at 1072 resolves the same id again
+    /// through `fetch: true` (582). Ferroan holds no info cache and reads the
+    /// service once for both — the `coalesced` shape [docs/found/Q643.md]'s
+    /// deviation 4 records — and an id the service does not resolve answers the
+    /// 500 the pin's null dereference at 1112 gives, because the admin gate
+    /// (585–586) is false for an unresolved id and the reply formats the null.
+    ///
+    /// Inside the gate the name and description are the agent's to write, the
+    /// group is the **owner's** alone (1079–1087: an admin who is not the owner
+    /// keeps the existing group), `slurl` is written unless the viewer sent the
+    /// literal `"last"` (1089–1090), the marketplace and logo are replaced, the
+    /// maturity is the clamped one, and the `Disabled` bit is set or cleared
+    /// from the body's `properties` while every other bit keeps what the stored
+    /// info held (1096–1103). The write's answer replaces the info when it is
+    /// not null (1105–1109), and the reply is the same one-map document
+    /// `FindExperienceByName` and `GetExperienceInfo` write (1112–1131).
+    async fn update_experience(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        if exchange.body.len() > MAX_UPDATE_BODY {
+            return body_bound_refusal(
+                EXPERIENCE_UPDATE_BODY,
+                MAX_UPDATE_BODY,
+                exchange.body.len(),
+                UPDATE_EXPERIENCE,
+            );
+        }
+        let Some(parsed) = parse_body(&exchange.body) else {
+            return server_error();
+        };
+        let Llsd::Map(map) = &parsed else {
+            return server_error();
+        };
+        let public_id = osd_as_uuid(member(map, "public_id"));
+        let group_id = osd_as_uuid(member(map, "group_id"));
+        let name = osd_as_string(member(map, "name"));
+        let description = osd_as_string(member(map, "description"));
+        let slurl = osd_as_string(member(map, "slurl"));
+        let metadata = osd_as_string(member(map, "extended_metadata"));
+        let maturity = match osd_i32(member(map, "maturity")) {
+            Ok(maturity) => maturity,
+            // `OSDBinary.AsInteger`'s throw below four bytes (1727–1730),
+            // which Q616's port carries and this handler does not catch.
+            Err(_) => return server_error(),
+        };
+        let properties = match osd_i32(member(map, "properties")) {
+            Ok(properties) => properties,
+            Err(_) => return server_error(),
+        };
+        // 1056–1058: 42 adult, 13 general, everything else mature.
+        let maturity = if maturity != 42 && maturity != 13 {
+            21
+        } else {
+            maturity
+        };
+        // 1060–1065: decode, parse and read the two keys of the document the
+        // server's own `HtmlEncode` wrapped. A body that is not LLSD, or is not
+        // a map, throws here as it does at 1045.
+        let decoded = html_decode(&metadata);
+        let Some(extended) = parse_body(decoded.as_bytes()) else {
+            return server_error();
+        };
+        let Llsd::Map(extended) = &extended else {
+            return server_error();
+        };
+        let logo = osd_as_uuid(member(extended, "logo"));
+        let marketplace = osd_as_string(member(extended, "marketplace"));
+
+        let infos = match self.experience.get_experience_infos(&[public_id]).await {
+            Ok(infos) => infos,
+            Err(error) => return service_error(&error),
+        };
+        // 445–459: the one info, or the null an empty or repeated reply gives.
+        let mut info = match (infos.len() == 1).then(|| infos[0].clone()) {
+            Some(info) => info,
+            // The gate at 1072 is false for an unresolved id (585–586), so the
+            // block below is skipped and 1112 formats the null: the pin's null
+            // dereference, which its HTTP layer answers with the 500 and no
+            // body.
+            None => return server_error(),
+        };
+        if self
+            .holds_power(exchange.agent_id, &info, EXPERIENCE_ADMIN)
+            .await
+        {
+            info.name = name;
+            info.description = description;
+            // 1082–1087: the group field is the owner's alone.
+            if group_id != info.group_id && info.owner_id == exchange.agent_id {
+                info.group_id = group_id;
+            }
+            if slurl != "last" {
+                info.slurl = slurl;
+            }
+            info.marketplace = marketplace;
+            info.logo = logo;
+            info.maturity = maturity;
+            if properties & EXPERIENCE_FLAG_DISABLED != 0 {
+                info.properties |= EXPERIENCE_FLAG_DISABLED;
+            } else {
+                info.properties &= !EXPERIENCE_FLAG_DISABLED;
+            }
+            match self.experience.update_experience_info(&info).await {
+                Ok(stored) => {
+                    if let Some(updated) = stored {
+                        info = updated;
+                    }
+                }
+                Err(error) => return service_error(&error),
+            }
+        }
+        llsd_reply(UPDATE_EXPERIENCE, experience_keys(&info))
+    }
+
+    /// `GetMetadataPostHandler` 972–1018: what one task-inventory item's
+    /// experience is.
+    ///
+    /// The body is read whole by `ReadFully` and parsed with
+    /// `OSDParser.DeserializeLLSDXml` (974–978) — the XML reader, not the
+    /// sniffing `Deserialize` the update handler uses — and cast to a map; a
+    /// throw reaches the pin's HTTP layer and answers the 500. Both ids are
+    /// read through `TryGetValue` (984, 990), so a missing key leaves the zero
+    /// UUID and a present one is `AsUUID()`, the zero for anything that is not
+    /// a uuid or a string holding one.
+    ///
+    /// The handler reads no experience service: it asks the scene for the part
+    /// (996) and the part's inventory for the item (1000), and answers
+    /// `<llsd><undef/></llsd>` when either is absent (1017) or an
+    /// `<llsd><map>` carrying `experience` when the item's `ExperienceID` is
+    /// not the zero UUID (1007–1010). An empty map is the answer for an item
+    /// with no experience.
+    ///
+    /// The scene read runs on the frame thread in Ferroan, as every scene read
+    /// here does, so a runtime prim and every edit the frame has applied are
+    /// visible (D6): the region's startup binds [`FrameMetadataScene`], the
+    /// frame-thread read behind [`MetadataScene`], the way it binds
+    /// `ObjectMedia`'s scene. Until a binding is in, the answer is the pin's
+    /// own for a part or an item the scene does not hold, which is the same
+    /// document the two absent cases answer.
+    async fn get_metadata(&self, exchange: &CapExchange) -> CapAnswer {
+        // The pin's handler reads no service — only the scene — so the gate is
+        // not the handler's own but the region's: `RegionLoaded` 98–105 returns
+        // before subscribing `OnRegisterCaps` when the scene holds no
+        // `IExperienceService`, so the pin registers the name at all only with a
+        // connector, and Ferroan grants on `Enabled` alone (deviation 1 in
+        // [docs/found/Q643.md](../../../docs/found/Q643.md)). Answering the miss
+        // with the connector off is therefore the pin's own answer for this
+        // request, and answering it the scene's would be an answer the pin never
+        // gives. Every other name in this file gates the same way.
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        if exchange.body.len() > MAX_METADATA_BODY {
+            return body_bound_refusal(
+                EXPERIENCE_METADATA_BODY,
+                MAX_METADATA_BODY,
+                exchange.body.len(),
+                GET_METADATA,
+            );
+        }
+        let Ok(parsed) = from_xml(&exchange.body) else {
+            return server_error();
+        };
+        let Llsd::Map(map) = &parsed else {
+            return server_error();
+        };
+        let object_id = map.get("object-id").map_or(Uuid::nil(), osd_as_uuid);
+        let item_id = map.get("item-id").map_or(Uuid::nil(), osd_as_uuid);
+        let Some(scene) = self.metadata.get() else {
+            tracing::debug!(
+                "ferroan-region: the GetMetadata scene read is not bound, so this answers the \
+                 absent-part document"
+            );
+            return llsd_reply(GET_METADATA, metadata_undef());
+        };
+        match scene.item_experience(object_id, item_id).await {
+            MetadataItem::Missing => llsd_reply(GET_METADATA, metadata_undef()),
+            MetadataItem::Experience(experience) => {
+                let mut body = String::from("<llsd><map>");
+                if experience != Uuid::nil() {
+                    body.push_str("<key>experience</key>");
+                    body.push_str(&format!("<uuid>{experience}</uuid>"));
+                }
+                body.push_str("</map></llsd>");
+                llsd_reply(GET_METADATA, body)
+            }
+        }
+    }
+
+    /// `IsExperienceAdmin` 580–604's and `IsExperienceContributor` 606–630's
+    /// predicate over one resolved info, which differ only in the bit: the
+    /// owner, or a group the agent holds `bit` on. The zero agent and an
+    /// unresolved id are answered false here (585–586) and by the two caps' own
+    /// paths alike.
+    ///
+    /// The group powers come from [`GroupsClient::memberships`], the same
+    /// groups-service rows the two `IsExperience*` caps read, where the pin
+    /// reads `presence.ControllingClient.GetGroupPowers(info.group_id)` (595,
+    /// 621) — a connect-time client cache that cannot fail. A read failure
+    /// degrades to the false the pin answers for an agent with no groups, and
+    /// the log says which of the two it was, as deviation 8 in
+    /// [docs/found/Q643.md](../../../docs/found/Q643.md) records.
+    async fn holds_power(&self, agent: Uuid, info: &ExperienceInfo, bit: u64) -> bool {
+        if agent == Uuid::nil() {
+            return false;
+        }
+        if info.owner_id == agent {
+            return true;
+        }
+        if info.group_id == Uuid::nil() {
+            return false;
+        }
+        let powers = self
+            .groups
+            .memberships(agent)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    "ferroan-region: the groups read for {agent} failed and this cap answered \
+                 as if the agent held no powers: {error}"
+                );
+                std::collections::BTreeMap::new()
+            });
+        powers
+            .get(&info.group_id)
+            .is_some_and(|value| value & bit != 0)
     }
 
     /// `GetAdminExperiencesGetHandler` 1417–1442 over
@@ -492,38 +1422,10 @@ impl ExperienceCaps {
         let Some(info) = (infos.len() == 1).then(|| infos[0].clone()) else {
             return Ok(false);
         };
-        if agent == Uuid::nil() {
-            return Ok(false);
-        }
-        if info.owner_id == agent {
-            return Ok(true);
-        }
-        if info.group_id == Uuid::nil() {
-            return Ok(false);
-        }
-        // The pin reads `presence.ControllingClient.GetGroupPowers(group_id)`
-        // (595, and 621 for the contributor), a connect-time client cache that
-        // cannot fail, and answers false for an agent its cache holds no
-        // powers for. Ferroan holds no such cache and reads the groups service,
-        // so a failure here degrades to the false the pin answers for an agent
-        // with no groups; the deviation is deviation 8 in
-        // `docs/found/Q643.md`, and the log records which of the two this was
-        // rather than the false passing for an agent that really holds no
-        // groups.
-        let powers = self
-            .groups
-            .memberships(agent)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(
-                    "ferroan-region: the groups read for {agent} failed and this cap \
-                 answered as if the agent held no powers: {error}"
-                );
-                std::collections::BTreeMap::new()
-            });
-        Ok(powers
-            .get(&info.group_id)
-            .is_some_and(|value| value & bit != 0))
+        // The nil-agent, owner and group arms and the groups read are
+        // `holds_power`'s, which Q669's `UpdateExperience` gate asks with the
+        // admin bit and these two caps with theirs.
+        Ok(self.holds_power(agent, &info, bit).await)
     }
 
     /// `RegionExperiencesGetHandler` 1228–1283: the estate's allowed, blocked
@@ -759,6 +1661,199 @@ fn experience_map(info: &ExperienceInfo) -> String {
     )
 }
 
+/// `OSDMap`'s indexer (251, 986 and 1047–1054): a key the map does not hold
+/// answers the base `OSD`, measured in this capture's `coercions` as type
+/// `OpenMetaverse.StructuredData.OSD` with `AsString()` the empty text and
+/// `AsUUID()` and `AsInteger()` the zero of their kind. [`Llsd::Undef`] is that
+/// variant here, and the three coercions read it the same way, so a missing key
+/// is not a throw and needs no arm of its own at each call.
+fn member<'a>(map: &'a ferroan_llsd::Map, key: &str) -> &'a Llsd {
+    static UNDEF: Llsd = Llsd::Undef;
+    map.get(key).unwrap_or(&UNDEF)
+}
+
+/// `OSD.AsUUID()` (1047–1048, 986, 992 and 1064), measured in this capture's
+/// `coercions`: a uuid variant is its own id, a string is
+/// [`omv_try_parse_id`]'s `UUID.TryParse` acceptance — U+0020 trimmed at both
+/// ends, 32 or 36 characters, the hex body parsing — and everything else, the
+/// zero of them included, answers the nil UUID. Nothing throws, so a body
+/// carrying a wrong-typed id reads as an experience the service does not know
+/// rather than as a fault.
+fn osd_as_uuid(value: &Llsd) -> Uuid {
+    match value {
+        Llsd::Uuid(id) => *id,
+        Llsd::String(text) => omv_try_parse_id(text).unwrap_or_default(),
+        _ => Uuid::nil(),
+    }
+}
+
+/// `OSD.AsString()` (255 and 1049–1052), measured in this capture's
+/// `coercions` over every variant the pin's parsers produce: [`Llsd::to_osd_string`]
+/// is that conversion — the text of a string or a uri, the decimal of an
+/// integer, [`ferroan_llsd::format_real`]'s real, `1` and `0` for a boolean,
+/// the dashed uuid, the date's own text and the base64 of a binary — and the
+/// empty text for an undef, an array, a map and the base `OSD` a missing key
+/// answers. Nothing throws, so the PUT's `"Allow"` compare reads a wrong-typed
+/// `permission` as not-allowed rather than as a fault.
+fn osd_as_string(value: &Llsd) -> String {
+    value.to_osd_string()
+}
+
+/// `HttpUtility.HtmlDecode` (1060), the inverse of the
+/// [`html_encode`](crate::lsl_http::html_encode) the server's own replies wrap
+/// `extended_metadata` in, which is what the viewer sends back. The numeric
+/// forms and the entities the encoder emits are decoded; the rest of .NET's
+/// named-entity table is not, and [docs/found/Q669.md](../../../docs/found/Q669.md)
+/// records the boundary the capture measures.
+fn html_decode(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'&' {
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'&' {
+                index += 1;
+            }
+            out.push_str(&text[start..index]);
+            continue;
+        }
+        // The `&` at `index`: read the entity candidate up to its `;` — but a
+        // candidate is cut by the next `&` before its `;`, measured off the pin
+        // at the shared framework's `System.Web.HttpUtility`: `&&amp;` answers
+        // `&&`, and `&` + a run of fillers + `&amp;` answers the run as text
+        // and the nested entity decoded at every filler the probe measured.
+        // [docs/found/Q669.md](../../../docs/found/Q669.md) carries the probe,
+        // its controls and the bounded-window repair this replaced, which
+        // swallowed a nested entity wherever the window held the `;`. A cut
+        // candidate — and one with no `;` in the body at all — leaves the `&`
+        // as literal text and resumes the scan at the next byte. The cut is
+        // also the cost bound the window stood in for: every candidate walk
+        // stops at the next `&` or `;`, so a run of `&` with no `;` in it costs
+        // one step per `&` and not one walk of the whole remainder, and a body
+        // at `region.experience-update-body`'s 1 MiB of a few hundred thousand
+        // `&` is linear here where the unbounded first pass was square. A
+        // candidate's length is `decode_entity`'s to decide: its table and its
+        // eight-digit rule refuse every long one without examining it.
+        let end = match bytes[index + 1..]
+            .iter()
+            .position(|byte| *byte == b';' || *byte == b'&')
+        {
+            Some(offset) if bytes[index + 1 + offset] == b';' => index + 1 + offset + 1,
+            _ => {
+                out.push('&');
+                index += 1;
+                continue;
+            }
+        };
+        let entity = &text[index + 1..end - 1];
+        match decode_entity(entity) {
+            Some(decoded) => {
+                out.push_str(&decoded);
+                index = end;
+            }
+            // An entity this decode does not know stays as the pin's own
+            // `HtmlDecode` leaves an unknown one: the text itself.
+            None => {
+                out.push_str(&text[index..end]);
+                index = end;
+            }
+        }
+    }
+    out
+}
+
+/// The entities [`html_decode`] decodes: the five `HttpUtility.HtmlEncode`
+/// writes, `&apos;`, `&nbsp;` and the two numeric forms. A numeric form outside
+/// the scalar-value range, or not a number at all, is not decoded — the pin
+/// leaves what it cannot decode as it stands, and so does this.
+///
+/// The table is the one the capture measures and no more. .NET's
+/// `HttpUtility.HtmlDecode` reads the whole HTML entity set, which is some two
+/// thousand names, and this crate does not port it: [docs/found/Q669.md] records
+/// the boundary and the one name the capture added beyond the encoder's own five.
+/// A request carrying a name outside this table is decoded differently from the
+/// pin — the name stays as text here where the pin answers its character — and
+/// the row that would show it is the capture's `HtmlDecode nbsp` until `nbsp`
+/// joined the table, and nothing else is measured.
+fn decode_entity(entity: &str) -> Option<String> {
+    let decoded = match entity {
+        "amp" => "&".to_owned(),
+        "lt" => "<".to_owned(),
+        "gt" => ">".to_owned(),
+        "quot" => "\"".to_owned(),
+        "apos" => "'".to_owned(),
+        // `HttpUtility.HtmlDecode` answers U+00A0 for it, which the capture's
+        // `HtmlDecode nbsp` row measures and which the encoder never writes.
+        "nbsp" => "\u{a0}".to_owned(),
+        "#39" => "'".to_owned(),
+        _ => {
+            let (radix, digits) = entity
+                .strip_prefix("#x")
+                .map(|digits| (16_u32, digits))
+                .or_else(|| entity.strip_prefix("#X").map(|digits| (16_u32, digits)))
+                .or_else(|| entity.strip_prefix('#').map(|digits| (10_u32, digits)))?;
+            if digits.is_empty() || digits.len() > 8 {
+                return None;
+            }
+            let value = u32::from_str_radix(digits, radix).ok()?;
+            let ch = char::from_u32(value)?;
+            ch.to_string()
+        }
+    };
+    Some(decoded)
+}
+
+/// The refusal a request-body bound answers: the bound reported and the bad
+/// request with an empty body, as [`reply_bound_refusal`] answers the reply's
+/// and [`object_media`](crate::object_media)'s own refusals do. The charge is
+/// before the parse that would build a tree from the bytes.
+fn body_bound_refusal(id: &'static str, limit: usize, observed: usize, route: &str) -> CapAnswer {
+    ferroan_diag::refuse(id, Kind::Hard, limit as u64, observed as u64, route);
+    bad_request()
+}
+
+/// The two arrays 227–231 (GET) and 259–263 (PUT) write: the id under
+/// `blocked` when the permission is `Blocked` and under `experiences` when it is
+/// `Allowed`, and `<undef />` inside the other array. The PUT builds it from the
+/// `allowed` its body carried and not from the cache, so a refused service write
+/// still answers the shape the body asked for.
+fn preference_answer(experience: Uuid, permission: ExperiencePermission) -> String {
+    let blocked = if permission == ExperiencePermission::Blocked {
+        format!("<uuid>{experience}</uuid>")
+    } else {
+        "<undef />".to_owned()
+    };
+    let allowed = if permission == ExperiencePermission::Allowed {
+        format!("<uuid>{experience}</uuid>")
+    } else {
+        "<undef />".to_owned()
+    };
+    format!(
+        "<llsd><map><key>blocked</key><array>{blocked}</array><key>experiences</key><array>{allowed}</array></map></llsd>"
+    )
+}
+
+/// 1112–1131: the update handler's answer, the same
+/// [`experience_map`] piece `FindExperienceByName` and `GetExperienceInfo`
+/// write inside `experience_keys`.
+fn experience_keys(info: &ExperienceInfo) -> String {
+    format!(
+        "<llsd><map><key>experience_keys</key><array>{}</array></map></llsd>",
+        experience_map(info)
+    )
+}
+
+/// 1017: the document the `GetMetadata` handler answers when the scene holds
+/// neither the part nor the item — and, until its scene read is bound, every
+/// request this cap answers.
+fn metadata_undef() -> String {
+    "<llsd><undef/></llsd>".to_owned()
+}
+
 /// `PageUrl` 856–860 and the `HtmlEncode` that wraps it (846, 849): the
 /// re-query URL the page buttons carry, on the presence of the key alone. The
 /// caller names the key (`next_page_url` for `page + 1`, `previous_page_url`
@@ -874,6 +1969,19 @@ fn server_error() -> CapAnswer {
     CapAnswer {
         handled: true,
         status: StatusCode::INTERNAL_SERVER_ERROR,
+        content_type: CONTENT_TYPE.to_owned(),
+        body: Vec::new(),
+        content_range: None,
+    }
+}
+
+/// The 405 `HandleExperiencePreferences`' dispatch default sets (182–186):
+/// the status and nothing else, so the body is empty and the wire carries the
+/// layer's default content type, as every other answer here does.
+fn method_not_allowed() -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status: StatusCode::METHOD_NOT_ALLOWED,
         content_type: CONTENT_TYPE.to_owned(),
         body: Vec::new(),
         content_range: None,
@@ -1016,10 +2124,12 @@ mod tests {
         }
     }
 
-    /// `RegisterCaps` 131–165: the ten read names, and only those, when the
-    /// module is on. The four write names are Q669's and Q644's.
+    /// `RegisterCaps` 131–165: the ten read names and — since Q644, which
+    /// ports the cap's GET — `ExperiencePreferences` (161–165), and only
+    /// those, when the module is on. The three remaining write names are
+    /// Q669's.
     #[test]
-    fn the_grant_registers_the_ten_read_names_and_no_write_names() {
+    fn the_grant_registers_the_fourteen_names_in_the_registration_order() {
         let mut off = CapGrantSet::default();
         grant(&mut off, &Config::parse("[Startup]\n").unwrap());
         assert!(
@@ -1033,18 +2143,25 @@ mod tests {
             &mut on,
             &Config::parse("[Experience]\nEnabled = true\n").unwrap(),
         );
-        for name in READ_CAPS {
+        for name in REGISTERED_CAPS {
             assert!(on.contains(name), "on did not grant {name}");
         }
-        assert_eq!(on.iter().count(), READ_CAPS.len());
-        for name in [
-            "AgentExperiences",
-            "UpdateExperience",
-            "GetMetadata",
-            "ExperiencePreferences",
-        ] {
-            assert!(!on.contains(name), "granted the write cap {name}");
-        }
+        // `RegisterCaps` 131–165 registers the fourteen in this order, and the
+        // grant keeps it: the capture's gate rows read the same fourteen back
+        // off the `Caps` the pin's own event produced, in the same order, and
+        // `the_capture_gate_rows_agree_with_the_grant_except_where_deviation_one_says`
+        // compares the two name by name.
+        let granted: Vec<&str> = on.iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            granted, REGISTERED_CAPS,
+            "the grant is not the fourteen names in registration order"
+        );
+        assert_eq!(
+            granted.len(),
+            14,
+            "the grant is not fourteen names but {}",
+            granted.len()
+        );
     }
 
     /// The nine gate rows of the capture, replayed through this module's own
@@ -1053,14 +2170,15 @@ mod tests {
     /// padded ` true ` reaches the parser padded and not trimmed — and the
     /// verdict is compared with the row's `module_enabled`.
     ///
-    /// The two grants are then set beside each other. The pin registers the
-    /// fourteen names only where the scene also holds an `IExperienceService`,
-    /// because `RegionLoaded` 98–105 returns before it subscribes
-    /// `OnRegisterCaps` without one, and this side grants the ten read names on
-    /// `Enabled` alone. So the two part on exactly the rows the gate turned on —
-    /// the pin's count being fourteen with a service and none without, which is
-    /// deviation 1 in `docs/found/Q643.md` — and on no row the gate left off.
-    /// The four write names are Q669's and Q644's and are not this row's.
+    /// The two grants are then set beside each other, name by name and in
+    /// order. The pin registers the fourteen names only where the scene also
+    /// holds an `IExperienceService`, because `RegionLoaded` 98–105 returns
+    /// before it subscribes `OnRegisterCaps` without one, and this side grants
+    /// the same fourteen — Q643's ten read names, Q644's `ExperiencePreferences`
+    /// and Q669's other three — on `Enabled` alone. So the two part on exactly
+    /// the rows the gate turned on — the pin's count being fourteen with a
+    /// service and none without, which is deviation 1 in
+    /// `docs/found/Q643.md` — and on no row the gate left off.
     #[test]
     fn the_capture_gate_rows_agree_with_the_grant_except_where_deviation_one_says() {
         let fixture = caps_fixture();
@@ -1091,8 +2209,8 @@ mod tests {
             let names: Vec<&str> = granted.iter().map(|(name, _)| name).collect();
             if on {
                 assert_eq!(
-                    names, READ_CAPS,
-                    "{label}: the grant is not the ten read names"
+                    names, REGISTERED_CAPS,
+                    "{label}: the grant is not the fourteen names in registration order"
                 );
             } else {
                 assert!(
@@ -1122,15 +2240,14 @@ mod tests {
                     pin.len()
                 );
                 if service {
-                    for name in READ_CAPS {
-                        assert!(
-                            pin.contains(name),
-                            "{label}: the pin did not register {name}"
-                        );
-                    }
+                    assert_eq!(
+                        pin, REGISTERED_CAPS,
+                        "{label}: the pin's fourteen names are not the fourteen this side \
+                         grants, in registration order"
+                    );
                 } else {
                     // Deviation 1's row: the pin registered nothing because the
-                    // scene holds no service, and this side grants the ten.
+                    // scene holds no service, and this side grants the fourteen.
                     measured += 1;
                 }
             } else {
@@ -1407,6 +2524,135 @@ mod tests {
         assert!(answer.body.is_empty());
     }
 
+    /// The three request-body bounds the write half charges, at the values
+    /// [docs/limits](../../../docs/limits) publishes and not at the constants
+    /// they are named from: `region.experience-preferences-body`'s 64 KiB,
+    /// `region.experience-update-body`'s 1 MiB and
+    /// `region.experience-metadata-body`'s 16 KiB. A bound moved in either
+    /// direction moves this test, which is the point — a constant raised beside
+    /// its document leaves the document false, and the document is what an
+    /// operator reads.
+    ///
+    /// One byte past a bound answers the refusal, the bad request with an empty
+    /// body; one byte at it reaches the parse, which for these bodies answers
+    /// the pin's 500 and not the bound's 400, so the two refusals cannot be
+    /// mistaken for one another and the boundary is measured on both sides. The
+    /// connector is opened because each handler gates on it before the charge,
+    /// and the URI is never reached: a refusal answers before any service call.
+    #[tokio::test]
+    async fn each_write_body_bound_refuses_one_byte_past_its_documented_value() {
+        let config = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:1\n",
+        )
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(client.enabled(), "the charge sits behind the enabled gate");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+
+        for (name, method, documented) in [
+            (EXPERIENCE_PREFERENCES, "PUT", 64 * 1024),
+            (UPDATE_EXPERIENCE, "POST", 1024 * 1024),
+            (GET_METADATA, "POST", 16 * 1024),
+        ] {
+            for (past, refuses) in [(1, true), (0, false)] {
+                let answer = (caps.service())(CapExchange {
+                    name: name.to_owned(),
+                    path: format!("/caps/{name}"),
+                    method: method.to_owned(),
+                    query: String::new(),
+                    range: None,
+                    body: vec![b'x'; documented + past],
+                    agent_id: Uuid::nil(),
+                    peer: None,
+                })
+                .await;
+                let side = if refuses { "past" } else { "at" };
+                assert!(
+                    answer.handled,
+                    "{name} {side} its documented bound: the cap did not answer"
+                );
+                if refuses {
+                    assert_eq!(
+                        answer.status,
+                        StatusCode::BAD_REQUEST,
+                        "{name} {side} its documented bound answers the refusal"
+                    );
+                    assert!(
+                        answer.body.is_empty(),
+                        "{name} {side} its documented bound: a refusal carries no body"
+                    );
+                } else {
+                    assert_ne!(
+                        answer.status,
+                        StatusCode::BAD_REQUEST,
+                        "{name} {side} its documented bound is parsed, not refused"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Deviation 1's gate on the four write names, which
+    /// `the_preferences_cap_misses_when_the_connector_is_off` carries for
+    /// `ExperiencePreferences` alone: a region that never opened the connector
+    /// registered no path, and each of the four misses like any other
+    /// unregistered one. The gate runs before the bound is charged, so the two
+    /// over-bound bodies below answer the 404 and not the 400 — which is the
+    /// order the pin's own registration has, `RegionLoaded` 98–105 returning
+    /// before it subscribes `OnRegisterCaps`.
+    ///
+    /// `GetMetadataPostHandler` reads no service and only the scene, and its
+    /// gate is still the pin's: the pin registers the name at all only with a
+    /// connector, so answering it the scene's over an off one would be an answer
+    /// the pin never gives.
+    #[tokio::test]
+    async fn the_four_write_names_miss_when_the_connector_is_off() {
+        let config = Config::parse("[Modules]\n").unwrap();
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(!client.enabled());
+        let groups = GroupsClient::from_config(&config).unwrap();
+        let caps = Arc::new(ExperienceCaps::new(client, groups));
+
+        let over_update = "x".repeat(MAX_UPDATE_BODY + 1);
+        let over_metadata = "x".repeat(MAX_METADATA_BODY + 1);
+        for (name, method, body) in [
+            (AGENT_EXPERIENCES, "GET", String::new()),
+            (AGENT_EXPERIENCES, "POST", String::new()),
+            (
+                EXPERIENCE_PREFERENCES,
+                "PUT",
+                "<llsd><map></map></llsd>".to_owned(),
+            ),
+            (EXPERIENCE_PREFERENCES, "DELETE", String::new()),
+            (UPDATE_EXPERIENCE, "POST", over_update),
+            (GET_METADATA, "POST", over_metadata),
+        ] {
+            let answer = (caps.service())(CapExchange {
+                name: name.to_owned(),
+                path: format!("/caps/{name}"),
+                method: method.to_owned(),
+                query: String::new(),
+                range: None,
+                body: body.as_bytes().to_vec(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+            assert!(
+                !answer.handled,
+                "{name} {method}: the unregistered name misses"
+            );
+            assert_eq!(
+                answer.status.as_u16(),
+                404,
+                "{name} {method}: the unregistered name misses"
+            );
+        }
+    }
+
     /// The real path, end to end: `ExperienceCaps::new` over the off connector
     /// and the shipped default groups client, driven through `service` with a
     /// `CapExchange` — the same closure `main.rs::serve` puts in the region's
@@ -1564,25 +2810,29 @@ mod tests {
         }
     }
 
-    /// The pin registers all ten for GET only: each read handler's second
-    /// constructor passes `"GET"` to `BaseStreamHandler` — the ten
-    /// `base("GET", path, null, null)` lines at 784, 882, 922, 1148, 1184,
-    /// 1222, 1298, 1364, 1411 and 1461, against the two write handlers'
-    /// `base("POST", path)` at 965 and 1035 — so a request of any other method
-    /// finds no handler on the path. Ferroan answers the same miss before it
-    /// dispatches on the name, and a name it does not know takes the same
-    /// branch: the four write caps are P5.51c and P5.52, and this row grants
-    /// none of them.
+    /// The pin registers the ten read names for GET only: each read handler's
+    /// second constructor passes `"GET"` to `BaseStreamHandler` — the ten
+    /// `base("GET", path, null, null)` lines at 784, 882, 922, 1148, 1184, 1222,
+    /// 1298, 1364, 1411 and 1461 — so a request of any other method finds no
+    /// handler on the path, and a name the grant does not carry is not registered
+    /// at all. Both take the same miss, which [`handle`](Self::handle) answers
+    /// before it dispatches on the name.
     #[tokio::test]
-    async fn a_method_that_is_not_get_and_an_unknown_name_miss() {
+    async fn a_method_that_is_not_get_on_a_read_name_misses() {
         let caps = off_caps();
-        let names = READ_CAPS.iter().copied().chain([
-            "AgentExperiences",
-            "UpdateExperience",
-            "GetMetadata",
+        for name in [
+            GET_EXPERIENCES,
+            GET_ADMIN_EXPERIENCES,
+            GET_CREATOR_EXPERIENCES,
+            GET_EXPERIENCE_INFO,
+            IS_EXPERIENCE_ADMIN,
+            IS_EXPERIENCE_CONTRIBUTOR,
+            REGION_EXPERIENCES,
+            GROUP_EXPERIENCES,
+            FIND_EXPERIENCE_BY_NAME,
+            EXPERIENCE_QUERY,
             "NotACap",
-        ]);
-        for name in names {
+        ] {
             for method in ["POST", "PUT", "DELETE", "HEAD", "PATCH", ""] {
                 let answer = ask(&caps, name, method, "experiences=").await;
                 assert!(!answer.handled, "{name} {method}");
@@ -1590,6 +2840,117 @@ mod tests {
                 assert!(answer.body.is_empty(), "{name} {method}");
             }
         }
+    }
+
+    /// `UpdateExperience` (150) and `GetMetadata` (151) are the two names
+    /// registered as `base("POST", path)` — 965 and 1035 — so the method rule is
+    /// the other way round: POST is the handler and every other method is the
+    /// miss. The pin's routing is method-keyed — `GetHandlerKey(request.HttpMethod,
+    /// path)` at `BaseHttpServer.cs` 721 looks the handler up under the request's
+    /// own method — so a non-POST request misses there whatever the connector
+    /// holds, and the miss is the 404 no handler wrote.
+    ///
+    /// The off-connector half carries deviation 1 in [docs/found/Q643.md]: the
+    /// gate answers the miss before any body, so that half alone cannot tell the
+    /// method rule from the gate — both answer the identical miss. The
+    /// open-connector half is what proves the rule. The gate is passed there, and
+    /// a non-POST request that reached the handler would answer the 500 an empty
+    /// body's parse throw gives (`ReadFully` 974 and 1043, the throw at 978 and
+    /// 1045, `BaseHttpServer.HandleRequest`'s catch 870–880), so deleting the
+    /// method guard in `handle` turns every non-POST row below red. The POST
+    /// cases show the handler running where the miss stopped: the empty body's
+    /// 500 for both names — an empty body fails every sniff in `parse_body` and
+    /// answers no `Map` from `from_xml` — and, for `GetMetadata`, the real
+    /// document a parsable body answers with the scene read unbound, the pin's
+    /// own absent-part undef (1017), on the capture's body shape with the
+    /// replay's placed ids. The connector's URI is never reached: no case below
+    /// calls the service, the same dead URI the bound test above uses for the
+    /// same reason.
+    #[tokio::test]
+    async fn the_two_post_handlers_miss_on_every_method_but_post() {
+        let caps = off_caps();
+        for name in [UPDATE_EXPERIENCE, GET_METADATA] {
+            for method in ["GET", "PUT", "DELETE", "HEAD", "PATCH", ""] {
+                let answer = ask(&caps, name, method, "experiences=").await;
+                assert!(!answer.handled, "{name} {method}");
+                assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name} {method}");
+                assert!(answer.body.is_empty(), "{name} {method}");
+            }
+        }
+
+        let config = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:1\n",
+        )
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(
+            client.enabled(),
+            "the open half sits behind the enabled gate"
+        );
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+
+        for name in [UPDATE_EXPERIENCE, GET_METADATA] {
+            for method in ["GET", "PUT", "DELETE", "HEAD", "PATCH", ""] {
+                let answer = ask(&caps, name, method, "").await;
+                assert!(
+                    !answer.handled,
+                    "{name} {method}: the gate is passed, so only the method rule can miss"
+                );
+                assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name} {method}");
+                assert!(answer.body.is_empty(), "{name} {method}");
+            }
+            let answer = ask(&caps, name, "POST", "").await;
+            assert!(
+                answer.handled,
+                "{name} POST: the handler answers where a non-POST misses"
+            );
+            assert_eq!(
+                answer.status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{name} POST: the empty body's parse throw is the pin's 500"
+            );
+            assert!(
+                answer.body.is_empty(),
+                "{name} POST: the 500 carries no body"
+            );
+        }
+
+        let body = format!(
+            concat!(
+                "<llsd><map><key>object-id</key><uuid>",
+                "{object}",
+                "</uuid><key>item-id</key><uuid>",
+                "{item}",
+                "</uuid></map></llsd>"
+            ),
+            object = WRITE_REPLAY_OBJECT,
+            item = WRITE_REPLAY_ITEM,
+        );
+        let answer = (caps.service())(CapExchange {
+            name: GET_METADATA.to_owned(),
+            path: format!("/caps/{GET_METADATA}"),
+            method: "POST".to_owned(),
+            query: String::new(),
+            range: None,
+            body: body.as_bytes().to_vec(),
+            agent_id: Uuid::nil(),
+            peer: None,
+        })
+        .await;
+        assert!(
+            answer.handled,
+            "GetMetadata POST: a parsable body is answered, not missed"
+        );
+        assert_eq!(answer.status, StatusCode::OK);
+        // The literal the capture's undef steps carry in their `body` and the
+        // pin writes at 1017 — and not [`metadata_undef`], the helper the
+        // handler under test builds its own answer from: a comparison against
+        // that helper stays green when the helper moves, as a mutation writing
+        // the helper the empty map proved while this literal reddens.
+        assert_eq!(body_of(&answer), "<llsd><undef/></llsd>");
     }
 
     // ---- the capture ----
@@ -1701,10 +3062,14 @@ mod tests {
     /// each with the deviation that says why and what it answers instead. None
     /// is dropped. The first is a defect in the pin, and [AGENTS.md]
     /// (../../../AGENTS.md) §1 keeps a bug's observable behaviour only where
-    /// something depends on it. The other four are deviations 2, 3 and 8 in
-    /// `docs/found/Q643.md`: pieces of the pin — a connect-time permission
-    /// cache, the estate lists, the presence the group powers belong to — that
-    /// this crate does not carry yet, each naming the item that will.
+    /// something depends on it. The other three are deviations 3 and 8 in
+    /// `docs/found/Q643.md`: pieces of the pin — the estate lists, the
+    /// presence the group powers belong to — that this crate does not carry
+    /// yet, each naming the item that will. Deviation 2's row, `permissions
+    /// agent never seen`, came off this table with Q644: the connect-time
+    /// permission cache the pin answers it from is this module's now, and the
+    /// replay fills it the way the login does, so the row is answered with the
+    /// pin's own bytes.
     const NOT_REPRODUCED: &[(&str, &str, StandsIn)] = &[
         (
             "info no key",
@@ -1721,20 +3086,6 @@ mod tests {
              (Q722) reads into the cap; until then this answers the empty estate, \
              the shape the pin writes for an estate that stores none",
             StandsIn::Captured("region estate empty"),
-        ),
-        (
-            "permissions agent never seen",
-            "deviation 2 in docs/found/Q643.md: the pin answers `GetExperiences` \
-             from the connect-time cache `OnNewClient` 113–116 fills, so an agent \
-             it never saw answers the two empty arrays whatever the service holds; \
-             the cache is P5.52's (Q644) and this reads the service per request, \
-             so it answers the split of what the service holds for that agent",
-            StandsIn::Written {
-                body: "<llsd><map><key>blocked</key><undef /><key>experiences</key>\
-                       <array><uuid>66666666-6666-4666-8666-666666666666</uuid></array>\
-                       </map></llsd>",
-                forms: &["METHOD=getpermissions&agent_id=11111111-1111-4111-8111-111111111111"],
-            },
         ),
         (
             "admin powers without presence",
@@ -1786,6 +3137,55 @@ mod tests {
         forms: std::sync::Mutex<Vec<String>>,
         groups: std::sync::Mutex<Vec<u8>>,
         group_forms: std::sync::Mutex<Vec<String>>,
+        /// The id a Q669 create row's POST posted, which is the id the recorded
+        /// replies carry where the pin's `UUID.Random()` (293) put its own.
+        generated: std::sync::Mutex<Option<Uuid>>,
+        /// Every id the create forms posted during the row, in posting order:
+        /// the shape facts the row records beside its token (`created_count`,
+        /// `created_id_versions`) are compared against this list and not only
+        /// published, because the answer comparison above tokenises the id away.
+        created: std::sync::Mutex<Vec<Uuid>>,
+    }
+
+    impl CapsStub {
+        /// The recorded reply for a posted form, or `None` for a form the row did
+        /// not record.
+        ///
+        /// The exact form first, which is every form the Q643, Q644 and Q669 rows
+        /// recorded except a create's. Then the one template that fits: a Q669
+        /// create records the `updateexperienceinfo` form with
+        /// `{created_public_id}` where the pin's random id went, and the id this
+        /// side generated is not the pin's, so the form matches a template by its
+        /// two halves and the middle has to be a uuid — a form that is not one
+        /// does not match, and a row that posts a form the recording does not
+        /// carry is served the 500 and fails on the answer rather than passing.
+        ///
+        /// Every reply is served with the token in the id this row posted, which
+        /// is what a service that stored the create answers: the owned list in
+        /// the `getagentexperiences` reply carries the id the handler generated
+        /// and not the one the pin's run generated.
+        fn lookup(&self, body: &str) -> Option<Vec<u8>> {
+            let replies = self.replies.lock().unwrap();
+            let recorded = replies.get(body).cloned().or_else(|| {
+                replies.iter().find_map(|(form, reply)| {
+                    let (prefix, suffix) = split_token(form)?;
+                    if body.len() < prefix.len() + suffix.len() + 1 {
+                        return None;
+                    }
+                    let middle = &body[prefix.len()..body.len() - suffix.len()];
+                    if !body.starts_with(prefix) || !body.ends_with(suffix) {
+                        return None;
+                    }
+                    Uuid::parse_str(middle).ok()?;
+                    Some(reply.clone())
+                })
+            })?;
+            drop(replies);
+            Some(substitute_generated(
+                &recorded,
+                &self.generated.lock().unwrap(),
+            ))
+        }
     }
 
     impl CapsStub {
@@ -1798,6 +3198,8 @@ mod tests {
                 forms: std::sync::Mutex::new(Vec::new()),
                 groups: std::sync::Mutex::new(groups),
                 group_forms: std::sync::Mutex::new(Vec::new()),
+                generated: std::sync::Mutex::new(None),
+                created: std::sync::Mutex::new(Vec::new()),
             });
             let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = socket.local_addr().unwrap().port();
@@ -1810,7 +3212,11 @@ mod tests {
                         let state = Arc::clone(&experience);
                         async move {
                             state.forms.lock().unwrap().push(body.clone());
-                            match state.replies.lock().unwrap().get(&body).cloned() {
+                            if let Some(id) = state.created_id(&body) {
+                                *state.generated.lock().unwrap() = Some(id);
+                                state.created.lock().unwrap().push(id);
+                            }
+                            match state.lookup(&body) {
                                 Some(reply) => (
                                     axum::http::StatusCode::OK,
                                     [(axum::http::header::CONTENT_TYPE, "application/xml")],
@@ -1846,6 +3252,41 @@ mod tests {
 
         fn take_forms(&self) -> Vec<String> {
             std::mem::take(&mut *self.forms.lock().unwrap())
+        }
+
+        /// The id a create row's POST posted.
+        ///
+        /// Learned from a form the recording carries a token in, which is the
+        /// only way to tell the two `updateexperienceinfo` posts apart: a create
+        /// records its form with `{created_public_id}` where the pin's random id
+        /// went, and an update's records the row's own id and carries no token.
+        /// An update's id must not be tokenised, or the answer this side writes
+        /// for the row's own experience loses the id the row is about.
+        fn created_id(&self, body: &str) -> Option<Uuid> {
+            self.replies
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|form| {
+                    let (prefix, suffix) = split_token(form)?;
+                    if !body.starts_with(prefix) || !body.ends_with(suffix) {
+                        return None;
+                    }
+                    let middle = &body[prefix.len()..body.len() - suffix.len()];
+                    if middle.is_empty() {
+                        return None;
+                    }
+                    Uuid::parse_str(middle).ok()
+                })
+                .next()
+        }
+
+        fn generated(&self) -> Option<Uuid> {
+            *self.generated.lock().unwrap()
+        }
+
+        fn created_ids(&self) -> Vec<Uuid> {
+            self.created.lock().unwrap().clone()
         }
     }
 
@@ -1938,7 +3379,21 @@ mod tests {
                 &want,
                 "{label}: the groups reader did not answer the recorded powers"
             );
+            // Q644: the `GetExperiences` rows are answered from the
+            // connect-time permission cache, so where the pin's `OnNewClient`
+            // filled it (`cache_seen`), the fill the login runs happens here
+            // before the request, and the row's own recorded wire — the pin's
+            // connector's form and the pin's served handler's reply — serves
+            // it. The rows whose cap reads no permission need no fill: the pin
+            // filled their caches too, but nothing in their answers reads one,
+            // and the wire records no fill form for them to serve.
+            let fill_client = client.clone();
             let caps = Arc::new(ExperienceCaps::new(client, groups));
+            if case["cap"].as_str() == Some("GetExperiences")
+                && case["cache_seen"].as_bool().unwrap_or(false)
+            {
+                fill_client.fill_permissions(client_agent(case)).await;
+            }
             let answer = (caps.service())(CapExchange {
                 name: case["cap"].as_str().expect("a cap").to_owned(),
                 path: case["path"].as_str().expect("a path").to_owned(),
@@ -2008,6 +3463,17 @@ mod tests {
                 Some(StandsIn::Written { forms, .. }) => {
                     forms.iter().map(|form| (*form).to_owned()).collect()
                 }
+                // `permissions agent never seen` (Q644): the pin's module
+                // posts nothing on this row — its handler reads the cache
+                // `OnNewClient` never filled (`cache_call` is null) — and
+                // neither does this side now. The wire records the form
+                // because Q643's per-request read posted it; the row answers
+                // the pin's own bytes with no form posted.
+                _ if case["cap"].as_str() == Some("GetExperiences")
+                    && !case["cache_seen"].as_bool().unwrap_or(false) =>
+                {
+                    Vec::new()
+                }
                 _ => recorded_forms,
             };
 
@@ -2054,4 +3520,1715 @@ mod tests {
         Uuid::parse_str(case["agent"].as_str().expect("an agent"))
             .unwrap_or_else(|_| panic!("a recorded agent that is not a uuid"))
     }
+
+    // ---- ExperiencePreferences (Q644) ----
+
+    const PREFS_AGENT: &str = "11111111-1111-4111-8111-111111111111";
+    const PREFS_PATH: &str = "/caps/00000000-0000-4000-8000-000000000643";
+    const PREFS_ALLOWED: &str = "66666666-6666-4666-8666-666666666666";
+    const PREFS_BLOCKED: &str = "77777777-7777-4777-8777-777777777777";
+
+    /// The config the replay rows run over, as a helper: the connector open
+    /// over a stub, the groups section the caps constructor reads.
+    fn prefs_config(port: u16) -> Config {
+        Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n\
+             [Groups]\nEnabled = true\nModule = Groups Module V2\n\
+             ServicesConnectorModule = Groups Remote Service Connector\n\
+             GroupsServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .unwrap()
+    }
+
+    async fn prefs_caps(
+        replies: HashMap<String, Vec<u8>>,
+    ) -> (
+        Arc<ExperienceCaps>,
+        ExperienceClient,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (_stub, port, task) =
+            CapsStub::spawn(replies, groups_document(&serde_json::Map::new())).await;
+        let config = prefs_config(port);
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(client.enabled(), "the connector did not open");
+        let groups = GroupsClient::from_config(&config).unwrap();
+        (
+            Arc::new(ExperienceCaps::new(client.clone(), groups)),
+            client,
+            task,
+        )
+    }
+
+    fn prefs_exchange(method: &str, query: &str, agent: &str) -> CapExchange {
+        CapExchange {
+            name: EXPERIENCE_PREFERENCES.to_owned(),
+            path: PREFS_PATH.to_owned(),
+            method: method.to_owned(),
+            query: query.to_owned(),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::parse_str(agent).unwrap(),
+            peer: None,
+        }
+    }
+
+    /// 169-188's dispatch: GET is the cache's read, PUT and DELETE are the two
+    /// write arms Q669 ports and the listener routes to them, and every other
+    /// method takes the default branch's 405 with no body. A dispatch that read
+    /// the cache on PUT, let POST fall through to the miss, or sent a write arm
+    /// to the 404 goes red here. What each write arm answers is the Q669
+    /// capture's subject and not this row's: this one pins that the three arms
+    /// are reached and the fourth is not.
+    #[tokio::test]
+    async fn the_preferences_cap_dispatches_the_methods_the_pin_dispatches() {
+        let (caps, _client, task) = prefs_caps(HashMap::new()).await;
+        for method in ["PUT", "DELETE"] {
+            let answer = (caps.service())(prefs_exchange(method, PREFS_ALLOWED, PREFS_AGENT)).await;
+            assert!(
+                answer.handled,
+                "{method}: the dispatch does not reach the arm"
+            );
+            assert_ne!(
+                answer.status.as_u16(),
+                404,
+                "{method}: the arm answered the miss instead of its own answer"
+            );
+        }
+        for method in ["POST", "HEAD", "PATCH", "OPTIONS"] {
+            let answer = (caps.service())(prefs_exchange(method, PREFS_ALLOWED, PREFS_AGENT)).await;
+            assert!(answer.handled, "{method}: the default branch answers");
+            assert_eq!(
+                answer.status.as_u16(),
+                405,
+                "{method}: the default branch sets 405"
+            );
+            assert!(answer.body.is_empty(), "{method}: the 405 carries no body");
+            assert_eq!(answer.content_type, CONTENT_TYPE);
+        }
+        task.abort();
+    }
+
+    /// Deviation 1's gate on the name: a region that never opened the
+    /// connector registered no path, and the name misses like any other
+    /// unregistered one — before the dispatch reads a method.
+    #[tokio::test]
+    async fn the_preferences_cap_misses_when_the_connector_is_off() {
+        let config = Config::parse("[Modules]\n").unwrap();
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(!client.enabled());
+        let groups = GroupsClient::from_config(&config).unwrap();
+        let caps = Arc::new(ExperienceCaps::new(client, groups));
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_ALLOWED, PREFS_AGENT)).await;
+        assert!(!answer.handled, "the unregistered name misses");
+        assert_eq!(answer.status.as_u16(), 404);
+    }
+
+    /// 213-238's GET over a filled cache. The id is the whole query and goes
+    /// through the loose static `UUID.Parse`, so the compact spelling and the
+    /// one carrying a tail both answer the parsed dashed id; a malformed value
+    /// and the empty query take the registered handler's own catch's 500 with
+    /// no body; a query that carries the path makes the pin's `Split` answer
+    /// three parts and the handler writes nothing, the empty 200; and an
+    /// experience the entry does not hold answers `<undef />` in both arrays
+    /// with the 200. A handler that read a `key=value` term, trimmed the tail,
+    /// or answered the miss for `None` goes red on one of these.
+    #[tokio::test]
+    async fn the_preferences_get_answers_the_cache_for_the_id_the_query_names() {
+        let form = format!("METHOD=getpermissions&agent_id={PREFS_AGENT}");
+        let mut replies = HashMap::new();
+        replies.insert(
+            form,
+            b"<?xml version=\"1.0\"?>\n<ServerResponse>\n\
+              <uuid_0>66666666-6666-4666-8666-666666666666</uuid_0>\n\
+              <perm_0>True</perm_0>\n\
+              <uuid_1>77777777-7777-4777-8777-777777777777</uuid_1>\n\
+              <perm_1>False</perm_1>\n\
+              </ServerResponse>"
+                .to_vec(),
+        );
+        let (caps, client, task) = prefs_caps(replies).await;
+        // The login's fill has run, so the cache holds the agent's entry.
+        client
+            .fill_permissions(Uuid::parse_str(PREFS_AGENT).unwrap())
+            .await;
+
+        let allowed_body = format!(
+            "<llsd><map><key>blocked</key><array><undef /></array>\
+             <key>experiences</key><array><uuid>{PREFS_ALLOWED}</uuid></array></map></llsd>"
+        );
+        let blocked_body = format!(
+            "<llsd><map><key>blocked</key><array><uuid>{PREFS_BLOCKED}</uuid></array>\
+             <key>experiences</key><array><undef /></array></map></llsd>"
+        );
+        let none_body = "<llsd><map><key>blocked</key><array><undef /></array>\
+             <key>experiences</key><array><undef /></array></map></llsd>"
+            .to_owned();
+
+        // The allowed experience: the id under `experiences`, undef under
+        // `blocked`, the 200 and the layer's content type.
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_ALLOWED, PREFS_AGENT)).await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(answer.content_type, CONTENT_TYPE);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the allowed answer differs"
+        );
+        // The blocked experience: the other way round.
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_BLOCKED, PREFS_AGENT)).await;
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            blocked_body,
+            "the blocked answer differs"
+        );
+        // The compact spelling: the answer carries the parsed dashed id, the
+        // id the pin's `UUID.Parse` wrote.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &PREFS_ALLOWED.replace('-', ""),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the compact spelling did not answer the parsed dashed id"
+        );
+        // The spelling carrying a tail: the parse ignores the tail.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &format!("{PREFS_ALLOWED}tail"),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the tail was not ignored"
+        );
+        // An experience the entry does not hold: both arrays undef, the 200.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            "99999999-9999-4999-8999-999999999999",
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            none_body,
+            "the not-held answer differs"
+        );
+        // The malformed value and the empty query: `UUID.Parse` throws and
+        // the registered handler's catch answers the 500 with no body.
+        for query in ["not-a-uuid", ""] {
+            let answer = (caps.service())(prefs_exchange("GET", query, PREFS_AGENT)).await;
+            assert!(answer.handled, "the throw is the handler's own answer");
+            assert_eq!(
+                answer.status.as_u16(),
+                500,
+                "the malformed query {query:?} did not answer the 500"
+            );
+            assert!(answer.body.is_empty(), "the 500 carries no body");
+        }
+        // The query carrying the path: the pin's `Split` answers three parts
+        // and the handler writes nothing — the empty 200.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &format!("{PREFS_PATH}?{PREFS_ALLOWED}"),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        assert!(
+            answer.body.is_empty(),
+            "the three-part split wrote nothing, got {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        task.abort();
+    }
+
+    // ---- the preferences replay (Q644) ----
+
+    /// `fixtures/experience/preferences.json` with its pin: the permission
+    /// cache's rows and the `ExperiencePreferences` handler over it, recorded
+    /// by `cargo xtask experience preferences-generate` from the pinned
+    /// module's own cache, its own registered `SimpleStreamHandler` and its
+    /// own connector over its own served post handler.
+    fn preferences_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/preferences.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], serde_json::json!("in-process"));
+        fixture
+    }
+
+    /// The served-post stub the preference replay runs over: a queue of the
+    /// row's own recorded (form, reply) pairs, answered in the order the steps
+    /// post them, so a refill's two fills are served the two replies each. A
+    /// pair whose reply the capture records as null is the failed post — the
+    /// service threw behind it — and the stub answers the 500 the layer's
+    /// catch produced, which is the failure the Rust fill folds. A post whose
+    /// form is not in the queue answers the same 500 and lands in the posted
+    /// log, so a port that read the service where the pin reads its cache
+    /// goes red on the log rather than being served a reply it should not get.
+    struct PrefStub {
+        queue: std::sync::Mutex<Vec<(String, Option<Vec<u8>>)>>,
+        posted: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl PrefStub {
+        async fn spawn(
+            queue: Vec<(String, Option<Vec<u8>>)>,
+        ) -> (Arc<PrefStub>, u16, tokio::task::JoinHandle<()>) {
+            let stub = Arc::new(PrefStub {
+                queue: std::sync::Mutex::new(queue),
+                posted: std::sync::Mutex::new(Vec::new()),
+            });
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let state = Arc::clone(&stub);
+            let app = axum::Router::new().route(
+                "/experience",
+                axum::routing::post(move |body: String| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        state.posted.lock().unwrap().push(body.clone());
+                        let mut queue = state.queue.lock().unwrap();
+                        let Some(index) = queue.iter().position(|(form, _)| *form == body) else {
+                            return (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                Vec::new(),
+                            );
+                        };
+                        match queue.remove(index).1 {
+                            Some(reply) => (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                reply,
+                            ),
+                            None => (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                Vec::new(),
+                            ),
+                        }
+                    }
+                }),
+            );
+            let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            (stub, port, task)
+        }
+
+        fn take_posted(&self) -> Vec<String> {
+            std::mem::take(&mut *self.posted.lock().unwrap())
+        }
+    }
+
+    /// The path the replay's exchanges carry. The capture's registered path
+    /// is `UUID.Random()` per run, so the one row whose query carries the path
+    /// records it as the `{registered_path}` token and the replay substitutes
+    /// this; the handler's split counts on the token's occurrences exactly as
+    /// the pin's does on its own.
+    const PREF_REPLAY_PATH: &str = "/caps/00000000-0000-4000-8000-000000000643";
+
+    fn pref_uuid(text: &Value, field: &str, label: &str) -> Uuid {
+        Uuid::parse_str(
+            text[field]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: a {field}")),
+        )
+        .unwrap_or_else(|_| panic!("{label}: a {field} that is not a uuid"))
+    }
+
+    /// The recorded lists against the cache's own reads, in order: the cap's
+    /// `foreach` enumerates the pin's insertion order, and a port that
+    /// reordered, merged or dropped a row answers a different array.
+    fn check_preference_lists(caps: &ExperienceCaps, agent: Uuid, step: &Value, label: &str) {
+        let want_allowed: Vec<Uuid> = step["allowed"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: no allowed list"))
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                Uuid::parse_str(
+                    id.as_str()
+                        .unwrap_or_else(|| panic!("{label}: an allowed id")),
+                )
+                .unwrap_or_else(|_| panic!("{label}: allowed id {index} is not a uuid"))
+            })
+            .collect();
+        let want_blocked: Vec<Uuid> = step["blocked"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: no blocked list"))
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                Uuid::parse_str(
+                    id.as_str()
+                        .unwrap_or_else(|| panic!("{label}: a blocked id")),
+                )
+                .unwrap_or_else(|_| panic!("{label}: blocked id {index} is not a uuid"))
+            })
+            .collect();
+        assert_eq!(
+            caps.allowed_experiences(agent),
+            want_allowed,
+            "{label}: the allowed list differs"
+        );
+        assert_eq!(
+            caps.blocked_experiences(agent),
+            want_blocked,
+            "{label}: the blocked list differs"
+        );
+    }
+
+    /// Every recorded preference row, replayed through the real path: one
+    /// module's story per row, walked step by step over `ExperienceCaps` and
+    /// the client behind it, served the pin's own wire. The fill posts the
+    /// pin's form and leaves the pin's lists; the set returns the pin's bool,
+    /// posts the pin's form and leaves the pin's lists; the GET and the
+    /// dispatch answer the registered handler's own status, content type, body
+    /// and digest with nothing posted; the permission and list steps read the
+    /// cache's own answers. A port that filled lazily, merged a refill, wrote
+    /// on a refused update, reordered an entry or answered the miss for `None`
+    /// goes red on the row it diverges from.
+    #[tokio::test]
+    async fn every_recorded_preference_step_answers_the_pinned_values() {
+        let fixture = preferences_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 20, "the recorded row count");
+        let mut replayed = 0;
+        for case in cases {
+            let label = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a recorded row without a label"));
+            assert!(
+                !case["presence"].as_bool().expect("a presence flag"),
+                "{label}: the script branch is Q721's; a recorded row with a \
+                 presence answers a script call this row does not record"
+            );
+            assert!(
+                case["path_is_caps_uuid"].as_bool().expect("a path shape"),
+                "{label}: the registered path is not the pin's `/caps/` over \
+                 `UUID.Random()` shape"
+            );
+            // The queue: the row's own recorded wire, in the order its steps
+            // post it. A null reply is the failed post, served the 500. A
+            // null form is the transport failure — the connector's own throw
+            // against a dead endpoint — which queues nothing: the stub's miss
+            // answers the error the failed fill folds, and the form it posted
+            // is compared with the row's successful fill at the step.
+            let mut queue = Vec::new();
+            for step in case["steps"].as_array().expect("the steps") {
+                let kind = step["kind"].as_str().expect("a kind");
+                if let Some(wire) = step.get("wire") {
+                    let Some(form) = wire["form"].as_str() else {
+                        assert!(
+                            wire["threw"].as_bool().expect("a threw flag"),
+                            "{label}: the {kind} step recorded no form and no throw"
+                        );
+                        continue;
+                    };
+                    assert_eq!(
+                        wire["posts"].as_u64().expect("a post count"),
+                        1,
+                        "{label}: the {kind} step's wire recorded {} posts",
+                        wire["posts"].as_u64().expect("a post count")
+                    );
+                    match wire["reply"].as_str() {
+                        Some(reply) => queue.push((form.to_owned(), Some(hex(reply)))),
+                        None => {
+                            assert!(
+                                wire["threw"].as_bool().expect("a threw flag"),
+                                "{label}: the {kind} step recorded no reply and no throw"
+                            );
+                            queue.push((form.to_owned(), None));
+                        }
+                    }
+                }
+            }
+            let (stub, port, task) = PrefStub::spawn(queue).await;
+            let config = Config::parse(&format!(
+                "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+                 [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+            ))
+            .unwrap();
+            let client = ExperienceClient::open(&config).await.unwrap();
+            assert!(client.enabled(), "{label}: the connector did not open");
+            let groups = GroupsClient::from_config(&config).unwrap();
+            let caps = Arc::new(ExperienceCaps::new(client.clone(), groups));
+            let agent = pref_uuid(case, "agent", label);
+            // The form the row's first successful fill recorded, which the
+            // connector builds the same way for every fill of the agent — the
+            // form a failed fill posts, against the dead endpoint's stand-in.
+            let mut row_fill_form: Option<String> = None;
+
+            for step in case["steps"].as_array().expect("the steps") {
+                let kind = step["kind"].as_str().expect("a kind");
+                let step_label = format!("{label} ({kind})");
+                match kind {
+                    "fill" => {
+                        client.fill_permissions(agent).await;
+                        let posted = stub.take_posted();
+                        assert_eq!(
+                            posted.len(),
+                            1,
+                            "{step_label}: the fill posted {} forms",
+                            posted.len()
+                        );
+                        match step["wire"]["form"].as_str() {
+                            None => assert_eq!(
+                                posted[0],
+                                row_fill_form.as_deref().unwrap_or_else(|| panic!(
+                                    "{label}: a failed fill in a row that recorded no \
+                                     successful fill form"
+                                )),
+                                "{step_label}: the failed fill posted a different form \
+                                 than the row's successful fill"
+                            ),
+                            Some(form) => {
+                                assert_eq!(
+                                    posted[0], form,
+                                    "{step_label}: the fill posted a different form"
+                                );
+                                row_fill_form.get_or_insert_with(|| form.to_owned());
+                            }
+                        }
+                        check_preference_lists(&caps, agent, step, &step_label);
+                    }
+                    "set" => {
+                        let experience = pref_uuid(step, "experience", &step_label);
+                        let allow = step["allow"].as_bool().expect("an allow flag");
+                        let returned = caps
+                            .set_experience_permissions(agent, experience, allow)
+                            .await
+                            .unwrap_or_else(|error| {
+                                panic!("{step_label}: the set failed: {error}")
+                            });
+                        assert_eq!(
+                            returned,
+                            step["returned"].as_bool().expect("a recorded return"),
+                            "{step_label}: the set returned differently"
+                        );
+                        assert_eq!(
+                            stub.take_posted(),
+                            vec![
+                                step["wire"]["form"]
+                                    .as_str()
+                                    .expect("a set form")
+                                    .to_owned()
+                            ],
+                            "{step_label}: the set posted a different form"
+                        );
+                        check_preference_lists(&caps, agent, step, &step_label);
+                    }
+                    "get" | "dispatch" => {
+                        let query = step["query"]
+                            .as_str()
+                            .expect("a query")
+                            .replace("{registered_path}", PREF_REPLAY_PATH);
+                        let answer = (caps.service())(CapExchange {
+                            name: EXPERIENCE_PREFERENCES.to_owned(),
+                            path: PREF_REPLAY_PATH.to_owned(),
+                            method: step["method"].as_str().expect("a method").to_owned(),
+                            query,
+                            range: None,
+                            body: Vec::new(),
+                            agent_id: agent,
+                            peer: None,
+                        })
+                        .await;
+                        assert!(answer.handled, "{step_label}: the handler did not answer");
+                        assert_eq!(
+                            answer.status.as_u16(),
+                            step["status"].as_u64().expect("a status") as u16,
+                            "{step_label}: the status differs"
+                        );
+                        assert_eq!(
+                            answer.content_type,
+                            step["content_type"].as_str().expect("a content type"),
+                            "{step_label}: the content type differs"
+                        );
+                        let want = step["body"].as_str().unwrap_or("").to_owned();
+                        let text = String::from_utf8(answer.body.clone()).expect("a UTF-8 body");
+                        assert_eq!(text, want, "{step_label}: the body differs");
+                        assert_eq!(
+                            text.len(),
+                            step["body_length"].as_u64().expect("a length") as usize,
+                            "{step_label}: the body length differs"
+                        );
+                        match step["body_sha256"].as_str() {
+                            Some(sha) => {
+                                let digest: String = sha2::Sha256::digest(&answer.body)
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect();
+                                assert_eq!(digest, sha, "{step_label}: the digest differs");
+                            }
+                            None => assert!(
+                                answer.body.is_empty(),
+                                "{step_label}: the unwritten body answered bytes"
+                            ),
+                        }
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a cache read posted a service call"
+                        );
+                    }
+                    "permission" => {
+                        let experience = pref_uuid(step, "experience", &step_label);
+                        let got = match caps.get_experience_permission(agent, experience) {
+                            ExperiencePermission::Allowed => "Allowed",
+                            ExperiencePermission::Blocked => "Blocked",
+                            ExperiencePermission::None => "None",
+                        };
+                        assert_eq!(
+                            got,
+                            step["answer"].as_str().expect("an answer"),
+                            "{step_label}: the permission differs"
+                        );
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a permission read posted a service call"
+                        );
+                    }
+                    "lists" => {
+                        check_preference_lists(&caps, agent, step, &step_label);
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a list read posted a service call"
+                        );
+                    }
+                    "get_experiences" => {
+                        let answer = (caps.service())(CapExchange {
+                            name: GET_EXPERIENCES.to_owned(),
+                            path: PREF_REPLAY_PATH.to_owned(),
+                            method: "GET".to_owned(),
+                            query: String::new(),
+                            range: None,
+                            body: Vec::new(),
+                            agent_id: agent,
+                            peer: None,
+                        })
+                        .await;
+                        assert!(answer.handled, "{step_label}: the cap did not answer");
+                        assert_eq!(
+                            answer.status.as_u16(),
+                            step["status"].as_u64().expect("a status") as u16,
+                            "{step_label}: the status differs"
+                        );
+                        let text = String::from_utf8(answer.body.clone()).expect("a UTF-8 body");
+                        assert_eq!(
+                            text,
+                            step["body"].as_str().expect("a body"),
+                            "{step_label}: the body differs"
+                        );
+                        let digest: String = sha2::Sha256::digest(&answer.body)
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect();
+                        assert_eq!(
+                            digest,
+                            step["body_sha256"].as_str().expect("a digest"),
+                            "{step_label}: the digest differs"
+                        );
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: the cap posted a service call"
+                        );
+                    }
+                    other => panic!("{label}: an unknown step kind {other}"),
+                }
+            }
+            task.abort();
+            replayed += 1;
+        }
+        assert_eq!(replayed, cases.len(), "not every recorded row ran");
+    }
+
+    // ---- the Q669 capture ----
+
+    /// The token a Q669 row records where the pin's `UUID.Random()` (293) put
+    /// the id it created, in a form, a reply, an owned list or an answer.
+    const CREATED_TOKEN: &str = "{created_public_id}";
+
+    /// The two halves of a recorded form around [`CREATED_TOKEN`], or `None`
+    /// for a form that carries no token.
+    fn split_token(form: &str) -> Option<(&str, &str)> {
+        let at = form.find(CREATED_TOKEN)?;
+        Some((&form[..at], &form[at + CREATED_TOKEN.len()..]))
+    }
+
+    /// A recorded reply with the token in the id this row's client posted.
+    fn substitute_generated(reply: &[u8], generated: &Option<Uuid>) -> Vec<u8> {
+        match generated {
+            Some(id) => String::from_utf8_lossy(reply)
+                .replace(CREATED_TOKEN, &id.to_string())
+                .into_bytes(),
+            None => reply.to_vec(),
+        }
+    }
+
+    /// The same tokenisation over a form or an answer this side produced, so the
+    /// two sides of a comparison carry the token and not the run's own value.
+    fn tokenise_generated(text: &str, generated: &Option<Uuid>) -> String {
+        match generated {
+            Some(id) => text.replace(&id.to_string(), CREATED_TOKEN),
+            None => text.to_owned(),
+        }
+    }
+
+    /// `fixtures/experience/write.json`: the four write caps' recorded answers,
+    /// written by `cargo xtask experience write-generate` from
+    /// `tools/experience-caps-oracle`. The two `RegisterSimpleHandler` names are
+    /// recorded from the `SimpleStreamHandler` the pin's own `RegisterCaps`
+    /// registered, whose catch answers the 500; the two POST handlers are served
+    /// over a loopback `BaseHttpServer` and posted to over HTTP, because
+    /// `BaseStreamHandler.Handle` 54-76 catches nothing and the 500 of a throw
+    /// is `BaseHttpServer`'s own (870-880). Nothing here is re-encoded by this
+    /// crate: the bytes are the handlers', the service halves are the pin's
+    /// connector's forms and the pin's served post handler's replies.
+    fn write_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/write.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(
+            fixture["backend"],
+            serde_json::json!("in-process-and-loopback")
+        );
+        fixture
+    }
+
+    /// The path a write replay's exchanges carry. The registered path is
+    /// `UUID.Random()` per run, so the rows whose query carries it record the
+    /// `{registered_path}` token and the replay substitutes this; the handler's
+    /// split counts on the token's occurrences exactly as the pin's does on its
+    /// own.
+    const WRITE_REPLAY_PATH: &str = "/caps/00000000-0000-4000-8000-000000000669";
+
+    /// The object and item ids a `GetMetadata` replay sends. The pin's run placed
+    /// a part and an item whose ids are `UUID.Random()` per run and recorded the
+    /// request as the `{object_id}` and `{item_id}` tokens, and the scene read is
+    /// stood in for by the row's own placement, so what the replay compares is
+    /// the handler's answer for whatever the stand-in answers and these two ids
+    /// are only what it is asked about. The production binding answers from a
+    /// real frame and is witnessed over one by
+    /// `the_bound_frame_scene_answers_what_the_scene_holds`.
+    const WRITE_REPLAY_OBJECT: &str = "00000000-0000-4000-8000-00000000000a";
+    const WRITE_REPLAY_ITEM: &str = "00000000-0000-4000-8000-00000000000b";
+
+    /// The gate a write replay binds: the region's estate identities from a
+    /// config whose estate owner is `owner`, which is the arm
+    /// `CanAcquireExperience` 348-349's `CanIssueEstateCommand` reads through
+    /// `Scene.Permissions` 867-879. `owner` itself is estate staff and nobody
+    /// else is, so the same gate answers the permitting and the refusing rows.
+    fn write_gate(owner: Uuid) -> StaffGate {
+        let base = "http://127.0.0.1:9000";
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        StaffGate::from_config(
+            &crate::config::RegionConfig::from_configs(&server, &regions).unwrap(),
+        )
+    }
+
+    /// A gate over the estate owner `owner`, with the two `[Permissions]` keys
+    /// the god path reads. `region_owner_is_god` makes the estate owner a god;
+    /// `serverside_object_permissions = false` puts the gate in bypass, where
+    /// [`StaffGate::can_issue_estate_command`] answers true for every non-nil
+    /// agent while [`StaffGate::is_administrator`] answers false for every one
+    /// but a god. That pair is what tells the two arms of
+    /// `CanAcquireExperience`'s switch apart: under enforcement both answer yes
+    /// for the estate owner and no for a stranger, so no agent separates them
+    /// there.
+    fn acquire_gate(owner: Uuid, region_owner_is_god: bool, bypass: bool) -> StaffGate {
+        let base = "http://127.0.0.1:9000";
+        let mut text = format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI={base}\n\
+             [PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n\
+             [Permissions]\nregion_owner_is_god={region_owner_is_god}\n"
+        );
+        if bypass {
+            text.push_str("serverside_object_permissions=false\n");
+        }
+        let server = Config::parse(&text).unwrap();
+        let regions = Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        StaffGate::from_config(
+            &crate::config::RegionConfig::from_configs(&server, &regions).unwrap(),
+        )
+    }
+
+    /// The acquire context over one policy string and one gate. An empty policy
+    /// is the key absent, which `Initialise` 61 answers with its own default.
+    fn acquire_with(policy: &str, gate: StaffGate) -> AcquireContext {
+        let text = if policy.is_empty() {
+            "[Experience]\n".to_owned()
+        } else {
+            format!("[Experience]\nExperienceCreators={policy}\n")
+        };
+        AcquireContext::new(&Config::parse(&text).unwrap(), gate)
+    }
+
+    /// `CanAcquireExperience` 342–351's switch, asked directly. This is the
+    /// only place its three arms are told apart: the replay's estate-owner gate
+    /// answers no agent's god path, so the one row that reaches
+    /// `"AdminsOnly" => self.gate.is_administrator(agent)` answering true sits
+    /// on `WRITE_NOT_REPLAYED`, and without this test that arm ships
+    /// unexercised while the capture records it.
+    ///
+    /// The arms part on the gate's answer and not on the agent, which is why
+    /// the test carries two gates. Under enforcement with the estate owner a
+    /// god, the `AdminsOnly` arm and the default arm both answer yes for the
+    /// owner and no for a stranger and for the nil agent, so no agent there
+    /// separates them; `Anyone` is told apart by the nil agent alone. Under
+    /// bypass the default arm answers yes for every non-nil agent while the
+    /// `AdminsOnly` arm answers no for every one but a god, so the two part on
+    /// an agent that is neither.
+    #[test]
+    fn the_acquire_policy_switch_answers_the_three_policies() {
+        let owner = Uuid::from_u128(0x669);
+        let stranger = Uuid::from_u128(0x668);
+
+        // Enforcement, the estate owner a god.
+        let enforcing = acquire_gate(owner, true, false);
+        assert!(
+            enforcing.is_administrator(owner),
+            "the gate stopped answering the owner's god path, so the arm below \
+                 is not the one under test"
+        );
+        assert!(!enforcing.is_administrator(stranger));
+        assert!(enforcing.can_issue_estate_command(owner));
+        assert!(!enforcing.can_issue_estate_command(stranger));
+        for policy in [
+            "",
+            "EstateManagersAndRegionOwners",
+            "AdminsOnly",
+            // A policy string the switch does not name takes the default arm,
+            // which is what `Initialise` 61's own default produces.
+            "nonsense",
+        ] {
+            let context = acquire_with(policy, enforcing.clone());
+            assert!(context.permits(owner), "{policy:?}: the owner is permitted");
+            assert!(
+                !context.permits(stranger),
+                "{policy:?}: a stranger is not permitted"
+            );
+            assert!(
+                !context.permits(Uuid::nil()),
+                "{policy:?}: the nil agent is not permitted"
+            );
+        }
+        assert!(
+            acquire_with("Anyone", enforcing).permits(Uuid::nil()),
+            "Anyone answers yes for the nil agent, which no other arm does"
+        );
+
+        // Bypass: the two arms part on an agent that is neither owner nor god.
+        let bypassing = acquire_gate(stranger, false, true);
+        assert!(
+            bypassing.can_issue_estate_command(stranger),
+            "bypass answers the estate command for every non-nil agent"
+        );
+        assert!(
+            !bypassing.is_administrator(stranger),
+            "bypass is not a god path, so the AdminsOnly arm below is not the \
+                 one under test"
+        );
+        assert!(
+            !acquire_with("AdminsOnly", bypassing.clone()).permits(stranger),
+            "AdminsOnly asks IsAdministrator, which bypass does not answer"
+        );
+        assert!(
+            acquire_with("", bypassing).permits(stranger),
+            "the default arm asks CanIssueEstateCommand, which bypass answers"
+        );
+    }
+
+    /// The scene read `GetMetadataPostHandler` 996-1002 makes, stood in for by
+    /// the row's own placement: the part and the item the pin's run placed, and
+    /// the experience id that item carries.
+    ///
+    /// The read the region binds is [`FrameMetadataScene`], over a real frame;
+    /// the fixture's placed ids are the pin's run's `UUID.Random()` ids and no
+    /// frame holds them, so what this replay compares is the handler's use of
+    /// the answer and not the answer itself. The binding itself is witnessed
+    /// over a real frame by
+    /// `the_bound_frame_scene_answers_what_the_scene_holds`.
+    ///
+    /// It answers the placed pair and [`MetadataItem::Missing`] for every other
+    /// one, and it is built from the row's recorded `has_part` and
+    /// `part_experience` and not from the recorded answer. Both halves matter. A
+    /// stand-in built from the answer proves the handler formats what it was
+    /// given and says nothing about what it asked for, so a handler that passed
+    /// the nil id for both would still produce the recorded document; and one
+    /// that answered the placed pair for any id proves nothing either. As it
+    /// stands a handler that read the ids the request named gets the row's
+    /// answer, and one that read any other — the nil the two absent keys coerce
+    /// to, the unknown object, the unknown item, the integer the wrong-typed row
+    /// sends — gets the undef, which is the pin's own answer for a part or an
+    /// item the scene does not hold (1017) and what those four rows record.
+    struct WriteMetadataScene {
+        object: Uuid,
+        item: Uuid,
+        /// The experience id the placed item carries, or `None` when the row
+        /// placed no part at all.
+        carries: Option<Uuid>,
+    }
+
+    impl MetadataScene for WriteMetadataScene {
+        fn item_experience(
+            &self,
+            object: Uuid,
+            item: Uuid,
+        ) -> Pin<Box<dyn Future<Output = MetadataItem> + Send + '_>> {
+            let answer = match self.carries {
+                Some(experience) if object == self.object && item == self.item => {
+                    MetadataItem::Experience(experience)
+                }
+                _ => MetadataItem::Missing,
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    /// The FIX's behavioural witness (Q669's review round): the production
+    /// binding — [`FrameMetadataScene`] over a real frame — driven through the
+    /// cap's real path, the way the region's startup binds it. The three
+    /// documents the pin writes (1007–1017) are compared as the capture's
+    /// literals: a placed row answers its `ExperienceID`, a placed row whose
+    /// id is the zero UUID answers the empty map, and every id the scene does
+    /// not hold answers the undef — an unknown object, an unknown item, and
+    /// the nil the two absent keys coerce to.
+    ///
+    /// The replay's stand-in cannot witness this read: the fixture's placed
+    /// ids are the pin's run's `UUID.Random()` ids and no frame holds them, so
+    /// the replay compares the handler's use of the answer and not the answer.
+    /// What this test adds is the frame-thread read itself — a binding that
+    /// answered `Missing` for every id, or asked with the wrong one of the
+    /// two, or the region's startup leaving it unbound, goes red here or at
+    /// the wiring test in the binary.
+    #[tokio::test]
+    async fn the_bound_frame_scene_answers_what_the_scene_holds() {
+        use ferroan_scene::{ObjectGroup, blank_item, blank_part};
+
+        let object = Uuid::from_u128(0x669_0001);
+        let item = Uuid::from_u128(0x669_0002);
+        let carried = Uuid::from_u128(0x666_0003);
+        let bare = Uuid::from_u128(0x669_0004);
+        let stranger = Uuid::from_u128(0x669_0005);
+
+        let mut part = blank_part();
+        part.uuid = object;
+        let mut row = blank_item(0);
+        row.item_id = item;
+        row.experience_id = carried;
+        part.items.push(row);
+        let mut bare_row = blank_item(0);
+        bare_row.item_id = bare;
+        part.items.push(bare_row);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame"),
+        );
+
+        // The dead-URI remote connector the method rule's open half uses:
+        // `GetMetadataPostHandler` reads no service — the found record names
+        // the region's gate as the only one on this name — so no case reaches
+        // the URI and the connector's only job here is the enabled gate.
+        let config = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:1\n",
+        )
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(client.enabled(), "the gate `RegionLoaded` 98–105 arms");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        caps.bind_metadata_scene(Arc::new(FrameMetadataScene::new(Arc::clone(&frame))));
+
+        async fn ask_metadata(caps: &Arc<ExperienceCaps>, object: Uuid, item: Uuid) -> String {
+            let body = format!(
+                "<llsd><map><key>object-id</key><uuid>{object}</uuid>\
+                 <key>item-id</key><uuid>{item}</uuid></map></llsd>"
+            );
+            let answer = (caps.service())(CapExchange {
+                name: GET_METADATA.to_owned(),
+                path: format!("/caps/{GET_METADATA}"),
+                method: "POST".to_owned(),
+                query: String::new(),
+                range: None,
+                body: body.as_bytes().to_vec(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+            assert!(
+                answer.handled,
+                "GetMetadata POST: the handler answers where a non-POST misses"
+            );
+            assert_eq!(answer.status, StatusCode::OK);
+            body_of(&answer)
+        }
+
+        assert_eq!(
+            ask_metadata(&caps, object, item).await,
+            format!("<llsd><map><key>experience</key><uuid>{carried}</uuid></map></llsd>"),
+            "the placed row answers the id it carries"
+        );
+        assert_eq!(
+            ask_metadata(&caps, object, bare).await,
+            "<llsd><map></map></llsd>",
+            "a placed row whose id is the zero UUID answers the empty map, the third document"
+        );
+        for (object, item, why) in [
+            (stranger, item, "an object the scene does not hold"),
+            (object, stranger, "an item the part does not hold"),
+            (
+                Uuid::nil(),
+                Uuid::nil(),
+                "the nil pair the two absent keys coerce to",
+            ),
+        ] {
+            assert_eq!(
+                ask_metadata(&caps, object, item).await,
+                "<llsd><undef/></llsd>",
+                "{why} answers the capture's undef literal"
+            );
+        }
+    }
+
+    /// Every recorded write row, replayed through the real path: `ExperienceCaps`
+    /// over a client pointed at the recorded service and a groups client pointed
+    /// at the recorded powers, driven through `service` with the recorded name,
+    /// path, method, query, body and agent. The status, the content type, the
+    /// whole body and its digest are compared with the pin's, the forms the
+    /// client posted across the row are compared with the forms the pin's own
+    /// connector posted for the same data, and the shape facts a create row
+    /// records beside its id token — `created_count` and `created_id_versions` —
+    /// are asserted against the ids this run's client posted, so the generated
+    /// id's version nibble is compared and not only tokenised away.
+    ///
+    /// A port that answered the miss for a PUT, built the answer from the cache
+    /// instead of the body, clamped the maturity on one side only, replaced
+    /// `properties` wholesale, wrote the group for a non-owner, parsed the
+    /// extended metadata without decoding it, answered the empty map where the
+    /// pin answers the undef, or created on a refused POST goes red on the row it
+    /// diverges from.
+    ///
+    /// The content type is compared on the `registered` rows and measured on
+    /// the `served` ones: the two POST caps' recorded type is the one
+    /// `BaseHttpServer` 729 assigns from the handler's `ContentType`
+    /// (`BaseRequestHandler` 36-39: `application/xml`), and this side answers
+    /// this module's [`CONTENT_TYPE`], which is a difference on the wire this
+    /// item records in [docs/found/Q669.md] and does not fix, because every
+    /// cap in the family answers through the same constant and moving it moves
+    /// the two merged captures. [`WRITE_CONTENT_TYPE`] names both values and
+    /// the replay asserts each side, so the field the served rows used to skip
+    /// is measured rather than only described.
+    #[tokio::test]
+    async fn every_recorded_write_row_answers_the_pinned_values() {
+        let fixture = write_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert!(!cases.is_empty(), "the capture recorded no case");
+        let mut replayed = 0;
+        let mut skipped = 0;
+        let mut deviated = 0;
+        for case in cases {
+            let label = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a recorded row without a label"));
+            if WRITE_NOT_REPLAYED
+                .iter()
+                .any(|(skipped, _)| *skipped == label)
+            {
+                skipped += 1;
+                continue;
+            }
+            replayed += 1;
+            let cap = case["cap"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: no cap"));
+            let agent = Uuid::parse_str(
+                case["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: no agent")),
+            )
+            .unwrap_or_else(|_| panic!("{label}: an agent that is not a uuid"));
+
+            let mut replies = HashMap::new();
+            let mut recorded_forms = std::collections::BTreeSet::new();
+            for wire in case["wire"].as_array().expect("the wire rows") {
+                assert!(
+                    !wire["threw"].as_bool().unwrap_or(false),
+                    "{label}: the capture's own service call threw {}",
+                    wire["threw_type"].as_str().unwrap_or("?")
+                );
+                let form = wire["form"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: a recorded service call with no form"));
+                let reply = wire["reply"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: a recorded call with no reply"));
+                recorded_forms.insert(form.to_owned());
+                replies.insert(form.to_owned(), hex(reply));
+            }
+
+            let powers = case["powers"].as_object().cloned().unwrap_or_default();
+            let (stub, port, task) = CapsStub::spawn(replies, groups_document(&powers)).await;
+            let policy = case["policy"].as_str();
+            let acquire = match policy {
+                Some(policy) => format!("[Experience]\nExperienceCreators={policy}\n"),
+                None => String::new(),
+            };
+            let config = Config::parse(&format!(
+                "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+                 [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n\
+                 {acquire}\
+                 [Groups]\nEnabled = true\nModule = Groups Module V2\n\
+                 ServicesConnectorModule = Groups Remote Service Connector\n\
+                 GroupsServerURI = http://127.0.0.1:{port}\n"
+            ))
+            .unwrap();
+            let client = ExperienceClient::open(&config).await.unwrap();
+            assert!(client.enabled(), "{label}: the connector did not open");
+            let groups = GroupsClient::from_config(&config).unwrap();
+            let caps = Arc::new(ExperienceCaps::new(client.clone(), groups));
+
+            // The acquire gate the row's policy switch reads. `Anyone` never
+            // asks it; the default and `AdminsOnly` do, and the row's own
+            // `estate_allowed`/`admin_allowed` say what the pin's stand-in
+            // handlers answered.
+            let permitted = case["estate_allowed"].as_bool().unwrap_or(true)
+                && case["admin_allowed"].as_bool().unwrap_or(true);
+            caps.bind_acquire(AcquireContext::new(
+                &config,
+                // The row's agent is the estate owner when the row's gate answered
+                // yes and nobody when it answered no, which is the only pair of
+                // answers this gate produces.
+                write_gate(if permitted { agent } else { Uuid::nil() }),
+            ));
+
+            if case["cache_filled"].as_bool().unwrap_or(false) {
+                client.fill_permissions(agent).await;
+            }
+
+            // The scene read the row's placement holds, bound once for the row
+            // and not per step: the stand-in answers the placed pair and the
+            // undef for every other id, so a handler that asked for an id the
+            // request did not name answers the undef and the row goes red.
+            let has_part = case["has_part"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{label}: the row carries no has_part"));
+            let carried = case["part_experience"]
+                .as_str()
+                .and_then(|text| Uuid::parse_str(text).ok());
+            assert!(
+                !has_part || carried.is_some(),
+                "{label}: the row placed a part whose experience id does not parse"
+            );
+            caps.bind_metadata_scene(Arc::new(WriteMetadataScene {
+                object: Uuid::parse_str(WRITE_REPLAY_OBJECT).expect("a dashed uuid constant"),
+                item: Uuid::parse_str(WRITE_REPLAY_ITEM).expect("a dashed uuid constant"),
+                carries: if has_part { carried } else { None },
+            }));
+
+            let mut generated: Option<Uuid> = None;
+            let mut posted: Vec<String> = Vec::new();
+
+            // The one recorded answer this port does not give, and why. A row on
+            // this table is compared with the refusal instead of with the
+            // capture, and a row that is not on it and does not match the capture
+            // fails above, so the table cannot grow quietly.
+            let deviation = WRITE_DEVIATIONS
+                .iter()
+                .find(|(row, _, _)| *row == label)
+                .map(|(_, why, status)| (*why, *status));
+
+            for step in case["steps"].as_array().expect("the steps") {
+                let kind = step["kind"].as_str().expect("a kind");
+                let step_label = format!("{label} ({kind})");
+                match kind {
+                    "cap" => {
+                        let method = step["method"].as_str().expect("a method").to_owned();
+                        let query = step["query"]
+                            .as_str()
+                            .expect("a query")
+                            .replace("{registered_path}", WRITE_REPLAY_PATH);
+                        let body = step["request_body"]
+                            .as_str()
+                            .expect("a request body")
+                            .replace("{registered_path}", WRITE_REPLAY_PATH)
+                            .replace("{object_id}", WRITE_REPLAY_OBJECT)
+                            .replace("{item_id}", WRITE_REPLAY_ITEM);
+                        let answer = (caps.service())(CapExchange {
+                            name: cap.to_owned(),
+                            path: WRITE_REPLAY_PATH.to_owned(),
+                            method,
+                            query,
+                            range: None,
+                            body: body.as_bytes().to_vec(),
+                            agent_id: agent,
+                            peer: None,
+                        })
+                        .await;
+                        assert!(answer.handled, "{step_label}: the cap did not answer");
+                        if let Some((why, status)) = deviation {
+                            assert_eq!(
+                                answer.status.as_u16(),
+                                status,
+                                "{step_label}: {why} — the capture recorded {}",
+                                step["status"].as_u64().expect("a status")
+                            );
+                            assert!(
+                                answer.body.is_empty(),
+                                "{step_label}: a refusal carries no body"
+                            );
+                            posted.extend(stub.take_forms());
+                            continue;
+                        }
+                        assert_eq!(
+                            answer.status.as_u16(),
+                            step["status"].as_u64().expect("a status") as u16,
+                            "{step_label}: the status differs"
+                        );
+                        if step["via"].as_str() == Some("registered") {
+                            assert_eq!(
+                                answer.content_type,
+                                step["content_type"]
+                                    .as_str()
+                                    .unwrap_or_else(|| panic!("{step_label}: no content type")),
+                                "{step_label}: the content type differs"
+                            );
+                        } else {
+                            // The served rows' field is measured, not compared:
+                            // the pin's layer answers the wire value the table
+                            // names and this side answers the constant, and the
+                            // difference between them is the recorded deviation
+                            // the family decision has not made. Both sides are
+                            // asserted so neither can move unmeasured.
+                            let (pin_wire, ours) = WRITE_CONTENT_TYPE;
+                            assert_eq!(
+                                step["content_type"]
+                                    .as_str()
+                                    .unwrap_or_else(|| panic!("{step_label}: no content type")),
+                                pin_wire,
+                                "{step_label}: the capture's served wire is not the value the \
+                                 table names"
+                            );
+                            assert_eq!(
+                                answer.content_type, ours,
+                                "{step_label}: this side no longer answers the value the table \
+                                 names"
+                            );
+                        }
+                        posted.extend(stub.take_forms());
+                        generated = stub.generated();
+                        let text = tokenise_generated(
+                            &String::from_utf8(answer.body.clone()).expect("a UTF-8 body"),
+                            &generated,
+                        );
+                        assert_eq!(
+                            text,
+                            step["body"].as_str().unwrap_or(""),
+                            "{step_label}: the body differs"
+                        );
+                        assert_eq!(
+                            text.len(),
+                            step["body_length"].as_u64().expect("a length") as usize,
+                            "{step_label}: the body length differs"
+                        );
+                        match step["body_sha256"].as_str() {
+                            Some(sha) => {
+                                // Over the tokenised text, which is what the
+                                // capture digested: a create row's body carries
+                                // the id this run generated where the pin's
+                                // carries the one its run generated, and the
+                                // token is the only thing the two agree on.
+                                let digest: String = sha2::Sha256::digest(text.as_bytes())
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect();
+                                assert_eq!(digest, sha, "{step_label}: the digest differs");
+                            }
+                            None => assert!(
+                                answer.body.is_empty(),
+                                "{step_label}: the unwritten body answered bytes"
+                            ),
+                        }
+                    }
+                    "cache" => {
+                        let want_allowed: Vec<Uuid> = step["allowed"]
+                            .as_array()
+                            .expect("the allowed list")
+                            .iter()
+                            .map(|id| Uuid::parse_str(id.as_str().expect("an allowed id")).unwrap())
+                            .collect();
+                        let want_blocked: Vec<Uuid> = step["blocked"]
+                            .as_array()
+                            .expect("the blocked list")
+                            .iter()
+                            .map(|id| Uuid::parse_str(id.as_str().expect("a blocked id")).unwrap())
+                            .collect();
+                        assert_eq!(
+                            caps.allowed_experiences(agent),
+                            want_allowed,
+                            "{step_label}: the allowed list differs"
+                        );
+                        assert_eq!(
+                            caps.blocked_experiences(agent),
+                            want_blocked,
+                            "{step_label}: the blocked list differs"
+                        );
+                    }
+                    "owned" | "written" => {
+                        // Both are the service's own holdings: the stub answers
+                        // the owned list from the recorded reply and the written
+                        // row from the form the client posted, which the form
+                        // comparison at the end of the row checks.
+                    }
+                    other => panic!("{label}: an unknown step kind {other}"),
+                }
+            }
+
+            let posted: std::collections::BTreeSet<String> = stub
+                .take_forms()
+                .into_iter()
+                .chain(posted)
+                .map(|form| tokenise_generated(&form, &generated))
+                .collect();
+            if deviation.is_some() {
+                // A refusal before the first read posts nothing, which is the
+                // other half of the deviation: the pin read the service and this
+                // side did not.
+                assert!(
+                    posted.is_empty(),
+                    "{label}: the deviating row posted {posted:?}"
+                );
+            } else {
+                assert_eq!(
+                    posted, recorded_forms,
+                    "{label}: the forms the client posted are not the forms the pin's connector \
+                     posted for the same data"
+                );
+            }
+            // The shape facts the tokenisation erases. The answer comparison
+            // above runs with this run's created id substituted by the token,
+            // so the generated id's own shape is compared nowhere else; the row
+            // records it beside the token (`WriteCases.cs` 1413–1420, "the facts
+            // a replay can check"), the pin's count being its service's own
+            // `LastWritten` record (1620) and this run's being the create forms
+            // its client posted. `created_id_versions` is the version nibble at
+            // the position a dashed uuid puts it (index 14), which is what says
+            // whether this side's `Uuid::new_v4()` (851) is the same shape as
+            // the pin's `UUID.Random()` (293).
+            let created_count = case["created_count"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{label}: the row carries no created_count"));
+            let created_versions: Vec<String> = case["created_id_versions"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{label}: the row carries no created_id_versions"))
+                .iter()
+                .map(|version| {
+                    version
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{label}: a version nibble that is not a string"))
+                        .to_owned()
+                })
+                .collect();
+            let run_created = stub.created_ids();
+            assert_eq!(
+                run_created.len(),
+                created_count as usize,
+                "{label}: the pin's run created {created_count} id(s) and this run created {}",
+                run_created.len()
+            );
+            let run_versions: Vec<String> = run_created
+                .iter()
+                .map(|id| id.to_string()[14..15].to_owned())
+                .collect();
+            assert_eq!(
+                run_versions, created_versions,
+                "{label}: the ids this run created are not the shape the pin's run created"
+            );
+            if deviation.is_some() {
+                deviated += 1;
+            }
+            task.abort();
+        }
+        // `replayed` counts every row that ran, the deviated one included: it ran
+        // and answered the refusal the table names. `deviated` counts those
+        // against the table, so a row that is on neither is caught by the first
+        // and a row on the table that is not in the capture by the second.
+        assert_eq!(
+            replayed + skipped,
+            cases.len(),
+            "not every recorded row ran or is named as not replayed"
+        );
+        assert_eq!(
+            deviated,
+            WRITE_DEVIATIONS.len(),
+            "a row named as a deviation is not in the capture"
+        );
+        assert_eq!(
+            skipped,
+            WRITE_NOT_REPLAYED.len(),
+            "a row named as not replayed is not in the capture"
+        );
+        for (skipped, _) in WRITE_NOT_REPLAYED {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case["label"].as_str() == Some(*skipped)),
+                "{skipped}: a row named as not replayed is not in the capture"
+            );
+        }
+    }
+
+    /// How the oracle renders a recorded answer for the file: `WriteCases.cs`
+    /// 265–269's `Shown`, in its own order, which matters because the backslash
+    /// pass runs first and a literal `\n` in an answer is therefore `\\n` and
+    /// not `<nel>`. The rendering is of the record and not of the behaviour —
+    /// JSON carries a newline in a string without help — and it is mirrored here
+    /// so the comparison below is against the bytes the file holds. One row of
+    /// the 99 reaches it today (`AsString String:nel`), and a row that gains a
+    /// control character without this mirror moving goes red rather than
+    /// comparing two different spellings of one answer.
+    fn shown(text: &str) -> String {
+        text.replace('\\', "\\\\")
+            .replace('\n', "<nel>")
+            .replace('\r', "<car>")
+            .replace('\t', "<vtab>")
+    }
+
+    /// The coercion rows the capture records but the row replay does not serve,
+    /// each with why. A row is named here when the comparison below cannot be
+    /// made against it, and the test asserts that the set it named and the set
+    /// this carries are the same — so a row that leaves both fails, and a row
+    /// named here that the capture drops fails.
+    const WRITE_COERCIONS_NOT_COMPARED: &[(&str, &str)] = &[
+        // A .NET type name, which a Rust `Llsd` variant has no counterpart for.
+        // What these four pin — that the indexer's answer for a key the map does
+        // not hold and `new OSD()` are one and the same base undef — is in the
+        // record as the same XML and the same `AsString` and `AsUUID` answers,
+        // and those two rows are compared.
+        ("type", "Map:missing-key"),
+        ("type", "Undef"),
+        ("type", "String:Allow"),
+        ("type", "Integer:42"),
+        // The one row whose recorded XML does not carry the value:
+        // `OSD.FromLong(long.MaxValue)` serialises as a binary, so the reparsed
+        // value's `AsString` is the base64 and not the decimal. Its `AsUUID` row
+        // carries and is compared, both answering the nil.
+        ("AsString", "Long:max"),
+    ];
+
+    /// The capture's 116 coercion rows read back and compared, one accessor at
+    /// a time. The oracle records each row's input as the LLSD XML a request body
+    /// would carry it in and whether reparsing that XML answers the same
+    /// accessor the same as the value did, so what this compares is Rust's own
+    /// mirror of each accessor against the pin's own reading of it:
+    /// [`osd_as_string`] is [`Llsd::to_osd_string`], [`osd_as_uuid`] is the
+    /// parse the two id reads at 1047–1048 go through, [`osd_i32`] is Q616's
+    /// `AsInteger` mirror and [`html_decode`] with [`html_encode`] are the two
+    /// passes 1060 and 1129 make.
+    ///
+    /// Without this test the table is published and not asserted: the nine
+    /// string forms that tell `AsUUID`'s looser rule apart from the static
+    /// `UUID.Parse` the URL reads go through, the NaN, date, binary and uri
+    /// readings, and the entity forms — the twelve each way, plus the
+    /// seventeen nested-entity rows `HtmlDecode` answers on the shapes a later
+    /// `&` cuts the candidate on — would rest on the oracle's own run and on
+    /// nothing this crate checks.
+    #[test]
+    fn the_recorded_coercion_rows_answer_what_rust_mirrors_answer() {
+        let fixture = write_fixture();
+        let cases = fixture["coercions"].as_array().expect("the coercions");
+        let mut compared = Vec::new();
+        let mut named = Vec::new();
+
+        for row in cases {
+            let accessor = row["accessor"].as_str().expect("an accessor");
+            let label = row["label"].as_str().expect("a label");
+            if WRITE_COERCIONS_NOT_COMPARED
+                .iter()
+                .any(|(name, case)| *name == accessor && *case == label)
+            {
+                named.push((accessor.to_owned(), label.to_owned()));
+                continue;
+            }
+            let answer = row["answer"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{accessor} {label}: a recorded row with no answer"));
+            assert!(
+                row["carries"].as_bool().expect("a carries flag"),
+                "{accessor} {label}: the row is compared but its recorded XML \
+                     does not carry the value, so add it to \
+                     WRITE_COERCIONS_NOT_COMPARED with why"
+            );
+            let xml = row["xml"].as_str().expect("a recorded input");
+            let parsed = from_xml(xml.as_bytes()).unwrap_or_else(|error| {
+                panic!("{accessor} {label}: the recorded input {xml} does not parse: {error}")
+            });
+            let got = match accessor {
+                "AsString" => shown(&osd_as_string(&parsed)),
+                "AsUUID" => format!("uuid {}", osd_as_uuid(&parsed)),
+                "AsInteger" => osd_i32(&parsed)
+                    .unwrap_or_else(|error| {
+                        panic!("{accessor} {label}: Rust refused the value: {error:?}")
+                    })
+                    .to_string(),
+                "HtmlDecode" | "HtmlEncode" => {
+                    let Llsd::String(text) = &parsed else {
+                        panic!("{accessor} {label}: an HTML row whose input is not a string")
+                    };
+                    if accessor == "HtmlDecode" {
+                        shown(&html_decode(text))
+                    } else {
+                        shown(&html_encode(text))
+                    }
+                }
+                other => panic!("{other} {label}: an accessor this crate does not mirror"),
+            };
+            assert_eq!(got, answer, "{accessor} {label}");
+            compared.push((accessor.to_owned(), label.to_owned()));
+        }
+
+        // Every entry of the const is required to be in the capture, as
+        // `WRITE_NOT_REPLAYED`'s own loop requires its rows. Filtering the const
+        // through presence instead — which an earlier pass of this test did — let
+        // a row the capture dropped disappear from both sides of the comparison
+        // below and leave the test green, so the naming table could shrink
+        // quietly beside the fixture.
+        for (name, case) in WRITE_COERCIONS_NOT_COMPARED {
+            assert!(
+                cases.iter().any(|row| {
+                    row["accessor"].as_str() == Some(*name) && row["label"].as_str() == Some(*case)
+                }),
+                "{name} {case}: a row this test named is not in the capture"
+            );
+        }
+        let mut expected: Vec<(&str, &str)> = WRITE_COERCIONS_NOT_COMPARED.to_vec();
+        // Sorted, because the capture's order is the oracle's case order and the
+        // const's is the order this row reads: the two agree on the set and not
+        // on the sequence.
+        named.sort();
+        expected.sort();
+        assert_eq!(
+            named,
+            expected
+                .iter()
+                .map(|(name, case)| ((*name).to_owned(), (*case).to_owned()))
+                .collect::<Vec<_>>(),
+            "a row this test named is not in the capture"
+        );
+        assert_eq!(
+            compared.len() + named.len(),
+            cases.len(),
+            "a recorded coercion row is neither compared nor named"
+        );
+        assert!(
+            !compared.is_empty() && !named.is_empty(),
+            "both sides of the comparison are empty, so nothing was measured"
+        );
+    }
+
+    /// `html_decode`'s entity scan at the buffer edge, which no capture row
+    /// reaches: every recorded row carries its `&` with the `;` inside the
+    /// text, so the no-terminator branch never runs with the `&` on the last
+    /// byte. A body ending in a bare `&` is ordinary input, and the contract
+    /// the capture's `unknown` row measures — what cannot be decoded stays as
+    /// the text it is — covers it: the candidate walk runs over the empty
+    /// slice at the body's end, so the `&` answers as literal text with no
+    /// walk past the end to panic in a debug build. The fourth case pins the
+    /// refused-candidate branch: a `;` far from the `&` closes a candidate
+    /// `decode_entity` refuses, and the pin leaves an undecodable entity
+    /// standing as the text it is.
+    #[test]
+    fn html_decode_answers_a_bare_ampersand_at_the_end_of_the_body() {
+        assert_eq!(html_decode("a&"), "a&");
+        assert_eq!(html_decode("&&&"), "&&&");
+        assert_eq!(html_decode("&"), "&");
+        let distant_semicolon = format!("&{};", "x".repeat(40));
+        assert_eq!(html_decode(&distant_semicolon), distant_semicolon);
+    }
+
+    /// The nested-entity rows of the capture, named as the coercion test names
+    /// the rows it does not compare: every name must be a row the capture
+    /// holds, and every nested-entity row the capture holds must be named
+    /// here, so the table cannot shrink quietly beside the fixture.
+    const NESTED_ENTITY_ROWS: &[&str] = &[
+        "nested-double-amp",
+        "nested-cut-unknown",
+        "nested-unknown-first",
+        "nested-tail",
+        "nested-filler-1",
+        "nested-filler-2",
+        "nested-filler-3",
+        "nested-filler-5",
+        "nested-filler-10",
+        "nested-filler-15",
+        "nested-filler-20",
+        "nested-filler-27",
+        "nested-filler-28",
+        "nested-filler-31",
+        "nested-filler-32",
+        "nested-filler-33",
+        "nested-filler-40",
+    ];
+
+    /// The nested-entity shapes the pin probe measured, read back from the rows
+    /// the oracle recorded for them: a `&` whose candidate a later `&` cuts
+    /// answers the `&` as literal text, so `&&amp;` answers `&&` and `&` + a
+    /// run of fillers + `&amp;` answers the run as text and the nested entity
+    /// decoded at every filler. The probe (Open questions in
+    /// [docs/found/Q669.md](../../../docs/found/Q669.md) names its command,
+    /// its assembly and its twelve-of-twelve controls) measured the shapes off
+    /// the same `System.Web.HttpUtility` the oracle resolves at runtime, and
+    /// the fixture now carries them as `HtmlDecode` coercions, so what this
+    /// test asserts is the capture's bytes and not a scratch run's. The
+    /// bounded-window scan this replaced agreed with the pin only from filler
+    /// 29 up and swallowed at 28 and below, and the swallow — a candidate read
+    /// to its `;` across any nested `&` — reddens this test at its first case.
+    #[test]
+    fn html_decode_answers_the_nested_entity_shapes_the_pin_measured() {
+        let fixture = write_fixture();
+        let cases = fixture["coercions"].as_array().expect("the coercions");
+        let mut measured = Vec::new();
+        for row in cases {
+            if row["accessor"].as_str() != Some("HtmlDecode") {
+                continue;
+            }
+            let label = row["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("an HtmlDecode row without a label"));
+            if !NESTED_ENTITY_ROWS.contains(&label) {
+                continue;
+            }
+            let answer = row["answer"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: a recorded row with no answer"));
+            assert!(
+                row["carries"].as_bool().unwrap_or(false),
+                "{label}: the row's recorded XML does not carry the value"
+            );
+            let xml = row["xml"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: no recorded input"));
+            let parsed = from_xml(xml.as_bytes()).unwrap_or_else(|error| {
+                panic!("{label}: the recorded input does not parse: {error}")
+            });
+            let Llsd::String(text) = &parsed else {
+                panic!("{label}: a nested-entity row whose input is not a string")
+            };
+            assert_eq!(
+                shown(&html_decode(text)),
+                answer,
+                "{label}: the pin answers the nested-entity shape differently"
+            );
+            measured.push(label.to_owned());
+        }
+        for name in NESTED_ENTITY_ROWS {
+            assert!(
+                measured.iter().any(|row| row.as_str() == *name),
+                "{name}: a row this test named is not in the capture"
+            );
+        }
+        assert_eq!(
+            measured.len(),
+            NESTED_ENTITY_ROWS.len(),
+            "a nested-entity row the capture holds is not named here"
+        );
+    }
+
+    /// The rows this replay does not serve, and why each one is not.
+    ///
+    /// Every entry is a row whose acquire answer comes from a gate this replay's
+    /// stand-in cannot produce, so the row is recorded and the switch behind it
+    /// is covered by `the_acquire_policy_switch_answers_the_three_policies`
+    /// instead. A row that is not on this list and does not run fails the test
+    /// above, so the list cannot grow quietly.
+    const WRITE_NOT_REPLAYED: &[(&str, &str)] = &[(
+        "adminsonly permits an administrator",
+        "`IsAdministrator` 347 reads the gate's god path, which this replay's \
+             estate-owner gate does not answer true for",
+    )];
+
+    /// The recorded rows this port answers differently from the pin, each with
+    /// why and with the status this side gives.
+    ///
+    /// The one entry is the body sniff. `UpdateExperiencePostHandler` 1045 reads
+    /// through `OSDParser.Deserialize`, which sniffs the format and hands a JSON
+    /// body to LitJson, so the pin parses it and answers the row; Ferroan's
+    /// [`parse_body`] carries the same sniff and no JSON parser, so a JSON body
+    /// answers the refusal. Q616 recorded the same sniff against the same
+    /// fallback for the region-info writes and its deviation is in
+    /// [docs/found/Q616.md]; this row is the experience cap's share of it, and
+    /// [docs/found/Q669.md] carries it. Fixing it is a JSON parser for the
+    /// region's cap bodies, which is not this row's scope.
+    const WRITE_DEVIATIONS: &[(&str, &str, u16)] = &[(
+        "a JSON body is the pin's LitJson fallback",
+        "1045's sniff hands a JSON body to LitJson and [`parse_body`] carries no \
+         JSON parser (deviation recorded in docs/found/Q616.md and Q669.md)",
+        500,
+    )];
+
+    /// The per-field wire difference the served rows carry, named beside
+    /// [`WRITE_DEVIATIONS`] and measured instead of compared: the two POST
+    /// caps are served over the loopback `BaseHttpServer`, whose 729 assigns
+    /// the response's content type from the handler's `ContentType` before it
+    /// dispatches and `BaseRequestHandler` 36–39 defaults that to
+    /// `application/xml`, while every answer in this module carries
+    /// [`CONTENT_TYPE`], `OSHttpServer.HttpResponse`'s own default. The pair
+    /// is (the value the capture records on the served rows, the value this
+    /// side answers), and the replay asserts both: a capture that recorded
+    /// another pin wire, or a constant moved, reddens the replay until the
+    /// family decision — open question (b) in [docs/found/Q669.md] — is made.
+    const WRITE_CONTENT_TYPE: (&str, &str) = ("application/xml", CONTENT_TYPE);
 }

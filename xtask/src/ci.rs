@@ -3,18 +3,32 @@
 
 //! Pull-request scope, the live-job gate, and the sqlite3 install step.
 //!
-//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` to
-//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A `pull_request`
-//! and a `merge_group` batch are classified the same way, each against the
-//! base the event carries. A push, a schedule, a manual run, a missing base,
-//! and a fetch or diff failure are not documentation-only, so the full suite
-//! still runs.
+//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` and
+//! `folded=true` or `folded=false` to `GITHUB_OUTPUT` (or stdout when that
+//! variable is unset). A `pull_request` and a `merge_group` batch are
+//! classified the same way, each against the base the event carries. A push,
+//! a schedule, a manual run, a missing base, and a fetch or diff failure are
+//! not documentation-only, so the full suite still runs.
+//!
+//! `folded` says whether the `fold-entries` staleness check runs (D-Q797).
+//! It is true on a push, a schedule, a manual run and a missing base, where
+//! every generated section is checked, and on a pull request or a batch only
+//! when the diff touches one of the three documents `fold-entries` writes or
+//! the fold task's own source `xtask/src/fold.rs`: the gate covers the
+//! producer as well as the products, because a change to the joins, the
+//! entry ordering, the link re-relativisation or the refusals can leave
+//! every document unequal to what its entries fold to while the diff
+//! touches none of them. A pull request that adds entry files only therefore
+//! never fails on a section its own diff did not touch: the manager's daily
+//! fold pull request, which touches the documents, and the nightly run carry
+//! the check. The rest of `xtask/` cannot change what an entry folds to, so
+//! it does not turn the check on.
 //!
 //! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
 //! fails unless every parallel live job succeeded, and a documentation-only
 //! run succeeds only when those jobs were skipped. On a `pull_request` the
-//! nine work jobs are skipped by design and the full harness runs in the
+//! eleven work jobs are skipped by design and the full harness runs in the
 //! merge queue and after the landing, so the gate takes a quick path: it
 //! succeeds when the scope job succeeded and every work job was skipped, and
 //! prints the note the job summary carries.
@@ -31,9 +45,13 @@ use std::process::{Command, ExitCode};
 /// Markdown a program reads. A search of `xtask/src` and the crates' test code
 /// on 15 December 2026 (D-Q790 moved the shared lists into entry folders)
 /// found these and no others: the pin and the Tranquillity cache key, the root
-/// readme, and the five entry folders — the limit-id gate and the crates that
-/// pin bounds to rows read `docs/limits/<id>.md`, and `cargo xtask docs` prints
-/// all five (its real-tree test parses the limits and decisions tables).
+/// readme, and the eight entry folders — the limit-id gate and the crates that
+/// pin bounds to rows read `docs/limits/<id>.md`, `cargo xtask docs` prints
+/// `docs/testing/oracles/` (its real-tree test parses the limits and decisions
+/// tables), and `cargo xtask fold-entries` reads the last three, writing them
+/// into the generated sections of the three documents it folds (D-Q797). The
+/// `entries/` folders beside a crate or tool README are not here: no program
+/// reads them, so a pull request that edits only one is documentation-only.
 const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md"];
 const PROGRAM_READ_FOLDERS: &[&str] = &[
     "docs/limits/",
@@ -41,6 +59,9 @@ const PROGRAM_READ_FOLDERS: &[&str] = &[
     "docs/tranquillity-bugs/",
     "docs/testing/oracles/",
     "notice/",
+    "docs/architecture/entries/",
+    "docs/testing/entries/",
+    "tools/script-oracle/naming/",
 ];
 
 /// True when every path is Markdown and none is a file a program reads.
@@ -86,22 +107,62 @@ pub(crate) fn scope() -> ExitCode {
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let base = env::var("BASE_SHA").unwrap_or_default();
     let scoped = matches!(event.as_str(), "pull_request" | "merge_group") && is_full_sha(&base);
-    let docs_only = if scoped {
+    let changed = if scoped {
         match changed_paths(&base) {
-            Ok(paths) => documentation_only(&event, &base, Ok(&paths)),
+            Ok(paths) => Some(paths),
             Err(error) => {
                 eprintln!("ci scope: {error}");
-                documentation_only(&event, &base, Err(()))
+                None
             }
         }
     } else {
-        documentation_only(&event, &base, Err(()))
+        None
     };
-    if let Err(error) = write_docs_only(docs_only) {
+    let docs_only = documentation_only(&event, &base, changed.as_deref().ok_or(()));
+    let folded = !scoped || needs_fold_check(changed.as_deref());
+    if let Err(error) = write_outputs(&[("docs_only", docs_only), ("folded", folded)]) {
         eprintln!("ci scope: {error}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// The fold task's own source: the producer of every generated section.
+/// The joins, the entry ordering, the link re-relativisation, the refusals
+/// and the document table all live there, so a diff touching it can leave
+/// the three documents no longer equal to what their entries fold to while
+/// touching none of them. The staleness check must run on such a diff, or
+/// the change lands with CI green and the documents only show stale on the
+/// post-merge run or the next daily fold, by which time they have been
+/// silently rewritten.
+const FOLD_PRODUCER: &str = "xtask/src/fold.rs";
+
+/// True when any changed path is one of the documents
+/// `cargo xtask fold-entries` writes. The documents are read from the fold
+/// task's own table, so a document added there is covered here too.
+pub(crate) fn paths_touch_a_folded_document(paths: &str) -> bool {
+    paths
+        .lines()
+        .any(|line| crate::fold::DOCS.iter().any(|doc| doc.path == line.trim()))
+}
+
+/// True when any changed path is the fold task's own source. The rest of
+/// `xtask/` is not here: no other source file changes what an entry folds
+/// to, and turning the check on for them would fail an item pull request
+/// that registers its own task and adds its entry file on a section its own
+/// diff did not touch.
+pub(crate) fn paths_touch_the_fold_producer(paths: &str) -> bool {
+    paths.lines().any(|line| line.trim() == FOLD_PRODUCER)
+}
+
+/// Whether the staleness check runs for a pull request or a batch whose diff
+/// is known: when the diff touches one of the three documents or the
+/// producer itself. A missing diff cannot say whether a generated section
+/// is touched, so the check runs rather than being skipped on a guess.
+pub(crate) fn needs_fold_check(changed: Option<&str>) -> bool {
+    changed.is_none_or(|paths| {
+        paths_touch_a_folded_document(paths) || paths_touch_the_fold_producer(paths)
+    })
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
@@ -127,8 +188,14 @@ fn changed_paths(base: &str) -> Result<String, String> {
     String::from_utf8(diff.stdout).map_err(|_| "git diff output is not UTF-8".to_string())
 }
 
-fn write_docs_only(docs_only: bool) -> Result<(), String> {
-    let line = format!("docs_only={}\n", if docs_only { "true" } else { "false" });
+fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
+    let mut lines = String::new();
+    for (name, value) in values {
+        lines.push_str(&format!(
+            "{name}={}\n",
+            if *value { "true" } else { "false" }
+        ));
+    }
     match env::var_os("GITHUB_OUTPUT") {
         Some(path) => {
             let mut file = OpenOptions::new()
@@ -136,22 +203,26 @@ fn write_docs_only(docs_only: bool) -> Result<(), String> {
                 .append(true)
                 .open(&path)
                 .map_err(|error| format!("could not append GITHUB_OUTPUT: {error}"))?;
-            file.write_all(line.as_bytes())
+            file.write_all(lines.as_bytes())
                 .map_err(|error| format!("could not write GITHUB_OUTPUT: {error}"))?;
         }
-        None => print!("{line}"),
+        None => print!("{lines}"),
     }
     Ok(())
 }
 
 /// The direct dependencies of the required live gate, one entry per parallel
 /// work job. Q591c split the old `scenarios` job into `scenarios_region`,
-/// `scenarios_services` and `scenarios_harness`; the gate env names are the
-/// job ids upper-cased, which is the pairing
+/// `scenarios_services` and `scenarios_harness`, and Q591d split
+/// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
+/// `scenarios_parcel`; the gate env names are the job ids upper-cased, which
+/// is the pairing
 /// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
 /// checks against the workflow.
-const LIVE_JOBS: [&str; 9] = [
-    "SCENARIOS_REGION",
+const LIVE_JOBS: [&str; 11] = [
+    "SCENARIOS_ARCHIVES",
+    "SCENARIOS_TERRAIN",
+    "SCENARIOS_PARCEL",
     "SCENARIOS_SERVICES",
     "SCENARIOS_HARNESS",
     "FERROBOT",
@@ -181,7 +252,7 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
 }
 
 /// The note the pull-request quick path prints and puts in the job summary.
-const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the nine live jobs were skipped here.";
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the eleven live jobs were skipped here.";
 
 /// The quick path on a `pull_request`: the scope job must have succeeded and
 /// every work job must have been skipped, because a pull request never runs
@@ -377,8 +448,9 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LIVE_JOBS, SqliteInstall, db_client_install, documentation_only, evaluate,
-        evaluate_for_event, evaluate_pull_request, paths_are_docs_only, sqlite_install,
+        LIVE_JOBS, PROGRAM_READ_FOLDERS, SqliteInstall, db_client_install, documentation_only,
+        evaluate, evaluate_for_event, evaluate_pull_request, needs_fold_check, paths_are_docs_only,
+        paths_touch_a_folded_document, paths_touch_the_fold_producer, sqlite_install,
     };
 
     #[test]
@@ -398,6 +470,75 @@ mod tests {
         assert!(!paths_are_docs_only(
             "docs/TESTING.md\n.github/workflows/live.yml\n"
         ));
+        // The three entry folders Q797 added are read by `fold-entries`.
+        assert!(!paths_are_docs_only(
+            "docs/architecture/entries/implemented/001-ferroan-types.md\n"
+        ));
+        assert!(!paths_are_docs_only(
+            "docs/testing/entries/honest-status/001-x.md\n"
+        ));
+        assert!(!paths_are_docs_only(
+            "tools/script-oracle/naming/001-bot.md\n"
+        ));
+    }
+
+    #[test]
+    fn the_fold_staleness_check_runs_when_a_document_or_the_producer_changes() {
+        // Every document the fold writes, read from its own table.
+        for doc in crate::fold::DOCS {
+            assert!(paths_touch_a_folded_document(doc.path));
+            assert!(paths_touch_a_folded_document(&format!(
+                "x\ntext\n{}",
+                doc.path
+            )));
+        }
+        assert!(!paths_touch_a_folded_document(""));
+        assert!(!paths_touch_a_folded_document("docs/LIMITS.md\n"));
+        // An item pull request adds entry files and never touches a
+        // generated section, so the check stays off for it (D-Q797).
+        assert!(!needs_fold_check(Some(
+            "docs/testing/entries/honest-status/069-x.md\n\
+             tools/script-oracle/naming/084-y.md\n"
+        )));
+        assert!(needs_fold_check(Some("ARCHITECTURE.md\n")));
+        assert!(needs_fold_check(Some("docs/TESTING.md\ndocs/LIMITS.md\n")));
+        // The producer as well as the products (first-pass review of
+        // dbd74b916a, check 4): a diff that changes the joins, the entry
+        // ordering, the link re-relativisation or the refusals leaves every
+        // document stale while touching none of them, so the check must run
+        // on it. A rename's deletion side carries the old path, so moving
+        // the file does not slip the gate either.
+        assert!(needs_fold_check(Some("xtask/src/fold.rs\n")));
+        assert!(needs_fold_check(Some(
+            "docs/LIMITS.md\nxtask/src/fold.rs\n"
+        )));
+        assert!(paths_touch_the_fold_producer("xtask/src/fold.rs"));
+        // The rest of the task folder cannot change what an entry folds to,
+        // so it does not turn the check on: an item pull request that
+        // registers its own task and adds its own entry file stays exempt.
+        assert!(!needs_fold_check(Some("xtask/src/memory.rs\n")));
+        assert!(!needs_fold_check(Some("xtask/src/main.rs\n")));
+        assert!(!paths_touch_the_fold_producer("xtask/src/fold.rs.bak\n"));
+        // A diff that could not be read runs the check rather than skipping
+        // it on a guess.
+        assert!(needs_fold_check(None));
+    }
+
+    #[test]
+    fn the_fold_entry_folders_are_the_ones_the_scope_rule_names() {
+        // The scope rule and the fold must agree on the folders, or a pull
+        // request adding an entry file would be classified one way and
+        // folded another.
+        for doc in crate::fold::DOCS {
+            assert!(
+                PROGRAM_READ_FOLDERS.iter().any(|folder| {
+                    let folder = folder.trim_end_matches('/');
+                    doc.root == folder || doc.root.starts_with(&format!("{folder}/"))
+                }),
+                "{} is not a program-read folder",
+                doc.root
+            );
+        }
     }
 
     #[test]
@@ -559,16 +700,21 @@ mod tests {
         }
     }
 
-    /// The verify commands the split delivered to each area job at Q591c:
-    /// 34 to `scenarios_region` and 18 to `scenarios_services`, in the old
-    /// job's order. Each area job must still carry every one of them — the
-    /// assertion is coverage, not equality — so a new row adds its verify
-    /// command to its area job and edits neither list, and only retiring a
-    /// command edits them. That keeps this test from becoming the shared
-    /// list every oracle pull request would conflict on (the
-    /// script_oracle_digests.rs lesson) while still failing when a merge
-    /// resolution or an edit drops a command.
-    const REGION_VERIFY_BASELINE: [&str; 34] = [
+    /// The verify commands the region work must carry: the 34 Q591c gave to
+    /// `scenarios_region`, the 18 Q591c gave to `scenarios_services`, and the
+    /// 19 carries the region job took on after Q591c, so the region list is
+    /// the 53 commands Q591d redistributed over `scenarios_archives`,
+    /// `scenarios_terrain` and `scenarios_parcel`, in the old job's order.
+    /// Each area must still carry every one of them — the assertion is
+    /// coverage, not equality — so a new row adds its verify command to its
+    /// area job and edits neither list, and only retiring a command edits
+    /// them. That keeps this test from becoming the shared list every oracle
+    /// pull request would conflict on (the script_oracle_digests.rs lesson)
+    /// while still failing when a merge resolution or an edit drops a
+    /// command. Q591d grew the region list from 34 to 53 because its brief
+    /// names every command the old job ran: with the carries included, a
+    /// dropped line fails here too instead of riding a merge.
+    const REGION_VERIFY_BASELINE: [&str; 53] = [
         "cargo xtask sound verify",
         "cargo xtask jolt substeps-verify",
         "cargo xtask jolt config-verify",
@@ -584,25 +730,44 @@ mod tests {
         "cargo xtask linkset-data verify",
         "cargo xtask oar-parcels verify",
         "cargo xtask parcel-props verify",
+        "cargo xtask parcel-props-cap verify",
+        "cargo xtask dwell verify",
+        "cargo xtask parcel-divide verify",
+        "cargo xtask parcel-join verify",
+        "cargo xtask prim-count verify",
         "cargo xtask return verify",
+        "cargo xtask autoreturn verify",
         "cargo xtask parcel-info verify",
+        "cargo xtask parcel-select verify",
+        "cargo xtask god-land verify",
         "cargo xtask land-buy verify",
+        "cargo xtask access-list verify",
         "cargo xtask oar-assets verify",
         "cargo xtask oar-settings verify",
         "cargo xtask raw32 verify",
         "cargo xtask load-oar-options verify",
         "cargo xtask oar-save verify",
         "cargo xtask iar verify",
+        "cargo xtask iar-save verify",
+        "cargo xtask iar-save crosscheck",
         "cargo xtask terrain-member verify",
+        "cargo xtask terrain-brush verify",
         "cargo xtask maptile verify",
+        "cargo xtask terrain-image verify",
+        "cargo xtask terrain-terragen verify",
+        "cargo xtask llraw verify",
+        "cargo xtask terrain-formats verify",
         "cargo xtask object-media verify",
         "cargo xtask wind verify",
         "cargo xtask region-write verify",
         "cargo xtask estate-access verify",
         "cargo xtask map-refresh verify",
+        "cargo xtask estate-delta verify",
         "cargo xtask sit-oracle verify",
         "cargo xtask sit-height verify",
+        "cargo xtask sit-pose verify",
         "cargo xtask remote-admin verify",
+        "cargo xtask dynamic-texture verify",
     ];
     const SERVICES_VERIFY_BASELINE: [&str; 18] = [
         "cargo xtask oracle verify",
@@ -626,18 +791,27 @@ mod tests {
     ];
 
     /// Q591c split the old single `scenarios` job into `scenarios_region`,
-    /// `scenarios_services` and `scenarios_harness`. The split must keep
-    /// every check of the old job: each area job still covers the verify
-    /// commands the split delivered to it (the two baselines above), no
-    /// `cargo xtask` command runs twice across the family, the two live-run
-    /// steps and the CAPS polls stay together in the harness job in their
-    /// original order, and each job keeps the scope dependency, the
+    /// `scenarios_services` and `scenarios_harness`, and Q591d split
+    /// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
+    /// `scenarios_parcel`. The splits must keep every check of the old job:
+    /// each area job still covers the verify commands delivered to it (the
+    /// two baselines above — the region baseline is the 53 commands the old
+    /// region job ran, so no command can be dropped by the three-way split),
+    /// no `cargo xtask` command runs twice across the family, the two
+    /// live-run steps and the CAPS polls stay together in the harness job in
+    /// their original order, and each job keeps the scope dependency, the
     /// documentation-only guard and the pull-request guard Q793 added to it.
+    /// The two pairs that share a build directory stay in one job and in order:
+    /// the region baseline coverage fails if a member is dropped, the family-wide
+    /// uniqueness fails if a command runs twice, and the per-job assertions below
+    /// fail if a member moves to another region job or the pair runs out of order.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
         for job in [
-            "scenarios_region",
+            "scenarios_archives",
+            "scenarios_terrain",
+            "scenarios_parcel",
             "scenarios_services",
             "scenarios_harness",
         ] {
@@ -665,7 +839,9 @@ mod tests {
             );
             assert!(head.contains("timeout-minutes:"), "{job} has no limit");
         }
-        let (_, rest) = workflow.split_once("\n  scenarios_region:\n").unwrap();
+        let (_, rest) = workflow
+            .split_once("\n  scenarios_archives:\n")
+            .expect("the archives job is gone from live.yml");
         let (family, _) = rest.split_once("\n  ferrobot:\n").unwrap();
         let commands: Vec<&str> = family
             .lines()
@@ -679,9 +855,64 @@ mod tests {
                 "the split runs {command} in more than one job"
             );
         }
-        // Each area job still carries every verify command the split
-        // delivered to it: a dropped line — a merge resolution that lost a
-        // side, an edit that meant to move rather than delete — fails here.
+        // The two pairs that share a build directory stay in one job and in
+        // order. Membership in the region union and the family-wide uniqueness
+        // above would both stay green if a member moved to another region job,
+        // so each pair is pinned to its own job's command block and to its
+        // relative order here: dropping a member fails the baseline below, a
+        // command in two jobs fails the uniqueness above, and a member moved to
+        // another job or the pair run out of order fails these two.
+        let archives_block = family
+            .split_once("\n  scenarios_terrain:\n")
+            .expect("the terrain job is gone from the family")
+            .0;
+        let region_before_services = family
+            .split_once("\n  scenarios_services:\n")
+            .expect("the services job is gone from the family")
+            .0;
+        let parcel_block = region_before_services
+            .split_once("\n  scenarios_parcel:\n")
+            .expect("the parcel job is gone from the family")
+            .1;
+        let archives_cmds: Vec<&str> = archives_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let parcel_cmds: Vec<&str> = parcel_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let pair_first_then_second = |cmds: &[&str], first: &str, second: &str| -> bool {
+            match (
+                cmds.iter().position(|c| *c == first),
+                cmds.iter().position(|c| *c == second),
+            ) {
+                (Some(i), Some(j)) => i < j,
+                _ => false,
+            }
+        };
+        assert!(
+            pair_first_then_second(
+                &archives_cmds,
+                "cargo xtask iar-save verify",
+                "cargo xtask iar-save crosscheck"
+            ),
+            "scenarios_archives must hold `iar-save verify` and `iar-save crosscheck`, the pair that shares one build directory, in this job and verify before crosscheck"
+        );
+        assert!(
+            pair_first_then_second(
+                &parcel_cmds,
+                "cargo xtask jolt config-verify",
+                "cargo xtask jolt file-verify"
+            ),
+            "scenarios_parcel must hold `jolt config-verify` and `jolt file-verify`, the pair that shares one build directory, in this job and config before file"
+        );
+        // The region area still carries every verify command the old region
+        // job ran — now the union of the three Q591d jobs — and the services
+        // job its own: a dropped line, a merge resolution that lost a side or
+        // an edit that meant to move rather than delete, fails here.
         let (region_block, after_region) = family
             .split_once("\n  scenarios_services:\n")
             .unwrap_or_else(|| panic!("the services job is gone from the family"));
@@ -702,7 +933,7 @@ mod tests {
         for want in REGION_VERIFY_BASELINE {
             assert!(
                 region_cmds.contains(&want),
-                "the region job lost its baseline verify {want}"
+                "the region jobs lost their baseline verify {want}"
             );
         }
         for want in SERVICES_VERIFY_BASELINE {

@@ -929,7 +929,11 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 /// pin parses with LitJson and Ferroan does not: those bodies answer 400
 /// here (docs/found/Q616.md). A body shorter than the header fails every
 /// test and lands in the same 400, as the pin's does.
-fn parse_body(body: &[u8]) -> Option<Llsd> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads a body through the
+/// same call; the refusal a `None` answers is each cap's own, the pin's
+/// handler throwing differently in the two places.
+pub(crate) fn parse_body(body: &[u8]) -> Option<Llsd> {
     if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
     {
         from_xml(body).ok()
@@ -948,7 +952,7 @@ fn parse_body(body: &[u8]) -> Option<Llsd> {
 /// a binary shorter than four bytes throws `IndexOutOfRangeException` out
 /// of `SetRegionInfobyCap` and the handler's catch answers 500.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CoercionThrow {
+pub(crate) enum CoercionThrow {
     IndexOutOfRange,
 }
 
@@ -959,7 +963,7 @@ enum CoercionThrow {
 /// form and coerces identically to `String` here (the two cases differ only
 /// in casing comparison, and both reject the empty string, `"0"` and
 /// `"false"`).
-fn osd_bool(value: &Llsd) -> bool {
+pub(crate) fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
         Llsd::Integer(number) => *number != 0,
@@ -987,7 +991,10 @@ fn osd_bool(value: &Llsd) -> bool {
 /// `Long:max` and `Long:min`) is unreachable here; a body carrying a
 /// 64-bit integer is a divergence of the parsers, recorded in
 /// docs/found/Q616.md.
-fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads `maturity` and
+/// `properties` through the same `OSD.AsInteger()` (1053–1054).
+pub(crate) fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
     match value {
         Llsd::Boolean(flag) => Ok(i32::from(*flag)),
         Llsd::Integer(number) => Ok(*number),

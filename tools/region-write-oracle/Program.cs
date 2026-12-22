@@ -71,7 +71,11 @@ using OpenSim.Tests.Common;
 using RegionInfo = OpenSim.Framework.RegionInfo;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
-public static class Program
+// Q716 (P5.13f) puts the estate flag write's two groups in EstateChange.cs,
+// which is the same class as a second part: the recording's helpers and the
+// fixture scene live here, and the write's own rows live beside the pin's
+// handlers they measure.
+public static partial class Program
 {
     static readonly UUID RegionId = UUID.Parse("00000000-0000-0000-0000-000000000074");
     static readonly UUID OwnerId = UUID.Parse("00000000-0000-0000-0000-00000000002a");
@@ -300,11 +304,22 @@ public static class Program
         var console = new CaseGroup("console");
         ConsoleCases(console.Rows, world);
 
+        // Q716 (P5.13f) appends the estate flag write's two handlers after every
+        // group above, on the same fixture scene and in this order: the UDP
+        // handler installs the recording stand-ins the cap handler reuses, and
+        // the cap handler registers the cap module on the scene the UDP handler
+        // already ran on. Both are pure additions to the recording.
+        var estatechange = new CaseGroup("estatechange");
+        EstateChangeCases(estatechange.Rows, world);
+        var estatechangecap = new CaseGroup("estatechangecap");
+        EstateChangeCapCases(estatechangecap.Rows);
+
         CaseGroup[] groups =
         {
             coerce, unicode, convert260, param260, cap, handler, gate,
             covenant260, covenantreply, flags, terrain260, debug, sniff,
             request, floater, estateflags, stringtobytes, water260, console,
+            estatechange, estatechangecap,
         };
         foreach (CaseGroup group in groups)
         {

@@ -75,8 +75,13 @@
 //! answers true for every agent (`Scene.Permissions.cs` 926–938), so
 //! `region_manager_is_god` with `automatic_gods` makes every agent a viewer
 //! god there, as the pin does. The frame stores the flag on the viewer's
-//! link at attach; the hide checks read it there. The runtime viewer toggle,
-//! the child `GodData` sync and `IsGod` stay with a GodController row.
+//! link at attach; the hide checks read it there. [`Self::is_god_mode`] is the
+//! constructor's other flag, `ScenePresence.IsGod`, which the god mark reads
+//! (`LandManagementModule.cs` 2398) and the force owner does not (1731 reads
+//! `Permissions.IsGod`, [`Self::is_administrator`]). The runtime viewer toggle
+//! (`RequestGodlikePowers` → `RequestGodMode` → `UpdateGodLevels`), the child
+//! `GodData` sync and the toggle's effect on either flag stay with a
+//! GodController row.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -84,7 +89,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
-use ferroan_scene::{EstateDeltaSend, EstateManagersReply, MAX_ESTATE_MANAGERS};
+use ferroan_scene::{EstateBansDelta, EstateDeltaSend, EstateManagersReply, MAX_ESTATE_MANAGERS};
 use tokio::time::{Duration, Instant};
 
 /// `PermissionsModule.IsGridAdministrator` compares with this level.
@@ -103,9 +108,17 @@ const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have perm
 const MANAGERS_FULL_ALERT: &str = "Estate Managers list is full";
 
 /// The manager bits of the estate access type: add (1212) and remove
-/// (1242). The allow, group and ban bits belong to their own rows.
+/// (1242). The allow and group bits belong to their own rows.
 const MANAGER_ADD: i32 = 256;
 const MANAGER_REMOVE: i32 = 512;
+
+/// The ban bits of the estate access type (Q618): add (1067) and remove
+/// (1159), and the no-reply bit the flush honours on this path (919,
+/// `needReply`). The allow bits (4 and 8) belong to Q619 and the group bits
+/// (16 and 32) to Q620; a request carrying only those still drops here.
+const BAN_ADD: i32 = 64;
+const BAN_REMOVE: i32 = 128;
+const NO_REPLY: i32 = 1024;
 
 /// The estate identities every gate and the admission bypass read: the
 /// estate owner (`EstateSettings.m_EstateOwner`, `EstateSettings.cs` 228)
@@ -340,13 +353,14 @@ impl StaffGate {
         }
     }
 
-    /// One `estateaccessdelta` manager delta (Q617), in the pin's order:
-    /// the outer gate, the owner drop, the owner-only gate, the add and the
-    /// remove. The answer is what the frame side sends — the alert and the
-    /// `setaccess` reply — and the committed list, which the caller carries
-    /// to the frame's mirror and which every later read of this gate sees:
-    /// the identities are shared across the clones (Q617's reason for the
-    /// `Arc<Mutex>`).
+    /// One `estateaccessdelta` delta (Q617's manager bits, Q618's ban bits),
+    /// in the pin's order: the outer gate, the owner drop, the ban branch's
+    /// routing, the owner-only gate, the manager add and the manager remove.
+    /// The answer is what the frame side sends — the ban instruction, the
+    /// alert and the `setaccess` reply — and the committed list, which the
+    /// caller carries to the frame's mirror and which every later read of
+    /// this gate sees: the identities are shared across the clones (Q617's
+    /// reason for the `Arc<Mutex>`).
     ///
     /// The pin's loop recheck (927–933) asks the same question of the same
     /// module handlers as the outer gate (`LLClientView.cs` 11149): in
@@ -361,9 +375,9 @@ impl StaffGate {
     /// silent drop stands in for both doors, and its alert text is the
     /// owner-only gate's (1208, the same string the recheck sends at 931).
     ///
-    /// A request without the manager bits belongs to the allow, group and
-    /// ban rows; the pin processes those bits and sends no manager reply,
-    /// and Ferroan does nothing — the recorded divergence of
+    /// A request without the manager or ban bits belongs to the allow and
+    /// group rows; the pin processes those bits and sends no reply this gate
+    /// carries, and Ferroan does nothing — the recorded divergence of
     /// docs/found/Q617.md until those rows land.
     pub fn estate_access_delta(
         &self,
@@ -417,7 +431,7 @@ impl StaffGate {
             return post(EstateDeltaSend::default());
         }
         let bits = i32::from(access_type);
-        if bits & (MANAGER_ADD | MANAGER_REMOVE) == 0 {
+        if bits & (MANAGER_ADD | MANAGER_REMOVE | BAN_ADD | BAN_REMOVE) == 0 {
             return post(EstateDeltaSend::default());
         }
         let mut identities = self.lock_identities();
@@ -427,12 +441,44 @@ impl StaffGate {
         if user == identities.owner {
             return post(EstateDeltaSend::default());
         }
+        // The ban branch (1067–1199, Q618) routes before the owner-only
+        // gate: the pin's worker runs it first, and the comment at
+        // 1202–1205 says a request without the manager bits gets no
+        // owner-only refusal, "so an estate manager who changes access,
+        // groups or bans is not told it failed". The gate answers the one
+        // read only the permissions side holds — `IsAdministrator(target)`
+        // at 1068 — and the frame runs the rest against the live estate
+        // model: the cap, the duplicate, `AddBan`'s own fold, the allow
+        // entry, the lists and the send-home leg. A refusal the frame finds
+        // (the administrator alert the gate's answer raises, the full list,
+        // the duplicate) suppresses the add's reply the way the pin's
+        // branch structure does (1155–1156), and the remove branch queues
+        // its own whenever it runs (1198–1199).
+        let mut bans = None;
+        if bits & (BAN_ADD | BAN_REMOVE) != 0 {
+            bans = Some(EstateBansDelta {
+                invoice,
+                target: user,
+                add: bits & BAN_ADD != 0,
+                remove: bits & BAN_REMOVE != 0,
+                // The pin asks only on the add path (1068); the remove
+                // branch has no administrator read, so a remove-only delta
+                // never consults the level cache for this.
+                target_is_admin: bits & BAN_ADD != 0
+                    && self.ban_target_is_administrator(user, &identities),
+                need_reply: bits & NO_REPLY == 0,
+            });
+        }
         // The owner-only gate (1206–1210): an administrator or the estate
         // owner; an estate manager who is not the owner is told it failed.
-        if !self.owner_gate(agent, &identities) {
+        // Only the manager bits reach it — the ban branch above already ran,
+        // and the pin's `continue` there leaves the ban reply queued for the
+        // flush (877–884), which this struct still carries.
+        if bits & (MANAGER_ADD | MANAGER_REMOVE) != 0 && !self.owner_gate(agent, &identities) {
             return post(EstateDeltaSend {
                 alert: Some(PERMISSIONS_ALERT.to_owned()),
                 managers: None,
+                bans,
             });
         }
         let mut alert = None;
@@ -463,9 +509,37 @@ impl StaffGate {
         let send = EstateDeltaSend {
             alert,
             managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
+            bans,
         };
         // Inside the acquisition, with the guard still held.
         post(send)
+    }
+
+    /// The ban branch's target read: `Scene.Permissions.IsAdministrator(user)`
+    /// (`EstateManagementModule.cs` 1068) as each permissions world answers
+    /// it (Q618).
+    ///
+    /// With no module registered the event has no handler and the
+    /// handler-less default answers **true for everyone, nil included**
+    /// (`Scene.Permissions.cs` 911–924: the invocation list is empty, the
+    /// loop never runs, `return true` follows) — so in that world every
+    /// ban add is refused with `Cannot ban a Administrator` (1071). In the
+    /// bypass world the module's handler runs: the nil check comes first
+    /// (`PermissionsModule.cs` 617–619, so a nil target is refused the add
+    /// nowhere — it proceeds), and every other target reaches
+    /// `IsGridAdministrator`, which returns the bypass value before any
+    /// other rule (640–643) — true, as the field initializer (82) and the
+    /// console-only setter (483) leave it. In enforcement the handler's own
+    /// fold runs: [`Self::is_administrator_snapshot`], the nil rule, the two
+    /// region-god keys and the grid-god level, which is the same chain the
+    /// worker's recheck (927–933) and the owner-only gate take through
+    /// [`Self::can_issue_estate_command`].
+    fn ban_target_is_administrator(&self, target: Uuid, identities: &EstateIdentities) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass => !target.is_nil(),
+            StaffPermissions::Enforce => self.is_administrator_snapshot(target, identities),
+        }
     }
 
     /// `PermissionsModule.CanIssueEstateCommand` with `ownerCommand` true
@@ -622,11 +696,45 @@ impl StaffGate {
     /// `viewergodlevel` from the rights level only under `automatic_gods`,
     /// and the `implicit_gods` branch suppresses it (it clears
     /// `m_forceGodModeAlwaysOn`). The runtime viewer toggle
-    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
-    /// are not ported on this row; they stay with a GodController row.
+    /// (`RequestGodlikePowers`), the child `GodData` sync and the toggle's
+    /// effect on either flag are not ported; [`Self::is_god_mode`] carries the
+    /// constructor's value of the other one.
     pub fn viewer_ui_god(&self, agent: Uuid, level: Option<i32>) -> bool {
         self.automatic_gods
             && !self.implicit_gods
+            && self.rights_god_level(agent, level) >= GOD_USER_LEVEL
+    }
+
+    /// `ScenePresence.IsGod` at the `GodController`'s construction
+    /// (`GodController.cs` 128: `m_godlevel >= 200`), which is the god mark's
+    /// gate (`LandManagementModule.cs` 2398) and not the force owner's: 1731
+    /// reads `Permissions.IsGod`, [`Self::is_administrator`], and the two
+    /// disagree for a grid god who has not turned god mode on.
+    ///
+    /// The constructor (62–129) fills `m_godlevel` from the rights level under
+    /// `implicit_gods` (116–120, which also clears `m_forceGodModeAlwaysOn`)
+    /// and under `automatic_gods` (122–126), and leaves it at zero with
+    /// neither, so the flag is the rights level at 200 or above with either
+    /// key on and false with both off. `UpdateGodLevels` (161–198) then moves
+    /// both levels with the viewer's own state — `GrantGodlikePowers`
+    /// (`ScenePresence.cs` 5122–5131) calls `RequestGodMode` (213–222) — and
+    /// zeroes them both when `CanBeGod` (156–159) says the rights level is
+    /// under 200, which the test above already covers. That packet is not
+    /// ported, so a region with neither key on reports no god at all, which is
+    /// the pin's starting `IsGod` on the shipped `[Permissions]` section
+    /// (`fixtures/config/region-shipped/resolved.txt` 517–519 carries
+    /// `allow_grid_gods` true and both mode keys false).
+    ///
+    /// [`Self::viewer_ui_god`] is the other flag, `IsViewerUIGod`: the same
+    /// rights level under `automatic_gods` alone, and never the toggle.
+    ///
+    /// A missing level falls back to the shared admission cache, as
+    /// [`Self::is_administrator`] does, so the region's pre-check and the
+    /// frame's installed rule read one answer; the attach path passes the
+    /// level it fetched, which is the one the pin's controller was built with.
+    pub fn is_god_mode(&self, agent: Uuid, level: Option<i32>) -> bool {
+        let level = level.or_else(|| self.cached_level(agent));
+        (self.implicit_gods || self.automatic_gods)
             && self.rights_god_level(agent, level) >= GOD_USER_LEVEL
     }
 
@@ -1171,17 +1279,20 @@ mod tests {
         );
     }
 
-    /// The bits this row does not carry: the pin processes the allow, group
-    /// and ban bits (and the 1024 no-reply bit) on paths Ferroan has not
-    /// ported, and does nothing on a request without a manager bit — the
-    /// recorded divergence of docs/found/Q617.md. No owner-only refusal is
-    /// owed for those bits either: the pin guards that gate with
-    /// `(estateAccessType & (256 | 512)) != 0` at 1206, so a request carrying
-    /// neither manager bit never reaches it, which is the pin's own words at
-    /// 1203–1204 ("A request without them was handled above and gets no
-    /// owner-only refusal"). The silent drop is therefore the answer for
-    /// every actor, and a fixture row asserting an alert here would assert a
-    /// refusal the pin does not send.
+    /// The bits this row does not carry: the pin processes the allow and
+    /// group bits (and the 1024 no-reply bit) on paths Ferroan has not
+    /// ported, and does nothing on a request without a manager or ban bit —
+    /// the recorded divergence of docs/found/Q617.md. The ban bits (64 and
+    /// 128) left this list when Q618 routed them: a ban delta carries its
+    /// payload, which the fixture's recorded ban rows replay against the
+    /// pin's own runs. No owner-only refusal is owed for the remaining bits
+    /// either: the pin guards that gate with `(estateAccessType & (256 |
+    /// 512)) != 0` at 1206, so a request carrying neither manager bit never
+    /// reaches it, which is the pin's own words at 1203–1204 ("A request
+    /// without them was handled above and gets no owner-only refusal"). The
+    /// silent drop is therefore the answer for every actor, and a fixture
+    /// row asserting an alert here would assert a refusal the pin does not
+    /// send.
     #[test]
     fn estate_access_delta_other_bits_do_nothing() {
         let owner = Uuid::from_u128(1);
@@ -1191,11 +1302,67 @@ mod tests {
         // (`estateAccessType & (256 | 512)`) run the same arms as 768 for
         // -1, and its `doOtherEstates` test runs the fan-out this row does
         // not port, so the value has no behaviour of its own to pin.
-        for bits in [0i16, 1, 2, 3, 4, 8, 16, 32, 64, 128, 1024, 1027] {
+        for bits in [0i16, 1, 2, 3, 4, 8, 16, 32, 1024, 1027] {
             let send = gate.estate_access_delta(owner, invoice, bits, Uuid::from_u128(10));
             assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
         }
         assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+    }
+
+    /// Q618's routing, beside the drop list above: the ban bits carry their
+    /// payload and the manager bits never do, the add/remove/needReply flags
+    /// come from the bits alone, and the target read asks only on the add —
+    /// the pin's remove branch (1159-1200) has no administrator read, so a
+    /// remove-only delta never consults the permissions side. What the
+    /// payload's target answer is in each world the recorded fixture rows
+    /// compare; here the shape and the silence are the claim.
+    #[test]
+    fn estate_access_delta_ban_bits_route_the_payload() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let target = Uuid::from_u128(10);
+        let gate = sample(false, false, false, false);
+
+        let send = gate.estate_access_delta(owner, invoice, 64, target);
+        assert!(
+            send.alert.is_none() && send.managers.is_none(),
+            "the ban add"
+        );
+        let bans = send.bans.expect("the add bit routes");
+        assert_eq!((bans.invoice, bans.target), (invoice, target));
+        assert!(
+            bans.add && !bans.remove && bans.need_reply,
+            "the add's flags"
+        );
+
+        let send = gate.estate_access_delta(owner, invoice, 128 | 1024, target);
+        let bans = send.bans.expect("the remove bit routes");
+        assert!(
+            !bans.add && bans.remove && !bans.need_reply,
+            "the reply bit"
+        );
+
+        let send = gate.estate_access_delta(owner, invoice, 192, target);
+        let bans = send.bans.expect("both bits route one delta");
+        assert!(bans.add && bans.remove, "the pin's order in one payload");
+
+        let send = gate.estate_access_delta(owner, invoice, 256, target);
+        assert!(send.bans.is_none(), "the manager bits carry no ban payload");
+
+        // The target read: the handler-less no-module world answers true for
+        // everyone (Scene.Permissions.cs 911-924), on the add only.
+        let mut gate = sample(false, false, false, false);
+        gate.permissions = StaffPermissions::NoModule;
+        let send = gate.estate_access_delta(owner, invoice, 64, target);
+        assert!(
+            send.bans.expect("the add bit routes").target_is_admin,
+            "the no-module world refuses every target"
+        );
+        let send = gate.estate_access_delta(owner, invoice, 128, target);
+        assert!(
+            !send.bans.expect("the remove bit routes").target_is_admin,
+            "the remove branch asks nothing"
+        );
     }
 
     /// The two handler-less modes: with no permissions module registered, or
@@ -1429,6 +1596,88 @@ mod tests {
         assert!(!closed.needs_god_level(stranger));
     }
 
+    /// `ScenePresence.IsGod` at the `GodController`'s construction
+    /// (`GodController.cs` 128): the rights level at 200 or above with
+    /// `implicit_gods` or `automatic_gods` on, and false with both off — the
+    /// shipped `[Permissions]` section, so a grid administrator who has not
+    /// toggled is no god for the mark (`LandManagementModule.cs` 2398) while
+    /// `IsAdministrator` (1731) still admits them. That disagreement is the
+    /// whole of the difference between the two handlers' gates.
+    #[test]
+    fn god_mode_needs_a_mode_key_and_the_rights_level() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(4);
+        // The shipped section: `allow_grid_gods` true and both mode keys false
+        // (`fixtures/config/region-shipped/resolved.txt` 517–519).
+        let shipped = sample(true, false, false, false);
+        shipped.note_level(stranger, GOD_USER_LEVEL);
+        assert!(
+            shipped.is_administrator(stranger),
+            "1731's rule admits a grid god at the level"
+        );
+        assert!(
+            !shipped.is_god_mode(stranger, None),
+            "2398's does not, and it reads the same cached level"
+        );
+        assert!(!shipped.is_god_mode(stranger, Some(GOD_USER_LEVEL)));
+        assert!(!shipped.is_god_mode(Uuid::nil(), None));
+        // `implicit_gods` alone: the constructor fills `m_godlevel` from the
+        // rights level (116–120), so the same agent is a god with no toggle
+        // and the rights level is the only test.
+        let mut implicit = shipped.clone();
+        implicit.implicit_gods = true;
+        assert!(implicit.is_god_mode(stranger, None));
+        assert!(
+            !implicit.is_god_mode(stranger, Some(GOD_USER_LEVEL - 1)),
+            "199 is under the level, and an explicit one is the level the pin was built with"
+        );
+        assert!(!implicit.is_god_mode(Uuid::from_u128(9), None));
+        // `automatic_gods` alone fills it too (122–126), and the viewer flag
+        // comes with it.
+        let mut automatic = shipped.clone();
+        automatic.automatic_gods = true;
+        assert!(automatic.is_god_mode(stranger, None));
+        // The viewer flag takes the level its caller fetched and does not read
+        // the cache, so it is spelled out here.
+        assert!(automatic.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(!automatic.is_god_mode(stranger, Some(GOD_USER_LEVEL - 1)));
+        // Both keys: the constructor's `implicit_gods` branch wins and clears
+        // `m_forceGodModeAlwaysOn` (116–120), so the flag is the rights level
+        // while the viewer flag stays off.
+        let mut both = automatic.clone();
+        both.implicit_gods = true;
+        assert!(both.is_god_mode(stranger, None));
+        assert!(!both.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        // The estate paths fill the rights level with no account level: the
+        // owner reaches 220 and the manager 210, both over 200, and a stranger
+        // reaches neither.
+        let estate = sample(true, true, true, false);
+        let mut estate_implicit = estate.clone();
+        estate_implicit.implicit_gods = true;
+        assert!(estate_implicit.is_god_mode(owner, None));
+        assert!(estate_implicit.is_god_mode(manager, None));
+        assert!(!estate_implicit.is_god_mode(stranger, None));
+        assert!(!estate.is_god_mode(owner, None), "neither mode key on");
+        // `force_grid_gods_only` turns both estate flags off, so the owner's
+        // 220 goes with them and only the grid level is left.
+        let mut forced = sample(true, true, true, true);
+        forced.implicit_gods = true;
+        assert!(!forced.is_god_mode(owner, None));
+        forced.note_level(stranger, GOD_USER_LEVEL);
+        assert!(forced.is_god_mode(stranger, None));
+        // No module: `Permissions.IsEstateManager` finds no handler and
+        // answers true for every agent (`Scene.Permissions.cs` 926–938), so
+        // `region_manager_is_god` makes a stranger a god at 210 under either
+        // mode key.
+        let mut handlerless = sample(true, false, true, false);
+        handlerless.permissions = StaffPermissions::NoModule;
+        assert!(!handlerless.is_god_mode(stranger, None));
+        let mut handlerless_implicit = handlerless.clone();
+        handlerless_implicit.implicit_gods = true;
+        assert!(handlerless_implicit.is_god_mode(stranger, None));
+    }
+
     /// An estate owner or manager who is also a grid god keeps the viewer-god
     /// flag: C# fetches the account for every presence (`ScenePresence.cs`
     /// 1208–1218) and `CalcRightsGodLevel` applies the account level to every
@@ -1550,6 +1799,82 @@ mod tests {
         assert!(gate.bypasses(stranger, None));
     }
 
+    /// The permissions fixture and its 88 cases, at the revision the pin
+    /// stands at. The `IsGod` replay below reads it.
+    fn captured_permissions_cases() -> Vec<serde_json::Value> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 88);
+        cases.clone()
+    }
+
+    /// One recorded case rebuilt the way the attach path builds its gate: the
+    /// six `[Permissions]` keys folded, the estate identities from the case,
+    /// and the account level the fetch gate would have asked for. Both
+    /// replays share it, so a change to the fold reddens both.
+    fn captured_gate(case: &serde_json::Value) -> (StaffGate, Option<i32>, Uuid) {
+        let name = case["input"]["name"].as_str().unwrap();
+        let input = &case["input"];
+        let settings = &case["settings"];
+        // Every case registers the module, so the replay runs the
+        // handler paths; the NoModule manager check has its own unit
+        // test above.
+        assert_eq!(
+            settings["permissionmodules"].as_str().unwrap(),
+            "DefaultPermissionsModule",
+            "{name}"
+        );
+        let (allow, owner_god, manager_god) = fold_god_flags(
+            settings["allow_grid_gods"].as_bool().unwrap(),
+            settings["region_owner_is_god"].as_bool().unwrap(),
+            settings["region_manager_is_god"].as_bool().unwrap(),
+            settings["force_grid_gods_only"].as_bool().unwrap(),
+        );
+        let agent = Uuid::from_u128(1);
+        let land_owner = Uuid::from_u128(9);
+        let gate = StaffGate {
+            identities: Arc::new(Mutex::new(EstateIdentities {
+                owner: if input["estateOwner"].as_bool().unwrap() {
+                    agent
+                } else {
+                    land_owner
+                },
+                managers: if input["manager"].as_bool().unwrap() {
+                    vec![agent]
+                } else {
+                    Vec::new()
+                },
+            })),
+            permissions: if settings["serverside_object_permissions"].as_bool().unwrap() {
+                StaffPermissions::Enforce
+            } else {
+                StaffPermissions::Bypass
+            },
+            allow_grid_gods: allow,
+            region_owner_is_god: owner_god,
+            region_manager_is_god: manager_god,
+            automatic_gods: settings["automatic_gods"].as_bool().unwrap(),
+            implicit_gods: settings["implicit_gods"].as_bool().unwrap(),
+            account_uri: String::new(),
+            scope_id: Uuid::nil(),
+            levels: Arc::new(Mutex::new(LevelCache::default())),
+        };
+        // The account service answers the case's level for the case's
+        // agent when Ferroan asks; C# asks for every presence.
+        let level = if gate.needs_god_level(agent) {
+            Some(i32::try_from(input["userLevel"].as_i64().unwrap()).unwrap())
+        } else {
+            None
+        };
+        (gate, level, agent)
+    }
+
     /// The oracle records `IsViewerUIGod` from the pinned `GodController`
     /// built at the real presence construction (`ScenePresence.cs`
     /// 1208–1218). Ferroan must reach the same flag through the same two
@@ -1631,19 +1956,100 @@ mod tests {
         }
     }
 
-    /// The pin's own delta and gate rows replay through the staff gate.
+    /// The recording's other flag, `IsGod`, which the god mark reads
+    /// (`LandManagementModule.cs` 2398) and the force owner does not (1731
+    /// reads `Permissions.IsGod`). The same 88 cases carry the disagreement
+    /// the mark's gate turns on: `grid-god-mode-off` is a grid administrator
+    /// at level 200 on the shipped `[Permissions]` section and is recorded
+    /// false, against `grid-god-mode-on` and `grid-god-implicit` at the same
+    /// level recorded true, and the estate paths, level 199 below the
+    /// threshold and `allow_grid_gods` off at level 240 either side. The
+    /// pinned value comes from the real `GodController` the presence
+    /// construction builds, before any viewer toggle, which is the half
+    /// [`StaffGate::is_god_mode`] models.
+    #[test]
+    fn captured_is_god_matches_the_permissions_oracle() {
+        let cases = captured_permissions_cases();
+        let mut answered = [0; 2];
+        for case in &cases {
+            let name = case["input"]["name"].as_str().unwrap();
+            let (gate, level, agent) = captured_gate(case);
+            let recorded = case["expected"]["isGod"].as_bool().unwrap();
+            answered[usize::from(recorded)] += 1;
+            assert_eq!(gate.is_god_mode(agent, level), recorded, "{name}: IsGod");
+        }
+        // A recording where every case answered the same would compare
+        // nothing, so both answers have to be in it.
+        assert!(
+            answered[0] >= 5 && answered[1] >= 5,
+            "the recording covers both answers: {} no, {} yes",
+            answered[0],
+            answered[1]
+        );
+        // The case the mark's gate turns on, by name: a grid administrator at
+        // level 200 on the shipped section, recorded false.
+        let case_named = |wanted: &str| {
+            cases
+                .iter()
+                .find(|case| case["input"]["name"].as_str() == Some(wanted))
+                .unwrap_or_else(|| panic!("the fixture carries {wanted}"))
+        };
+        let shipped = case_named("grid-god-mode-off");
+        assert!(
+            !shipped["expected"]["isGod"].as_bool().unwrap(),
+            "a grid administrator on the shipped section is no god for 2398"
+        );
+        // And the case that tells the two flags apart: under `implicit_gods`
+        // the same level is a god and not a viewer god, so a mark gate that
+        // read `IsViewerUIGod` answers differently here.
+        let implicit = case_named("grid-god-implicit");
+        assert!(implicit["expected"]["isGod"].as_bool().unwrap());
+        assert!(
+            !implicit["expected"]["isViewerUIGod"].as_bool().unwrap(),
+            "the two flags differ in the recording"
+        );
+        // And the same case against the rule 1731 reads, which is what this
+        // item shipped before the review: the administrator rule admits a grid
+        // god at the level, so that rule resets the parcel where the pin
+        // alerts. `grid-god-mode-off` is the case that tells the two rules
+        // apart, and the assertion is on the recorded flag above. Both rules
+        // are called the way the region calls them — no level argument, the
+        // level out of the cache the attach path's fetch filled — which is
+        // why the level is noted here first.
+        let (gate, level, agent) = captured_gate(shipped);
+        let level = level.expect("the shipped-section case fetches a level");
+        gate.note_level(agent, level);
+        assert!(
+            gate.is_administrator(agent),
+            "1731's rule admits the shipped-section grid god"
+        );
+        assert!(
+            !gate.is_god_mode(agent, None),
+            "and 2398's refuses them, which is the fix"
+        );
+    }
+
+    /// The pin's own delta, gate and ban rows replay through the staff gate.
     /// [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)
     /// records the manager delta rows — three permission worlds against
     /// fifteen actor and bit sets, each run through the pinned
-    /// `EstateManagementModule`'s handler, worker and idle flush — and the
-    /// gate rows from the pinned `Scene.Permissions` calls at the delta's
-    /// two doors (Q617). Every row compares here, so a gate that skips a
-    /// door, a list that moves differently, an alert the pin does not send
-    /// or a store the flush would not write fails the recording. One row
-    /// does not compare — `delta bypass nil-adds`, where the pin's worker
+    /// `EstateManagementModule`'s handler, worker and idle flush — the gate
+    /// rows from the pinned `Scene.Permissions` calls at the delta's two
+    /// doors (Q617), and the ban rows: twenty-one cases in the three worlds,
+    /// the god world's two administrator-target rows and the presence rows'
+    /// four, each run through the pinned module's ban add (1067-1157) and
+    /// remove (1159-1200) branches (Q618). Every row compares here, so a
+    /// gate that skips a door, a list that moves differently, an alert the
+    /// pin does not send, a routed delta that carries the wrong bits, a
+    /// store the flush would not write fails the recording. One row does
+    /// not compare — `delta bypass nil-adds`, where the pin's worker
     /// recheck refuses nil and Ferroan's bypass commits; the test asserts
     /// the divergence [docs/found/Q617.md](../../../docs/found/Q617.md)
-    /// records instead of the match.
+    /// records instead of the match. The ban rows' commits, lists and
+    /// send-home legs replay on the frame side
+    /// (`crates/ferroan-scene/src/frame/tests/estate_bans.rs`); the gate
+    /// compares the routing, the permissions read and the owner-only
+    /// interaction here.
     #[test]
     fn the_recorded_delta_rows_replay_through_the_staff_gate() {
         assert_eq!(
@@ -1673,6 +2079,17 @@ mod tests {
                 levels: Arc::new(Mutex::new(LevelCache::default())),
             }
         }
+        /// The fixture's fourth world (Q618): enforcement with
+        /// `region_manager_is_god` turned on (`PermissionsModule.cs`
+        /// 164-165), the one key that makes the estate manager an
+        /// administrator — the ban add's target read answers it through
+        /// [`StaffGate::is_administrator_snapshot`]'s manager arm.
+        fn fixture_god_gate(owner: Uuid, managers: Vec<Uuid>) -> StaffGate {
+            StaffGate {
+                region_manager_is_god: true,
+                ..fixture_gate(StaffPermissions::Enforce, owner, managers)
+            }
+        }
         let owner = id("00000000-0000-0000-0000-00000000002a");
         let manager = id("00000000-0000-0000-0000-00000000002b");
         let stranger = id("00000000-0000-0000-0000-00000000002c");
@@ -1691,6 +2108,13 @@ mod tests {
             "manager" => manager,
             "zero" => Uuid::nil(),
             "owner" => owner,
+            "stranger" => stranger,
+            // The presence rows' targets (Q618), the ids the fixture's role
+            // table names.
+            "target-a" => id("00000000-0000-0000-0000-000000000030"),
+            "target-b" => id("00000000-0000-0000-0000-000000000031"),
+            "target-c" => id("00000000-0000-0000-0000-000000000032"),
+            "target-d" => id("00000000-0000-0000-0000-000000000033"),
             other => panic!("the row names no target {other}"),
         };
         let mode = |world: &str| match world {
@@ -1732,6 +2156,7 @@ mod tests {
 
         let mut delta_rows = 0;
         let mut gate_rows = 0;
+        let mut ban_rows = 0;
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix("gate ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
@@ -1850,10 +2275,101 @@ mod tests {
                     "{line}"
                 );
             }
+            if let Some(rest) = line.strip_prefix("bans ") {
+                ban_rows += 1;
+                let (head, result) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no result"));
+                let fields: Vec<&str> = head.split(' ').collect();
+                assert_eq!(fields.len(), 9, "{line}");
+                let named = |prefix: &str| -> &str {
+                    fields
+                        .iter()
+                        .copied()
+                        .find_map(|field| field.strip_prefix(prefix))
+                        .unwrap_or_else(|| panic!("{line} names no {prefix}"))
+                };
+                let bits: i32 = named("bits=").parse().unwrap();
+                let actor = actor(named("actor="));
+                let user = target(named("user="));
+                // The gate answers from the identities and the permissions
+                // world alone: the seed fields rebuild the estate for the
+                // frame-side replay (`frame/tests/estate_bans.rs`), and the
+                // presence rows run in an enforcing world's scene.
+                let gate = match fields[0] {
+                    "enforce" | "presence" => {
+                        fixture_gate(StaffPermissions::Enforce, owner, vec![manager])
+                    }
+                    "enforce-god" => fixture_god_gate(owner, vec![manager]),
+                    "bypass" => fixture_gate(StaffPermissions::Bypass, owner, vec![manager]),
+                    "nomodule" => fixture_gate(StaffPermissions::NoModule, owner, vec![manager]),
+                    other => panic!("{line}: the row names no world {other}"),
+                };
+                let send = gate.estate_access_delta(actor, invoice, bits as i16, user);
+                if result == "gate=false" {
+                    // The outer gate refused: the handler never ran, and
+                    // the ban delta is the pin's silent drop.
+                    assert_eq!(send, EstateDeltaSend::default(), "{line}");
+                    continue;
+                }
+                let alerts = bracketed(result, "alerts");
+                let bans = send
+                    .bans
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{line} routes no ban delta"));
+                assert_eq!(bans.invoice, invoice, "{line}");
+                assert_eq!(bans.target, user, "{line}");
+                assert_eq!(bans.add, bits & BAN_ADD != 0, "{line}");
+                assert_eq!(bans.remove, bits & BAN_REMOVE != 0, "{line}");
+                assert_eq!(bans.need_reply, bits & NO_REPLY == 0, "{line}");
+                // The permissions read (1068): the recorded administrator
+                // alert is the pin's answer for the target, and the gate's
+                // flag carries it. The remove branch asks nothing, and no
+                // row records an administrator alert for a remove.
+                assert_eq!(
+                    bans.target_is_admin,
+                    alerts
+                        .iter()
+                        .any(|text| text == "Cannot ban a Administrator"),
+                    "{line}"
+                );
+                // The owner-only gate (1206-1210) runs after the ban branch
+                // and only on the manager bits: its alert rides beside the
+                // ban payload, which the flush still answers — the pin's
+                // `continue` there leaves the queued ban reply for the
+                // flush (877-884).
+                let refused = alerts.iter().any(|text| text == PERMISSIONS_ALERT);
+                assert_eq!(send.alert.is_some(), refused, "{line}");
+                let lists = bracketed(result, "lists");
+                match &send.managers {
+                    None => assert!(
+                        !lists.iter().any(|entry| entry.contains(" code=8 ")),
+                        "{line}: no code-8 entry without the commit"
+                    ),
+                    Some(reply) => {
+                        let entry = lists
+                            .iter()
+                            .find(|entry| entry.contains(" code=8 "))
+                            .unwrap_or_else(|| panic!("{line} records no code-8 entry"));
+                        let ids_part = entry
+                            .split_once(" ids=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no ids"))
+                            .1
+                            .rsplit_once(" estate=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no estate"))
+                            .0;
+                        assert_eq!(ids(ids_part), reply.managers, "{line}");
+                        assert_eq!(gate.managers(), reply.managers, "{line}");
+                    }
+                }
+            }
         }
         // Three worlds against the eleven owner cases and the four actor
-        // cases, and three worlds against the four actors at the two doors.
+        // cases, three worlds against the four actors at the two doors, and
+        // the ban rows: twenty-one cases in three worlds, the god world's two
+        // and the presence rows' four (Q618).
         assert_eq!(delta_rows, 45, "the fixture's delta rows");
         assert_eq!(gate_rows, 24, "the fixture's gate rows");
+        assert_eq!(ban_rows, 69, "the fixture's ban rows");
     }
 }

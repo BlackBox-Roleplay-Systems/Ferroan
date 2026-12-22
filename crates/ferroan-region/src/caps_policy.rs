@@ -72,7 +72,7 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
-    // ExperienceModule registers the ten read caps from RegionLoaded's
+    // ExperienceModule registers its fourteen caps from RegionLoaded's
     // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
     // on the region's own event and independent of the `[ClientStack.LindenCaps]`
     // section below. Its `Initialise` reads `Enabled` with `GetString` and a
@@ -95,6 +95,24 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
         && estate_access != "0"
     {
         grants.grant("EstateAccess", CapTarget::Local);
+    }
+    // EstateChangeInfoCapModule.Initialise (EstateChangeInfo.cs 55-64) enables
+    // the module when Cap_EstateChangeInfo is exactly "localhost": ordinal and
+    // case-sensitive, with neither the external-URL branch the asset caps
+    // carry nor the "false"/"0" exclusions above. RegisterCaps (123-130) then
+    // registers one local handler per agent under a random path. A value that
+    // is not that word leaves `m_Enabled` false, and AddRegion (66-72) and
+    // RegionLoaded (86-105) both return before they subscribe, so the seed
+    // names no URL and a disabled cap has no handler at all.
+    //
+    // The shipped defaults carry the key **commented out** —
+    // `;Cap_EstateChangeInfo = "localhost"  broken on viewers`
+    // (RegionServerDefaults.ini 925, beside the uncommented Cap_EstateAccess
+    // at 924) — so a stock region grants no EstateChangeInfo cap and the UDP
+    // `estatechangeinfo` path is the one a viewer reaches.
+    let estate_change_info = cap_setting(config, "Cap_EstateChangeInfo", "");
+    if !estate_change_info.is_empty() && estate_change_info == "localhost" {
+        grants.grant("EstateChangeInfo", CapTarget::Local);
     }
     let descendents = cap_setting(config, "Cap_FetchInventoryDescendents2", "");
     if !descendents.is_empty() {
@@ -184,11 +202,13 @@ mod tests {
     }
 
     /// `ExperienceModule.RegisterCaps` fires on the region's own
-    /// `OnRegisterCaps` event, so the ten read names are granted without the
-    /// `[ClientStack.LindenCaps]` section and are absent whenever
-    /// `Initialise`'s string compare reads off. This is the wiring test for the
-    /// grant call in [`cap_grants`]: dropping that call, or moving it below the
-    /// section check, fails here rather than passing every other test.
+    /// `OnRegisterCaps` event, so all fourteen names it registers — the ten
+    /// read ones, `ExperiencePreferences` since Q644 and the remaining write
+    /// three since Q669 — are granted without the `[ClientStack.LindenCaps]`
+    /// section and are absent whenever `Initialise`'s string compare reads off.
+    /// This is the wiring test for the grant call in [`cap_grants`]: dropping
+    /// that call, or moving it below the section check, fails here rather than
+    /// passing every other test.
     #[test]
     fn the_experience_read_caps_need_their_own_section_alone() {
         const READ: [&str; 10] = [
@@ -203,24 +223,18 @@ mod tests {
             "FindExperienceByName",
             "ExperienceQuery",
         ];
-        // The write half is P5.51c (Q669) and the preferences GET with the
-        // permission cache is P5.52 (Q644); this row grants neither.
-        const LATER: [&str; 4] = [
-            "AgentExperiences",
-            "UpdateExperience",
-            "GetMetadata",
-            "ExperiencePreferences",
-        ];
+        // Q644 grants the preferences name for the cap's GET.
+        const PREFS: &str = "ExperiencePreferences";
+        // The remaining write names are P5.51c (Q669), which ports `AgentExperiences`
+        // GET and POST, `UpdateExperience` and `GetMetadata`.
+        const WRITE: [&str; 3] = ["AgentExperiences", "UpdateExperience", "GetMetadata"];
         for text in [
             "[Startup]\n[Experience]\nEnabled = true\n",
             "[Startup]\n[ClientStack.LindenCaps]\n[Experience]\nEnabled = true\n",
         ] {
             let granted = grants(text);
-            for name in READ {
+            for name in READ.iter().copied().chain([PREFS]).chain(WRITE) {
                 assert!(granted.contains(name), "{name} missing from {text:?}");
-            }
-            for name in LATER {
-                assert!(!granted.contains(name), "{name} is not this row's");
             }
         }
         // Every shape the pin's `GetString` compare reads off, including the
@@ -234,7 +248,7 @@ mod tests {
             "[Experience]\nEnabled = \" true \"\n",
         ] {
             let granted = grants(text);
-            for name in READ.iter().chain(LATER.iter()) {
+            for name in READ.iter().chain(WRITE.iter()).chain([PREFS].iter()) {
                 assert!(!granted.contains(name), "{name} granted by {text:?}");
             }
         }
@@ -370,6 +384,122 @@ Cap_GetAsset = localhost
     fn the_shipped_default_grants_the_cap() {
         let text = "[ClientStack.LindenCaps]\nCap_EstateAccess = \"localhost\"\n";
         assert_eq!(estate_access_target(text), Some(CapTarget::Local));
+    }
+
+    fn estate_change_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == "EstateChangeInfo")
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `RegisterCaps` at the pin for each `Cap_EstateChangeInfo` value
+    /// (`fixtures/region-write/cases/estatechangecap.txt`, the
+    /// `estatechangecap registration` rows, generated by
+    /// `cargo xtask region-write generate`). The pin's final registration is
+    /// the row's `enabled_after_region_loaded` with its estate module present,
+    /// and the compare at EstateChangeInfo.cs 62 is ordinal: `LOCALHOST` and
+    /// `" localhost"` both leave the module disabled, where `Cap_EstateAccess`
+    /// above is case-insensitive and takes any non-empty value that is neither
+    /// `"false"` nor `"0"`.
+    #[test]
+    fn estate_change_info_grants_follow_the_pinned_registration() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/region-write/cases/estatechangecap.txt"
+        );
+        let recorded =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("the fixture: {error}"));
+        let rows: Vec<&str> = recorded
+            .lines()
+            .filter(|line| line.starts_with("estatechangecap registration "))
+            .collect();
+        assert_eq!(rows.len(), 11, "one row per registration shape");
+        for row in rows {
+            let rest = row
+                .strip_prefix("estatechangecap registration ")
+                .and_then(|tail| tail.split(" -> ").nth(1))
+                .unwrap_or_else(|| panic!("the row carries no answer: {row}"));
+            let label = row
+                .strip_prefix("estatechangecap registration ")
+                .and_then(|tail| tail.split(" -> ").next())
+                .unwrap();
+            let field = |from: &str, to: &str| -> String {
+                let start = rest
+                    .find(from)
+                    .unwrap_or_else(|| panic!("{label}: the row carries no `{from}`: {row}"))
+                    + from.len();
+                let tail = &rest[start..];
+                if to.is_empty() {
+                    // An empty `to` reads to the end of the row, which is where
+                    // `granted=` sits: `find("")` answers 0 and would read the
+                    // field as empty in silence.
+                    return tail.to_owned();
+                }
+                let end = tail
+                    .find(to)
+                    .unwrap_or_else(|| panic!("{label}: no `{to}` after `{from}`: {row}"));
+                tail[..end].to_owned()
+            };
+            // `RegionLoaded` (EstateChangeInfo.cs 97-102) stood the module down
+            // because this harness scene has no estate module; a running region
+            // always has one, and the policy grants from the config alone, as
+            // the `EstateAccess` row above does for the same reason
+            // (docs/found/Q718.md).
+            if label == "no-estate-module" {
+                continue;
+            }
+            let enabled = field("enabled_after_region_loaded=", " ");
+            let granted = field("granted=", "");
+            let setting = field("setting=", " enabled=");
+            // The value the pin read, from the shipped defaults file or the
+            // section line alike. `<null>` is the missing section, where the
+            // pin's `config` was null and `Initialise` returned at 58-59.
+            let text = if setting == "<null>" {
+                "[Startup]\n".to_owned()
+            } else {
+                format!("[ClientStack.LindenCaps]\nCap_EstateChangeInfo = \"{setting}\"\n")
+            };
+            let expected = if enabled == "True" && granted != "none" {
+                assert!(
+                    granted.starts_with("path_is_uuid=True listener_has_path=True"),
+                    "{label}: {granted}"
+                );
+                Some(CapTarget::Local)
+            } else {
+                assert_eq!(granted, "none", "{label}");
+                None
+            };
+            assert_eq!(estate_change_target(&text), expected, "{label}");
+        }
+    }
+
+    /// The shipped defaults carry the key **commented out**
+    /// (`RegionServerDefaults.ini` 925, `;Cap_EstateChangeInfo = "localhost"
+    /// broken on viewers`), so a stock region grants no URL and the UDP
+    /// `estatechangeinfo` path is the one a viewer reaches. The row above reads
+    /// that file through the pin's own Nini; this is the same claim on the
+    /// policy side, and it is the one difference from `EstateAccess`, whose key
+    /// is live at 924.
+    #[test]
+    fn the_shipped_default_grants_no_estate_change_info_cap() {
+        assert_eq!(
+            estate_change_target("[ClientStack.LindenCaps]\n"),
+            None,
+            "the section without the key"
+        );
+        assert_eq!(
+            estate_change_target("[Startup]\n"),
+            None,
+            "no section at all"
+        );
+        assert_eq!(
+            estate_change_target(
+                "[ClientStack.LindenCaps]\nCap_EstateChangeInfo = \"localhost\"\n"
+            ),
+            Some(CapTarget::Local),
+            "the word the gate compares against"
+        );
     }
 
     /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value

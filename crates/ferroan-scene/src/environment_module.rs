@@ -41,16 +41,20 @@
 //! gates recorded, the default day asset 151-170, the stored-row load and the
 //! WindLight-array migration 172-203, and the clock reset at 205),
 //! `StoreOnRegion` 222-248, the store half of `ResetEnvironmentSettings`
-//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, and
-//! the getters 1013-1133.
+//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, the
+//! getters 1013-1132 and the light-share members Q569d lands —
+//! `FromLightShare` 318-328, `ToLightShare` 330-348, `GetDefaultAssetData`
+//! 809-844, `GetDefaultAsset` 846-855 and `MakeLightShareData` 857-906, the
+//! block writer in [`crate::light_share`].
 //!
 //! Not ported, and why: `Close` 94-96 is empty; `ReplaceableInterface`
 //! 103-106 answers null and is a C# reflection concept with no Rust
 //! counterpart; `RemoveRegion` 212-218 does one thing — the `OnRegisterCaps`
 //! removal at 217 — which is Q5.80f's with the attachment at 207;
-//! `WindlightRefresh` 259-288, `WindlightRefreshForced` 290-316,
-//! `FromLightShare` 318-328 and `ToLightShare` 330-340 and the light-share
-//! block 809-915 are Q5.80d's; `UpdateEnvTime` 931-939,
+//! `WindlightRefresh` 259-288 and `WindlightRefreshForced` 290-316 are
+//! Q5.80d's and run in the frame's walk
+//! (`frame/scene_capability_light_share.rs`), not here; `SendLightShare`
+//! 908-914 rides that walk's packet; `UpdateEnvTime` 931-939,
 //! `UpdateClientsSunTime` 941-984 and the parcel-entry handler
 //! `OnAvatarEnteringNewParcel` 916-929 are Q5.80e's, with the `OnFrame` and
 //! `OnAvatarEnteringNewParcel` attachments at 208-209; `OnRegisterCaps` 352
@@ -105,8 +109,11 @@ use crate::environment::{
     EnvironmentError, Osd, deserialize_asset, deserialize_document, load_region_environment,
     osd_to_llsd,
 };
+use crate::light_share::{RegionLightShareData, light_share_block};
 use crate::parcels::ParcelMap;
-use crate::viewer_environment::ViewerEnvironment;
+use crate::sky::SkyData;
+use crate::viewer_environment::{DayCycle, TrackEntry, ViewerEnvironment};
+use crate::water::WaterData;
 
 /// `m_defaultDayAssetID` and `m_defaultDayAssetUUID` (64-65): the default
 /// day cycle, "More Daylight", the 3/1 day-to-night ratio. The commented-out
@@ -440,9 +447,9 @@ impl EnvironmentModule {
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
-    /// the argument's. `WindlightRefresh(0)` at 256 is Q5.80d's and is not
-    /// called here; the refresh it would run has no delivery to reach in this
-    /// part either way.
+    /// the argument's. The `WindlightRefresh(0)` at 256 is Q5.80d's: the region's
+    /// light-share push runs it after this answers, so the reset is completed
+    /// there and not here.
     pub async fn reset_environment_settings(&mut self, pool: &Pool, region_uuid: Uuid) {
         let _ = region_uuid;
         // 252-253.
@@ -450,6 +457,116 @@ impl EnvironmentModule {
             return;
         }
         self.store_on_region(pool, None).await;
+    }
+
+    /// `FromLightShare` (318-328): the legacy word into a fresh environment,
+    /// stored. A disabled module does nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs the refresh after this answers, as it does for
+    /// [`reset_environment_settings`](Self::reset_environment_settings)'s 256.
+    pub async fn from_light_share(&mut self, pool: &Pool, light_share: &RegionLightShareData) {
+        if !self.enabled {
+            return;
+        }
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(light_share);
+        self.store_on_region(pool, Some(&mut environment)).await;
+    }
+
+    /// `ToLightShare` (330-348): the stored environment back to the legacy
+    /// word. A disabled module answers the fresh word (332-333); with no
+    /// stored row the conversion is skipped and the fresh word answers
+    /// anyway (338-341 and 347's `??`) — `m_scene.RegionEnvironment` null
+    /// leaves `ls` null. The pin's `try`/`catch` (336-346) logs a conversion
+    /// that threw and answers the fresh word; the port's conversion is total,
+    /// so nothing catches and the log line has no reader.
+    pub fn to_light_share(&self) -> RegionLightShareData {
+        if !self.enabled {
+            return RegionLightShareData::default();
+        }
+        match self.region_env.as_ref() {
+            Some(environment) => environment.to_light_share(),
+            None => RegionLightShareData::default(),
+        }
+    }
+
+    /// `GetDefaultAssetData` (809-844): the three default asset bodies in LLSD
+    /// notation with the header — 843's
+    /// `SerializeLLSDNotationToBytes(osddata, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9: `true` writes the
+    /// `<? llsd/notation ?>` header and `false` the body alone. The type
+    /// selects: 0 the `DefaultSky`, 1 the `DefaultWater`, 2 the `New
+    /// Daycycle` with its two frames and the two track entries at 0 — the
+    /// pin reassigns one `TrackEntry` between the two adds, and the struct's
+    /// value copy makes them separate; any other type is the pin's null
+    /// (841). The bytes are produced here and bounded where they are served:
+    /// the asset client's `asset.remote-body` (16 MiB), the bound under which
+    /// P5.80b and P5.80c fetch the default day asset, and the serving path is
+    /// P5.80f's with the inventory caps.
+    pub fn get_default_asset_data(&self, kind: i32) -> Option<Vec<u8>> {
+        let osd = match kind {
+            0 => SkyData {
+                name: "DefaultSky".to_owned(),
+                ..Default::default()
+            }
+            .to_osd(),
+            1 => WaterData {
+                name: Some("DefaultWater".to_owned()),
+                ..Default::default()
+            }
+            .to_osd(),
+            2 => {
+                let mut day = DayCycle::new();
+                day.name = Some("New Daycycle".to_owned());
+                let water = WaterData {
+                    name: Some("DefaultWater".to_owned()),
+                    ..Default::default()
+                };
+                day.water_frames.push(("DefaultWater".to_owned(), water));
+                day.water_track.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultWater".to_owned(),
+                });
+                let sky = SkyData {
+                    name: "DefaultSky".to_owned(),
+                    ..Default::default()
+                };
+                day.sky_frames.push(("DefaultSky".to_owned(), sky));
+                day.sky_track0.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultSky".to_owned(),
+                });
+                day.to_osd()
+            }
+            _ => return None,
+        };
+        Some(ferroan_llsd::to_notation_full(&osd).into_bytes())
+    }
+
+    /// `GetDefaultAsset` (846-855): the three default asset UUIDs, or the
+    /// zero UUID for any other type. The constants were ported with the field
+    /// inventory (P5.80c) and pinned against the oracle's head; the caller is
+    /// `InventoryAccessModule.cs` 232, whose serving path is P5.80f's.
+    pub fn get_default_asset(&self, kind: i32) -> Uuid {
+        match kind {
+            0 => DEFAULT_SKY_ASSET,
+            1 => DEFAULT_WATER_ASSET,
+            2 => DEFAULT_DAY_ASSET,
+            _ => Uuid::nil(),
+        }
+    }
+
+    /// `MakeLightShareData` (857-906): the light-share parameter list — one
+    /// 249-byte block — or `None`, the pin's null (859-860), when the region
+    /// environment is null; [`SendLightShare`]'s null arm answers that with
+    /// `WindlightReset` (908-914), which the frame's walk sends. The word the
+    /// block writes is [`to_light_share`](Self::to_light_share)'s, so a
+    /// disabled module's block carries the fresh defaults even with a stored
+    /// row, as 862's `ToLightShare()` does.
+    pub fn make_light_share_data(&self) -> Option<Vec<Vec<u8>>> {
+        self.region_environment()?;
+        let ls = self.to_light_share();
+        Some(vec![light_share_block(&ls).to_vec()])
     }
 
     /// `GetEnvironment` (987-994, 997-1004): the two overloads are one here —
@@ -708,10 +825,13 @@ fn stored_environment(text: &str) -> Result<(ViewerEnvironment, bool), ()> {
 #[cfg(test)]
 mod tests {
     use super::pin_replay::capture_async;
-    use super::{EnvironmentModule, NAME};
+    use super::{
+        DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule, NAME,
+    };
     use crate::environment::{
         deserialize_asset, load_region_environment, store_region_environment,
     };
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::{ParcelMap, open_stored_parcels_at};
     use crate::test_store::CopiedStore;
@@ -1506,6 +1626,121 @@ mod tests {
         assert_eq!(module.get_moon_dir_at(&map, [5.0, 0.0, 500.0], 0.0), None);
         assert_eq!(module.get_moon_rot_at(&map, [5.0, 0.0, 500.0], 0.0), None);
     }
+
+    /// The light-share word the module answers (330-348, 857-906): the fresh
+    /// default with no stored row — and `MakeLightShareData`'s null beside
+    /// it, which `SendLightShare`'s null arm answers with `WindlightReset` —
+    /// and the stored row's conversion with one, the block the row's own word
+    /// writes. The stored environment is a `from_light_share` build, so the
+    /// word it answers is the round trip's `ls2` with the module's own
+    /// structure in front.
+    #[tokio::test]
+    async fn to_light_share_answers_the_stored_row_and_the_null_without_one() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let mut module = module();
+        // 338-341 and 347: no row, the fresh word; 859-860: its null block.
+        assert_eq!(module.to_light_share(), RegionLightShareData::default());
+        assert!(module.make_light_share_data().is_none());
+
+        // A stored row: the conversion reads it and the block writes it.
+        let original = RegionLightShareData {
+            sun_moon_position: 0.25,
+            ..RegionLightShareData::default()
+        };
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(&original);
+        module.store_on_region(&pool, Some(&mut environment)).await;
+        assert!(module.region_environment().is_some());
+        let back = module.to_light_share();
+        let mut expected = original;
+        expected.ambient[3] = 1.0;
+        expected.horizon[3] = 1.0;
+        expected.blue_density[3] = 1.0;
+        expected.cloud_color[3] = 1.0;
+        expected.sun_glow_size = -0.15;
+        assert_eq!(back, expected);
+        let data = module.make_light_share_data().expect("the block");
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].len(), 249);
+        assert_eq!(data[0], light_share_block(&back));
+        pool.close().await;
+    }
+
+    /// `FromLightShare` (318-328): the conversion stored, the cell carrying
+    /// it, and the disabled module's nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs it after this answers; the seam's test reads that half.
+    #[tokio::test]
+    async fn from_light_share_stores_the_conversion_and_a_disabled_module_stores_nothing() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let word = RegionLightShareData::default();
+        let mut module = module();
+        module.from_light_share(&pool, &word).await;
+        let environment = module.region_environment().expect("the row stored");
+        assert_eq!(environment.cycle.name.as_deref(), Some("Lightshare"));
+        let cell = load_region_environment(&pool, REGION).await.unwrap();
+        assert!(cell.contains("Lightshare"), "the cell carries the name");
+        let mut disabled = EnvironmentModule::new(REGION, NAME);
+        disabled.initialise(None);
+        disabled.from_light_share(&pool, &word).await;
+        assert!(disabled.region_environment().is_none());
+        pool.close().await;
+    }
+
+    /// `GetDefaultAssetData` (809-844) and `GetDefaultAsset` (846-855): the
+    /// three bodies in the notation with the header — 843's
+    /// `SerializeLLSDNotationToBytes(…, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9 — and the pin's null for any
+    /// other type; the three default UUIDs and the zero UUID beside them.
+    /// The replay against the pin's own bytes is the fixture's, and the
+    /// water body's missing `name` key is the ported `ToOSD`'s (`ViewerWater.cs` 124-143)
+    /// answer, which the fixture compares against the pin's.
+    #[test]
+    fn the_default_asset_branches_build_the_pins_bodies() {
+        let module = module();
+        // 0: the DefaultSky, named.
+        let sky = module.get_default_asset_data(0).expect("type 0");
+        let text = String::from_utf8(sky.clone()).expect("utf8");
+        assert!(
+            text.starts_with("<? llsd/notation ?>"),
+            "the header the measured `true` writes"
+        );
+        let parsed = ferroan_llsd::from_notation(&sky).expect("the sky body");
+        // The ported `ToOSD` (ViewerSky.cs) writes no `name` key — the
+        // initializer's `Name` the record does not carry, as the fixture
+        // replay compares against the pin's own bytes — and the `type` key
+        // is its marker.
+        assert_eq!(parsed.get("type").as_str(), "sky");
+        assert!(parsed.get("name").is_undef());
+        // 1: the DefaultWater. The ported `ToOSD` writes no `name` key; the
+        // `type` key is its marker.
+        let water = module.get_default_asset_data(1).expect("type 1");
+        let parsed = ferroan_llsd::from_notation(&water).expect("the water body");
+        assert_eq!(parsed.get("type").as_str(), "water");
+        // 2: the New Daycycle with its two frames and the two track entries.
+        let day = module.get_default_asset_data(2).expect("type 2");
+        let parsed = ferroan_llsd::from_notation(&day).expect("the day body");
+        assert_eq!(parsed.get("name").as_str(), "New Daycycle");
+        assert_eq!(parsed.get("type").as_str(), "daycycle");
+        let frames = parsed.get("frames").as_map().expect("the frames");
+        assert_eq!(frames.len(), 2, "DefaultWater and DefaultSky");
+        // 3 and the types below zero: the pin's null (841).
+        assert!(module.get_default_asset_data(3).is_none());
+        assert!(module.get_default_asset_data(-1).is_none());
+        // 846-855: the three UUIDs and the zero.
+        assert_eq!(module.get_default_asset(0), DEFAULT_SKY_ASSET);
+        assert_eq!(module.get_default_asset(1), DEFAULT_WATER_ASSET);
+        assert_eq!(module.get_default_asset(2), DEFAULT_DAY_ASSET);
+        assert_eq!(module.get_default_asset(7), Uuid::nil());
+    }
 }
 
 /// The pin's recorded observations replayed: `fixtures/environment-module/
@@ -1532,6 +1767,7 @@ mod tests {
 #[cfg(test)]
 mod pin_replay {
     use crate::environment::{load_region_environment, store_region_environment};
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::test_store::CopiedStore;
@@ -2659,8 +2895,340 @@ mod pin_replay {
                     }
                 }
             }
+
+            // The light-share surface (Q569d): the block, the two sends,
+            // the round trip and the default-asset bodies, each against the
+            // port's own answer and not against a restatement of the pin's.
+            for (index, probe_spec) in spec["light_share"].as_array().unwrap().iter().enumerate() {
+                let probe = &observed["light_share"][index];
+                let probe_name = format!("{name}: light-share probe {index}");
+                let kind = probe_spec["kind"].as_str().unwrap();
+                match kind {
+                    "store-fresh" => {
+                        let mut environment = ViewerEnvironment::new();
+                        capture_async(module.store_on_region(&pool, Some(&mut environment))).await;
+                    }
+                    "block" => {
+                        let ported = module.make_light_share_data();
+                        match probe["block"].as_array() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a block where the pin's null was"
+                            ),
+                            Some(blocks) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no block")
+                                });
+                                assert_eq!(
+                                    blocks.len(),
+                                    ported.len(),
+                                    "{probe_name}: the parameter list"
+                                );
+                                for (recorded, ported) in blocks.iter().zip(&ported) {
+                                    assert_eq!(
+                                        recorded.as_str().unwrap(),
+                                        hex_upper(ported),
+                                        "{probe_name}: the block is not the pin's bytes"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "send" => {
+                        // 908-914's choice and the bytes it carries: the
+                        // port's block answers `Windlight` and its null
+                        // answers `WindlightReset` with the empty list. The
+                        // invoice is the pin's `UUID.Random()` per send, so
+                        // the recording carries the non-zero flag and the
+                        // port's own invoice is a v4 by construction.
+                        let ported = module.make_light_share_data();
+                        let expected = match &ported {
+                            Some(blocks) => format!(
+                                "Windlight invoice_nonzero=True params=[{}]",
+                                blocks
+                                    .iter()
+                                    .map(|block| hex_upper(block))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                            None => "WindlightReset invoice_nonzero=True params=[]".to_owned(),
+                        };
+                        assert_eq!(probe["sent"].as_str().unwrap(), expected, "{probe_name}");
+                    }
+                    "send-null" | "send-empty" => {
+                        // The null and the empty list are the same arm: the
+                        // reset send with no parameter, whatever the row
+                        // holds.
+                        assert_eq!(
+                            probe["sent"].as_str().unwrap(),
+                            "WindlightReset invoice_nonzero=True params=[]",
+                            "{probe_name}"
+                        );
+                    }
+                    "roundtrip" => {
+                        // 318-328 then 330-348 on the pin's own default
+                        // word: the word in is the field initialisers, the
+                        // word out is the stored row read back through
+                        // `ToLightShare`, and the block is the one the store
+                        // left for 256's refresh to carry.
+                        let default_word = RegionLightShareData::default();
+                        assert_word(
+                            &probe["word_in"],
+                            &default_word,
+                            &format!("{probe_name}: word_in"),
+                        );
+                        capture_async(module.from_light_share(&pool, &default_word)).await;
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
+                    "water-fog-density" => {
+                        // TB406's pair, recorded off the coincidence: the
+                        // word in is the default's with the recorded
+                        // exponent 10, which raises the water fog density to
+                        // 1024 — neither of the two densities sqrt and log2
+                        // agree on (4 and 16) — and the pin's `MathF.Sqrt`
+                        // at 281 answers it back as 32, where a `Log2` port
+                        // answers 10. The recorded density is the pin's own
+                        // `Pow` (217) answer read out of the stored water
+                        // frame, so both halves of the pair are checked on
+                        // the port's own path: the density through its
+                        // `from_light_share`, the exponent, the word and the
+                        // 249-byte block through its `to_light_share` and
+                        // block writer.
+                        let word = RegionLightShareData {
+                            water_fog_density_exponent:
+                                probe["word_in"]["water_fog_density_exponent"]
+                                    .as_f64()
+                                    .expect("the recorded word in carries the exponent")
+                                    as f32,
+                            ..RegionLightShareData::default()
+                        };
+                        assert_word(&probe["word_in"], &word, &format!("{probe_name}: word_in"));
+                        capture_async(module.from_light_share(&pool, &word)).await;
+                        let recorded_density =
+                            probe["density"].as_f64().expect("the recorded density") as f32;
+                        let environment = module.get_region_environment().unwrap_or_else(|| {
+                            panic!("{probe_name}: the port stored no environment")
+                        });
+                        let frame = environment
+                            .cycle
+                            .water_track
+                            .first()
+                            .unwrap_or_else(|| panic!("{probe_name}: the water track is empty"))
+                            .frame_name
+                            .clone();
+                        let (_, water) = environment
+                            .cycle
+                            .water_frames
+                            .iter()
+                            .find(|(name, _)| *name == frame)
+                            .unwrap_or_else(|| panic!("{probe_name}: no {frame} frame"));
+                        assert_eq!(
+                            water.water_fog_density, recorded_density,
+                            "{probe_name}: the port's density is not the pin's"
+                        );
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
+                    "max-altitude-cast" => {
+                        // ViewerEnvironment.cs 313's `(ushort)sky.max_y` over
+                        // the sixteen recorded shapes, driven through the
+                        // port's own `to_light_share` and not through the
+                        // helper alone: each shape goes into the sky frame the
+                        // pin's lookup at 296-299 reads, where the oracle put
+                        // it, and the recorded `ushort` is the port's answer's
+                        // counterpart. The `int32` step beside it is compared
+                        // in `light_share`'s own test, which is where the
+                        // helper lives.
+                        let rows = probe["rows"]
+                            .as_array()
+                            .unwrap_or_else(|| panic!("{probe_name}: the cast probe's rows"));
+                        assert!(!rows.is_empty(), "{probe_name}: the pin recorded no shapes");
+                        for (index, row) in rows.iter().enumerate() {
+                            let row_name = format!("{probe_name} row {index}");
+                            let bits = u32::from_str_radix(
+                                row["input_bits"].as_str().expect("the row's bits are hex"),
+                                16,
+                            )
+                            .expect("the bits are hexadecimal");
+                            let mut environment = ViewerEnvironment::new();
+                            environment.from_light_share(&RegionLightShareData::default());
+                            let frame = environment
+                                .cycle
+                                .sky_track0
+                                .first()
+                                .unwrap_or_else(|| panic!("{row_name}: the sky track is empty"))
+                                .frame_name
+                                .clone();
+                            let (_, sky) = environment
+                                .cycle
+                                .sky_frames
+                                .iter_mut()
+                                .find(|(name, _)| *name == frame)
+                                .unwrap_or_else(|| panic!("{row_name}: no {frame} frame"));
+                            sky.max_y = f32::from_bits(bits);
+                            assert_eq!(
+                                environment.to_light_share().max_altitude as i64,
+                                row["max_altitude"].as_i64().expect("the row's altitude"),
+                                "{row_name}: the port's max_altitude is not the pin's"
+                            );
+                        }
+                    }
+                    "asset-data" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        let ported = module.get_default_asset_data(kind);
+                        match probe["body"].as_str() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a body where the pin's null was"
+                            ),
+                            Some(body) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no body")
+                                });
+                                assert_eq!(
+                                    String::from_utf8(ported).expect("the notation body is text"),
+                                    body,
+                                    "{probe_name}: the body is not the pin's"
+                                );
+                            }
+                        }
+                    }
+                    "asset-id" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        assert_eq!(
+                            probe["asset"].as_str().unwrap(),
+                            module.get_default_asset(kind).as_hyphenated().to_string(),
+                            "{probe_name}: the asset id"
+                        );
+                    }
+                    other => panic!("{probe_name}: unknown light-share probe {other}"),
+                }
+            }
             pool.close().await;
         }
+    }
+
+    /// The pin's `Convert.ToHexString`: uppercase, no separator.
+    fn hex_upper(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    /// One recorded word against the port's, field by field. Every numeric
+    /// field of the pin's `RegionLightShareData` is a `float`, so a recording
+    /// carries the f64 widening of an f32, and the comparison happens at f32
+    /// width. That is not a tolerance: serde_json's decimal parser is not
+    /// always correctly rounded, and measured against this very fixture it
+    /// parses `0.029999999329447746` — the exact widening of `0.03f` — to
+    /// `0x3F9EB851DFFFFFFF`, one f64 ulp below, where `str::parse` and
+    /// `f64::from(0.03f32)` both give `0x3F9EB851E0000000`. Rounding the
+    /// recorded number back to f32 is lossless for every value the pin can
+    /// produce, so the check stays exact at the width the wire carries, and
+    /// the 249-byte block is still compared byte for byte on its own.
+    fn assert_word(recorded: &Value, word: &RegionLightShareData, name: &str) {
+        let number = |key: &str| -> f32 {
+            let value = recorded[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{name}: {key} is not a number"));
+            value as f32
+        };
+        let vector = |key: &str| -> Vec<f32> {
+            recorded[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: {key} is not an array"))
+                .iter()
+                .map(|value| value.as_f64().unwrap() as f32)
+                .collect()
+        };
+        let scalar = |key: &str, value: f32| {
+            assert_eq!(number(key), value, "{name}: {key}");
+        };
+        let triple = |key: &str, value: [f32; 3]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let pair = |key: &str, value: [f32; 2]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let quad = |key: &str, value: [f32; 4]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let flag = |key: &str, value: bool| {
+            assert_eq!(recorded[key].as_bool(), Some(value), "{name}: {key}");
+        };
+        triple("water_color", word.water_color);
+        scalar(
+            "water_fog_density_exponent",
+            word.water_fog_density_exponent,
+        );
+        scalar("underwater_fog_modifier", word.underwater_fog_modifier);
+        triple("reflection_wavelet_scale", word.reflection_wavelet_scale);
+        scalar("fresnel_scale", word.fresnel_scale);
+        scalar("fresnel_offset", word.fresnel_offset);
+        scalar("refract_scale_above", word.refract_scale_above);
+        scalar("refract_scale_below", word.refract_scale_below);
+        scalar("blur_multiplier", word.blur_multiplier);
+        pair("big_wave_direction", word.big_wave_direction);
+        pair("little_wave_direction", word.little_wave_direction);
+        assert_eq!(
+            recorded["normal_map_texture"].as_str().unwrap(),
+            word.normal_map_texture.as_hyphenated().to_string(),
+            "{name}: normal_map_texture"
+        );
+        quad("horizon", word.horizon);
+        scalar("haze_horizon", word.haze_horizon);
+        quad("blue_density", word.blue_density);
+        scalar("haze_density", word.haze_density);
+        scalar("density_multiplier", word.density_multiplier);
+        scalar("distance_multiplier", word.distance_multiplier);
+        assert_eq!(
+            number("max_altitude") as u16,
+            word.max_altitude,
+            "{name}: max_altitude"
+        );
+        quad("sun_moon_color", word.sun_moon_color);
+        scalar("sun_moon_position", word.sun_moon_position);
+        quad("ambient", word.ambient);
+        scalar("east_angle", word.east_angle);
+        scalar("sun_glow_focus", word.sun_glow_focus);
+        scalar("sun_glow_size", word.sun_glow_size);
+        scalar("scene_gamma", word.scene_gamma);
+        scalar("star_brightness", word.star_brightness);
+        quad("cloud_color", word.cloud_color);
+        triple("cloud_xy_density", word.cloud_xy_density);
+        scalar("cloud_coverage", word.cloud_coverage);
+        scalar("cloud_scale", word.cloud_scale);
+        triple("cloud_detail_xy_density", word.cloud_detail_xy_density);
+        scalar("cloud_scroll_x", word.cloud_scroll_x);
+        flag("cloud_scroll_x_lock", word.cloud_scroll_x_lock);
+        scalar("cloud_scroll_y", word.cloud_scroll_y);
+        flag("cloud_scroll_y_lock", word.cloud_scroll_y_lock);
+        flag("draw_classic_clouds", word.draw_classic_clouds);
     }
 
     /// The recorded geometry against the port's: the pin's writer casts each

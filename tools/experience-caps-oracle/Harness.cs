@@ -14,7 +14,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Web;
 using Nini.Config;
 using OpenMetaverse;
@@ -56,6 +58,49 @@ sealed class StubService : IExperienceService
     public ExperienceInfo[] Found = [];
     public readonly List<string> Calls = [];
 
+    /// <summary>
+    /// What `UpdateExperiencePermissions` answers, which is what
+    /// `SetExperiencePermissions` 370 branches on: a refused write leaves the
+    /// cache alone, an accepted one writes. Q643's rows never set it — the
+    /// stub's own `false` default is what they recorded — so the Q644 flag
+    /// moves no Q643 byte.
+    /// </summary>
+    public bool UpdateResult = false;
+
+    /// <summary>
+    /// Whether `FetchExperiencePermissions` throws, which is what a service
+    /// the region cannot reach looks like from the module: `OnNewClient` 113-116
+    /// throws inside it, and `EventManager.TriggerOnNewClient` 1322-1331
+    /// catches the delegate's throw and continues, so the failed fill leaves
+    /// the cache exactly as it was.
+    /// </summary>
+    public bool FetchThrows = false;
+
+    /// <summary>
+    /// What `UpdateExperienceInfo` 113-117 answers, which the three write paths
+    /// branch on: `HandleAgentExperiences` 298-304 logs the create as persisted
+    /// or as failed on the null, and `UpdateExperiencePostHandler` 1105-1109
+    /// replaces the info with the answer when it is not null. `"echo"` is the
+    /// stub's own behaviour and what Q643's and Q644's rows were recorded
+    /// against — no row of either reaches this member — so the two new flags
+    /// move no byte of either document.
+    /// </summary>
+    public string UpdateInfoAnswer = "echo";
+
+    /// <summary>The row `"other"` answers, which 1105-1109 writes over the info.</summary>
+    public ExperienceInfo UpdateInfoOther;
+
+    /// <summary>
+    /// Whether a written row joins `Owned`, which is what a service that stores
+    /// the create does and what makes the viewer's diff (273-277) find the new
+    /// id. Off by default: the stub's `Owned` is the case's data and a row that
+    /// does not ask for the append keeps exactly what it declared.
+    /// </summary>
+    public bool RememberCreated = false;
+
+    /// <summary>The last info handed to `UpdateExperienceInfo`, with its fields.</summary>
+    public ExperienceInfo LastWritten;
+
     private void Log(string call)
     {
         lock (Calls)
@@ -67,13 +112,17 @@ sealed class StubService : IExperienceService
     public Dictionary<UUID, bool> FetchExperiencePermissions(UUID agent_id)
     {
         Log($"getpermissions {agent_id}");
+        if (FetchThrows)
+        {
+            throw new InvalidOperationException("the stub service is set to throw on the fetch");
+        }
         return Permissions;
     }
 
     public bool UpdateExperiencePermissions(UUID agent_id, UUID experience, ExperiencePermission perm)
     {
         Log($"updatepermission {agent_id} {experience} {perm}");
-        return false;
+        return UpdateResult;
     }
 
     public ExperienceInfo[] GetExperienceInfos(UUID[] experiences)
@@ -91,7 +140,20 @@ sealed class StubService : IExperienceService
     public ExperienceInfo UpdateExperienceInfo(ExperienceInfo info)
     {
         Log("updateexperienceinfo " + info?.public_id.ToString());
-        return info;
+        LastWritten = info;
+        if (info is not null && RememberCreated)
+        {
+            // A service that stores the create lists it in `GetAgentExperiences`
+            // (440-443, `owner_id = agent`), which is what the viewer's
+            // snapshot-and-diff (273-277) reads back.
+            Owned = [.. Owned, info.public_id];
+        }
+        return UpdateInfoAnswer switch
+        {
+            "null" => null,
+            "other" => UpdateInfoOther,
+            _ => info,
+        };
     }
 
     public ExperienceInfo[] FindExperiencesByName(string search)
@@ -221,14 +283,28 @@ public class ClientProxy : DispatchProxy
 sealed class Request : IOSHttpRequest
 {
     private readonly NameValueCollection m_parsed;
+    private readonly byte[] m_body;
 
     public Request(string method, string path, string query)
+        : this(method, path, query, null)
+    {
+    }
+
+    /// <summary>
+    /// The same request carrying a body, which is what the four write caps are
+    /// reached with: the PUT's LLSD XML (242), the POST's LLSD document
+    /// (1045, 974) and the `AgentExperiences` POST's, which the handler does not
+    /// read but the layer still carries.
+    /// </summary>
+    public Request(string method, string path, string query, byte[] body)
     {
         HttpMethod = method;
         RawUrl = query.Length == 0 ? path : path + "?" + query;
         UriPath = path;
         Url = new Uri("http://127.0.0.1:9000" + RawUrl);
         RemoteIPEndPoint = new IPEndPoint(IPAddress.Loopback, 9);
+        m_body = body;
+        InputStream = body is null ? Stream.Null : new MemoryStream(body, writable: false);
         m_parsed = HttpUtility.ParseQueryString(query);
         QueryString = m_parsed;
         foreach (DictionaryEntry entry in BuildHashtable(m_parsed))
@@ -271,13 +347,21 @@ sealed class Request : IOSHttpRequest
 
     public string[] AcceptTypes { get; } = [];
     public Encoding ContentEncoding { get; } = Encoding.UTF8;
-    public long ContentLength => 0;
-    public long ContentLength64 => 0;
+    public long ContentLength => m_body?.Length ?? 0;
+    public long ContentLength64 => m_body?.Length ?? 0;
     public string ContentType { get; } = "text/xml";
-    public bool HasEntityBody => false;
+    public bool HasEntityBody => m_body is { Length: > 0 };
     public NameValueCollection Headers { get; } = new();
     public string HttpMethod { get; }
-    public Stream InputStream { get; } = Stream.Null;
+
+    /// <summary>
+    /// The request stream the write handlers read. Q643's and Q644's rows send
+    /// no body and so get the null stream they were recorded against; Q669's
+    /// `AgentExperiences` POST and the `ExperiencePreferences` PUT carry one,
+    /// which `ReadFully` (1520-1537) and `DeserializeLLSDXml` (242) read to its
+    /// end.
+    /// </summary>
+    public Stream InputStream { get; }
     public bool IsSecured => false;
     public bool KeepAlive => false;
     public NameValueCollection QueryString { get; }
@@ -378,8 +462,25 @@ sealed class Served : BaseStreamHandler
             IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
     {
         string body = new StreamReader(requestData).ReadToEnd();
-        byte[] reply = m_inner.Handle(path, new MemoryStream(Encoding.UTF8.GetBytes(body)),
-                httpRequest, httpResponse);
+        byte[] reply;
+        try
+        {
+            reply = m_inner.Handle(path, new MemoryStream(Encoding.UTF8.GetBytes(body)),
+                    httpRequest, httpResponse);
+        }
+        catch
+        {
+            // A service throw behind the post handler reaches the wire as a
+            // failed post, and the layer's catch answers it the 500. The form
+            // is still the pinned connector's own output, so it is recorded
+            // with a null reply; no Q643 row throws behind its post, so no
+            // Q643 byte moves.
+            lock (m_posts)
+            {
+                m_posts.Add((body, null));
+            }
+            throw;
+        }
         lock (m_posts)
         {
             m_posts.Add((body, reply));
@@ -417,6 +518,10 @@ static class Harness
         typeof(SceneGraph).GetField("m_scenePresenceMap", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("SceneGraph has no m_scenePresenceMap");
 
+    private static readonly FieldInfo PartsByIdField =
+        typeof(SceneGraph).GetField("m_scenePartsByID", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("SceneGraph has no m_scenePartsByID");
+
     /// <summary>
     /// A free loopback port, probed the way `ConnectorCases.cs` 338-342 probes
     /// one: bind, read, release.
@@ -451,8 +556,14 @@ static class Harness
     /// `GetString`-and-compare gate `Initialise` 47-61 reads, and attached the
     /// way a region attaches it: `AddRegion` then `RegionLoaded`
     /// (68-76, 93-111).
+    ///
+    /// `policy` sets the `[Experience] ExperienceCreators` key 61 reads, which
+    /// is `CanAcquireExperience` 342-351's switch; null leaves the key out and
+    /// the pin's own default stands, which is what Q643's and Q644's rows were
+    /// recorded against and what a grid that never set the key runs.
     /// </summary>
-    public static ExperienceModule NewModule(FixtureScene scene, StubService service, bool enabled)
+    public static ExperienceModule NewModule(
+        FixtureScene scene, StubService service, bool enabled, string policy = null)
     {
         scene.RegisterModuleInterface<IExperienceService>(service);
         var module = new ExperienceModule();
@@ -461,6 +572,10 @@ static class Harness
         if (enabled)
         {
             section.Set("Enabled", "true");
+        }
+        if (policy is not null)
+        {
+            section.Set("ExperienceCreators", policy);
         }
         module.Initialise(config);
         module.AddRegion(scene);
@@ -500,6 +615,66 @@ static class Harness
     }
 
     /// <summary>
+    /// Puts a part and one task-inventory item where
+    /// `GetMetadataPostHandler` 996-1002 reads them:
+    /// `m_Scene.GetSceneObjectPart(object_id)` and then
+    /// `scene_object.Inventory.GetInventoryItem(item_id)`.
+    ///
+    /// The part is the pin's own `SceneObjectPart` over the pin's own
+    /// `PrimitiveBaseShape.Default`, and the group is the pin's
+    /// `SceneObjectGroup(part)` — whose constructor is what gives the part the
+    /// `ParentGroup` `SceneGraph.GetSceneObjectPart` 1316-1334 requires before it
+    /// answers one. The item goes into the part's inventory through
+    /// `RestoreInventoryItems`, which adds it to the dictionary
+    /// `GetInventoryItem` 1149-1156 reads and triggers no script or parcel
+    /// event.
+    ///
+    /// What is stood in is the *storage*, not the lookup: the part is placed in
+    /// `SceneGraph.m_scenePartsByID` by reflection, the way `AddPresence` places
+    /// the presence in `m_scenePresenceMap`, because the alternative — the pin's
+    /// own `Scene.AddNewSceneObject` (2821-2834) — ends in `StartParcelTracking`
+    /// (SceneGraph.cs 531, SceneObjectGroup.cs 361-366), whose first act is a
+    /// land lookup this bare scene has no module for. The lookup the handler
+    /// makes is the pin's, and this asserts it resolves the part before a row
+    /// records anything, so a placement that did not take fails the run instead
+    /// of answering the absent-part document a row means to record.
+    /// </summary>
+    public static (SceneObjectPart Part, TaskInventoryItem Item) AddPart(
+        Scene scene, UUID owner, UUID itemId, UUID experienceId)
+    {
+        var part = new SceneObjectPart(
+            owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        var group = new SceneObjectGroup(part);
+        var graph = SceneGraphField.GetValue(scene)
+            ?? throw new InvalidOperationException("the scene holds no scene graph");
+        var parts = PartsByIdField.GetValue(graph) as Dictionary<UUID, SceneObjectPart>
+            ?? throw new InvalidOperationException("the scene graph holds no part map");
+        parts[part.UUID] = part;
+
+        if (scene.GetSceneObjectPart(part.UUID) is null)
+        {
+            throw new InvalidOperationException(
+                "the pin's part lookup did not resolve the placed part");
+        }
+
+        var item = new TaskInventoryItem
+        {
+            ItemID = itemId,
+            Name = "fixture",
+            OwnerID = owner,
+            CreatorID = owner,
+            ExperienceID = experienceId,
+        };
+        part.Inventory.RestoreInventoryItems(new List<TaskInventoryItem> { item });
+        if (part.Inventory.GetInventoryItem(itemId) is null)
+        {
+            throw new InvalidOperationException(
+                "the part's inventory lookup did not resolve the placed item");
+        }
+        return (part, item);
+    }
+
+    /// <summary>
     /// Starts the loopback served handler and returns it with the connector
     /// that posts to it. One server serves the whole run; each case swaps the
     /// data behind it.
@@ -514,5 +689,89 @@ static class Harness
         server.Start(false, false);
         var connector = new ExperienceServicesConnector($"http://127.0.0.1:{port}");
         return (server, served, connector);
+    }
+}
+
+/// <summary>A listener that never binds. It exposes its handlers by path.</summary>
+sealed class OracleServer : BaseHttpServer
+{
+    public OracleServer()
+        : base(9000) { }
+
+    public ISimpleStreamHandler Find(string path)
+    {
+        return m_simpleStreamHandlers.TryGetValue(path, out ISimpleStreamHandler handler)
+            ? handler
+            : null;
+    }
+}
+
+/// <summary>
+/// A loopback server hosting the two POST cap handlers, so a row's answer is the
+/// wire's and not a handler's return value read in process.
+///
+/// `BaseStreamHandler.Handle` 54-76 catches nothing: a throw inside
+/// `UpdateExperiencePostHandler` 1041-1132 or `GetMetadataPostHandler`
+/// 972-1018 — the cast at 1046, the null dereference at 1112, the `Deserialize`
+/// throw at 1045 — reaches `BaseHttpServer.HandleRequest`'s own catch
+/// (869-880), which sets the 500, sends the buffer the handler never wrote and
+/// logs. That answer is the wire's, and it is what a port's 500 has to match, so
+/// the two POST caps are recorded through it and not through a direct `Handle`
+/// call. The two `RegisterSimpleHandler` names are the other wiring: their catch
+/// is inside `SimpleStreamHandler.Handle` 91-101, which the preferences rows run
+/// in process, and the document says which is which.
+///
+/// Each handler is added under its own path, because `AddStreamHandler` 336-348
+/// keys the table on the method and the path and silently keeps the first of two
+/// handlers sharing a key.
+/// </summary>
+sealed class PostServer : IDisposable
+{
+    private readonly BaseHttpServer m_server;
+    private readonly HttpClient m_client = new();
+
+    public uint Port { get; }
+
+    public PostServer()
+    {
+        Port = Harness.FreePort();
+        m_server = new BaseHttpServer(Port) { ListenIPAddress = IPAddress.Loopback };
+        m_server.Start(false, false);
+    }
+
+    public void Add(IRequestHandler handler) => m_server.AddStreamHandler(handler);
+
+    /// <summary>
+    /// One POST over the wire: the status, the content type and the bytes the
+    /// layer sent, with the digest the Rust replay compares. A null body is a
+    /// body the handler never wrote — the 500's catch sends the buffer as it
+    /// stood — and the record keeps that apart from an empty one.
+    /// </summary>
+    public JsonObject Post(string path, byte[] body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{Port}{path}")
+        {
+            Content = new ByteArrayContent(body),
+        };
+        using HttpResponseMessage response =
+            m_client.SendAsync(request).GetAwaiter().GetResult();
+        byte[] bytes = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        var obj = new JsonObject
+        {
+            ["status"] = (int)response.StatusCode,
+            ["content_type"] = response.Content.Headers.ContentType?.ToString(),
+            ["body"] = bytes.Length == 0 ? null : Encoding.UTF8.GetString(bytes),
+            ["body_length"] = bytes.Length,
+            ["body_sha256"] = bytes.Length == 0
+                ? null
+                : Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+        };
+        return obj;
+    }
+
+    public void Dispose()
+    {
+        m_client.Dispose();
+        m_server.Stop(true);
     }
 }

@@ -274,6 +274,22 @@ impl Heightmap {
         }
     }
 
+    /// `ITerrainModule.TaintTerrain`'s half (`TerrainModule.cs` 584-594,
+    /// Q519): every 16 m patch marked tainted, so the frame's next terrain
+    /// check sends the whole map to every open viewer — the `LayerData`
+    /// `osTerrainFlush`'s live clause names. The pin sets the per-client
+    /// patch-update flags; Ferroan's viewer-visible taint is the map's own
+    /// bits, which `terrain_check` walks. The save flag is left alone: the
+    /// pin's `TaintTerrain` does not set `m_tainted`, and
+    /// [`Self::check_terrain_updates`] raises it when the check walks these
+    /// bits — the save the pin's flush does not make is recorded in
+    /// docs/found/Q519.md.
+    pub(crate) fn taint_all_patches(&mut self) {
+        for patch in self.patch_tainted.iter_mut() {
+            *patch = true;
+        }
+    }
+
     /// `EventManager_TerrainCheckUpdatesAsync`'s taint walk (Q624): the
     /// pin's walk loops on `terrData.GetAndClearNextTaint(nextChanged)` until
     /// it answers -1 (`while((nextChanged = ...) >= 0)`), answering each
@@ -486,6 +502,28 @@ impl Heightmap {
         self.cells.get(index).copied().unwrap_or(0.0)
     }
 
+    /// `TerrainChannel.MaxHeight()` (TerrainChannel.cs 174-186): the highest
+    /// cell plus one. The scan starts at `float.MinValue` and replaces only
+    /// on a strict `>`, so NaN and negative infinity never win the maximum
+    /// and an all-NaN or empty map keeps the starting value, while positive
+    /// infinity wins it. The `(int)` cast saturates on the runtime the pin's
+    /// recordings were made on —
+    /// [`float_to_i32`] — and the `+ 1` is an unchecked int add, so it wraps:
+    /// a flat 3e9 channel answers `int.MaxValue + 1`, which is
+    /// `int.MinValue`, as the fixture records, and a flat positive-infinity
+    /// channel saturates the same way. `SaveToStream`'s gate
+    /// (TerrainModule.cs 568) compares every loader's `SupportedHeight`
+    /// against this, strictly.
+    pub fn max_height(&self) -> i32 {
+        let mut max = f32::MIN;
+        for &current in &self.cells {
+            if current > max {
+                max = current;
+            }
+        }
+        float_to_i32(max).wrapping_add(1)
+    }
+
     /// `TerrainChannel.CalculateNormalAt`, as the pin's `TriangleNormalAt`
     /// runs it (`LSLSystemAPI.cs` 10244-10251 at Pin10, from Halcyon's
     /// `TerrainChannel.cs` as the pin's comments name it): the normal of the
@@ -588,6 +626,31 @@ pub(crate) fn round3_away(x: f32) -> f32 {
     let scaled = x * 1000.0;
     let half = f32::from_bits(0.5f32.to_bits() - 1);
     (scaled + half.copysign(scaled)).trunc() / 1000.0
+}
+
+/// C#'s `(int)` of a float, as measured on the .NET 10 x64 runtime the
+/// oracle builds against (Q733's cast probe, corroborated by the fixture's
+/// own `save scene 3e9 max-height -2147483648`): the conversion **saturates**
+/// — `3e9` answers `int.MaxValue`, `float.MinValue` answers `int.MinValue`,
+/// each infinity answers the nearer bound — and NaN answers 0. An in-range
+/// value truncates toward zero. That is exactly Rust's own `as` cast, so the
+/// helper is the cast with the measured contract written down; the terrain
+/// numerics that carry the pin's casts go through it ([`Heightmap::max_height`]
+/// and `crate::merge`), and the recorded gate value proves the saturating
+/// reading: `MaxHeight()` over a flat 3e9 channel is `int.MaxValue + 1`,
+/// which wraps to `int.MinValue`.
+pub(crate) fn float_to_i32(value: f32) -> i32 {
+    value as i32
+}
+
+/// The same `(int)` of a double, for `TerrainChannel.Merge`'s rotation casts
+/// (`TerrainChannel.cs` 249-255): the same saturating, NaN-answers-0
+/// conversion the probe measured for floats, which is Rust's `as` cast again.
+/// The rotation casts' inputs are bounded by the displacement's magnitude, so
+/// the saturation never fires there; the helper carries the measured contract
+/// regardless.
+pub(crate) fn double_to_i32(value: f64) -> i32 {
+    value as i32
 }
 
 pub(crate) fn check_edge(side: i32) -> Result<(), TerrainError> {

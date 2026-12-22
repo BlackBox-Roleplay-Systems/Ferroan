@@ -63,6 +63,8 @@
 //! [fixtures/terrain-brush](../../../../fixtures/terrain-brush/README.md),
 //! recorded by `tools/terrain-brush-oracle`.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::client_flags::PermissionMode;
@@ -80,10 +82,15 @@ pub mod flags {
     pub const ALLOW_TERRAFORM: u32 = 16;
     pub const ALLOW_DAMAGE: u32 = 32;
     pub const CREATE_OBJECTS: u32 = 64;
-    /// `ForSaleObjects`, named by `UpdateLandSold`'s cleared mask
-    /// (LandObject.cs 761) and the god force-owner's (1744, 1766, 1794): the
-    /// buy row validates against `ForSale` alone (1845), and the transfer
-    /// clears both bits.
+    /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
+    /// `UpdateLandSold`'s cleared mask names it (LandObject.cs 761), the buy row
+    /// validates against `ForSale` alone (1845) and the transfer clears both
+    /// bits. `ClientOnParcelGodForceOwner` clears it (1744, 1766, 1794) although
+    /// no edit can put it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`]
+    /// carries it. The number is the package's, read out of the assembly by
+    /// `tools/god-land-oracle` (`fixtures/god-land`), not inferred from the bit's
+    /// place in the table: an earlier draft put it at 1 << 24 and the oracle
+    /// answered 128.
     pub const FOR_SALE_OBJECTS: u32 = 128;
     pub const USE_ACCESS_GROUP: u32 = 256;
     pub const USE_ACCESS_LIST: u32 = 512;
@@ -386,7 +393,7 @@ pub fn update_land_properties(
         next.media_auto_scale = args.media_auto_scale;
         next.media_id = args.media_id;
         next.media_url = args.media_url.clone();
-        next.music_url = args.music_url.clone();
+        next.music_url = Arc::from(args.music_url.as_str());
         if !args.without_media_details {
             next.media_type = args.media_type.clone();
             next.media_description = args.media_description.clone();
@@ -700,7 +707,7 @@ pub(crate) fn terraform_parcel(owner: Uuid, group: Uuid, group_owned: bool, flag
         media_auto_scale: 0,
         media_id: Uuid::nil(),
         media_url: String::new(),
-        music_url: String::new(),
+        music_url: Arc::from(""),
         pass_hours: 0.0,
         pass_price: 0,
         snapshot: Uuid::nil(),
@@ -999,7 +1006,7 @@ mod tests {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: Arc::from(record.music_url.as_str()),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -1301,7 +1308,11 @@ mod tests {
             "{case}: landing point"
         );
         assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
-        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
         assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
         assert_eq!(

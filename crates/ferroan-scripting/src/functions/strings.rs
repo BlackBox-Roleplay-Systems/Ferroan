@@ -452,6 +452,24 @@ pub(crate) fn sub_string_index_iw(
     Ok(found(&s, &p, off as usize, is_case_sensitive == 0))
 }
 
+/// `String.IndexOf(pattern, comparison)` from the start of `units`, as the
+/// pin's synchronous notecard read runs it (`LSLSystemAPI.cs` 5871-5876 at
+/// Pin10 7dbaf74dd6, the integer `llFindNotecardTextSync`): the first UTF-16
+/// unit offset of `pattern`, or -1 when it is not there. `fold` is the pin's
+/// inverted `caseSensitive` — false is `StringComparison.Ordinal`, true is
+/// `StringComparison.OrdinalIgnoreCase`, the comparison `found` runs and
+/// `sub_string_index_iw` takes at 15632-15633.
+///
+/// Unlike that reader this one never throws: `IndexOf` answers -1 for a
+/// pattern longer than the source, and an empty pattern is found at 0. The
+/// scene's notecard readers reach it across the crate boundary for the one
+/// search their bodies run, so the fold stays the probed one rather than a
+/// second copy of it (Q376).
+#[must_use]
+pub fn ordinal_index_of(units: &[u16], pattern: &[u16], fold: bool) -> i32 {
+    found(units, pattern, 0, fold)
+}
+
 /// The `iwSubStringIndex` binding entry the generated dispatch calls
 /// (Q432b): [`sub_string_index_iw`] mapped onto the outcome, with the pin's
 /// past-the-end throw, which moved here from the dispatch arm.
