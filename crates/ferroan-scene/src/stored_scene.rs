@@ -2113,6 +2113,30 @@ pub(crate) enum ScriptFieldEdit {
         friction: f32,
         density: f32,
     },
+    /// `llSetCameraEyeOffset` (Q480d): `SceneObjectPart.SetCameraEyeOffset`
+    /// (`SceneObjectPart.cs` 5509-5512 at Pin10 7dbaf74dd6), which assigns
+    /// `m_cameraEyeOffset` and nothing else. The pin's body
+    /// (`LSLSystemAPI.cs` 3627-3630) is that one call, so the write carries no
+    /// CRC step, pushes no properties and marks the group nothing. The value
+    /// arrives as the LSL vector is — no clamp and no finiteness test, because
+    /// the setter runs neither — and reaches a viewer through the sit response
+    /// (`ScenePresence.cs` 3530-3531, 3556-3558) and the part's own columns
+    /// (`PGSQLSimulationData.cs` 1901-1903).
+    CameraEye { eye: [f32; 3] },
+    /// `llSetCameraAtOffset` (Q480d): `SceneObjectPart.SetCameraAtOffset`
+    /// (`SceneObjectPart.cs` 5504-5507), the eye offset's twin — `m_cameraAtOffset`
+    /// and nothing else (`LSLSystemAPI.cs` 3632-3635), so the same three
+    /// empties and the same two readers (`ScenePresence.cs` 3530, 3556-3558;
+    /// `PGSQLSimulationData.cs` 1905-1907).
+    CameraAt { at: [f32; 3] },
+    /// `llForceMouselook` (Q480d): `SceneObjectPart.SetForceMouselook`
+    /// (`SceneObjectPart.cs` 5514-5517), which assigns `m_forceMouselook` and
+    /// nothing else. The pin's body (`LSLSystemAPI.cs` 3691-3694) is
+    /// `m_host.SetForceMouselook(mouselook != 0)`, so the caller hands over the
+    /// comparison's result and every non-zero integer, negative ones included,
+    /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
+    /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
+    ForceMouselook { on: bool },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -2207,6 +2231,23 @@ pub(crate) struct PartStatusState {
     pub restitution: f32,
     pub friction: f32,
     pub density: f32,
+}
+
+/// The three part-camera fields Q480d's replay reads back through the frame:
+/// `ObjectPart.camera_eye`, `camera_at` and `force_mouselook`
+/// (`objects.rs` 228-230), the stored counterparts of the pin's
+/// `m_cameraEyeOffset`, `m_cameraAtOffset` and `m_forceMouselook`
+/// (`SceneObjectPart.cs` 418-420 at Pin10 7dbaf74dd6). No LSL function reads
+/// any of the three back — the pin's only readers are the sit response
+/// (`ScenePresence.cs` 3530-3533, 3556-3558) and the part's own columns
+/// (`PGSQLSimulationData.cs` 1901-1912) — so the recording cannot carry a
+/// value and the replay compares these. Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartCameraState {
+    pub camera_eye: [f32; 3],
+    pub camera_at: [f32; 3],
+    pub force_mouselook: bool,
 }
 
 // The Q440 linkset data figures: the pin's answer codes and event actions,
@@ -3697,6 +3738,22 @@ impl StoredScene {
             restitution: part.restitution,
             friction: part.friction,
             density: part.density,
+        })
+    }
+
+    /// The three part-camera fields Q480d's replay reads back after the
+    /// script's calls landed: the part through [`Self::script_part`]'s
+    /// resolution, so a runtime part reports its live state and an admitted
+    /// one the state its own script wrote, exactly as
+    /// [`Self::part_status_state`] does for Q469's. A hidden or unknown part is
+    /// absent, as every live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_camera_state(&self, local_id: u32) -> Option<PartCameraState> {
+        let part = self.script_part(local_id)?;
+        Some(PartCameraState {
+            camera_eye: part.camera_eye,
+            camera_at: part.camera_at,
+            force_mouselook: part.force_mouselook,
         })
     }
 
@@ -6593,6 +6650,27 @@ impl StoredScene {
                     + u32::from(before.2 != part.friction)
                     + u32::from(before.3 != part.restitution);
                 (steps, false, steps > 0)
+            }
+            // Q480d's three part-camera writes. Each is the pin's setter and
+            // nothing else (`SceneObjectPart.cs` 5504-5517 at Pin10
+            // 7dbaf74dd6): the field is assigned, no group is marked, no full
+            // update is scheduled and no script changed event is raised, so
+            // all three arms carry `(0, false, false)` — the shape the Q469
+            // plain-property writes above carry. The value is stored as the LSL
+            // vector arrived, with no clamp and no finiteness test, because the
+            // setters run neither; a NaN or an infinity therefore lands in the
+            // part and in its columns as the pin's would.
+            ScriptFieldEdit::CameraEye { eye } => {
+                part.camera_eye = *eye;
+                (0, false, false)
+            }
+            ScriptFieldEdit::CameraAt { at } => {
+                part.camera_at = *at;
+                (0, false, false)
+            }
+            ScriptFieldEdit::ForceMouselook { on } => {
+                part.force_mouselook = *on;
+                (0, false, false)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);

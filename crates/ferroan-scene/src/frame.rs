@@ -190,6 +190,10 @@ use crate::KeyframeMotion;
 // The status state the Q469 replay reads back (Request::PartStatusState).
 #[cfg(test)]
 use crate::stored_scene::PartStatusState;
+// The three part-camera fields the Q480d replay reads back
+// (Request::PartCameraState).
+#[cfg(test)]
+use crate::stored_scene::PartCameraState;
 // The detect records the Q469 collision seam carries. The production door
 // that posts the events from a physics update is P5.47b's and P4.G26.8's, so
 // this row's frame holds the filter walk and the routing alone and the test
@@ -321,6 +325,12 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q480d's (P4.G9.6d) own module, not a Q795 move: the row adds no banner group
+// to this file, so the four part-camera write handlers live in their own
+// `impl Scene` from the start, and this file carries only the declaration, the
+// `mod tests` line beside it and the four dispatch arms. The four `scene_ids`
+// names the arms match on arrive by the glob above, as every row's do.
+mod scene_part_camera;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -2702,6 +2712,14 @@ pub(crate) enum Request {
     PartStatusState {
         local_id: u32,
         reply: oneshot::Sender<Option<PartStatusState>>,
+    },
+    /// The three part-camera fields one part carries, for the Q480d
+    /// recording's replay. Test-only: no LSL function reads them back, so the
+    /// recording cannot carry a value and the replay compares these.
+    #[cfg(test)]
+    PartCameraState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartCameraState>>,
     },
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay test. Test-only. The outer `None` is a part the scene does not
@@ -7967,6 +7985,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The three part-camera fields one part carries, read the way Q480d's
+    /// replay compares them: the eye and at offsets and the mouselook flag the
+    /// stored part holds after the script's writes landed. Tests only, as
+    /// [`Self::part_status_state`] is — the recording carries no value for
+    /// them, because no LSL function reads them back.
+    #[cfg(test)]
+    pub(crate) fn part_camera_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartCameraState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartCameraState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// Drive the Q469 collision door for one destination prim: the filter
     /// consult and the `SendCollisionEvent` routing
     /// (`SceneObjectPart.cs` 2903-2960) over the detect records the caller
@@ -9325,6 +9358,11 @@ fn answer(
         #[cfg(test)]
         Request::PartStatusState { local_id, reply } => {
             let state = scene.objects.part_status_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::PartCameraState { local_id, reply } => {
+            let state = scene.objects.part_camera_state(local_id);
             let _ = reply.send(state);
         }
         #[cfg(test)]
@@ -19317,6 +19355,21 @@ impl Scene {
             SCENE_LINKSETDATA_READ => self.scene_linksetdata_read(call),
             SCENE_LINKSETDATA_WRITE => self.scene_linksetdata_write(call),
             SCENE_LINKSETDATA_RESET => self.scene_linksetdata_reset(call),
+            // Q480d's four part-camera write calls (P4.G9.6d): the eye and at
+            // offsets on the script's own part, the pair on every part a link
+            // number selects, and the mouselook flag. The bodies are
+            // `LSLSystemAPI.cs` 3627-3635, 3681-3689 and 3691-3694 at Pin10,
+            // each a bare `SceneObjectPart` setter (5504-5517) that assigns its
+            // field and nothing else — no group mark, no schedule, no changed
+            // event and no packet — over `GetLinkParts` (7050-7079) for the
+            // link form; the handlers are this row's own module,
+            // `frame/scene_part_camera.rs`, and no body of one lives here. The
+            // row's edit to this file is this comment, the four arms, the
+            // `mod` line above and the `mod tests` line beside it.
+            SCENE_SET_CAMERA_EYE_OFFSET => self.scene_set_camera_eye_offset(call),
+            SCENE_SET_CAMERA_AT_OFFSET => self.scene_set_camera_at_offset(call),
+            SCENE_SET_LINK_CAMERA => self.scene_set_link_camera(call),
+            SCENE_FORCE_MOUSELOOK => self.scene_force_mouselook(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -32577,6 +32630,7 @@ mod tests {
     mod parcel_experience_entries;
     mod parcel_join;
     mod parcel_media_music_replay;
+    mod part_camera_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
