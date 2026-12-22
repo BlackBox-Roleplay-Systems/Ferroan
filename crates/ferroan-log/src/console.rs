@@ -50,9 +50,14 @@ pub(crate) const DEFAULT_CONSOLE_PROMPT: &str = "Region (\\R) ";
 const MAX_ANSWER_BYTES: usize = 4096;
 /// How long one question waits for an answer. `RemoteConsole.cs` 281 waits on
 /// `m_DataEvent` with no deadline and no cancellation, so a session that never
-/// answers takes the pin's console thread with it; Ferroan's bound is below the
-/// 500 s idle expiry, so a session that stops polling releases its own question
-/// first and the bound is the arm a still-polled session meets.
+/// answers takes the pin's console thread with it. Ferroan's 300 s sits under the
+/// 500 s idle expiry at `console.sessions`: `last` moves when the session starts
+/// and when a poll reads responses, not when a command arrives, so a session that
+/// was polling when it asked is never swept and the bound is the only arm its
+/// question has — the handler is told which end released it rather than waiting
+/// out a sweep that would not name it. A session that had been quiet for more
+/// than 200 s when it asked is swept first and meets `SessionGone`, and a
+/// `/CloseSession/` releases at once either way.
 const PROMPT_WAIT_MS: u64 = 300_000;
 
 type CommandHandler = Arc<dyn Fn(&[&str]) -> String + Send + Sync>;
@@ -594,15 +599,27 @@ impl ConsoleState {
     /// 362–385). Neither releases anything at the pin, so `ReadLine` 281 keeps
     /// waiting on a session that no longer exists; Ferroan releases it and the
     /// handler is told which (`Answer::SessionGone`).
+    ///
+    /// The slot goes out under the lock and the send happens outside it, the way
+    /// [`ConsoleState::stop`] does it. Leaving the slot in place would keep
+    /// [`ConsoleState::question_open`] true until the waiting handler woke, and a
+    /// post from another session in that window would be fed to
+    /// [`ConsoleState::answer`], whose `send` succeeds into a channel nobody
+    /// reads again: the text is dropped and the post answered `200`. The window
+    /// cannot hide a second question either, because a released session is
+    /// already out of the session map — `close_session` removes it before it
+    /// releases and `sweep` retains it out — so the session that asked is the one
+    /// session that cannot ask again.
     fn release_session(&self, id: Uuid) {
         let sender = {
-            let prompts = self
+            let mut prompts = self
                 .prompts
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            match &prompts.open {
-                Some((asked_by, sender)) if *asked_by == id => Some(sender.clone()),
-                _ => None,
+            if matches!(prompts.open, Some((asked_by, _)) if asked_by == id) {
+                prompts.open.take().map(|(_, sender)| sender)
+            } else {
+                None
             }
         };
         if let Some(sender) = sender {
@@ -1622,6 +1639,31 @@ mod tests {
         assert!(!body.contains("Input=\"true\""), "{body}");
         assert!(body.contains("ended SessionGone"), "{body}");
         assert!(!state.question_open());
+    }
+
+    /// The release takes the slot out and does not only wake the waiter. The slot
+    /// is opened here and the receiver is held and never read, so no handler is
+    /// parked to wake: what the release leaves behind is the whole observation and
+    /// the assertion is not a race against one.
+    #[tokio::test]
+    async fn a_release_takes_the_slot_out_and_leaves_nothing_to_answer_into() {
+        let state = console();
+        let asker = session_id(&state).await;
+        let asker = Uuid::parse_str(&asker).expect("the id the console assigned");
+        let (sender, receiver) = channel::<Reply>();
+        state.prompts.lock().unwrap().open = Some((asker, sender));
+        assert!(state.question_open());
+
+        let (status, _, _) =
+            text(close_session(State(Arc::clone(&state)), format!("ID={asker}")).await).await;
+        assert_eq!(status, HttpStatus::OK);
+        // The slot went with the release, the way `stop` takes it, so a post from
+        // another session finds no question and is dispatched as a command
+        // instead of being dropped into a channel nobody reads again.
+        assert!(!state.question_open());
+        assert!(matches!(state.answer("y"), Fed::Closed));
+        // The release still released: the handler is told which end it hit.
+        assert!(matches!(receiver.try_recv(), Ok(Reply::SessionGone)));
     }
 
     #[tokio::test]
