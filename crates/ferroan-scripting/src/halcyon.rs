@@ -1845,7 +1845,7 @@ fn ascii_decompress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
 /// reaches it (its characters are all at or below 127, so `num` never passes
 /// 0x3FFF), and the branch is carried as the reference carries it.
 fn encode_15bits_to_char(num: i32) -> Vec<u16> {
-    if num < 0 || num >= 0x8000 {
+    if !(0..0x8000).contains(&num) {
         return vec![0xFFFD];
     }
     let num = num + 0x1000;
@@ -1870,7 +1870,7 @@ fn push_percent_hex(out: &mut Vec<u16>, value: u8) {
 fn char_to_int(src: &[u16], index: i32) -> i32 {
     let mut index = index;
     if index < 0 {
-        index = src.len() as i32 + index;
+        index += src.len() as i32;
     }
     if index.abs() >= src.len() as i32 {
         return 0;

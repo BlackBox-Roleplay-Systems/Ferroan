@@ -322,12 +322,10 @@ impl InputBuffer {
                 self.start += 1;
                 self.bits_in_buffer += 8;
             }
-        } else if self.bits_in_buffer < 16 {
-            if self.start < self.end {
-                self.bit_buffer |= (self.buffer[self.start] as u32) << (self.bits_in_buffer as u32);
-                self.start += 1;
-                self.bits_in_buffer += 8;
-            }
+        } else if self.bits_in_buffer < 16 && self.start < self.end {
+            self.bit_buffer |= (self.buffer[self.start] as u32) << (self.bits_in_buffer as u32);
+            self.start += 1;
+            self.bits_in_buffer += 8;
         }
         self.bit_buffer
     }
@@ -589,18 +587,10 @@ impl HuffmanTree {
     /// `GetStaticLiteralTreeLength` (387-395).
     fn static_literal_tree_lengths() -> [u8; MAX_LITERAL_TREE_ELEMENTS] {
         let mut lengths = [0u8; MAX_LITERAL_TREE_ELEMENTS];
-        for i in 0..=143usize {
-            lengths[i] = 8;
-        }
-        for i in 144..=255usize {
-            lengths[i] = 9;
-        }
-        for i in 256..=279usize {
-            lengths[i] = 7;
-        }
-        for i in 280..=287usize {
-            lengths[i] = 8;
-        }
+        lengths[0..144].fill(8);
+        lengths[144..256].fill(9);
+        lengths[256..280].fill(7);
+        lengths[280..].fill(8);
         lengths
     }
 
@@ -1254,17 +1244,16 @@ impl Inflater {
     /// `DecodeBlock`'s `HaveDistCode` case (821-837): the match's offset, the
     /// write out of the window, and the state back to `DecodeTop`.
     fn have_dist_code(&mut self, free_bytes: &mut i32) -> Result<bool, &'static str> {
-        let offset: i32;
-        if self.distance_code > 3 {
+        let offset: i32 = if self.distance_code > 3 {
             self.extra_bits = (self.distance_code - 2) >> 1;
             let bits = self.input.get_bits(self.extra_bits);
             if bits < 0 {
                 return Ok(false);
             }
-            offset = DISTANCE_BASE_POSITION[self.distance_code as usize] + bits;
+            DISTANCE_BASE_POSITION[self.distance_code as usize] + bits
         } else {
-            offset = self.distance_code + 1;
-        }
+            self.distance_code + 1
+        };
         self.output.write_length_distance(self.length, offset);
         *free_bytes -= self.length;
         self.state = DECODE_TOP;
@@ -1671,7 +1660,7 @@ mod tests {
     use sha2::Digest as _;
 
     fn unhex(s: &str) -> Vec<u8> {
-        assert!(s.len() % 2 == 0, "odd hex length");
+        assert!(s.len().is_multiple_of(2), "odd hex length");
         (0..s.len() / 2)
             .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex digits"))
             .collect()

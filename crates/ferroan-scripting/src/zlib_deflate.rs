@@ -1049,8 +1049,8 @@ impl ZlibDeflate {
         self.gen_bitlen(sel, max_code, stree_len, extra, extra_base, max_length);
         let bl_count = self.bl_count;
         let codes = gen_codes(self.dl_slice(sel), max_code, &bl_count);
-        for n in 0..=(max_code as usize) {
-            self.set_fc(sel, n, codes[n]);
+        for (n, code) in codes.iter().enumerate().take(max_code as usize + 1) {
+            self.set_fc(sel, n, *code);
         }
         max_code
     }
