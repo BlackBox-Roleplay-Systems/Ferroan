@@ -90,7 +90,7 @@ fn group_parcel(flags: u32, group: Uuid) -> Arc<crate::parcels::ParcelMap> {
 }
 
 /// The viewer's login membership map takes `group`: the state the region
-/// installs at attach (frame.rs 1751-1752), the map the group gate reads —
+/// installs at attach (frame.rs 1767-1768), the map the group gate reads —
 /// 841's client list, Ferroan's fold of it. Powers stay zero; the read is a
 /// membership test, not a powers one.
 fn member(scene: &mut Scene, agent: Uuid, group: Uuid) {
@@ -173,6 +173,89 @@ fn corner_l() -> Arc<crate::parcels::ParcelMap> {
         .expect("the banned corner");
     next.update_geometry(None);
     Arc::new(next)
+}
+
+/// The three-band region the joined-slave case ranks: a clean band over
+/// x 0..64, the banned master over x 64..192 and the slave over x 192..256,
+/// one owner, with `Join` (1347-1414) having run over (64, 0)-(256, 256).
+/// Both sampled bands are in the selection, the master is the larger of the
+/// two (1381-1382's largest-by-area rule, the slave's cells being a third of
+/// the master's), and `performFinalLandJoin` (916) has dropped the slave: its
+/// cells moved to the master's local id and its slot's local id zeroed while
+/// the slot itself stays in the vector (`parcels::join`'s 916 comment).
+///
+/// `update_geometry` samples the three boxes the march's clip reads the way
+/// region open stores them, before the join; the join then refreshes the
+/// master's over the union and leaves the zeroed slot's alone.
+fn joined_master_and_slave() -> Arc<crate::parcels::ParcelMap> {
+    let bands = [
+        crate::parcels::ParcelBand {
+            min_x: 0,
+            max_x: 64,
+            owner: OWNER,
+            group: Uuid::nil(),
+            flags: 0,
+            name: "clean".to_owned(),
+        },
+        crate::parcels::ParcelBand {
+            min_x: 64,
+            max_x: 192,
+            owner: OWNER,
+            group: Uuid::nil(),
+            flags: USE_BAN_LIST,
+            name: "master".to_owned(),
+        },
+        crate::parcels::ParcelBand {
+            min_x: 192,
+            max_x: 256,
+            owner: OWNER,
+            group: Uuid::nil(),
+            flags: 0,
+            name: "slave".to_owned(),
+        },
+    ];
+    let mut map = crate::parcels::test_parcel_bands(&bands);
+    // `test_parcel_bands` marks the cells and leaves `LandData.Area` at zero,
+    // and `Join`'s largest-by-area rule (1381-1382) reads that field: with
+    // every parcel at zero no master is chosen, `max_index` stays negative and
+    // the join answers nothing. Each band's area is its own cells times
+    // sixteen square metres, the count `ParcelMap::insert` and the join's own
+    // recount both make of a grid.
+    let (_, rows) = map.extents();
+    for (index, band) in bands.iter().enumerate() {
+        let mut parcel = map.parcels()[index].clone();
+        let columns = (band.max_x - band.min_x) / 4;
+        parcel.area = columns * rows * 16;
+        if index == 1 {
+            parcel.access = vec![live(STRANGER, BAN)];
+        }
+        map = map.replaced(parcel.local_id, parcel).expect("the band");
+    }
+    map.update_geometry(None);
+    let memberships = |_agent: Uuid| -> Option<u64> { None };
+    let join = map
+        .joined(
+            64,
+            0,
+            256,
+            256,
+            &crate::parcels::divide::DivideContext {
+                agent: OWNER,
+                memberships: &memberships,
+                administrator: false,
+                permissions: crate::client_flags::PermissionMode::Enforce,
+                estate_staff: false,
+                // The region's own setting on, the state every case that is
+                // not about the gate starts from.
+                allow_land_join_divide: true,
+            },
+        )
+        .expect("the join");
+    // The witness the case turns on: the slave's slot is still in the vector,
+    // with no cell of the grid reading it and its local id at zero.
+    assert_eq!(join.removed, vec![3], "the slave's local id");
+    assert_eq!(join.map.parcels()[2].local_id, 0, "the zeroed slot");
+    Arc::new(join.map)
 }
 
 /// The scene the enforcement runs against: the parcels above, the wall seam
@@ -315,8 +398,8 @@ fn the_restricted_parcel_alerts_and_lifts_the_avatar() {
 }
 
 /// The same enforcement through the frame's own tick, the path the frame
-/// thread drives (`run.rs` 299 calls `tick`, and `tick` runs this pass at
-/// 472 beside `note_parcel_crossings` at 475). Deleting the call from `tick`
+/// thread drives (`run.rs` 316 calls `tick`, and `tick` runs this pass at
+/// 507 beside `note_parcel_crossings` at 510). Deleting the call from `tick`
 /// is the one wiring change no case above would catch, so this one drives the
 /// loop's frame and reads the alert.
 ///
@@ -667,7 +750,7 @@ fn the_lines_stay_off_when_tax_free_or_the_show_flag_is_off() {
 /// The NPC lands below the safe height over a parcel that bans it, so the
 /// first leg lifts it (400-406, 446) and the second sends nothing. Its alert
 /// reaches no feed: an NPC has no viewer and `Scene::send` drops for one
-/// (frame.rs 13831-13835). The pin's NPC does alert — the fixture's
+/// (frame.rs 14118-14122). The pin's NPC does alert — the fixture's
 /// `an-npc-is-enforced-but-gets-no-line` records `You are banned from
 /// parcel` with `npcClientNull: false` — so this is a Ferroan-side gap and
 /// not a match on the pin; `docs/found/Q653.md` records it.
@@ -1053,6 +1136,60 @@ fn the_walk_answers_the_nearest_point_of_the_allowed_parcel() {
     );
 }
 
+/// A parcel a join removed is not in the list the walk ranks (`Scene.cs`
+/// 6221 over `AllParcels` 327-332, with `performFinalLandJoin`'s
+/// `removeLandObject` 916 into 855 having taken the slave's key out of the
+/// dictionary). Ferroan's slot stays in the vector with its local id zeroed,
+/// and a slot the access-list and ban-list flags are both off is neither
+/// restricted nor banned — 316-317 and 288-289 answer false, and the
+/// exemption at 385 reads the estate's owner, not the avatar — so ranking it
+/// anyway puts the cell-less parcel's `[0, 0]` centre (`centre_points`' empty
+/// arm) into a strict `<` ranking it wins from 66 m east of the origin: 4756
+/// against the clean band's 12820. The march then never finds `local_id` 0 in
+/// the grid (`cell_holds`), the clip answers null on the tombstone's own box,
+/// the walk falls to the ultimate backup (6184-6191) — the last allowed
+/// position, which 701-706 has already established is inside the banned
+/// master — and the force writes a point the avatar is banned from.
+///
+/// The pin's walk has only the clean band, so it marches to it: from (66, 20)
+/// toward the band's centre (32, 128) the clip pulls the test cell back from
+/// 16.5 to the box's 15, the march stands on it at once, and the snap on the
+/// dominant axis (270-317) takes y — `5 * 4 + 0.5` is 20.5, and the x the same
+/// ray reaches is 65.84, past the cell's far edge at `60 + 3.5`, so it clamps
+/// to 63.5: `[63.5, 20.5]` at the avatar's own 50 m. The entry leg then
+/// enforces on the clean band the force landed on and clears the set at
+/// 428-429.
+#[test]
+fn a_joined_away_parcel_is_not_ranked_by_the_nearest_allowed_walk() {
+    let parcels = joined_master_and_slave();
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [66.0, 20.0, 50.0]);
+    first_leg(&mut scene, STRANGER, [66.0, 20.0, 50.0]);
+    // 408-409: the last allowed position is inside the banned master, so the
+    // walk runs rather than the 420-423 branch.
+    scene
+        .presences
+        .get_mut(&STRANGER)
+        .unwrap()
+        .last_known_allowed = [66.0, 20.0, 50.0];
+
+    scene.ban_enforcement_movement(None);
+
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert_eq!(alert_texts(&feed), [BANNED_ALERT.to_owned()], "398, once");
+    assert_eq!(
+        avatar.pose.position,
+        [63.5, 20.5, 50.0],
+        "417-418 into 6174-6181: the clean band's first cell from the avatar, \
+         snapped on the dominant axis, at the avatar's own height"
+    );
+    assert!(
+        !avatar.forced,
+        "428-429: the entry leg's enforcement on the clean band clears the \
+         set, which only happens if the walk left the banned master"
+    );
+}
+
 /// The walk's velocity branch (6170-6174), which the zero-velocity cases above
 /// never reach: a reverse velocity over 1 m long walks toward where the avatar
 /// came from instead of toward the parcel's centre. The pin's own row is
@@ -1356,6 +1493,67 @@ fn a_crossing_into_a_banned_parcel_lifts_then_clears_the_forced_set() {
     assert_eq!(
         avatar.last_known_allowed,
         [130.0, 128.0, 104.0],
+        "366: the lifted position is taken as it stands"
+    );
+}
+
+/// The 0.5 m anchor stays the pre-force position across the tick's crossing
+/// pass (`ScenePresence.cs` 4738 and 4743): the pin read the position once at
+/// the top of `CheckForSignificantMovement` and wrote it to `posLastMove`
+/// *ahead of* the trigger that may force the avatar, and nothing else writes
+/// it — the `AbsolutePosition` setter (824-848) does not, and `CompleteMovement`
+/// is not this path. The next frame's gate is therefore the distance from the
+/// pre-force position, so a 4 m lift opens `EnforceBans` again and 363-367
+/// clears the forced set at the lifted height.
+///
+/// Ferroan's crossing pass runs after the ban pass (`run.rs` 507, then 510)
+/// and wrote the lifted pose into the anchor, so the second frame's gate
+/// closed on an avatar standing still — `force_avatar_to_position` (756) had
+/// zeroed its velocity — the same-tick entry leg does not run either (541-543
+/// compares the stamp, and a lift does not change the parcel), `forced` stayed
+/// taken (762) and the pin's next-frame clear never happened. A later entry
+/// then suppressed its alert at 684-686.
+///
+/// The two passes run in `tick`'s order and not `tick` itself: the tick steps
+/// the avatars first and a step over a region with no heightmap can move the
+/// avatar's Z, which chooses the branch of `enforce_bans`. The case that
+/// drives `tick` itself records that and asserts the alert instead, and this
+/// one is about which branch the second frame reaches.
+#[test]
+fn the_second_frame_re_enters_enforcement_after_a_lift() {
+    let parcels = one_parcel(USE_BAN_LIST, vec![live(STRANGER, BAN)]);
+    let (mut scene, sent) = ban_scene(&parcels);
+    let feed = landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 98.0]);
+    first_leg(&mut scene, STRANGER, [128.0, 128.0, 98.0]);
+
+    // The first frame: 98 m is 2 m under the 100 m safe height, so 400-406's
+    // lift answers and 446 takes the forced set.
+    scene.ban_enforcement_movement(None);
+    crate::frame::note_parcel_crossings(&mut scene);
+    assert!(
+        scene.presences.get(&STRANGER).unwrap().forced,
+        "446: the first frame took the set"
+    );
+
+    // The second frame: the gate has to measure the 6 m the lift made, which
+    // is only true of an anchor that never took the lifted pose.
+    scene.ban_enforcement_movement(None);
+    crate::frame::note_parcel_crossings(&mut scene);
+
+    assert_eq!(
+        alert_texts(&feed),
+        [BANNED_ALERT.to_owned()],
+        "398, once: the second frame answers at 363-368, above the alert"
+    );
+    let avatar = scene.presences.get(&STRANGER).unwrap();
+    assert!(
+        !avatar.forced,
+        "365: the second frame reads 4 m above the safe height and clears the \
+         set, which only happens if its gate opened on the lift"
+    );
+    assert_eq!(
+        avatar.last_known_allowed,
+        [128.0, 128.0, 104.0],
         "366: the lifted position is taken as it stands"
     );
 }

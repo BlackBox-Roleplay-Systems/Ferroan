@@ -123,10 +123,13 @@
 //!
 //! The nearest-allowed-position walk is [`Scene::get_nearest_allowed_position`]
 //! (`Scene.cs` 6156-6201): the nearest parcel that is neither banned nor
-//! restricted ([`Scene::get_nearest_allowed_parcel`], 6216-6248), the nearest
-//! point of it along the reverse velocity when that is over 1 m and toward its
-//! centre otherwise, at avatar height or ground height (6289-6302), and the
-//! region edge when no parcel is allowed (6259-6287). The march is
+//! restricted ([`Scene::get_nearest_allowed_parcel`], 6216-6248, ranking
+//! `AllParcels` 327-332 — the land dictionary's values, so a parcel a join's
+//! `removeLandObject` (916 into 855) dropped is out of that list and the
+//! zeroed slot Ferroan keeps in its vector is skipped), the nearest point of it
+//! along the reverse velocity when that is over 1 m and toward its centre
+//! otherwise, at avatar height or ground height (6289-6302), and the region
+//! edge when no parcel is allowed (6259-6287). The march is
 //! [`Scene::nearest_point_along_direction`] (`LandObject.cs` 185-318) over the
 //! cell grid, and the centre it walks toward is [`Scene::centre_points`], the
 //! same running average `UpdateGeometryValues` (1203-1331) stores, folded for
@@ -160,7 +163,14 @@
 //!   already run them (545-552 reads the position after `EnforceBans`). The
 //!   pin's own crash leg — `newover` null after an enforcement that left every
 //!   parcel, 548-551 — answers here with no entry, as the pin's null check at
-//!   456 would.
+//!   456 would. The split does not move the anchor: `CheckForSignificantMovement`
+//!   writes `posLastMove` at 4743 from the one position it read at 4738, ahead
+//!   of the trigger that may force the avatar, and nothing else in the pin
+//!   writes it but the constructor (1226). That pass therefore leaves a force's
+//!   pre-force position on the presence (`Avatar::forced_from`) and the
+//!   crossing pass takes it into the anchor instead of the pose the enforcement
+//!   left, so the next frame's 0.5 m gate measures the move the enforcement
+//!   made and re-enters [`Scene::enforce_bans`] the way the pin's does.
 //! - The march's direction is guarded and the march is capped. The pin's
 //!   `GetNearestPointAlongDirection` (185-318) normalises by dividing only
 //!   when the length is over zero and then marches until the parcel holds the
@@ -397,7 +407,7 @@ impl Scene {
     /// with no presence (851-866), caching the answer for
     /// `GROUPMEMBERCACHETIMEOUT` (836, 842). Ferroan's viewer carries the
     /// login membership map the region installs at attach
-    /// ([`DeleteRights::groups`], frame.rs 1751-1752), which is that
+    /// ([`DeleteRights::groups`], frame.rs 1767-1768), which is that
     /// client's own list; an agent with no viewer — an NPC — has no map here
     /// and answers false, the module-null answer the pin gives at 848-849.
     /// docs/found/Q653.md records the leg.
@@ -442,7 +452,7 @@ impl Scene {
     /// writes it (459-464).
     ///
     /// The child and `NeedInitialData` gates are `note_parcel_crossings`'
-    /// (frame.rs 30854-30863): the pin's `Update` returns for a child and
+    /// (frame.rs 32169-32178): the pin's `Update` returns for a child and
     /// before the movement check while the initial data is still waiting. The
     /// NPC gate is the second leg's own (525); the first leg runs for an
     /// NPC, as `EventManagerOnClientMovement` (538-539) checks the child flag
@@ -550,7 +560,7 @@ impl Scene {
     }
 
     /// `ScenePresence.posLastMove`'s read for the gate. The tick's
-    /// `note_parcel_crossings` owns the write (frame.rs 30884); this pass runs
+    /// `note_parcel_crossings` owns the write (frame.rs 32199); this pass runs
     /// before it and reads the same seam.
     fn last_move_of(&self, agent: Uuid) -> [f32; 3] {
         self.presences
@@ -747,6 +757,15 @@ impl Scene {
             let now = clock_ms(Instant::now());
             avatar.body.reset_move_to_target(now);
         }
+        // 4738 and 4743: the pin read the position once at the top of
+        // `CheckForSignificantMovement` and wrote it to `posLastMove` ahead of
+        // the trigger that reaches here, so the 0.5 m anchor stays where the
+        // avatar stood when the enforcement started and the next frame's gate
+        // opens on the move this call is about to make. `note_parcel_crossings`
+        // runs after this pass and takes the value from here. The first force
+        // of the tick owns it: the entry leg can force a second time on the
+        // same tick and 4743 wrote once, from the one read.
+        avatar.forced_from.get_or_insert(avatar.pose.position);
         // 441: `AbsolutePosition = position` (the setter 819-848).
         avatar.pose.position = position;
         // 442: `lastKnownAllowedPosition = position`.
@@ -834,7 +853,7 @@ impl Scene {
     /// every other land send's does.
     ///
     /// The pin's `Invulnerable` write beside the send (492-495) is not here:
-    /// no land walk writes it in Ferroan, as frame.rs 15405-15418 records,
+    /// no land walk writes it in Ferroan, as frame.rs 15692-15705 records,
     /// and this row opens no gap of its own.
     fn send_ban_line_properties(&mut self, agent: Uuid, local_id: i32, status: i32) {
         let sequence = self.land_sequence(local_id, status, false);
@@ -923,10 +942,11 @@ impl Scene {
     /// `Scene.GetNearestAllowedParcel` (6216-6248): the nearest parcel that
     /// is neither banned nor restricted, ranked by centre distance with a
     /// strict `<`, so the first in map order wins a tie. The pin's
-    /// `AllParcels()` is the land dictionary's values (309-314); Ferroan's is
-    /// the map's local-id order. The centres are [`Scene::centre_points`]'s
-    /// one fold of the grid, read by parcel order, so the ranking walks the
-    /// parcel list and not the cell grid per parcel.
+    /// `AllParcels()` is the land dictionary's values (327-332); Ferroan's is
+    /// the map's local-id order less the slots a join removed, which carry no
+    /// key in the pin's dictionary either (the skip below). The centres are
+    /// [`Scene::centre_points`]'s one fold of the grid, read by parcel order,
+    /// so the ranking walks the parcel list and not the cell grid per parcel.
     fn get_nearest_allowed_parcel(
         &self,
         parcels: &ParcelMap,
@@ -937,6 +957,26 @@ impl Scene {
         let now = self.ban_now();
         let mut best: Option<(f32, usize)> = None;
         for (index, parcel) in parcels.parcels().iter().enumerate() {
+            // A parcel a join removed is not in the list the pin ranks. The
+            // pin's `AllParcels` (327-332) is the land dictionary's values and
+            // `performFinalLandJoin`'s `removeLandObject` (916 into 855) took
+            // the slave's key out of it, so `GetNearestAllowedParcel`'s walk
+            // over `AllParcels()` (6221) never sees the slave. Ferroan's slot
+            // stays in the vector with its local id zeroed (`parcels::join`'s
+            // 916 comment), and a zeroed slot is not a parcel here either:
+            // `by_local_id` refuses an id below 1 (parcels.rs 440-446) and
+            // `join`'s own `sample` refuses one, both on the pin's dictionary
+            // holding no such key. Ranking it anyway puts a parcel with no
+            // cell at `[0, 0]` (`centre_points`' empty arm) into a strict `<`
+            // ranking it can win, and then the march never finds `local_id` 0
+            // in the grid, the walk falls to the ultimate backup (6184-6191)
+            // and `enforce_bans` (701-706) writes the last allowed position —
+            // a point inside the parcel the avatar is banned from. The slot is
+            // therefore skipped here, the one walk that ranks the vector
+            // rather than the grid.
+            if parcel.local_id < 1 {
+                continue;
+            }
             let facts = self.presence_facts(parcel, agent);
             if is_either_banned_or_restricted(parcels, parcel, agent, now, &facts) {
                 continue;
@@ -1367,7 +1407,7 @@ pub(super) fn march_to_held_cell(
 }
 
 /// The 0.25 m squared leg's gate, the shape
-/// `significant_move` (frame.rs 30827-30832) makes: the squared length of the
+/// `significant_move` (frame.rs 32142-32147) makes: the squared length of the
 /// difference, a NaN difference not passing. `ScenePresence.MOVEMENT` (190)
 /// and the `posLastMove` write (4743).
 fn significant_move_ban(from: [f32; 3], to: [f32; 3]) -> bool {

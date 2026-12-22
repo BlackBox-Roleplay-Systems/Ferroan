@@ -626,6 +626,16 @@ pub(super) struct Avatar {
     /// with the presence; the pin's set outlives it and would answer on a
     /// relogin's fresh presence, the divergence docs/found/Q653.md records. Q653.
     pub(super) forced: bool,
+    /// The position the ban enforcement moved this avatar from, the pin's
+    /// `pos` — [`CheckForSignificantMovement`]'s one read at 4738, which
+    /// 4743 writes to `posLastMove` *ahead of* the trigger that may force the
+    /// avatar. `note_parcel_crossings` runs after the ban pass and would
+    /// otherwise write the post-force pose into [`Self::last_move`], closing
+    /// the next frame's 0.5 m gate on an avatar standing still where the
+    /// pin's opens and re-enters `EnforceBans`. The crossing pass takes this
+    /// and drops it, so the anchor stays the pre-force position across the
+    /// tick; `None` while no enforcement has moved the avatar. Q653.
+    pub(super) forced_from: Option<[f32; 3]>,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1026,6 +1036,7 @@ impl Avatar {
             pos_last_significant_move: pose.position,
             last_known_allowed: [0.0; 3],
             forced: false,
+            forced_from: None,
             interest,
             owner: Uuid::nil(),
             seat: None,
