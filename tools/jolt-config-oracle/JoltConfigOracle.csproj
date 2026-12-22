@@ -81,6 +81,10 @@
     <!-- The attract recorders (Q164). Same reason: they run the harness's
          attract scenarios and read the run's Summary. -->
     <Compile Remove="AttractOracle.cs" />
+    <!-- The airplane recorder (Q167). Same reason: it runs the harness's
+         airplane scenario held up by buoyancy 1 and released at the hold, and
+         reads the run's Summary and the controller's effective parameter set. -->
+    <Compile Remove="AirplaneOracle.cs" />
     <Compile Remove="CastRayTerrainOracle.cs" />
     <!-- The balloon recorder (Q169). Same reason: it runs the harness's balloon
          scenario and reads the run's Summary, the scene's gravity and the
