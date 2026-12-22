@@ -145,6 +145,13 @@
 //! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
 //! by the pin's own store reader and writer and the region-write fixture's
 //! `flags` lines.
+//! `regionstore mysql-writes` writes the Q75 object-write swap fixture: the
+//! raw cells the pin's own MySQL store path leaves for one region of the
+//! fixture group. `regionstore cross` re-runs that write, compares it with
+//! the committed cells, writes a second region through Ferroan in a second
+//! database on the same container — the schema keys `prims`, `primshapes`
+//! and `land` on the object UUID alone — and compares the cells, the pin's
+//! load of both regions and both removals.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -651,6 +658,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore inertia-verify
        cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
+       cargo xtask regionstore mysql-writes
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
@@ -1389,6 +1397,7 @@ fn main() -> ExitCode {
         ["regionstore", "inertia-verify"] => regionstore::inertia(false),
         ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
+        ["regionstore", "mysql-writes"] => regionstore::mysql_writes(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
@@ -1722,7 +1731,7 @@ mod tests {
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
         // excludes drafts. In live.yml it guards scope and the gate; the
-        // nine work jobs instead carry `github.event_name != 'pull_request'
+        // eleven work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
         // by hand.
@@ -1734,13 +1743,15 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 2);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Nine, where this counted seven before Q591c split the `scenarios`
+        // Eleven, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`. The count moves with the split, and that is the
-        // point of asserting it: a work job that loses the guard drops the
-        // count and fails here instead of running a live harness on a pull
-        // request, which is the load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 9);
+        // `scenarios_harness`, and Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // The count moves with the split, and that is the point of asserting
+        // it: a work job that loses the guard drops the count and fails here
+        // instead of running a live harness on a pull request, which is the
+        // load Q793 cut.
+        assert_eq!(live.matches(work_guard).count(), 11);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),

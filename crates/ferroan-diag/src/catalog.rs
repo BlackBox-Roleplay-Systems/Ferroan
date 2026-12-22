@@ -647,6 +647,13 @@ pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// refuses both at open and reports this limit, as the backup interval does
 /// (`region.backup-frames`).
 pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
+/// Flush stamps the frame keeps for the pin's per-script
+/// `m_lastOsTerrainFlush` (`region.terrain-flush-stamps`, Q519). The pin's
+/// field dies with its script instance and needs no bound; Ferroan's frame
+/// keeps one entry per running session that flushed inside the 60-second
+/// window, a collection bounded only by the region's script count, so it
+/// prunes the expired first and evicts the oldest at the cap, reporting here.
+pub const REGION_TERRAIN_FLUSH_STAMPS: &str = "region.terrain-flush-stamps";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -1046,6 +1053,14 @@ pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_GET_READS: &str = "script.prim-params-get-reads";
+/// The `llModifyLand` brushes one scene may hold for its loop's map
+/// (Q458): the scene-call handler posts the brush to the scene's own
+/// queue — the frame's map is immutable inside the call — and the loop's
+/// drain hook applies it right after the answer, so one answered call
+/// leaves one brush waiting; the cap guards a future second push path,
+/// and a brush past it is dropped silently — the pin's own drop shape —
+/// and reported here.
+pub const SCRIPT_MODIFY_LAND_BRUSHES: &str = "script.modify-land-brushes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
@@ -1110,6 +1125,9 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
+/// fixed buffer for it cuts it; the cut reports with the observed length.
+pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

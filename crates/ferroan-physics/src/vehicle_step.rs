@@ -4524,8 +4524,25 @@ mod step_oracle {
 
     impl Rig {
         fn new(settings: VehicleSettings, type_code: i32, gravity: bool) -> Self {
+            // The shipped `[Jolt] VehicleGroundGravityFactor` is 1
+            // (`RegionServerDefaults.ini` 1437, `JoltConfig.cs` 63), and every
+            // case but the ground branch's runs on it.
+            Self::with_ground_gravity(settings, type_code, gravity, 1.0)
+        }
+
+        /// [`Rig::new`] with the ground branch's factor the case names. The C#
+        /// host assigns it to a controller the host already holds, at
+        /// registration (`JoltPrim.cs` 2528, from `JoltScene.cs` 85); this port
+        /// takes it where the controller is made, so a case that needs another
+        /// factor makes its rig with it.
+        fn with_ground_gravity(
+            settings: VehicleSettings,
+            type_code: i32,
+            gravity: bool,
+            ground_gravity_factor: f32,
+        ) -> Self {
             let now = Arc::new(Mutex::new(0.0f64));
-            let mut car = VehicleController::new(settings, 1.0, rig_clock(&now));
+            let mut car = VehicleController::new(settings, ground_gravity_factor, rig_clock(&now));
             let mut body = LoggingBody::new();
             car.process_type_change(type_code);
             if !gravity {
@@ -6858,6 +6875,63 @@ mod step_oracle {
         logging_result(&rig.body, shows)
     }
 
+    /// Q165 (P3.22a): the ground branch of `StepCore`. The share of the world's
+    /// gravity the vehicle feels is `GravityBase(Buoyancy())` — the gravity
+    /// multiplier less the buoyancy under InWorldz, 1 less the buoyancy under
+    /// Second Life (`VehicleController.cs` 1773-1776) — times
+    /// `[Jolt] VehicleGroundGravityFactor` when the vehicle is a ground vehicle
+    /// and touching something (1796-1798, the guard's own words
+    /// `GroundVehicle && _body.HasCollision`, `GroundVehicle` at 408-409 being
+    /// Car, Motorcycle and Sled). `ApplyGravity` writes it to the body inside
+    /// the step (1808-1811), so the access log's `SetGravityFactor` is the
+    /// branch's whole output.
+    ///
+    /// Four cases, one collision step each on the stock configuration: the car
+    /// in contact at the section's 1, the same at the pin's own fifth
+    /// (`VehicleGroundTests.cs` 25 sets the key and 85-95 judge the run by it),
+    /// the car in the air at the fifth — the guard's contact half — and a boat
+    /// in contact at it, the guard's ground-vehicle half. At 1 the branch
+    /// multiplies by one and moves no trajectory, which is why the integrated
+    /// car recording carries the share per heartbeat and cannot be the only
+    /// witness; here the share is the write, and dropping the multiplier, the
+    /// contact guard or the type guard each reddens one of them.
+    fn ground_share(type_code: i32, contact: bool, factor: f32) -> CaseResult {
+        let mut rig = Rig::with_ground_gravity(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                presets: VehiclePresetSet::Legacy,
+                ..Default::default()
+            },
+            type_code,
+            true,
+            factor,
+        );
+        if contact {
+            // The rig's contact, as `rest_hold` sets it: a friction coefficient
+            // is what makes `HasCollision` true (`LoggingBody`, the pin's
+            // `BehaviourBody` exposing the same pair).
+            rig.body.contact_mu = 0.8;
+        }
+        rig.body.log_on = true;
+        rig.step_update(f64::from(UPDATE), 1);
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "ground_factor".to_string(),
+                    fx(rig.car.ground_gravity_factor),
+                ),
+                ("ground_contact".to_string(), bit1(contact)),
+                ("ground_share".to_string(), fx(rig.body.gravity_factor)),
+                (
+                    "ground_multiplier".to_string(),
+                    fx(rig.body.gravity_multiplier),
+                ),
+            ],
+        )
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -7003,6 +7077,14 @@ mod step_oracle {
             0.0,
             30.0,
         ));
+        // Q165 (P3.22a): the ground branch of `StepCore`, in the order the pin's
+        // channel runs it — the stock car in contact at the section's factor,
+        // the same at the pin's fifth, the car in the air at the fifth and a
+        // boat in contact at it.
+        results.push(ground_share(TYPE_CAR, true, 1.0));
+        results.push(ground_share(TYPE_CAR, true, 0.2));
+        results.push(ground_share(TYPE_CAR, false, 0.2));
+        results.push(ground_share(TYPE_BOAT, true, 0.2));
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
