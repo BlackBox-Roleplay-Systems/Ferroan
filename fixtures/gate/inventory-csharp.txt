@@ -1,0 +1,32 @@
+# Gate evidence, inventory row, C# side. Measured 22 December 2026 at
+# e38b5dd576bcdb222fee7912cf3b338b872017f6 by the commands in
+# fixtures/gate/README.md and recorded in docs/found/Q28g.md.
+scenario: inventory
+side: csharp
+member: window
+outcome: pass
+literal: inventory: pass
+---
+scenario: inventory
+side: csharp
+member: take
+outcome: pass
+literal: take: 16 cases pass
+---
+scenario: inventory
+side: csharp
+member: delete
+outcome: pass
+literal: delete: 4 cases pass
+---
+scenario: inventory
+side: csharp
+member: rez-csharp
+outcome: pass
+literal: rez-csharp: 4 cases pass
+---
+scenario: inventory
+side: csharp
+member: rez-ferroan
+outcome: pass
+literal: rez-ferroan: 10 assets pass
