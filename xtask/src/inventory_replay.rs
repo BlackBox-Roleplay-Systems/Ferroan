@@ -395,6 +395,19 @@ fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String>
     None
 }
 
+/// The port the container publishes, from `FERROAN_LIVE_PORT_BASE` when it is a
+/// usable base and from the process id otherwise, so two runs on one machine do
+/// not name the same container. The derived base can collide with another run's
+/// and then `docker run` fails on the port; the name carries the base, so the
+/// `rm -f` above only ever removes a container this base named.
+fn port_base() -> u16 {
+    std::env::var(crate::ports::ENV)
+        .ok()
+        .and_then(|text| text.parse::<u16>().ok())
+        .filter(|base| *base >= 1024 && u32::from(*base) < u32::from(u16::MAX) - 2)
+        .unwrap_or_else(|| 20_000 + (std::process::id() % 10_000) as u16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::verdict_reason;
@@ -446,17 +459,4 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out;
         assert!(verdict_reason(true, "", "").is_some());
         assert!(verdict_reason(false, RAN, "").is_some());
     }
-}
-
-/// The port the container publishes, from `FERROAN_LIVE_PORT_BASE` when it is a
-/// usable base and from the process id otherwise, so two runs on one machine do
-/// not name the same container. The derived base can collide with another run's
-/// and then `docker run` fails on the port; the name carries the base, so the
-/// `rm -f` above only ever removes a container this base named.
-fn port_base() -> u16 {
-    std::env::var(crate::ports::ENV)
-        .ok()
-        .and_then(|text| text.parse::<u16>().ok())
-        .filter(|base| *base >= 1024 && u32::from(*base) < u32::from(u16::MAX) - 2)
-        .unwrap_or_else(|| 20_000 + (std::process::id() % 10_000) as u16)
 }
