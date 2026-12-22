@@ -12436,15 +12436,16 @@ impl Scene {
         // stamps on every add and not only on a new one.
         //
         // This site carries no `presences.contains_key` guard, the one the
-        // arrival site above has, and the two are not in disagreement: the
-        // create cannot reach here with an id the scene already holds. A
-        // caller-chosen id is refused when a presence holds it (`NPCModule.cs`
-        // 171–176, the check and its refusal above), and a zero or absent one
-        // draws a random v4 (`NPCAvatar.cs` 80), which the pin's own comment at
-        // 168–170 says never collides. A guard here would therefore be dead
-        // code, and the arrival site's is not: `TerrainFrame::arrive`'s own doc
-        // says an existing record keeps its position and gets an actor, so a
-        // re-arrival reaches that site and is not a new login. Q805.
+        // arrival request's arm carries, and the two are not in disagreement:
+        // the create cannot reach here with an id the scene already holds.
+        // Ferroan refuses a caller-chosen id a presence holds in this function's
+        // own agent-id match, where the pin refuses it too (`NPCModule.cs`
+        // 171–176), and a zero or absent one draws a random v4 (`NPCAvatar.cs`
+        // 80), which the pin's own comment at 168–170 says never collides. A
+        // guard here would therefore be dead code, and the arrival arm's is not:
+        // `TerrainFrame::arrive`'s own doc says an existing record keeps its
+        // position and gets an actor, so a re-arrival reaches that site and is
+        // not a new login. Q805.
         self.health
             .note_login(crate::frame_health::FrameHealth::now());
         self.presences.insert(agent_id, avatar);
