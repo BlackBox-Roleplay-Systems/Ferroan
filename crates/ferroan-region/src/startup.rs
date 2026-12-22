@@ -71,6 +71,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut take_drive,
         mut buy_drive,
         mut appearance_save,
+        mut item_delete,
         mut terrain_save,
         mut notecard_store,
         mut cross_drive,
@@ -143,6 +144,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut take_drive,
         &mut buy_drive,
         &mut appearance_save,
+        &mut item_delete,
         &mut terrain_save,
         &mut notecard_store,
         &mut cross_drive,
@@ -186,6 +188,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut take_drive,
         &mut buy_drive,
         &mut appearance_save,
+        &mut item_delete,
         &mut terrain_save,
         &mut notecard_store,
         &mut cross_drive,
@@ -724,6 +727,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -741,6 +745,7 @@ async fn stage_workers(
     let mut take_drive = None;
     let mut buy_drive = None;
     let mut appearance_save = None;
+    let mut item_delete = None;
     let mut terrain_save = None;
     let mut notecard_store = None;
     let mut cross_drive = None;
@@ -892,6 +897,34 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the appearance save queue was already taken");
+            }
+        }
+        // The inventory item delete worker (Q571d). The frame's ground detach
+        // fills the channel with one agent's item list, the worn object's own
+        // item; a region without an inventory service URI deletes none. The
+        // receiver is taken either way: with no worker it is dropped, which
+        // closes the queue, so the frame logs the loss it carries instead of
+        // filling a channel nothing would perform.
+        match frame.item_delete_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory =
+                    http.and_then(|http| InventoryClient::new(&config.inventory_server_uri, http));
+                match inventory {
+                    Some(inventory) => {
+                        item_delete = Some(ferroan_region::item_delete::spawn(inbox, inventory));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory deletes will not run; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the item delete queue was already taken");
             }
         }
         // The terrain store worker (Q382). The frame's terrain tick hands a
@@ -1259,6 +1292,7 @@ async fn stage_workers(
         take_drive,
         buy_drive,
         appearance_save,
+        item_delete,
         terrain_save,
         notecard_store,
         cross_drive,
@@ -1659,6 +1693,7 @@ async fn stage_register(
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
+    item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -1704,6 +1739,14 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Some(task) = appearance_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The inventory delete worker goes with it (Q571d): a delete in
+        // flight is abandoned the same way, and the worn item stays in the
+        // agent's inventory while the object it carried is already on the
+        // ground — the pin's own ignored `DeleteItems` answer's outcome.
+        if let Some(task) = item_delete.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1882,6 +1925,7 @@ async fn stage_shutdown(
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
+    item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -1924,6 +1968,12 @@ async fn stage_shutdown(
     // no shutdown terrain save at all — the tick is the only writer, so a
     // region that stops between ticks loses the change there as well.
     if let Some(task) = appearance_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The inventory delete worker goes with it (Q571d), and a delete in
+    // flight is abandoned the same way.
+    if let Some(task) = item_delete.as_mut() {
         task.abort();
         let _ = task.await;
     }

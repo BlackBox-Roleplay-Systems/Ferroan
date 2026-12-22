@@ -1036,6 +1036,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ObjectDeselect(_)
+            | SceneCall::ObjectDrop(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
